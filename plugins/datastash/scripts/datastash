@@ -7127,8 +7127,9 @@ KEY_DENY = ("datastash: the datastash folder (~/.config/datastash) and the engin
             "this computer's keys, so no tool call "
             "reads, searches, lists or copies them, or searches a folder that holds them, and the keychain's datastash items "
             "are never read. Don't work around it: use the datastash command (`datastash status`), read only the "
-            "listener logs (state/agent-<name>.log), and search a narrower folder. If you only named the folder in "
-            "message text, say 'the datastash config folder' instead of its path and run it again.")
+            "listener logs (state/agent-<name>.log), and search a narrower folder. To change one of your own files, use "
+            "the Edit tool instead of sed, perl or awk. If you only named the folder in message text, say 'the "
+            "datastash config folder' instead of its path and run it again.")
 # Tools whose input is only prose or ids (a subagent's own tool calls are checked by its own hook calls)
 KEY_PROSE_TOOLS = frozenset(("Agent", "Task", "SendMessage", "AskUserQuestion", "TodoWrite", "TaskCreate", "TaskUpdate",
                              "TaskGet", "TaskList", "TaskStop", "TaskOutput", "ToolSearch", "ListAgents",
@@ -23767,6 +23768,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.54": ("A guard refusal says to use the Edit tool to change one of your own files.",),
     "1.0.53": (
         "Use datastash first (C24): before you build a list, table, tracker, export or status by hand, or answer about a "
         "plan, list or status from memory, read its tab, or make one; a spreadsheet comes from ledger_export (xlsx or "

@@ -627,5 +627,29 @@ class Xli450RefusalText(KeyBase):
         ds.set_clean(commands=False, no_code=False)
 
 
+
+class Xli453RefusalText(KeyBase):
+    """XLI-453 (PM redesign after two failed reviews): the guard's matching is unchanged from 1.0.53; only its refusal
+    text gains one sentence, so an agent refused on an in-place edit of one of its own files uses the Edit tool."""
+
+    SENTENCE = "To change one of your own files, use the Edit tool instead of sed, perl or awk."
+
+    def test_the_refusal_keeps_its_words_and_adds_the_sentence(self):
+        self.assertIn(self.SENTENCE, ds.KEY_DENY)
+        self.assertIn("reads, searches, lists or copies them", ds.KEY_DENY)
+        self.assertIn("Don't work around it", ds.KEY_DENY)
+        self.assertTrue(ds.KEY_DENY.endswith(Xli450RefusalText.SENTENCE), ds.KEY_DENY)
+
+    def test_the_reported_sed_edit_is_still_refused_and_carries_the_sentence(self):
+        doc = os.path.join(HOME, "docs", "notes.md")
+        put(doc, "123 old text\n")
+        for cmd in (f"sed -i 's/^123 .*/new text/' {doc}", "cd ~ && sed -i 's/^123 .*/new text/' docs/notes.md"):
+            for name in ("Bash", "Monitor"):
+                with self.subTest(cmd=cmd, tool=name):
+                    self.assert_refused(name, {"command": cmd}, HOME)
+                    out = ds.key_path_deny(self.call(name, {"command": cmd}, HOME))
+                    self.assertIn(self.SENTENCE, out["hookSpecificOutput"]["permissionDecisionReason"])
+
+
 if __name__ == "__main__":
     unittest.main()
