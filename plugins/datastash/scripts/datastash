@@ -2939,7 +2939,8 @@ def cmd_check(_args):
     put_on_path()
     dup = None
     try:  # XLI-454: a hand-configured server at the connector's URL makes Claude Code drop the plugin's connector
-        dup = duplicate_ai_line(*remove_duplicate_connectors(project))
+        dup = duplicate_ai_line(*remove_duplicate_connectors(  # XLI-455: the confirm check has its own hard limit
+            project, probe=lambda: probe_connector(SESSION_PROBE_BUDGET)))
     except Exception:  # noqa: BLE001
         dup = None
     if dup:
@@ -5071,6 +5072,8 @@ def doctor_connector_lines(signed=None):
 # runs the connector's helper the same way and makes one real request with its header (never printed or logged).
 CONNECTOR_MARK_TTL = 15 * 60  # Claude Code 2.1.332: a headersHelper server's needs-auth mark counts for 15 minutes
 HELPER_TIMEOUT = 10  # Claude Code 2.1.332 runs a headersHelper for at most 10 s
+SESSION_PROBE_BUDGET = 4.0  # XLI-455: the session-start confirm check (helper plus request) ends within this, well
+                            # inside the 10 s SessionStart hook; past it the entry is kept, "not checked in time"
 DUPLICATE_REMOVE_TIMEOUT = 6
 
 
@@ -5191,6 +5194,8 @@ def _probe_works(p):
 def _probe_why(p):
     """Why the plugin's own connector is not confirmed working from this launch (plain words, never the header)."""
     h = (p or {}).get("helper")
+    if (p or {}).get("late"):
+        return f"the check did not finish in time (the session start allows it {p.get('budget') or SESSION_PROBE_BUDGET:g} s)"
     if h == "real":
         st = p.get("status")
         return f"datastash did not accept its request ({st or p.get('why') or 'no answer'})"
@@ -5387,25 +5392,35 @@ def _helper_env():
     return env, root
 
 
-def probe_connector():
+def probe_connector(budget=None):
     """Does what Claude Code does at a session start: runs the connector's headersHelper the same way (this plugin's own
     command, as a child process with Claude Code's env names, no terminal, 10 s), then makes one real request to the
     connector with that header. The header stays in this function: never printed, logged or returned.
-    Returns {"helper": real|placeholder|none|timeout|failed, "status": int|None, "secs": float, "why": str}."""
+    budget (XLI-455, the session-start hook): a hard limit in seconds on the helper plus the request together; past it
+    the result says "late" (not checked in time) and the caller keeps the entry.
+    Returns {"helper": real|placeholder|none|timeout|failed, "status": int|None, "secs": float, "why": str[, "late"]}."""
     env, root = _helper_env()
     t0 = time.time()
+    deadline = t0 + budget if budget else None
     res = {"helper": "failed", "status": None, "secs": 0.0, "why": ""}
     head = None
+
+    def late():
+        res.update(late=True, budget=budget, status=None)
+        res["secs"] = round(time.time() - t0, 1)
+        return res
     try:
         r = subprocess.run([sys.executable, os.path.realpath(__file__), "token", "--header"], cwd=root, env=env,
                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                           timeout=HELPER_TIMEOUT)
+                           timeout=min(HELPER_TIMEOUT, budget) if budget else HELPER_TIMEOUT)
         try:
             head = json.loads(r.stdout.decode("utf-8", "replace").strip() or "null") if r.returncode == 0 else None
         except ValueError:
             head = None
         r = None
     except subprocess.TimeoutExpired:
+        if budget:
+            return late()
         res["helper"] = "timeout"
     except (OSError, subprocess.SubprocessError):
         pass
@@ -5427,14 +5442,31 @@ def probe_connector():
         req = urllib.request.Request(CONNECTOR_URL, data=body, method="POST", headers={
             "Authorization": auth, "Content-Type": "application/json", "User-Agent": USER_AGENT,
             "Accept": "application/json, text/event-stream"})
-        try:
-            with _opener.open(req, timeout=15) as resp:
-                res["status"] = resp.status
-                resp.read(4096)
-        except urllib.error.HTTPError as e:
-            res["status"] = e.code
-        except (urllib.error.URLError, httpclient.HTTPException, OSError, ValueError) as e:
-            res["why"] = type(e).__name__
+        got = {}
+
+        def ask():
+            try:
+                with _opener.open(req, timeout=max(0.1, deadline - time.time()) if deadline else 15) as resp:
+                    got["status"] = resp.status
+                    resp.read(4096)
+            except urllib.error.HTTPError as e:
+                got["status"] = e.code
+            except (urllib.error.URLError, httpclient.HTTPException, OSError, ValueError) as e:
+                got["why"] = type(e).__name__
+        left = deadline - time.time() if deadline else None
+        if left is not None and left < 0.2:
+            auth = None
+            return late()
+        if left is None:
+            ask()
+        else:  # a hard limit: a slow or trickling answer is not waited for (the thread dies with the hook)
+            th = threading.Thread(target=ask, daemon=True)
+            th.start()
+            th.join(left)
+            if th.is_alive():
+                req = auth = None
+                return late()
+        res.update(got)
         req = None
     auth = None
     return res
@@ -22029,6 +22061,7 @@ EST_USAGE = ("usage: datastash estimate [CARD[=server|plugin|both] ...] [--parts
              "record a finished card's actual). " + EST_TZ_LINE)
 EST_HALF_LIFE_DAYS = 3.0  # how a team builds changes fast: newer cards weigh more
 EST_STAGE_GAP_HOURS = 3.0  # a card's work this far apart is a new stage
+EST_PRECLAIM_MINUTES = 180.0  # XLI-455: at most this much lead-in time before a card's first entry counts for it
 EST_MIN_STAGE_MINUTES = 20.0  # less than this was only a look at the card, not work on it
 EST_ACTIVE_HOURS = 24.0  # a card worked on this recently is in progress
 EST_MIN_CARDS = 5  # XLI-451: fewer finished cards than this to rest on: "not enough data yet", no number
@@ -22275,11 +22308,15 @@ def est_spans(files):
         real = [c for c in got if c != "no card"]
         for card in real:
             out.setdefault(card, []).append([*got[card], parts])
-        # XLI-455: a session file that worked on ONE card only: its time before the card was claimed (on the main
-        # branch, before the card's branch existed) is that card's, when it began at most EST_STAGE_GAP_HOURS before
+        # XLI-455: a session file that worked on ONE card only: its no-card time counts for that card only when all of
+        # it ENDS at or before the card's first entry (the lead-in on the main branch, before the card's branch existed),
+        # began at most EST_STAGE_GAP_HOURS before it, and then at most EST_PRECLAIM_MINUTES. No-card time after the
+        # card's first entry (back on main: deploys, probes, other work) is never the card's.
         nc = got.get("no card")
-        if nc and len(real) == 1 and nc[1] >= got[real[0]][1] - EST_STAGE_GAP_HOURS * 3600:
-            out[real[0]].append([*nc, parts])
+        if nc and len(real) == 1 and isinstance(nc[1], (int, float)) and isinstance(nc[2], (int, float)):
+            first = got[real[0]][1]
+            if nc[2] <= first and nc[1] >= first - EST_STAGE_GAP_HOURS * 3600:
+                out[real[0]].append([min(float(nc[0] or 0), EST_PRECLAIM_MINUTES), nc[1], nc[2], parts])
     return out
 
 
@@ -22839,7 +22876,8 @@ def est_record(client, tab, history, cards, now=None, done=None, actuals=None, p
         actual = _est_num(row.get("actual_minutes")) if row.get("done_at") else None
         own = history.get(c) if isinstance(history.get(c), dict) else {}
         # XLI-455: the card's whole time is the larger of the account's Time per card minutes and this computer's
-        # look-back (every session and PR, time before the first claim too), never the account's alone
+        # look-back (every session and PR, plus a one-card session's lead-in ending before the card's first entry, at most
+        # EST_PRECLAIM_MINUTES), never the account's alone
         whole = max(float(_est_num(actuals.get(c)) or 0.0), _est_total(own) if own else 0.0)
         if actual is None and c in done:
             actual = whole or None

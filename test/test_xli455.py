@@ -4,7 +4,8 @@ Estimates:
 - A done card (its actual, or marked done) never counts toward a list's remaining total or its done-around time.
 - A finished card with no estimate reads "done in 13.5 h", never "not enough data yet; done in ...".
 - A card's actual is the larger of the account's Time per card minutes and this computer's look-back, and a session
-  that worked on one card only gives it its time before the card was claimed (within EST_STAGE_GAP_HOURS).
+  that worked on one card only gives it its lead-in: no-card time that ENDS at or before the card's first entry,
+  began within EST_STAGE_GAP_HOURS of it, at most 180 minutes; never no-card time after the card's first entry.
 - A card unlike any kind in the history: the same id prefix when enough and narrower, else the line says "rough".
 The connector duplicate removal (1.0.50 review M1, M2):
 - Only what Claude Code treats as a duplicate: never an entry with user:pass@, a ?query, a trailing-dot host, or a
@@ -17,7 +18,10 @@ Run: python3 -I test/test_xli455.py"""
 import json
 import os
 import stat
+import subprocess
 import sys
+import threading
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -82,6 +86,23 @@ class UnderCount(unittest.TestCase):
         self.assertEqual(sorted(x[0] for x in sp["X-1"]), [10.0, 120.0, 300.0])
         self.assertEqual([x[0] for x in sp["X-3"]], [30.0])
         self.assertNotIn("no card", sp)
+
+    def test_only_a_lead_in_that_ends_before_the_claim_counts_and_at_most_180_minutes(self):
+        t = NOW - 2 * DAY
+        # the review's repro: 60 min on the card, then 400 min of later no-card work over the next 20 h: stays 60
+        later = {"/a.jsonl": {"cwds": ["/w"], "parts": [], "cards": {"no card": [400.0, t - 0.5 * H, t + 20 * H],
+                                                                     "X-1": [60.0, t, t + H]}}}
+        hist = ds.est_history(ds.est_spans(later))
+        self.assertEqual(hist["X-1"]["minutes"], 60.0)
+        self.assertEqual(hist["X-1"]["last"], t + H)  # the stage does not stretch 20 h later
+        # a 90-minute lead-in that ends before the claim adds 90
+        lead = {"/b.jsonl": {"cwds": ["/w"], "parts": [], "cards": {"no card": [90.0, t - 1.6 * H, t - 0.1 * H],
+                                                                    "X-1": [60.0, t, t + H]}}}
+        self.assertEqual(ds.est_history(ds.est_spans(lead))["X-1"]["minutes"], 150.0)
+        # a lead-in ending before the claim but with more minutes (parallel agent-minutes): at most 180
+        big = {"/c.jsonl": {"cwds": ["/w"], "parts": [], "cards": {"no card": [400.0, t - 2.9 * H, t - 0.1 * H],
+                                                                   "X-1": [60.0, t, t + H]}}}
+        self.assertEqual(ds.est_history(ds.est_spans(big))["X-1"]["minutes"], 240.0)
 
     def test_the_actual_is_the_larger_of_the_account_and_the_look_back(self):
         c = t454_client()
@@ -252,6 +273,91 @@ class Record(t454.Base):
         self.assertEqual(removed, [])
         self.assertIn("could not make a backup", left[0]["why"])
         self.assertEqual(len(ds.duplicate_connectors(self.project)), 1)
+
+
+class SlowCheck(t454.ti.Base):
+    """XLI-455 (1.0.51 review M-B): the session-start confirm check has its own hard limit (SESSION_PROBE_BUDGET, 4 s,
+    helper plus request) inside the 10 s SessionStart hook. Past it: no removal, a plain reason, and the hook still
+    finishes with its start lines."""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(t454.Base._drop, ds.CLAUDE_USER_CONFIG)
+        self.addCleanup(t454.Base._drop, ds.DUP_REMOVED_PATH)
+        real = ds.login_present
+        ds.login_present = lambda: True
+        self.addCleanup(setattr, ds, "login_present", real)
+        d = t454.harness.tmpdir(self)
+        with open(os.path.join(d, "claude"), "w") as f:  # found on PATH; must never be run here
+            f.write("#!/bin/sh\necho run >> \"%s/ran\"\n" % d)
+        os.chmod(os.path.join(d, "claude"), 0o700)
+        self.bin = d
+        old_path = os.environ.get("PATH", "")
+        os.environ["PATH"] = d + os.pathsep + old_path
+        self.addCleanup(os.environ.__setitem__, "PATH", old_path)
+        with open(ds.CLAUDE_USER_CONFIG, "w") as f:
+            json.dump({"mcpServers": {"datastash": SERVER}}, f)
+        self.release = threading.Event()
+        self.addCleanup(self.release.set)
+
+    def patch(self, name, value):
+        old = getattr(ds, name)
+        setattr(ds, name, value)
+        self.addCleanup(setattr, ds, name, old)
+
+    def patch_run(self, run):  # only the helper's run is changed; every other child process runs as usual
+        old = subprocess.run
+        subprocess.run = run
+        self.addCleanup(setattr, subprocess, "run", old)
+
+    def start(self):
+        t0 = time.time()
+        v = self.hook(ds.cmd_check, {"session_id": "s1", "hook_event_name": "SessionStart", "cwd": self.folder}) or {}
+        return json.dumps(v), time.time() - t0
+
+    def check_kept(self, out, secs):
+        self.assertLess(secs, ds.SESSION_PROBE_BUDGET + 2)  # well inside the hook's 10 s
+        self.assertIn("configured by hand", out)  # the start lines are printed
+        self.assertIn("did not finish in time", out)
+        self.assertIn("Don't remove it yourself", out)
+        self.assertNotIn("claude mcp remove", out)
+        self.assertEqual(len(ds.duplicate_connectors(self.folder)), 1)
+        self.assertFalse(os.path.exists(os.path.join(self.bin, "ran")))
+
+    def test_a_slow_helper(self):
+        real_run, seen = subprocess.run, []
+
+        def run(argv, **kw):
+            if list(argv[-2:]) == ["token", "--header"]:  # the helper: really slow, really timed out
+                seen.append(kw["timeout"])
+                return real_run(["sleep", "30"], **kw)
+            return real_run(argv, **kw)
+        self.patch_run(run)
+        out, secs = self.start()
+        self.assertEqual(seen, [ds.SESSION_PROBE_BUDGET])
+        self.check_kept(out, secs)
+
+    def test_a_slow_request(self):
+        real_run = subprocess.run
+        release = self.release
+
+        def run(argv, **kw):
+            if list(argv[-2:]) == ["token", "--header"]:  # the helper answers at once with a real header
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"Authorization": "Bearer " + t454.FAKE_TOKEN})
+                                                   .encode(), b"")
+            return real_run(argv, **kw)
+
+        def slow_open(req, timeout):
+            self.assertLessEqual(timeout, ds.SESSION_PROBE_BUDGET)
+            release.wait(30)  # a server that does not answer
+            raise OSError("late")
+        self.patch_run(run)
+        self.patch("_opener", type("O", (), {"open": staticmethod(slow_open)}))
+        os.environ["DATASTASH_NO_NETWORK"] = "0"
+        self.addCleanup(os.environ.__setitem__, "DATASTASH_NO_NETWORK", "1")
+        out, secs = self.start()
+        self.check_kept(out, secs)
+        self.assertNotIn(t454.FAKE_TOKEN, out)
 
 
 if __name__ == "__main__":
