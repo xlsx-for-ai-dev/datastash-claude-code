@@ -7336,6 +7336,210 @@ def _key_parent_search(command, cwd=None, _depth=0):
     return False
 
 
+# XLI-453: the program text of one in-place stream edit (sed, perl -e, awk) is not a path, so its wildcard characters
+# (`s/^123 .*/new/`) are not read as a glob that could reach a key folder. Only a command line of this one strict shape
+# is changed: optional `cd WORD &&` (or `;`) steps, then sed, perl or awk with plain options first, then plain or
+# single-quoted words; nothing else at all ($, double quotes, backslashes, redirects, pipes, globs or = outside the
+# single quotes). Only the one program argument is replaced by a placeholder word; every other word (each file path,
+# an in-place suffix, the cd folder) is checked exactly as before. The program must be a plain one that runs nothing
+# and opens no file (see _key_sed_ok, _key_perl_ok, _key_awk_ok); any doubt leaves the command as it was.
+KEY_PROG_WORD = "_ds_program_"
+KEY_PROG_PLAIN = re.compile(r"[A-Za-z0-9_./~+:@%,-]+")
+KEY_PROG_TOKEN = re.compile(r"[ \t]+|&&|;|'[^']*'|[A-Za-z0-9_./~+:@%,-]+|.", re.S)
+
+
+def _key_delim_end(e, i, d):
+    """The index of the next unescaped delimiter d in e from i (a backslash escapes the next character), or None."""
+    while i < len(e):
+        if e[i] == "\\":
+            i += 2
+            continue
+        if e[i] == d:
+            return i
+        i += 1
+    return None
+
+
+def _key_sed_addr(e, i):
+    """The index after one sed address at i (a line number, first~step, $ or /regex/ with I or M), else i."""
+    n = len(e)
+    if i < n and e[i].isdigit():
+        while i < n and (e[i].isdigit() or e[i] == "~"):
+            i += 1
+        return i
+    if i < n and e[i] == "$":
+        return i + 1
+    if i < n and e[i] == "/":
+        j = _key_delim_end(e, i + 1, "/")
+        if j is None:
+            return None
+        i = j + 1
+        while i < n and e[i] in "IM":
+            i += 1
+    return i
+
+
+def _key_sed_ok(e):
+    """True when a sed program is only s, y, d, p and q commands (addresses, ranges, ! allowed), with s flags from
+    g p i I m M and digits: no e, r, R, w, W, braces, comments or anything else that runs a command or opens a file."""
+    i, n = 0, len(e)
+    while True:
+        while i < n and e[i] in " \t;":
+            i += 1
+        if i >= n:
+            return True
+        i = _key_sed_addr(e, i)
+        if i is None:
+            return False
+        while i < n and e[i] == " ":
+            i += 1
+        if i < n and e[i] == ",":
+            j = _key_sed_addr(e, i + 1)
+            if j is None or j == i + 1:
+                return False
+            i = j
+        while i < n and e[i] in " !":
+            i += 1
+        if i >= n:
+            return False
+        c = e[i]
+        i += 1
+        if c in "sy":
+            if i >= n or e[i] in "\\\n" or e[i].isalnum() or e[i].isspace():
+                return False
+            d = e[i]
+            for _part in range(2):
+                j = _key_delim_end(e, i + 1, d)
+                if j is None:
+                    return False
+                i = j
+            i += 1
+            while c == "s" and i < n and (e[i] in "gpiImM" or e[i].isdigit()):
+                i += 1
+        elif c in "dp":
+            pass
+        elif c == "q":
+            while i < n and e[i].isdigit():
+                i += 1
+        else:
+            return False
+        while i < n and e[i] == " ":
+            i += 1
+        if i < n and e[i] != ";":
+            return False
+
+
+KEY_PERL_PROG_RE = re.compile(r"\s*(?:(?:s/(?:[^/\\]|\\.)*/(?:[^/\\]|\\.)*/[gimsxr]*|(?:tr|y)/(?:[^/\\]|\\.)*"
+                              r"/(?:[^/\\]|\\.)*/[cdsr]*)\s*(?:;\s*|$))+", re.S)
+
+
+def _key_perl_ok(e):
+    """True when a perl -e program is only s/// and tr/// (y///) with the slash delimiter and harmless flags (never e),
+    and nothing that interpolates or runs code: no $, @, braces, backticks or (? in it."""
+    return bool(KEY_PERL_PROG_RE.fullmatch(e)) and not re.search(r"[$@{}`]|\(\?", e)
+
+
+KEY_AWK_BAD_RE = re.compile(r"[|<>@`$\\]|\b(?:getline|system|close|fflush|ENVIRON|PROCINFO|ARGV|ARGC|FILENAME|"
+                            r"include|load|extension|SYMTAB|FUNCTAB)\b")
+
+
+def _key_awk_ok(e):
+    """True when an awk program has no redirect, pipe, getline, system, @-directive, $ or argument-list change: it reads
+    only the files on the command line and writes only to them (in place)."""
+    return not KEY_AWK_BAD_RE.search(e)
+
+
+def _key_prog_free(command):
+    """The command with the program text of one plain in-place stream edit replaced by KEY_PROG_WORD (XLI-453), or the
+    command unchanged when it is not exactly that shape."""
+    if not isinstance(command, str) or "\n" in command or len(command) > 4000:
+        return command
+    toks = KEY_PROG_TOKEN.findall(command)
+    words, sep = [], True  # each word, or "&&" / ";"; a word must stand alone between spaces or separators
+    for t in toks:
+        if t.strip(" \t") == "":
+            sep = True
+            continue
+        if t in ("&&", ";"):
+            words.append(t)
+            sep = True
+            continue
+        if not sep or not (t.startswith("'") and t.endswith("'") and len(t) >= 2 or KEY_PROG_PLAIN.fullmatch(t)):
+            return command
+        if t.startswith("'") and t[1:2] == "-":
+            return command  # a quoted option is still an option to the command
+        words.append(t)
+        sep = False
+    lead = []  # the cd steps, kept as written (their folders are checked as before)
+    while len(words) >= 3 and words[0] == "cd" and KEY_PROG_PLAIN.fullmatch(words[1]) and words[2] in ("&&", ";"):
+        lead, words = lead + words[:3], words[3:]
+    if not words or any(w in ("&&", ";") for w in words):
+        return command
+    cmd, args = words[0], words[1:]
+    prog, i = [], 0  # indexes into args of the program text
+    if cmd in ("sed", "gsed"):
+        while i < len(args) and args[i].startswith("-") and args[i] != "-":
+            a = args[i]
+            if a.startswith("--") or a.startswith("'"):
+                return command
+            for k, ch in enumerate(a[1:]):
+                if ch in "nErsuz":
+                    continue
+                if ch == "i":
+                    break  # the rest is the in-place suffix (a plain word, checked as a path as before)
+                if ch == "e" and k == len(a) - 2 and i + 1 < len(args):
+                    prog.append(i + 1)
+                    i += 1
+                    break
+                return command  # -f (a program file), -s with others we don't know, anything unknown
+            i += 1
+        if not prog:
+            if i >= len(args):
+                return command
+            prog.append(i)
+            i += 1
+        ok = _key_sed_ok
+    elif cmd == "perl":
+        while i < len(args) and args[i].startswith("-") and args[i] != "-":
+            a = args[i]
+            if a.startswith("--") or a.startswith("'"):
+                return command
+            for k, ch in enumerate(a[1:]):
+                if ch in "pnw":
+                    continue
+                if ch == "i":
+                    break
+                if ch == "e" and k == len(a) - 2 and i + 1 < len(args):
+                    prog.append(i + 1)
+                    i += 1
+                    break
+                return command  # no -e: the first word is a script file; -M, -I, -x and the rest are unknown
+            i += 1
+        if not prog:
+            return command
+        ok = _key_perl_ok
+    elif cmd in ("awk", "gawk"):
+        if args[:2] == ["-i", "inplace"]:
+            i = 2
+        if i >= len(args) or args[i].startswith("-"):
+            return command
+        prog.append(i)
+        i += 1
+        ok = _key_awk_ok
+    else:
+        return command
+    if any(a.startswith("-") for a in args[i:]):
+        return command  # an option after the files (sed and gawk move it forward; POSIX order would not)
+    for p in prog:
+        a = args[p]
+        if not (a.startswith("'") and a.endswith("'")):
+            return command  # a plain program has no wildcard to free
+        e = a[1:-1]
+        if "$(" in e or "`" in e or re.search(r"datastash|xlsx-for-ai", e.replace("\\", ""), re.I) or not ok(e):
+            return command
+    return " ".join(lead + [cmd] + [KEY_PROG_WORD if n in prog else a for n, a in enumerate(args)])
+
+
 def key_path_deny(inp):
     """PreToolUse, every tool and every session: the deny for a call that could reach a datastash key file (see
     KEY_DENY), else None. Never reads a key file: it looks at paths and names only."""
@@ -7373,7 +7577,10 @@ def key_path_deny(inp):
             re.sub(r"[\s'\"\\+,`]", "", w)) for w in written)
     else:
         ancestors = name not in ("Bash", "Monitor")  # those two: a literal name only (see _key_text_deny)
-        hit = any(_key_text_deny(x, cwd, roots, ancestors=ancestors) for x in _strings(args, []))
+        checked = args
+        if not ancestors and isinstance(args.get("command"), str):  # XLI-453: a stream edit's program is not a path
+            checked = dict(args, command=_key_prog_free(args["command"]))
+        hit = any(_key_text_deny(x, cwd, roots, ancestors=ancestors) for x in _strings(checked, []))
         if not ancestors and not hit:  # XLI-419 exposure #4: a search or copy of the home folder or ~/.config by name
             hit = _key_parent_search(args.get("command"), cwd)
     if not hit:
@@ -23374,6 +23581,10 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.52": (
+        "A one-file in-place edit (sed -i, perl -pi -e, awk -i inplace) whose pattern has wildcard characters like "
+        "`.*` is no longer refused by the key-folder guard; its file paths are still checked as before.",
+    ),
     "1.0.50": (
         "If the datastash connector's tools are missing on a signed-in computer, the session start says the real "
         "reason in one line: most often another MCP server at the connector's URL configured by hand, which Claude Code "
