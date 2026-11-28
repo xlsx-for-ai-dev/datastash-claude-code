@@ -435,7 +435,7 @@ class Pacing(Base):
         st = ds.load_state(AGENT)
         self.assertEqual(len(st["new"]), 5)
         self.assertEqual(sorted(st["announced"]), sorted(st["new"]))
-        self.assertIn("datastash: 5 new messages from friend; read your inbox", err.getvalue())
+        self.assertIn('datastash: 5 new messages from "friend"; read your inbox (see the datastash-agent skill)', err.getvalue())
 
 
 class Check(Base):
@@ -3851,7 +3851,7 @@ class Xli374(Base):
         ds.fetch_page = FakeInbox([(0.0, 5)], end_after=5).fetch_page
         rc, err = self.listen()
         self.assertEqual(rc, 2)
-        self.assertIn("datastash --agent free api GET", err)
+        self.assertIn("read your inbox with --agent free (see the datastash-agent skill)", err)
         self.assertNotIn("DATASTASH_AGENT=", err)  # 1.0.18 real e2e: an env prefix is outside Bash(datastash:*)
         me = ds.this_session({"session_id": "s374"})
         self.assertIsNone(ds.main_refusal(me))  # the session can still become the person's main
