@@ -162,7 +162,7 @@ class Text(unittest.TestCase):
     def test_whats_new_and_version(self):
         self.assertIn("1.0.44", ds.WHATS_NEW)
         with open(os.path.join(PLUGIN, ".claude-plugin", "plugin.json")) as f:
-            self.assertEqual(json.load(f)["version"], "1.0.44")
+            self.assertEqual(json.load(f)["version"], ds.PLUGIN_VERSION)  # XLI-455: not pinned to one release
 
 
 if __name__ == "__main__":

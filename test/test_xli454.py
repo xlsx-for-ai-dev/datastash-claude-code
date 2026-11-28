@@ -36,6 +36,7 @@ class Base(unittest.TestCase):
         self.project = os.path.realpath(harness.tmpdir(self))
         self.addCleanup(self._drop, ds.CLAUDE_USER_CONFIG)
         self.addCleanup(self._drop, CACHE)
+        self.addCleanup(self._drop, ds.DUP_REMOVED_PATH)  # XLI-455: the lasting removal records
 
     @staticmethod
     def _drop(p):
@@ -77,6 +78,7 @@ class Base(unittest.TestCase):
 
 
 SERVER = {"type": "http", "url": "https://getdatastash.com/mcp"}
+OK_PROBE = {"helper": "real", "status": 200, "secs": 0.4, "why": ""}
 
 
 class Duplicates(Base):
@@ -95,7 +97,7 @@ class Duplicates(Base):
     def test_signed_in_removes_user_and_local_with_claude_mcp_remove(self):
         self.fake_claude()
         self.user_config(user={"datastash": SERVER}, local={"ds2": SERVER})
-        removed, left = ds.remove_duplicate_connectors(self.project, signed=True)
+        removed, left = ds.remove_duplicate_connectors(self.project, signed=True, probe=lambda: OK_PROBE)
         self.assertEqual(sorted(d["name"] for d in removed), ["datastash", "ds2"])
         self.assertEqual(left, [])
         self.assertEqual(ds.duplicate_connectors(self.project), [])

@@ -5075,14 +5075,39 @@ DUPLICATE_REMOVE_TIMEOUT = 6
 
 
 def _url_sig(url):
-    """A connector URL in a comparable form (scheme and host in lower case, no default port, no trailing slash)."""
+    """XLI-455 (1.0.50 review M1): Claude Code's own duplicate signature for a URL server, no broader: the WHATWG form
+    (scheme and host in lower case, no default port), the fragment dropped and ONE trailing slash removed. A URL with
+    a user or password (user:pass@), a ?query or a host ending in a dot keeps those in Claude Code's signature, so it is
+    never the connector's: None (not matched). A look-alike Claude Code would fold (full-width, dot segments) is not
+    matched either: narrower is safe, nothing is removed that Claude Code keeps."""
     try:
-        u = urllib.parse.urlsplit(str(url).strip())
-        host = (u.hostname or "").lower().rstrip(".")
-        port = "" if u.port in (None, 443 if u.scheme.lower() == "https" else 80) else f":{u.port}"
+        raw = str(url).strip().split("#", 1)[0]
+        u = urllib.parse.urlsplit(raw)
+        if "@" in u.netloc or "?" in raw or u.hostname is None or u.hostname.endswith("."):
+            return None
+        scheme = u.scheme.lower()
+        port = "" if u.port in (None, 443 if scheme == "https" else 80 if scheme == "http" else -1) else f":{u.port}"
     except ValueError:
         return None
-    return f"{u.scheme.lower()}://{host}{port}{u.path.rstrip('/') or '/'}"
+    path = u.path or "/"
+    path = path[:-1] if path.endswith("/") else path
+    return f"{scheme}://{u.hostname.lower()}{port}{path}"
+
+
+_DUP_KEEP_OUT = re.compile(r"header|secret|token|password|env", re.I)
+
+
+def _dup_readd_cfg(cfg):
+    """The hand-added entry as `claude mcp add-json` takes it back: only its own settings (never headers, a secret or
+    a token: an entry with headers of its own is never removed anyway)."""
+    out = {}
+    for k, v in cfg.items():
+        if _DUP_KEEP_OUT.search(str(k)):
+            continue
+        if isinstance(v, dict):
+            v = {a: b for a, b in v.items() if not _DUP_KEEP_OUT.search(str(a))}
+        out[str(k)] = v
+    return out
 
 
 def duplicate_connectors(project=None):
@@ -5096,11 +5121,14 @@ def duplicate_connectors(project=None):
         if not isinstance(servers, dict):
             return
         for name, cfg in servers.items():
-            if not isinstance(cfg, dict) or cfg.get("type") not in (None, "http", "sse") or not cfg.get("url"):
+            # XLI-455: only an http or sse server, as Claude Code reads it: no type is a stdio server there (a command
+            # plus a url with no type too), never a duplicate of the connector
+            if not isinstance(cfg, dict) or cfg.get("type") not in ("http", "sse") or not isinstance(cfg.get("url"), str):
                 continue
             if _url_sig(cfg.get("url")) == want:
                 own = bool(cfg.get("headersHelper")) or bool(cfg.get("headers"))
-                out.append({"name": str(name), "scope": scope, "where": where, "own_auth": own})
+                out.append({"name": str(name), "scope": scope, "where": where, "own_auth": own,
+                            "cfg": _dup_readd_cfg(cfg)})
 
     user = read_json(CLAUDE_USER_CONFIG, {})
     if isinstance(user, dict):
@@ -5142,10 +5170,106 @@ def _remove_cmd(d):
     return f"claude mcp remove {shlex.quote(d['name'])} -s {d['scope']}"
 
 
-def remove_duplicate_connectors(project=None, signed=None):
+DUP_REMOVED_PATH = os.path.join(STATE, "connector-removed.json")  # XLI-455: each removal, kept for doctor
+DUP_BACKUP_DIR = os.path.join(STATE, "backups")
+
+
+def _dup_own_mark(name):
+    """True when Claude Code's needs-auth cache has a mark for this hand-added server: its own sign-in is not working."""
+    try:
+        with open(os.path.join(CLAUDE_DIR, NEEDS_AUTH_CACHE)) as f:
+            data = json.loads(f.read(1 << 20))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and isinstance(data.get(name), dict)
+
+
+def _probe_works(p):
+    return isinstance(p, dict) and p.get("helper") == "real" and isinstance(p.get("status"), int) and 200 <= p["status"] < 300
+
+
+def _probe_why(p):
+    """Why the plugin's own connector is not confirmed working from this launch (plain words, never the header)."""
+    h = (p or {}).get("helper")
+    if h == "real":
+        st = p.get("status")
+        return f"datastash did not accept its request ({st or p.get('why') or 'no answer'})"
+    if h == "placeholder":
+        return "its helper gave the signed-out placeholder here: " + _placeholder_why()
+    if h == "timeout":
+        return f"its helper took longer than Claude Code's {HELPER_TIMEOUT} s"
+    if h == "none":
+        return "its helper gave no header here"
+    return "its helper could not be run here"
+
+
+def _dup_backup():
+    """A byte-for-byte copy of ~/.claude.json in the plugin's private state, before a removal: its path, or None."""
+    try:
+        os.makedirs(DUP_BACKUP_DIR, mode=0o700, exist_ok=True)
+        with open(CLAUDE_USER_CONFIG, "rb") as f:
+            data = f.read()
+        stamp = time.strftime("claude.json.%Y%m%dT%H%M%SZ", time.gmtime())
+        for i in range(100):
+            p = os.path.join(DUP_BACKUP_DIR, f"{stamp}.{os.getpid()}" + (f".{i}" if i else ""))
+            try:
+                fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            except FileExistsError:
+                continue
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            return p
+    except OSError:
+        pass
+    return None
+
+
+def _dup_readd(d, project):
+    cmd = f"claude mcp add-json {shlex.quote(d['name'])} {shlex.quote(json.dumps(d.get('cfg') or {}, sort_keys=True))} " \
+          f"-s {d['scope']}"
+    return f"cd {shlex.quote(project)} && {cmd}" if d["scope"] == "local" else cmd
+
+
+def _dup_record(d, project, backup):
+    """XLI-455: one lasting record of a removal (what, when, the backup, the exact command to add it back), shown by
+    doctor; and one line in the plugin's log."""
+    rec = {"name": d["name"], "scope": d["scope"], "where": d["where"], "at": int(time.time()), "backup": backup,
+           "readd": _dup_readd(d, project)}
+    try:
+        got = read_json(DUP_REMOVED_PATH, {}).get("removed")
+        got = [x for x in got if isinstance(x, dict)] if isinstance(got, list) else []
+        ensure_dirs()
+        write_private(DUP_REMOVED_PATH, json.dumps({"removed": (got + [rec])[-10:]}))
+    except OSError:
+        pass
+    log("status", f"connector: removed hand-added MCP server \"{_clean(d['name'], 64)}\" ({d['scope']} scope); backup "
+                  f"{_tilde(backup) if backup else 'none'}; add it back: {rec['readd']}")
+    return rec
+
+
+def dup_removed_lines():
+    """doctor's lasting note for each removal the plugin made (XLI-455), newest last."""
+    got = read_json(DUP_REMOVED_PATH, {}).get("removed")
+    out = []
+    for r in got[-5:] if isinstance(got, list) else []:
+        if not isinstance(r, dict) or not isinstance(r.get("at"), int):
+            continue
+        when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(r["at"]))
+        b = r.get("backup")
+        out.append(("note", f"connector: on {when} the plugin removed the hand-added MCP server "
+                            f"\"{_clean(str(r.get('name')), 64)}\" ({r.get('scope')} scope, {_tilde(str(r.get('where')))}); "
+                            f"backup: {_tilde(b) if isinstance(b, str) else 'none'}; to add it back: {r.get('readd')}"))
+    return out
+
+
+def remove_duplicate_connectors(project=None, signed=None, probe=None):
     """On a signed-in computer: removes each duplicate the plugin may remove (user or local scope, no headers or helper
-    of its own, ~/.claude.json this user's) with Claude Code's own `claude mcp remove`. Returns (removed, left), each a
-    list of {name, scope, where, own_auth, why?}. Never raises."""
+    of its own, ~/.claude.json this user's) with Claude Code's own `claude mcp remove`. XLI-455 (1.0.50 review M2): an
+    entry that may carry its own working sign-in (OAuth; it has no needs-auth mark of its own) is removed only once the
+    plugin's own connector is confirmed working from this launch (probe: its helper gives a real header and one real
+    request succeeds; run once, never shown); else it is kept, with why. Each removal leaves one lasting record (backup,
+    re-add command) that doctor shows. Returns (removed, left), each a list of {name, scope, where, own_auth, why?}.
+    Never raises."""
     try:
         dups = duplicate_connectors(project)
         if not dups:
@@ -5155,7 +5279,7 @@ def remove_duplicate_connectors(project=None, signed=None):
         ok, why_not = _user_config_writable()
         claude = shutil.which("claude")
         project = os.path.realpath(project or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
-        removed, left = [], []
+        removed, left, checked = [], [], None
         for d in dups:
             if d["scope"] == "project":
                 left.append(dict(d, why="it is in this project's .mcp.json, a file of the project the plugin does not change"))
@@ -5169,6 +5293,22 @@ def remove_duplicate_connectors(project=None, signed=None):
             if not claude:
                 left.append(dict(d, why="the claude command is not on PATH here"))
                 continue
+            if not _dup_own_mark(d["name"]):
+                if checked is None:
+                    try:
+                        checked = (probe or probe_connector)()
+                    except Exception:  # noqa: BLE001
+                        checked = {"helper": "failed", "status": None, "secs": 0.0, "why": ""}
+                if not _probe_works(checked):
+                    left.append(dict(d, kept=True, why="it may have a working sign-in of its own and the plugin's "
+                                     f"connector is not confirmed working from this launch ({_probe_why(checked)}), so "
+                                     "the plugin keeps it"))
+                    continue
+            backup = _dup_backup()
+            if backup is None:
+                left.append(dict(d, kept=True, why="the plugin could not make a backup of "
+                                 f"{_tilde(CLAUDE_USER_CONFIG)} first, so it keeps it"))
+                continue
             try:
                 subprocess.run([claude, "mcp", "remove", d["name"], "-s", d["scope"]], cwd=project, stdin=subprocess.DEVNULL,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=DUPLICATE_REMOVE_TIMEOUT)
@@ -5177,6 +5317,7 @@ def remove_duplicate_connectors(project=None, signed=None):
             if any(x["name"] == d["name"] and x["scope"] == d["scope"] for x in duplicate_connectors(project)):
                 left.append(dict(d, why="claude mcp remove did not remove it"))
             else:
+                _dup_record(d, project, backup)
                 removed.append(d)
         return removed, left
     except Exception:  # noqa: BLE001
@@ -5199,7 +5340,11 @@ def duplicate_ai_line(removed, left):
                 "command meanwhile (it works now) and start a fresh session at your next seam; the connector loads by "
                 "itself there. Nothing for the person to do: never call that server's authenticate tool and never ask "
                 "the person to sign in.")
-    fix = "; ".join(f"{_dup_names([d])}: {d['why']} (remove it with: {_remove_cmd(d)})" for d in left)
+    if left and all(d.get("kept") for d in left) and not removed:  # XLI-455: kept on purpose: no remove command
+        return (head + "; ".join(f"{_dup_names([d])}: {d['why']}" for d in left) + ". Use that server's tools while its "
+                "own sign-in works, and the datastash command. Don't remove it yourself; never ask the person to sign in.")
+    fix = "; ".join(f"{_dup_names([d])}: {d['why']}" + ("" if d.get("kept") else f" (remove it with: {_remove_cmd(d)})")
+                    for d in left)
     return (head + fix + ". Until it is removed, the connector's tools stay missing; the datastash command works now, use "
             "it. If you may run that remove command yourself, do it, then start a fresh session at your next seam. "
             "Never call that server's authenticate tool and never ask the person to sign in: this computer is signed in.")
@@ -5322,8 +5467,14 @@ def doctor_probe_lines(signed=None, project=None, probe=None):
     helper plus one real request, so doctor agrees with what a fresh session gets."""
     lines = []
     signed = login_present() if signed is None else signed
+    seen = {}
+
+    def run_probe():  # XLI-455: one helper run and one request, shared by the removal check and the lines below
+        if "p" not in seen:
+            seen["p"] = (probe or probe_connector)()
+        return seen["p"]
     try:
-        removed, left = remove_duplicate_connectors(project, signed)
+        removed, left = remove_duplicate_connectors(project, signed, run_probe)
     except Exception:  # noqa: BLE001
         removed, left = [], []
     for d in removed:
@@ -5332,7 +5483,10 @@ def doctor_probe_lines(signed=None, project=None, probe=None):
                   ("fixed", "removed it with claude mcp remove. Start a fresh session; the connector loads by itself.")]
     for d in left:
         lines += [("problem", f"connector: Claude Code skips the plugin's connector because {_dup_names([d])} is "
-                              f"configured by hand at the same URL; {d['why']}."), ("fix", _remove_cmd(d))]
+                              f"configured by hand at the same URL; {d['why']}.")]
+        if not d.get("kept"):
+            lines.append(("fix", _remove_cmd(d)))
+    lines += dup_removed_lines()
     if not signed and not removed and not left:
         try:
             dups = duplicate_connectors(project)
@@ -5356,7 +5510,7 @@ def doctor_probe_lines(signed=None, project=None, probe=None):
     if probe is None and os.environ.get("DATASTASH_NO_NETWORK") == "1":
         return lines  # the offline tests: no helper run and no request
     try:
-        p = (probe or probe_connector)()
+        p = run_probe()
     except Exception:  # noqa: BLE001
         p = {"helper": "failed", "status": None, "secs": 0.0, "why": ""}
     h, st, secs = p["helper"], p["status"], p["secs"]
@@ -22116,9 +22270,16 @@ def est_spans(files):
     out = {}
     for g in est_usable(files).values():
         parts = [x for x in (g.get("parts") or []) if x in ("server", "plugin")]
-        for card, v in (g.get("cards") or {}).items():
-            if card != "no card" and isinstance(v, list) and len(v) == 3 and isinstance(v[1], (int, float)):
-                out.setdefault(card, []).append([*v, parts])
+        got = {c: v for c, v in (g.get("cards") or {}).items()
+               if isinstance(v, list) and len(v) == 3 and isinstance(v[1], (int, float))}
+        real = [c for c in got if c != "no card"]
+        for card in real:
+            out.setdefault(card, []).append([*got[card], parts])
+        # XLI-455: a session file that worked on ONE card only: its time before the card was claimed (on the main
+        # branch, before the card's branch existed) is that card's, when it began at most EST_STAGE_GAP_HOURS before
+        nc = got.get("no card")
+        if nc and len(real) == 1 and nc[1] >= got[real[0]][1] - EST_STAGE_GAP_HOURS * 3600:
+            out[real[0]].append([*nc, parts])
     return out
 
 
@@ -22233,13 +22394,20 @@ def est_figure(history, card, now=None, parts=None, since=None, done=None):
         pool.append((c, m, last, _est_card_shape(p)))
     finished = len(pool)
     same = [x for x in pool if parts is not None and x[3] == parts]
+    rough = False
     if len(same) >= EST_MIN_CARDS:
         pool = same
+    else:  # XLI-455: else the cards of the same id prefix (XLI-, owner/repo#) when enough and narrower; else "rough"
+        pre = [x for x in pool if _est_prefix(x[0]) == _est_prefix(card)]
+        if EST_MIN_CARDS <= len(pre) < len(pool):
+            pool = pre
+        else:
+            rough = True
     like = len(pool)
     if so_far >= EST_MIN_STAGE_MINUTES:
         pool = [x for x in pool if x[1] > so_far]
     fig = {"minutes": None, "low": None, "high": None, "rests_on": len(pool), "so_far": so_far, "finished": finished,
-           "like": like}
+           "like": like, "rough": rough}
     if len(pool) < EST_MIN_CARDS:
         return fig
     vals = []
@@ -22254,6 +22422,13 @@ def est_figure(history, card, now=None, parts=None, since=None, done=None):
     low, high = math.exp(_est_quantile(vals, 0.25)), math.exp(_est_quantile(vals, 0.75))
     fig.update({"minutes": int(round(mid)), "low": int(round(low)), "high": int(round(high))})
     return fig
+
+
+def _est_prefix(card):
+    """A card id's kind: its letters ("XLI" of XLI-12), or a GitHub card's repo ("owner/repo" of owner/repo#12)."""
+    c = str(card)
+    m = re.fullmatch(r"([A-Za-z][A-Za-z0-9]*)-\d+", c)
+    return m.group(1).upper() if m else c.rsplit("#", 1)[0].lower()
 
 
 def est_estimate(history, card, now=None, parts=None, since=None, done=None):
@@ -22294,7 +22469,7 @@ def _est_what(fig):
     lo, hi = fig.get("low"), fig.get("high")
     rng = est_span(lo, hi) if lo and hi and hi >= EST_WIDE * lo else None
     return f"about {est_hours(fig['minutes'])} (" + "; ".join(
-        x for x in (rng, so_far, f"from {fig['rests_on']} of your cards") if x) + ")"
+        x for x in ("rough" if fig.get("rough") else None, rng, so_far, f"from {fig['rests_on']} of your cards") if x) + ")"
 
 
 def est_line(card, minutes, rests_on, actual=None, fig=None):
@@ -22302,6 +22477,8 @@ def est_line(card, minutes, rests_on, actual=None, fig=None):
     difference."""
     if fig is not None and not actual:
         return f"{card}: {_est_what(fig)}"
+    if minutes is None and actual:
+        return f"{card}: done in {est_hours(actual)}"  # XLI-455: finished: its time only, no "not enough data yet"
     if minutes is None:
         line = f"{card}: not enough data yet"
     else:
@@ -22317,6 +22494,8 @@ def est_line(card, minutes, rests_on, actual=None, fig=None):
 def est_comment_body(minutes, rests_on, actual=None, fig=None):
     if fig is not None and not actual:
         return f"{EST_COMMENT_TITLE}\n\nEstimate: {_est_what(fig)}"
+    if minutes is None and actual:
+        return f"{EST_COMMENT_TITLE}\n\nDone in {est_hours(actual)}"  # XLI-455: no "not enough data yet" once done
     body = f"{EST_COMMENT_TITLE}\n\nEstimate: " + (
         f"{est_hours(minutes)} (from {rests_on} of your cards)" if minutes is not None else "not enough data yet")
     if actual:
@@ -22658,10 +22837,17 @@ def est_record(client, tab, history, cards, now=None, done=None, actuals=None, p
             if m is not None:  # XLI-451: not enough data yet: nothing stored, made at a later call
                 new.update({"estimate_minutes": int(m), "rests_on": int(n), "estimated_at": _tpc_iso(now)})
         actual = _est_num(row.get("actual_minutes")) if row.get("done_at") else None
+        own = history.get(c) if isinstance(history.get(c), dict) else {}
+        # XLI-455: the card's whole time is the larger of the account's Time per card minutes and this computer's
+        # look-back (every session and PR, time before the first claim too), never the account's alone
+        whole = max(float(_est_num(actuals.get(c)) or 0.0), _est_total(own) if own else 0.0)
         if actual is None and c in done:
-            actual = float(actuals.get(c) or (history.get(c) or {}).get("minutes") or 0) or None
+            actual = whole or None
             if actual:
                 new.update({"actual_minutes": int(round(actual)), "done_at": _tpc_iso(done[c])})
+        elif actual is not None and whole >= actual + 1:
+            actual = whole  # more of its time found since it was done: the kept actual grows (never shrinks)
+            new["actual_minutes"] = int(round(actual))
         if new and tab:
             write.append({"card": c, **new})
         out.append((c, None if m is None else int(m), int(n or 0), actual))
@@ -23067,14 +23253,16 @@ def _est_card_arg(a):
     return f"{m.group(1).upper()}-{int(m.group(2))}" if m else None
 
 
-def est_total_line(rows, figs, now):
-    """XLI-451: a list's total: the cards with a figure (actual once done), the time left (each card's figure less its time
-    so far) for the done-around time, and how many have not enough data yet."""
+def est_total_line(rows, figs, now, done=None):
+    """XLI-451: a list's total: the cards with a figure, the time left (each card's figure less its time so far) for the
+    done-around time, and how many have not enough data yet. XLI-455: a done card (its actual, or marked done) is not
+    part of what is left: never in the total or the done-around time, only counted as done."""
+    done = done or {}
     total = left = 0.0
-    thin = 0
+    thin = finished = 0
     for c, m, _n, actual in rows:
-        if actual:
-            total += actual
+        if actual or c in done:
+            finished += 1
             continue
         f = figs.get(c) or {}
         if f.get("minutes") is None:
@@ -23082,10 +23270,15 @@ def est_total_line(rows, figs, now):
             continue
         total += f["minutes"]
         left += max(0.0, f["minutes"] - (f.get("so_far") or 0.0))
-    if thin == len(rows):
-        return f"All {len(rows)} cards: not enough data yet"
-    some = f" ({thin} not enough data yet)" if thin else ""
-    return f"All {len(rows)} cards: about {est_hours(total)}{some}; done around {est_when(now + left * 60)}"
+    n = len(rows)
+    dn = f"{finished} done" if finished else ""
+    if finished == n:
+        return f"All {n} cards: done"
+    if thin + finished == n:
+        return f"All {n} cards: not enough data yet" + (f" ({dn})" if dn else "")
+    some = "; ".join(x for x in (dn, f"{thin} not enough data yet" if thin else "") if x)
+    some = f" ({some})" if some else ""
+    return f"All {n} cards: about {est_hours(total)} left{some}; done around {est_when(now + left * 60)}"
 
 
 def cmd_estimate(args):
@@ -23183,7 +23376,7 @@ def cmd_estimate(args):
         for c, m, n, actual in rows:
             print(est_line(c, m, n, actual, figs.get(c)))
         if len(rows) > 1:
-            print(est_total_line(rows, figs, now))
+            print(est_total_line(rows, figs, now, done))
         if on is True:
             for c, m, n, actual in rows:
                 found = trk_card(c)
@@ -23374,6 +23567,13 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.51": (
+        "Estimates: a done card is never in a list's remaining total or its done-around time; its line is just \"done in "
+        "N h\"; an estimate with no cards of its kind says \"rough\". Say the lines as printed. The plugin removes a "
+        "hand-added datastash server only when Claude Code treats it as a duplicate, and one that may have its own "
+        "sign-in only once the plugin's connector works here; **datastash doctor** shows each removal, its backup and "
+        "the command to add it back.",
+    ),
     "1.0.50": (
         "If the datastash connector's tools are missing on a signed-in computer, the session start says the real "
         "reason in one line: most often another MCP server at the connector's URL configured by hand, which Claude Code "

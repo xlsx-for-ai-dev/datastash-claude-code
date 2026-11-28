@@ -76,7 +76,7 @@ class Estimate(unittest.TestCase):
         f = ds.est_figure(hist, "X-1", now=NOW)
         self.assertEqual((f["low"], f["high"]), (45, 300))
         line = ds.est_line("X-1", None, 0, None, f)
-        self.assertRegex(line, r"^X-1: about \S+ h \(45 min-5\.0 h; from 6 of your cards\)$")
+        self.assertRegex(line, r"^X-1: about \S+ h \(rough; 45 min-5\.0 h; from 6 of your cards\)$")  # XLI-455: no kind match
         self.assertNotRegex(line, r"weight|average|median|log|percent")
         at_work = dict(hist, **{"X-1": card(stage(120, 0.01))})  # 2 h in: rests only on cards that took longer
         g = ds.est_figure(at_work, "X-1", now=NOW)
