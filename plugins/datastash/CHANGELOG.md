@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.46**: The key-folder guard no longer refuses a command that only names the datastash folder in data: a message or JSON body you send with `datastash api` (inline, from stdin or as **@FILE**), a JSON file written with `cat > file <<EOF`, a Python here-doc that only builds and prints JSON, a `git commit -m` message, or the command's description. Reading, listing, searching or copying the folder is refused as before, and so is an **@FILE** that points into it.
 - **1.0.45**: The end-of-turn notes are one short line each: "update your status" and "N new messages from ...; read your inbox". Nothing else changes.
 - **1.0.44**: On a signed-in computer the datastash connector loads by itself: a "needs sign-in" mark Claude Code left behind is removed within seconds, a session that started with one says so plainly and the next one connects, and **datastash doctor** names such a mark as a problem and removes it; your agent never asks you to sign in again or to retype **/datastash:install** while this computer is signed in.
 - **1.0.43**: Auto-update for datastash turns itself on at the next session start, with nothing to type, unless you turned it off yourself; if your Claude Code settings folder can't be written (another user owns it, or it is read-only), your agent says so plainly and who can fix it; **datastash doctor** shows auto-update and why.

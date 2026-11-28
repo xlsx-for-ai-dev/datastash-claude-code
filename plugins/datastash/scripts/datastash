@@ -6782,7 +6782,11 @@ def _key_words(t):
     out = []
     for w in re.split(r"[\s;|&()<>`=]+", t):
         for b in _key_braces(w):
-            out.extend(x for x in re.split(r"[,:]", b) if x)
+            for x in re.split(r"[,:]", b):
+                if x:
+                    out.append(x)
+                    if x.startswith("@") and x.lstrip("@"):
+                        out.append(x.lstrip("@"))  # XLI-450: an @FILE (datastash api, curl -d) reads that file
     return out
 
 
@@ -6983,6 +6987,227 @@ def _key_parent_search(command, cwd=None, _depth=0):
     return False
 
 
+# XLI-450 (owner 11-28, via EPM): in Bash and Monitor the folder's name counts only where the shell really uses it. The
+# parts below are only data, so they are taken out before the checks above read the command: a here-doc body written
+# to a file by cat or tee that is one JSON object; a here-doc body sent to `datastash api ... -`; a here-doc Python
+# program that only builds data and prints it or writes it as JSON (no other call, import or name; see _key_py_data);
+# the quoted message of `git commit -m`; the quoted inline JSON body of `datastash api`; and the Bash call's
+# description. Anything the reader can't be sure of stays in and is checked as before (refused when in doubt): an
+# unquoted here-doc delimiter whose body has $, ` or \, two here-docs on one line, an unclosed one or an unbalanced
+# quote, a here-doc fed to any other program (sh, node, a python program that opens or runs anything), and a "$(...)"
+# in a double-quoted message. The file a here-doc writes to stays in, so a write into the folder is still refused.
+KEY_HD_OP_RE = re.compile(r"<<(?!<)(-?)[ \t]*(?:'([A-Za-z_][\w.-]*)'|\"([A-Za-z_][\w.-]*)\"|\\?([A-Za-z_][\w.-]*))")
+KEY_HD_FILE = r"[^\s;&|<>'\"`$\\(){}]+"
+KEY_HD_SAFE_PREFIX_RE = re.compile(r"^(?P<pre>(?:[^'\"`\\<>$(){}]*?(?:&&|;)\s*)?)(?P<cmd>.*)$", re.S)
+KEY_HD_SHAPES = (
+    ("json", re.compile(r"cat\s+>>?\s*" + KEY_HD_FILE + r"\s+<<D\s*")),
+    ("json", re.compile(r"cat\s+<<D\s*>>?\s*" + KEY_HD_FILE + r"\s*")),
+    ("json", re.compile(r"tee\s+(?:-a\s+)?" + KEY_HD_FILE + r"\s+<<D(?:\s*>\s*/dev/null)?\s*")),
+    ("send", re.compile(r"datastash\s+api\s+(?:POST|GET|DELETE)\s+[\w/?=.%-]+\s+-\s*<<D\s*")),
+    ("send", re.compile(r"cat\s+<<D\s*\|\s*datastash\s+api\s+(?:POST|GET|DELETE)\s+[\w/?=.%-]+\s+-\s*")),
+    ("py", re.compile(r"python3?(?:\.\d+)?(?:\s+-[IuBE]+)*(?:\s+-)?\s*<<D(?:\s*>>?\s*" + KEY_HD_FILE + r")?\s*")),
+)
+
+
+def _key_py_data(src):
+    """XLI-450: the files a here-doc Python program writes, when all it does is build data (literals, f-strings, names
+    it set itself, json.dumps) and print it as JSON or write it as JSON to a file named in the program (open(PATH, "w")
+    or "a"); else None. No other import, call, attribute or name passes, so such a program can't read or list a file."""
+    import ast
+    try:
+        tree = ast.parse(src)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    mine, files, paths = set(), set(), []
+
+    def const_kw(kws, allowed):
+        return all(k.arg in allowed and data(k.value) for k in kws)
+
+    def dumps(e):
+        return (isinstance(e, ast.Call) and isinstance(e.func, ast.Attribute) and e.func.attr == "dumps"
+                and isinstance(e.func.value, ast.Name) and e.func.value.id == "json" and len(e.args) == 1
+                and data(e.args[0]) and const_kw(e.keywords, ("indent", "ensure_ascii", "sort_keys", "separators")))
+
+    def data(e):
+        if isinstance(e, ast.Constant):
+            return isinstance(e.value, (str, int, float, bool, type(None)))
+        if isinstance(e, ast.JoinedStr):
+            return all(data(v) for v in e.values)
+        if isinstance(e, ast.FormattedValue):
+            return data(e.value) and (e.format_spec is None or data(e.format_spec))
+        if isinstance(e, ast.Dict):
+            return all(k is None or data(k) for k in e.keys) and all(data(v) for v in e.values)
+        if isinstance(e, (ast.List, ast.Tuple)):
+            return all(data(v) for v in e.elts)
+        if isinstance(e, ast.Name):
+            return isinstance(e.ctx, ast.Load) and e.id in mine
+        if isinstance(e, ast.BinOp):
+            return isinstance(e.op, ast.Add) and data(e.left) and data(e.right)
+        return dumps(e)
+
+    def opened(e):
+        if not (isinstance(e, ast.Call) and isinstance(e.func, ast.Name) and e.func.id == "open"
+                and len(e.args) == 2 and all(isinstance(a, ast.Constant) and isinstance(a.value, str) for a in e.args)
+                and const_kw(e.keywords, ("encoding",))):
+            return False
+        path, mode = e.args[0].value, e.args[1].value
+        if not path or re.search(r"[\s$`\\'\"]", path) or not re.fullmatch(r"[wax]t?", mode):
+            return False
+        paths.append(path)
+        return True
+
+    def stmt(s):
+        if isinstance(s, ast.Import):
+            return all(a.name == "json" and a.asname is None for a in s.names)
+        if isinstance(s, ast.Assign):
+            if not (all(isinstance(t, ast.Name) for t in s.targets) and data(s.value)):
+                return False
+            mine.update(t.id for t in s.targets if t.id not in ("json", "open", "print"))
+            return all(t.id not in ("json", "open", "print") for t in s.targets)
+        if isinstance(s, ast.With):
+            if len(s.items) != 1 or not opened(s.items[0].context_expr) \
+                    or not isinstance(s.items[0].optional_vars, ast.Name):
+                return False
+            files.add(s.items[0].optional_vars.id)
+            return all(stmt(x) for x in s.body)
+        if not isinstance(s, ast.Expr) or not isinstance(s.value, ast.Call):
+            return False
+        c = s.value
+        f = c.func
+        if isinstance(f, ast.Name) and f.id == "print":
+            return bool(c.args) and all(dumps(a) for a in c.args) and const_kw(c.keywords, ("end", "sep", "flush"))
+        if isinstance(f, ast.Attribute) and f.attr == "dump" and isinstance(f.value, ast.Name) and f.value.id == "json":
+            return (len(c.args) == 2 and data(c.args[0]) and isinstance(c.args[1], ast.Name) and c.args[1].id in files
+                    and const_kw(c.keywords, ("indent", "ensure_ascii", "sort_keys", "separators")))
+        if isinstance(f, ast.Attribute) and f.attr == "write" and len(c.args) == 1 and not c.keywords \
+                and dumps(c.args[0]):
+            return (isinstance(f.value, ast.Name) and f.value.id in files) or opened(f.value)
+        return False
+
+    if not all(stmt(s) for s in tree.body) or files & mine:
+        return None
+    return paths
+
+
+def _key_hd_body_free(kind, body, quoted):
+    """XLI-450: what stays of a here-doc body for the key checks ("" when it is only data), or None to keep it all."""
+    if not quoted and re.search(r"[$`\\]", body):
+        return None  # the shell fills in $(...) and `...` in an unquoted here-doc: not only data
+    if kind == "send":
+        return ""
+    if kind == "json":
+        try:
+            return "" if isinstance(json.loads(body), dict) else None
+        except ValueError:
+            return None
+    paths = _key_py_data(body)
+    return None if paths is None else "".join(f": >{p}\n" for p in paths)  # its own files are still checked
+
+
+def _key_shell_words(t):
+    """XLI-450: the shell words of a command line as (start, end, raw, quoted text or None), with "\\n" for a command
+    break; None when a quote is never closed. quoted: the text of a word that is one quoted string and nothing else."""
+    out, i, n = [], 0, len(t)
+    while i < n:
+        c = t[i]
+        if c in " \t":
+            i += 1
+            continue
+        if c in "\n;&|()":
+            out.append((i, i + 1, "\n", None))
+            i += 1
+            continue
+        start, parts = i, []
+        while i < n and t[i] not in " \t\n;&|()":
+            if t[i] == "'":
+                j = t.find("'", i + 1)
+                if j < 0:
+                    return None
+                parts.append(("'", t[i + 1:j]))
+                i = j + 1
+            elif t[i] == '"':
+                j = i + 1
+                while j < n and t[j] != '"':
+                    j += 2 if t[j] == "\\" else 1
+                if j >= n:
+                    return None
+                parts.append(('"', t[i + 1:j]))
+                i = j + 1
+            else:
+                j = i + 2 if t[i] == "\\" else i + 1
+                parts.append(("", t[i:j]))
+                i = j
+        q = None
+        if len(parts) == 1 and parts[0][0] == "'":
+            q = parts[0][1]
+        elif len(parts) == 1 and parts[0][0] == '"' and not re.search(r"[$`]|\\[^\"\\]", parts[0][1]):
+            q = re.sub(r"\\(.)", r"\1", parts[0][1])
+        out.append((start, i, t[start:i], q))
+    return out
+
+
+def _key_free_quoted(t):
+    """XLI-450: the command line with the quoted message of `git commit -m` and the quoted JSON body of `datastash api`
+    taken out (each becomes '_data_'); unchanged when it can't be read for sure."""
+    words = _key_shell_words(t)
+    if words is None:
+        return t
+    cuts, cmd = [], []
+    for w in words + [(len(t), len(t), "\n", None)]:
+        if w[2] != "\n":
+            cmd.append(w)
+            continue
+        raw = [x[2] for x in cmd]
+        if len(raw) >= 4 and raw[0] == "git" and "commit" in raw[1:]:
+            for k in range(1, len(cmd) - 1):
+                if re.fullmatch(r"-[a-zA-Z]*m|--message", raw[k]) and cmd[k + 1][3] is not None:
+                    cuts.append(cmd[k + 1])
+        if len(raw) >= 5 and raw[0] == "datastash" and raw[1] == "api" and cmd[4][3] is not None:
+            try:
+                if isinstance(json.loads(cmd[4][3]), (dict, list)):
+                    cuts.append(cmd[4])
+            except ValueError:
+                pass
+        cmd = []
+    for s, e, _raw, _q in sorted(cuts, reverse=True):
+        t = t[:s] + "'_data_'" + t[e:]
+    return t
+
+
+def _key_data_view(command):
+    """XLI-450: a Bash or Monitor command as the key checks read it: the parts that are only data taken out (see the
+    note above). Whatever it can't read for sure, it leaves as written (so it is checked as before)."""
+    if not isinstance(command, str):
+        return command
+    lines, out, run, i = command.split("\n"), [], [], 0
+    while i < len(lines):
+        line = lines[i]
+        ops = list(KEY_HD_OP_RE.finditer(line))
+        if not ops:
+            run.append(line)
+            i += 1
+            continue
+        if len(ops) > 1:
+            return command
+        m = ops[0]
+        delim, strip_tabs = m.group(2) or m.group(3) or m.group(4), m.group(1)
+        quoted = not m.group(4) or m.group(0).lstrip("<-").lstrip().startswith("\\")
+        end = next((j for j in range(i + 1, len(lines))
+                    if (lines[j].lstrip("\t") if strip_tabs else lines[j]) == delim), None)
+        if end is None:
+            return command
+        body = "\n".join(lines[i + 1:end]) + "\n"
+        pm = KEY_HD_SAFE_PREFIX_RE.match(line[:m.start()] + "<<D" + line[m.end():])
+        kind = next((k for k, rx in KEY_HD_SHAPES if rx.fullmatch(pm.group("cmd"))), None) if pm else None
+        keep = None if kind is None else _key_hd_body_free(kind, body, quoted)
+        run.append(line)
+        out.append(_key_free_quoted("\n".join(run)))
+        run = []
+        out.extend(lines[i + 1:end] if keep is None else [x for x in keep.split("\n") if x])
+        run.append(lines[end])
+        i = end + 1
+    out.append(_key_free_quoted("\n".join(run)))
+    return "\n".join(out)
 def key_path_deny(inp):
     """PreToolUse, every tool and every session: the deny for a call that could reach a datastash key file (see
     KEY_DENY), else None. Never reads a key file: it looks at paths and names only."""
@@ -7020,7 +7245,11 @@ def key_path_deny(inp):
             re.sub(r"[\s'\"\\+,`]", "", w)) for w in written)
     else:
         ancestors = name not in ("Bash", "Monitor")  # those two: a literal name only (see _key_text_deny)
-        hit = any(_key_text_deny(x, cwd, roots, ancestors=ancestors) for x in _strings(args, []))
+        texts = _strings(args, [])
+        if not ancestors:  # XLI-450: the parts of a command that are only data, and the call's description, are not uses
+            texts = _strings({k: v for k, v in args.items() if k not in ("command", "description")}, [])
+            texts += [_key_data_view(args["command"])] if isinstance(args.get("command"), str) else []
+        hit = any(_key_text_deny(x, cwd, roots, ancestors=ancestors) for x in texts)
         if not ancestors and not hit:  # XLI-419 exposure #4: a search or copy of the home folder or ~/.config by name
             hit = _key_parent_search(args.get("command"), cwd)
     if not hit:
