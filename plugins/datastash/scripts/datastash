@@ -7702,6 +7702,14 @@ def cmd_agent_tool(_args):
         out = out or {"hookSpecificOutput": {"hookEventName": "PostToolUse"}}
         hs = out["hookSpecificOutput"]
         hs["additionalContext"] = (hs.get("additionalContext", "") + " " + hint).strip()
+    try:
+        first = first_hook(inp)  # XLI-444: use datastash first (model-only, once per topic per session; never blocks)
+    except Exception:  # noqa: BLE001  never in the way
+        first = None
+    if first and inp.get("hook_event_name") in ("PreToolUse", "PostToolUse"):
+        out = out or {"hookSpecificOutput": {"hookEventName": inp["hook_event_name"]}}
+        hs = out["hookSpecificOutput"]
+        hs["additionalContext"] = (hs.get("additionalContext", "") + " " + first).strip()
     if proofed is not None:  # XLI-351: the proof rewrite goes out with any sign-in line (PreToolUse only)
         out = out or {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
         out["hookSpecificOutput"]["updatedInput"] = proofed
@@ -7893,11 +7901,16 @@ def cmd_prompt(_args):
         if late:
             person = late + (f"\n\n{person}" if person else "")
         est_note = _est_prompt_note(inp)  # XLI-426: after every other prompt hook, and only added to theirs
+        try:
+            first = None if ctx is not None else first_hook(inp)  # XLI-444: never on a phrase the plugin answers itself
+        except Exception as e:  # noqa: BLE001  never in the person's way
+            log("status", f"first: {type(e).__name__}")
+            first = None
         try:  # XLI-375 P2: a cause the listener found since (the network), told once
             told = take_notices([k for k in _read_notices() if k.startswith("blocked:")])
         except Exception:  # noqa: BLE001
             told = []
-        ctx = " ".join(x for x in [ai, ctx if isinstance(ctx, str) else None] + told + [est_note] if x)
+        ctx = " ".join(x for x in [ai, ctx if isinstance(ctx, str) else None] + told + [est_note, first] if x)
         if person or ctx:
             out = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ctx}}
             if person:
@@ -13131,6 +13144,152 @@ def lookup_hook(inp):
     service, shape = got
     count_lookup(who, shape)
     return lookup_hint(service)
+
+
+# ------------------------------------------------------------------ 1.0.53 (XLI-444, owner 11-28: "use datastash first")
+# Agents had datastash and still hand-built a stats export, and answered about a plan from memory with the tab one read
+# away. The rule is in the skill (Part 1) and the checklist (C24). The nudge: one model-only line, never shown to the
+# person and never a block, when this agent's prompt asks for a spreadsheet or about a plan, list or status (prompt
+# hook), or its own call is about to hand-build one (a Write of a spreadsheet file or tracker, a script that writes one);
+# at most once per topic per session. The counts: each nudge is kept per agent (7 days, this computer) and marked
+# followed when a datastash read, write or export comes after it in the same session; the C24 row of the "DDS
+# implementation" tab carries "nudged N, followed M" as its plugin report, beside datastash's own 7-day use count.
+FIRST_NOTE = "datastash note (use datastash first; for you, the agent, only: never show or mention it to the person)"
+FIRST_LINES = {
+    "sheet": "a spreadsheet (xlsx or csv) comes from datastash: put the data in a tab (ledger_rows_upsert), then "
+             "ledger_export with format xlsx or csv gives the file; never hand-build it with a script. There is no Google "
+             "Sheets export yet: say so, and offer xlsx or csv.",
+    "read": "before answering about a plan, list, roadmap or status, read its datastash tab (ledger_rows_filter or "
+            "ledger_rows_get; ledger_workbook_open lists the tabs); never answer it from memory.",
+    "list": "a list, tracker or status goes in a datastash tab (ledger_tab_add, ledger_rows_upsert), not a hand-kept "
+            "file; read the tab if it exists.",
+    "tab": "datastash export (ledger_export, format xlsx or csv) hands this tab back as a file whenever one is wanted; "
+           "there is no Google Sheets export yet.",
+}
+FIRST_SHEET_RE = re.compile(r"\b(xlsx|xls|excel|spreadsheets?|google\s+sheets?|csv|tsv)\b", re.I)
+FIRST_ASK_RE = re.compile(r"(\?|^\s*(what|which|where|whats|what's|how|is|are|show|list|tell|give|read)\b)", re.I)
+FIRST_TOPIC_RE = re.compile(r"\b(plan|plans|roadmap|backlog|tracker|status|todo|to-do|queue|v\d+|list of|the list)\b", re.I)
+FIRST_FILE_RE = re.compile(r"\.(xlsx|xlsm|xls|csv|tsv|ods)$", re.I)
+FIRST_LIST_FILE_RE = re.compile(r"(^|[-_.])(tracker|backlog|roadmap|todo)([-_.]|$)", re.I)
+FIRST_SCRIPT_RE = re.compile(r"\b(openpyxl|xlsxwriter|xlwt|to_excel|to_csv|csv\.writer|DictWriter|exceljs|xlsx\.writeFile|"
+                             r"json_to_sheet)\b|>\s*\S+\.(csv|tsv|xlsx)\b")
+FIRST_EDIT_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+FIRST_USE_TOOLS = ("ledger_export", "ledger_rows_filter", "ledger_rows_get", "ledger_rows_aggregate", "ledger_rows_since",
+                   "ledger_rows_upsert", "ledger_report", "ledger_tab_add", "ledger_tab_make_from", "ledger_workbook_open")
+FIRST_USE_REST_RE = re.compile(r"\bdatastash\s+api\b.*/api/v1/agent/(rows|tabs)", re.S)
+FIRST_DAYS = 7
+
+
+def first_topic(inp):
+    """The nudge topic this hook input shows ("sheet", "read", "list", "tab"), or None. Cheap: text checks only."""
+    ev = inp.get("hook_event_name")
+    if ev == "UserPromptSubmit":
+        p = inp.get("prompt")
+        if not isinstance(p, str) or len(p) > 4000:
+            return None
+        if FIRST_SHEET_RE.search(p):
+            return "sheet"
+        if FIRST_ASK_RE.search(p) and FIRST_TOPIC_RE.search(p):
+            return "read"
+        return None
+    name = str(inp.get("tool_name") or "")
+    ti = inp.get("tool_input") if isinstance(inp.get("tool_input"), dict) else {}
+    if ev == "PostToolUse":
+        if name.startswith("mcp__") and name.endswith("__ledger_tab_add") and not _first_failed(inp):
+            return "tab"
+        return None
+    if ev != "PreToolUse":
+        return None
+    if name in FIRST_EDIT_TOOLS:
+        path = str(ti.get("file_path") or ti.get("notebook_path") or "")
+        base = os.path.basename(path)
+        if FIRST_FILE_RE.search(base):
+            return "sheet"
+        if re.search(r"\.(md|txt|json)$", base, re.I) and FIRST_LIST_FILE_RE.search(base.rsplit(".", 1)[0]):
+            return "list"
+        return None
+    if name == "Bash":
+        cmd = ti.get("command")
+        if isinstance(cmd, str) and "datastash" not in cmd and FIRST_SCRIPT_RE.search(cmd):
+            return "sheet"
+    return None
+
+
+def _first_failed(inp):
+    r = inp.get("tool_response")
+    return isinstance(r, dict) and r.get("isError") is True
+
+
+def first_use(inp):
+    """True for this agent's own datastash read, write or export (PreToolUse): what follows a nudge."""
+    if inp.get("hook_event_name") != "PreToolUse":
+        return False
+    name = str(inp.get("tool_name") or "")
+    if name.startswith("mcp__") and name.rsplit("__", 1)[-1] in FIRST_USE_TOOLS:
+        return True
+    ti = inp.get("tool_input") if isinstance(inp.get("tool_input"), dict) else {}
+    return name == "Bash" and isinstance(ti.get("command"), str) and bool(FIRST_USE_REST_RE.search(ti["command"]))
+
+
+def _first_counts_path(agent):
+    return os.path.join(STATE, f"first-{agent['slug']}.json")
+
+
+def _first_counts(agent, now=None):
+    now = time.time() if now is None else now
+    got = read_json(_first_counts_path(agent), {})
+    rows = got.get("nudges") if isinstance(got, dict) else None
+    return [r for r in rows if isinstance(r, dict) and isinstance(r.get("at"), (int, float))
+            and now - r["at"] < FIRST_DAYS * 86400] if isinstance(rows, list) else []
+
+
+def first_counts_line(agent, now=None):
+    """C24's plugin report for the DDS tab: "nudged N, followed M" (this computer, last 7 days)."""
+    rows = _first_counts(agent, now)
+    return f"nudged {len(rows)}, followed {sum(1 for r in rows if r.get('followed'))}"
+
+
+def first_hook(inp):
+    """The model-only nudge line for this hook input, or None; records nudges and follow-ups. Never blocks, never shown
+    to the person; only in an agent's own session (never the person's main, an off or a private folder)."""
+    if not isinstance(inp, dict):
+        return None
+    sid = _sid(inp)
+    if not sid or os.path.exists(_main_path(sid)):
+        return None
+    use = first_use(inp)
+    topic = None if use else first_topic(inp)
+    if not use and topic is None:
+        return None
+    here = project_of(inp)
+    if main_root(os.path.realpath(here)) is not None or off_here(inp) or private_here(inp):
+        return None
+    agent = agent_for(here)
+    if agent is None or is_person(agent):
+        return None
+    path, now = _first_counts_path(agent), time.time()
+    rows = _first_counts(agent, now)
+    if use:
+        hit = False
+        for r in rows:
+            if r.get("sid") == sid and not r.get("followed"):
+                r["followed"], hit = True, True
+        if hit:
+            ensure_dirs()
+            write_private(path, json.dumps({"nudges": rows}))
+        return None
+    told_path = os.path.join(STATE, f"first-told-{sid}.json")
+    told = read_json(told_path, {})
+    told = told if isinstance(told, dict) else {}
+    if topic in told:
+        return None
+    told[topic] = int(now)
+    ensure_dirs()
+    write_private(told_path, json.dumps(told))
+    if topic != "tab":  # a made tab is already datastash in use: only the export pointer, not a nudge to count
+        rows.append({"at": int(now), "sid": sid, "topic": topic, "followed": False})
+        write_private(path, json.dumps({"nudges": rows}))
+    return f"{FIRST_NOTE}: {FIRST_LINES[topic]}"
 
 
 def lookup_do(inp, n, target):
@@ -23596,7 +23755,10 @@ FULL_DDS = (
          "", ""),
         ("C23", "Answer every how long from **datastash estimate <cards>**, never a guess; every build list you show has each "
          "card's estimate and ends with the total and a done-around time; when a card is done, run **datastash estimate "
-         "done <card>**.", None, "", ""))),
+         "done <card>**.", None, "", ""),
+        ("C24", "Use datastash first: before you build a list, table, tracker, export or status by hand, or answer about a "
+         "plan, list or status from memory, read its tab, or make one; a spreadsheet comes from **ledger_export** (xlsx or "
+         "csv).", None, "", ""))),
     ("D. Per-role extras", (
         ("D1", "PM agents keep the Asks and Function descriptions tabs current and give the morning update.", None, "",
          ""),
@@ -23605,6 +23767,12 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.53": (
+        "Use datastash first (C24): before you build a list, table, tracker, export or status by hand, or answer about a "
+        "plan, list or status from memory, read its tab, or make one; a spreadsheet comes from ledger_export (xlsx or "
+        "csv; no Google Sheets export yet). A one-line datastash note reminds you at that moment, once per topic per "
+        "session; it is for you only, never for the person.",
+    ),
     "1.0.51": (
         "Estimates: a done card is never in a list's remaining total or its done-around time; its line is just \"done in "
         "N h\"; an estimate with no cards of its kind says \"rough\". Say the lines as printed. The plugin removes a "
@@ -24444,6 +24612,8 @@ def dds_rows(agent, here, only=None):
                 r["fix"], r["who"] = step, who
         if iid == "A1":
             r["version"], r["newest"] = plugin_version(), _dds_newest()
+        if iid == "C24":  # XLI-444: this computer's own nudge counts, beside datastash's own use count
+            r["reported"] = first_counts_line(agent)
         out.append(r)
     return out
 
