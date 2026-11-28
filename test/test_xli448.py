@@ -15,6 +15,7 @@ import json
 import os
 import sys
 import threading
+import time
 import unittest
 from contextlib import redirect_stdout
 
@@ -25,7 +26,7 @@ from test_install import ds  # noqa: E402
 import harness  # noqa: E402,F401
 
 CACHE = os.path.join(ds.CLAUDE_DIR, ds.NEEDS_AUTH_CACHE)
-OTHER = {"timestamp": 1795836198059}
+OTHER = {"timestamp": int(time.time() * 1000)}  # XLI-454: a fresh mark (under 15 minutes)
 PLUGIN = os.path.join(HERE, "..", "plugins", "datastash")
 PERSON_STEP = ("sign in again", "/datastash:install again", "then **/datastash:install**", "Type /datastash:install")
 

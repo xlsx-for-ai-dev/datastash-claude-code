@@ -2927,7 +2927,8 @@ def cmd_check(_args):
     cleared = False
     try:  # XLI-434: which copy this session loaded (doctor), its connector's stale mark, and an older copy said once
         record_session_plugin(me)
-        cleared = clear_connector_auth_mark()
+        age, _w = connector_mark_info()  # XLI-454: only a mark under 15 minutes made Claude Code skip the connector
+        cleared = clear_connector_auth_mark() and mark_fresh(age)
         older = new_session_line(inp, me)
         if older:
             upd = " ".join(x for x in (upd, older) if x)
@@ -2936,7 +2937,14 @@ def cmd_check(_args):
     project = project_of(inp)
     agent, warn = resolve(project, me=me)
     put_on_path()
-    if cleared:  # XLI-448: Claude Code read the stale mark before this hook ran, so this session skipped the connector
+    dup = None
+    try:  # XLI-454: a hand-configured server at the connector's URL makes Claude Code drop the plugin's connector
+        dup = duplicate_ai_line(*remove_duplicate_connectors(project))
+    except Exception:  # noqa: BLE001
+        dup = None
+    if dup:
+        warn = list(warn) + [dup]
+    elif cleared:  # XLI-448: Claude Code read the fresh mark before this hook ran, so this session skipped the connector
         warn = list(warn) + [RECONNECT_AI]
     once = imported_connector_hint()
     if once:
@@ -5037,11 +5045,342 @@ def doctor_connector_lines(signed=None):
             return []
         if not (login_present() if signed is None else signed):
             return []
+        age, _w = connector_mark_info()
         fixed = clear_connector_auth_mark(True)
     except Exception:  # noqa: BLE001
         return []
+    if age is not None and not mark_fresh(age):  # XLI-454: Claude Code ignores a mark past 15 minutes
+        return [("note", f"connector: an old needs-auth mark ({age // 3600} h {age % 3600 // 60} min; Claude Code ignores "
+                         "it after 15 minutes) " + ("was removed." if fixed else "is there; it can't be removed here."))]
     return [("problem", MARK_PROBLEM + "."), ("fixed", MARK_FIXED if fixed else
              "the mark could not be removed here (the cache file is not this user's plain file).")]
+
+
+# ------------------------------------------------------------------ XLI-454: what really keeps the connector out
+# EPM 11-28, reproduced with real Claude Code 2.1.332 (test/e2e-connector-454.sh): a needs-auth mark older than 15 minutes
+# is ignored (the helper runs, gives this computer's login and the connector loads), with the cache file or ~/.claude
+# unwritable too. What does keep the connector out on a signed-in computer: a MANUALLY configured MCP server at the
+# connector's URL (`claude mcp add ... datastash https://getdatastash.com/mcp`, user or local scope in ~/.claude.json, or
+# a project .mcp.json). Claude Code then drops the plugin's connector before it dials ("Suppressing plugin MCP server
+# "plugin:datastash:datastash": duplicates manually-configured "datastash"") and dials the manual one instead, which has
+# no helper and so needs its own OAuth sign-in: the session shows only its authenticate / complete_authentication tools,
+# and its needs-auth mark is keyed by that server's own name ("datastash"), which the 1.0.44 clearing never touched.
+# So, on a signed-in computer, the plugin removes such a duplicate itself with Claude Code's own `claude mcp remove`
+# (user or local scope, only one with no headers or helper of its own, only when ~/.claude.json is this user's to
+# write); anything it may not remove is named plainly, with who can remove it. doctor also does what Claude Code does:
+# runs the connector's helper the same way and makes one real request with its header (never printed or logged).
+CONNECTOR_MARK_TTL = 15 * 60  # Claude Code 2.1.332: a headersHelper server's needs-auth mark counts for 15 minutes
+HELPER_TIMEOUT = 10  # Claude Code 2.1.332 runs a headersHelper for at most 10 s
+DUPLICATE_REMOVE_TIMEOUT = 6
+
+
+def _url_sig(url):
+    """A connector URL in a comparable form (scheme and host in lower case, no default port, no trailing slash)."""
+    try:
+        u = urllib.parse.urlsplit(str(url).strip())
+        host = (u.hostname or "").lower().rstrip(".")
+        port = "" if u.port in (None, 443 if u.scheme.lower() == "https" else 80) else f":{u.port}"
+    except ValueError:
+        return None
+    return f"{u.scheme.lower()}://{host}{port}{u.path.rstrip('/') or '/'}"
+
+
+def duplicate_connectors(project=None):
+    """Manually configured MCP servers at the datastash connector's URL, which make Claude Code drop the plugin's own
+    connector: [{name, scope, where, own_auth}]. Reads only Claude Code's config files (no secrets)."""
+    want = _url_sig(CONNECTOR_URL)
+    project = os.path.realpath(project or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    out = []
+
+    def add(servers, scope, where):
+        if not isinstance(servers, dict):
+            return
+        for name, cfg in servers.items():
+            if not isinstance(cfg, dict) or cfg.get("type") not in (None, "http", "sse") or not cfg.get("url"):
+                continue
+            if _url_sig(cfg.get("url")) == want:
+                own = bool(cfg.get("headersHelper")) or bool(cfg.get("headers"))
+                out.append({"name": str(name), "scope": scope, "where": where, "own_auth": own})
+
+    user = read_json(CLAUDE_USER_CONFIG, {})
+    if isinstance(user, dict):
+        add(user.get("mcpServers"), "user", CLAUDE_USER_CONFIG)
+        projects = user.get("projects") if isinstance(user.get("projects"), dict) else {}
+        for path, pc in projects.items():
+            if isinstance(pc, dict) and os.path.realpath(path) == project:
+                add(pc.get("mcpServers"), "local", CLAUDE_USER_CONFIG)
+    pj = read_json(os.path.join(project, ".mcp.json"), {})
+    if isinstance(pj, dict):
+        add(pj.get("mcpServers"), "project", os.path.join(project, ".mcp.json"))
+    return out
+
+
+def _user_config_writable():
+    """(True, "") when ~/.claude.json is this user's plain file and writable; else (False, why)."""
+    try:
+        st = os.lstat(CLAUDE_USER_CONFIG)
+    except OSError:
+        return False, "it can't be read"
+    if not stat.S_ISREG(st.st_mode):
+        return False, "it is not a plain file"
+    if st.st_uid != os.getuid():
+        return False, f"it is owned by another user ({_owner_name(st.st_uid)}), so only that user or an admin can change it"
+    if not os.access(CLAUDE_USER_CONFIG, os.W_OK):
+        return False, "it is read-only"
+    return True, ""
+
+
+def _owner_name(uid):
+    try:
+        import pwd
+        return pwd.getpwuid(uid).pw_name
+    except (ImportError, KeyError):
+        return f"uid {uid}"
+
+
+def _remove_cmd(d):
+    return f"claude mcp remove {shlex.quote(d['name'])} -s {d['scope']}"
+
+
+def remove_duplicate_connectors(project=None, signed=None):
+    """On a signed-in computer: removes each duplicate the plugin may remove (user or local scope, no headers or helper
+    of its own, ~/.claude.json this user's) with Claude Code's own `claude mcp remove`. Returns (removed, left), each a
+    list of {name, scope, where, own_auth, why?}. Never raises."""
+    try:
+        dups = duplicate_connectors(project)
+        if not dups:
+            return [], []
+        if not (login_present() if signed is None else signed):
+            return [], []  # not signed in: the manual server's own sign-in may be the way in; leave it alone
+        ok, why_not = _user_config_writable()
+        claude = shutil.which("claude")
+        project = os.path.realpath(project or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+        removed, left = [], []
+        for d in dups:
+            if d["scope"] == "project":
+                left.append(dict(d, why="it is in this project's .mcp.json, a file of the project the plugin does not change"))
+                continue
+            if d["own_auth"]:
+                left.append(dict(d, why="it carries headers of its own, so the plugin leaves it alone"))
+                continue
+            if not ok:
+                left.append(dict(d, why=f"{_tilde(CLAUDE_USER_CONFIG)} can't be changed here: {why_not}"))
+                continue
+            if not claude:
+                left.append(dict(d, why="the claude command is not on PATH here"))
+                continue
+            try:
+                subprocess.run([claude, "mcp", "remove", d["name"], "-s", d["scope"]], cwd=project, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=DUPLICATE_REMOVE_TIMEOUT)
+            except (OSError, subprocess.SubprocessError):
+                pass
+            if any(x["name"] == d["name"] and x["scope"] == d["scope"] for x in duplicate_connectors(project)):
+                left.append(dict(d, why="claude mcp remove did not remove it"))
+            else:
+                removed.append(d)
+        return removed, left
+    except Exception:  # noqa: BLE001
+        return [], []
+
+
+def _dup_names(ds_):
+    return ", ".join(f"\"{_clean(d['name'], 64)}\" ({d['scope']} scope, {_tilde(d['where'])})" for d in ds_)
+
+
+def duplicate_ai_line(removed, left):
+    """The agent's one line when a manual datastash server took the connector's place in this session, or None."""
+    if not removed and not left:
+        return None
+    head = ("datastash note (connector; the plugin's own check): this computer IS signed in to datastash, but Claude "
+            "Code skipped the plugin's datastash connector in this session because another MCP server at the same URL "
+            "is configured by hand: ")
+    if removed and not left:
+        return (head + f"{_dup_names(removed)}. The plugin removed it with claude mcp remove. Use the datastash "
+                "command meanwhile (it works now) and start a fresh session at your next seam; the connector loads by "
+                "itself there. Nothing for the person to do: never call that server's authenticate tool and never ask "
+                "the person to sign in.")
+    fix = "; ".join(f"{_dup_names([d])}: {d['why']} (remove it with: {_remove_cmd(d)})" for d in left)
+    return (head + fix + ". Until it is removed, the connector's tools stay missing; the datastash command works now, use "
+            "it. If you may run that remove command yourself, do it, then start a fresh session at your next seam. "
+            "Never call that server's authenticate tool and never ask the person to sign in: this computer is signed in.")
+
+
+def connector_mark_info():
+    """(age in seconds, writable) of this connector's needs-auth mark, or (None, writable) when there is none. writable:
+    whether Claude Code (and the plugin) can change the cache: None when there is no cache file."""
+    for d in _claude_dirs():
+        p = os.path.join(d, NEEDS_AUTH_CACHE)
+        try:
+            st = os.lstat(p)
+        except OSError:
+            return None, None
+        writable = (stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and os.access(p, os.W_OK)
+                    and os.access(d, os.W_OK))
+        try:
+            with open(p) as f:
+                data = json.loads(f.read(1 << 20))
+        except (OSError, ValueError):
+            return None, writable
+        e = data.get(CONNECTOR_SERVER_KEY) if isinstance(data, dict) else None
+        ts = e.get("timestamp") if isinstance(e, dict) else None
+        if not _num_ok(ts):
+            return None, writable
+        return max(0, int(time.time() - ts / 1000)), writable
+    return None, None
+
+
+def mark_fresh(age):
+    """True when Claude Code 2.1.332 still honours a mark of this age (it skips the connector without its helper)."""
+    return age is not None and age < CONNECTOR_MARK_TTL
+
+
+def _helper_env():
+    env = dict(os.environ)
+    root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    env.update({"CLAUDE_CODE_MCP_SERVER_NAME": CONNECTOR_SERVER_KEY, "CLAUDE_CODE_MCP_SERVER_URL": CONNECTOR_URL,
+                "CLAUDE_PLUGIN_ROOT": root})
+    return env, root
+
+
+def probe_connector():
+    """Does what Claude Code does at a session start: runs the connector's headersHelper the same way (this plugin's own
+    command, as a child process with Claude Code's env names, no terminal, 10 s), then makes one real request to the
+    connector with that header. The header stays in this function: never printed, logged or returned.
+    Returns {"helper": real|placeholder|none|timeout|failed, "status": int|None, "secs": float, "why": str}."""
+    env, root = _helper_env()
+    t0 = time.time()
+    res = {"helper": "failed", "status": None, "secs": 0.0, "why": ""}
+    head = None
+    try:
+        r = subprocess.run([sys.executable, os.path.realpath(__file__), "token", "--header"], cwd=root, env=env,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           timeout=HELPER_TIMEOUT)
+        try:
+            head = json.loads(r.stdout.decode("utf-8", "replace").strip() or "null") if r.returncode == 0 else None
+        except ValueError:
+            head = None
+        r = None
+    except subprocess.TimeoutExpired:
+        res["helper"] = "timeout"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    res["secs"] = round(time.time() - t0, 1)
+    auth = head.get("Authorization") if isinstance(head, dict) else None
+    if res["helper"] == "timeout":
+        pass
+    elif isinstance(auth, str) and re.fullmatch("Bearer " + ACCESS_RE, auth):
+        res["helper"] = "real"
+    elif auth == f"Bearer {SIGNED_OUT_BEARER}":
+        res["helper"] = "placeholder"
+    elif head == {}:
+        res["helper"] = "none"
+    head = None
+    if res["helper"] == "real" and os.environ.get("DATASTASH_NO_NETWORK") != "1":
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "datastash-doctor", "version": PLUGIN_VERSION or "unknown"}}}).encode()
+        req = urllib.request.Request(CONNECTOR_URL, data=body, method="POST", headers={
+            "Authorization": auth, "Content-Type": "application/json", "User-Agent": USER_AGENT,
+            "Accept": "application/json, text/event-stream"})
+        try:
+            with _opener.open(req, timeout=15) as resp:
+                res["status"] = resp.status
+                resp.read(4096)
+        except urllib.error.HTTPError as e:
+            res["status"] = e.code
+        except (urllib.error.URLError, httpclient.HTTPException, OSError, ValueError) as e:
+            res["why"] = type(e).__name__
+        req = None
+    auth = None
+    return res
+
+
+def _placeholder_why():
+    """Why the helper could not give this computer's login (plain words), for doctor and the agent line."""
+    rec = read_json(LOGIN_FILE, {})
+    store = rec.get("store") if isinstance(rec, dict) else None
+    if store == "keychain" and sys.platform.startswith("linux"):
+        if not os.environ.get("DBUS_SESSION_BUS_ADDRESS") and not os.environ.get("XDG_RUNTIME_DIR"):
+            return ("the login is kept in the desktop keyring, which can't be opened in this launch (no "
+                    "DBUS_SESSION_BUS_ADDRESS or XDG_RUNTIME_DIR: no desktop session)")
+        return "the login is kept in the keyring, which did not answer"
+    if store == "file":
+        try:
+            with open(LOGIN_REFRESH_FILE) as f:
+                enc = f.read(64).startswith(CREDS_PREFIX)
+        except OSError:
+            enc = False
+        if enc and _creds_tool() is None:
+            return "the login file is encrypted with systemd-creds, which is not available in this launch"
+        if enc:
+            return "the encrypted login file could not be opened in this launch (systemd-creds refused or timed out)"
+    return "datastash could not refresh the login just now (no answer in time, or the refresh was refused)"
+
+
+def doctor_probe_lines(signed=None, project=None, probe=None):
+    """doctor's connector lines (XLI-454): the hand-configured duplicates, the mark and its age, the cache, and the
+    helper plus one real request, so doctor agrees with what a fresh session gets."""
+    lines = []
+    signed = login_present() if signed is None else signed
+    try:
+        removed, left = remove_duplicate_connectors(project, signed)
+    except Exception:  # noqa: BLE001
+        removed, left = [], []
+    for d in removed:
+        lines += [("problem", f"connector: Claude Code skipped the plugin's connector because {_dup_names([d])} is "
+                              "configured by hand at the same URL."),
+                  ("fixed", "removed it with claude mcp remove. Start a fresh session; the connector loads by itself.")]
+    for d in left:
+        lines += [("problem", f"connector: Claude Code skips the plugin's connector because {_dup_names([d])} is "
+                              f"configured by hand at the same URL; {d['why']}."), ("fix", _remove_cmd(d))]
+    if not signed and not removed and not left:
+        try:
+            dups = duplicate_connectors(project)
+        except Exception:  # noqa: BLE001
+            dups = []
+        for d in dups:
+            lines.append(("note", f"connector: {_dup_names([d])} is configured by hand at the connector's URL, so Claude "
+                                  "Code uses it instead of the plugin's connector."))
+    age, writable = connector_mark_info()
+    if writable is False:
+        lines.append(("note", "connector: Claude Code's needs-auth cache (~/.claude/" + NEEDS_AUTH_CACHE + ") is not "
+                              "writable by this user, so neither Claude Code nor the plugin can change it; a mark older "
+                              "than 15 minutes is ignored by Claude Code, so this alone does not keep the connector out."))
+    if age is not None:
+        lines.append(("note" if not mark_fresh(age) else "problem",
+                      f"connector: a needs-auth mark is there, {age // 3600} h {age % 3600 // 60} min old"
+                      + (" (older than 15 minutes, so Claude Code ignores it)." if not mark_fresh(age) else
+                         " (under 15 minutes: Claude Code skips the connector while it lasts).")))
+    if not signed:
+        return lines
+    if probe is None and os.environ.get("DATASTASH_NO_NETWORK") == "1":
+        return lines  # the offline tests: no helper run and no request
+    try:
+        p = (probe or probe_connector)()
+    except Exception:  # noqa: BLE001
+        p = {"helper": "failed", "status": None, "secs": 0.0, "why": ""}
+    h, st, secs = p["helper"], p["status"], p["secs"]
+    if h == "real" and st is not None and 200 <= st < 300:
+        lines.append(("ok", f"connector: loads: its helper gave this computer's login ({secs} s) and datastash accepted "
+                            "it." + (" (Claude Code still skips it because of the hand-configured server above.)"
+                                     if left else "")))
+    elif h == "real" and st in (401, 403):
+        lines.append(("problem", f"connector: refused ({st}): its helper gave this computer's login but datastash did "
+                                 "not accept it; the next refresh signs in again or says this computer was signed out."))
+    elif h == "real":
+        lines.append(("note", f"connector: its helper gave this computer's login ({secs} s), but datastash did not "
+                              f"answer the request ({st or p.get('why') or 'no answer'})."))
+    elif h == "placeholder":
+        lines.append(("problem", f"connector: its helper gave the signed-out placeholder ({secs} s): "
+                                 f"{_placeholder_why()}. The datastash command still works."))
+    elif h == "timeout":
+        lines.append(("problem", f"connector: its helper took longer than Claude Code's {HELPER_TIMEOUT} s, so Claude Code "
+                                 "gets no header."))
+    elif h == "none":
+        lines.append(("problem", "connector: its helper gave no header on this signed-in computer."))
+    else:
+        lines.append(("problem", "connector: its helper failed to run here."))
+    return lines
 
 
 def _session_plugin_path(proc):
@@ -5197,6 +5536,10 @@ def cmd_doctor(_args):
     except Exception:  # noqa: BLE001
         pass
     mark = doctor_connector_lines()  # XLI-448
+    try:  # XLI-454: what a fresh session really gets: duplicates, the mark's age, the helper and one real request
+        mark = mark + doctor_probe_lines(project=project)
+    except Exception:  # noqa: BLE001
+        pass
     for kind, text in mark:
         print(f"{kind}: {text}")
     for f in found:
@@ -23031,6 +23374,13 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.50": (
+        "If the datastash connector's tools are missing on a signed-in computer, the session start says the real "
+        "reason in one line: most often another MCP server at the connector's URL configured by hand, which Claude Code "
+        "uses instead of the plugin's connector; the plugin removes it itself when it may, else the line says who can. "
+        "**datastash doctor** now runs the connector's helper the way Claude Code does and makes one real request, so "
+        "it says loads, refused, placeholder or timeout. Never ask the person to sign in while this computer is signed in.",
+    ),
     "1.0.49": (
         "Your own rows in the \"DDS implementation\" tab (one per checklist item) are written by the plugin at session "
         "start; datastash works out each status (in use, not in use, blocked) and nobody sets it. Record your own "

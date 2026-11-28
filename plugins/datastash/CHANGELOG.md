@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.50**: On a signed-in computer the datastash connector is no longer kept out by an older datastash server you added by hand at the same address (Claude Code used that one instead, which asked for its own sign-in): the plugin removes it by itself, or says plainly who can when it may not; **datastash doctor** now checks the connector the way Claude Code does and says whether it loads.
 - **1.0.49**: Your agents keep their own datastash setup checklist up to date by themselves, in the background; nothing to type.
 - **1.0.48**: **datastash estimate** gives each card a figure from your finished cards' whole time (every PR and session, subagents included), not one stretch of work: a card already at work rests on cards that took longer, a wide spread shows its range, and too few finished cards says "not enough data yet" instead of a number.
 - **1.0.47**: datastash looks for a newer reviewed release at a fresh session start at most once an hour, instead of once a day, so a new release reaches you within the hour. Turning self-update off still stops every check.
