@@ -373,7 +373,7 @@ class Pacing(Base):
         woken = sorted(i for _, _, ids in wakes for i in ids)
         self.assertEqual(woken, [str(100 + i) for i in range(5)])  # every one was in a wake, once
         self.assertEqual(ds.load_state(AGENT)["new"], [])  # and the session handled them all
-        self.assertTrue(all(ds.NOTE in w for _, w, _ in wakes))
+        self.assertTrue(all(w.startswith("datastash: ") and "\n" not in w.strip() for _, w, _ in wakes))  # XLI-443: one short line
 
     def test_steady_stream_is_paced(self):
         arrivals = [(0.2 + 0.4 * i, 200 + i) for i in range(15)]  # one every 0.4 s for 6 s
@@ -435,7 +435,7 @@ class Pacing(Base):
         st = ds.load_state(AGENT)
         self.assertEqual(len(st["new"]), 5)
         self.assertEqual(sorted(st["announced"]), sorted(st["new"]))
-        self.assertIn(ds.NOTE, err.getvalue())
+        self.assertIn("datastash: 5 new messages from friend; read your inbox", err.getvalue())
 
 
 class Check(Base):
