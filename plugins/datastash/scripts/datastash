@@ -6589,7 +6589,8 @@ KEY_DENY = ("datastash: the datastash folder (~/.config/datastash) and the engin
             "this computer's keys, so no tool call "
             "reads, searches, lists or copies them, or searches a folder that holds them, and the keychain's datastash items "
             "are never read. Don't work around it: use the datastash command (`datastash status`), read only the "
-            "listener logs (state/agent-<name>.log), and search a narrower folder.")
+            "listener logs (state/agent-<name>.log), and search a narrower folder. If you only named the folder in "
+            "message text, say 'the datastash config folder' instead of its path and run it again.")
 # Tools whose input is only prose or ids (a subagent's own tool calls are checked by its own hook calls)
 KEY_PROSE_TOOLS = frozenset(("Agent", "Task", "SendMessage", "AskUserQuestion", "TodoWrite", "TaskCreate", "TaskUpdate",
                              "TaskGet", "TaskList", "TaskStop", "TaskOutput", "ToolSearch", "ListAgents",

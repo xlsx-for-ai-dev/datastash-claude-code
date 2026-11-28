@@ -583,5 +583,49 @@ class Xli422EpmCommands(KeyBase):
                     self.assert_refused(name, {"command": cmd}, self.wt)
 
 
+class Xli450RefusalText(KeyBase):
+    """XLI-450 (owner 11-28, via EPM): the guard's matching is unchanged from 1.0.45; only its refusal text gains one
+    sentence, so an agent that only named the folder in message text rewords it and runs the call again."""
+
+    SENTENCE = ("If you only named the folder in message text, say 'the datastash config folder' instead of its path "
+                "and run it again.")
+
+    @staticmethod
+    def note(where):
+        return ("python3 - <<'PY' > /tmp/ds-note.json\n"
+                "import json\n"
+                "body = {\"to\": \"xpm\", \"subject\": \"key-folder guard\",\n"
+                "        \"text\": \"The guard refused a call that only named " + where + " in a message.\"}\n"
+                "print(json.dumps(body))\n"
+                "PY\n"
+                "datastash api POST /api/v1/agent/inbox/send @/tmp/ds-note.json")
+
+    def test_the_refusal_keeps_its_words_and_adds_the_sentence(self):
+        self.assertIn("reads, searches, lists or copies them", ds.KEY_DENY)
+        self.assertIn("Don't work around it", ds.KEY_DENY)
+        self.assertTrue(ds.KEY_DENY.endswith(self.SENTENCE), ds.KEY_DENY)
+
+    def test_epms_repro_is_still_refused_and_the_reworded_call_passes(self):
+        repro, reworded = self.note("~/.config/datastash"), self.note("the datastash config folder")
+        for name in ("Bash", "Monitor"):
+            with self.subTest(tool=name):
+                self.assert_refused(name, {"command": repro}, self.project)
+                self.assert_allowed(name, {"command": reworded}, self.project)
+        for clean in (False, True):
+            ds.set_clean(commands=clean, no_code=False)
+            for agent_id in (None, "a1b2c3d4"):
+                with self.subTest(clean=clean, subagent=bool(agent_id)):
+                    out = self.hook(ds.cmd_agent_tool, self.call("Bash", {"command": repro}, self.project,
+                                                                 agent_id=agent_id))
+                    why = (out or {}).get("hookSpecificOutput", {}).get("permissionDecisionReason", "")
+                    self.assertEqual(why, ds.KEY_DENY, out)
+                    self.assertIn(self.SENTENCE, why)
+                    out = self.hook(ds.cmd_agent_tool, self.call("Bash", {"command": reworded}, self.project,
+                                                                 agent_id=agent_id))
+                    why = (out or {}).get("hookSpecificOutput", {}).get("permissionDecisionReason", "")
+                    self.assertNotEqual(why, ds.KEY_DENY, out)
+        ds.set_clean(commands=False, no_code=False)
+
+
 if __name__ == "__main__":
     unittest.main()
