@@ -2902,9 +2902,10 @@ def cmd_check(_args):
 
     waiting = {}  # XLI-408: the person's one short line about kept writes, set below
     me = this_session(inp)
+    cleared = False
     try:  # XLI-434: which copy this session loaded (doctor), its connector's stale mark, and an older copy said once
         record_session_plugin(me)
-        clear_connector_auth_mark()
+        cleared = clear_connector_auth_mark()
         older = new_session_line(inp, me)
         if older:
             upd = " ".join(x for x in (upd, older) if x)
@@ -2913,6 +2914,8 @@ def cmd_check(_args):
     project = project_of(inp)
     agent, warn = resolve(project, me=me)
     put_on_path()
+    if cleared:  # XLI-448: Claude Code read the stale mark before this hook ran, so this session skipped the connector
+        warn = list(warn) + [RECONNECT_AI]
     once = imported_connector_hint()
     if once:
         warn = list(warn) + [once]
@@ -4965,6 +4968,54 @@ def clear_connector_auth_mark(signed_in_now=None):
     return removed
 
 
+# XLI-448 (EPM 11-28): Claude Code reads its needs-auth cache when it dials its connectors, at the very start of a
+# session and before any SessionStart hook has run (real 2.1.332 debug log: the connector's helper is started ~20 ms before
+# the first hook, and a marked connector is skipped without its helper). So a mark that is fresh when a session starts
+# skips the connector for that WHOLE session, even on a signed-in computer: the session-start clear above helps only the
+# next session, and in 2.1.332 nothing an agent may do reconnects it in that session (a ToolSearch for its name does not
+# dial a connector with a headersHelper again, and its authenticate tool starts an OAuth sign-in for the person). So the
+# mark is removed as early as possible (sign-in, session start, each turn's end, and the listener's background loop every
+# ~20 s), and when the session start removed one, the agent is told plainly: the datastash command works now and a
+# fresh session loads the connector by itself; never a person step.
+RECONNECT_AI = ("datastash note (connector; the plugin's own fix): this session started while Claude Code still had the "
+                "datastash connector marked \"needs sign-in\", but this computer IS signed in to datastash, so the plugin "
+                "removed that stale mark. Claude Code skipped the connector for this session only: use the datastash "
+                "command meanwhile (it works now), and start a fresh session at your next seam; the connector loads by "
+                "itself there. Nothing for the person to do: never call the connector's authenticate tool, and never ask "
+                "the person to sign in, to type datastash sync or /datastash:install, or to use /mcp.")
+# XLI-448: doctor names a stale mark on a signed-in computer as a problem and removes it (this connector's entry only).
+MARK_PROBLEM = "connector marked needs sign-in while this computer is signed in"
+MARK_FIXED = ("removed that mark (the datastash entry only). Start a fresh session; the connector loads by itself. "
+              "Nothing for the person to do.")
+
+
+def connector_mark_present():
+    """True when Claude Code's needs-auth cache holds this connector's entry (any config folder the plugin reads)."""
+    for d in _claude_dirs():
+        try:
+            with open(os.path.join(d, NEEDS_AUTH_CACHE)) as f:
+                data = json.loads(f.read(1 << 20))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and CONNECTOR_SERVER_KEY in data:
+            return True
+    return False
+
+
+def doctor_connector_lines(signed=None):
+    """doctor's lines for the connector's needs-auth mark: [] when there is none or this computer is not signed in."""
+    try:
+        if not connector_mark_present():
+            return []
+        if not (login_present() if signed is None else signed):
+            return []
+        fixed = clear_connector_auth_mark(True)
+    except Exception:  # noqa: BLE001
+        return []
+    return [("problem", MARK_PROBLEM + "."), ("fixed", MARK_FIXED if fixed else
+             "the mark could not be removed here (the cache file is not this user's plain file).")]
+
+
 def _session_plugin_path(proc):
     return os.path.join(STATE, f"session-plugin-{int(proc[0])}-{re.sub(r'[^A-Za-z0-9]', '_', str(proc[1]))[:40]}.json")
 
@@ -5117,6 +5168,9 @@ def cmd_doctor(_args):
         print("%s: %s" % vlines[-1])
     except Exception:  # noqa: BLE001
         pass
+    mark = doctor_connector_lines()  # XLI-448
+    for kind, text in mark:
+        print(f"{kind}: {text}")
     for f in found:
         print("problem: " + finding_line(f))
         if f["cmd"]:
@@ -5128,7 +5182,7 @@ def cmd_doctor(_args):
         rules = []
     for b in rules:
         print("problem: " + b["text"])
-    found = found + rules + [v for v in vlines if v[0] == "problem"]
+    found = found + rules + [v for v in vlines + mark if v[0] == "problem"]
     print(f"summary: {len(found)} problem{'s' if len(found) != 1 else ''}."
           + (" Tell the person each one in plain words." if found else ""))
     return 0
@@ -5381,6 +5435,10 @@ def outbox_sender(s, live, stop=None):
     """The listener's background send: every OUTBOX_EVERY seconds, while it polls with a key, the kept writes go out."""
     stop = stop or threading.Event()
     while not _hello_wait(stop, OUTBOX_EVERY * random.uniform(0.8, 1.2)):
+        try:  # XLI-448: a mark a failed helper left on a signed-in computer is gone before the next session starts
+            clear_connector_auth_mark()
+        except Exception:  # noqa: BLE001
+            pass
         if live.get("key") is None or not outbox_entries(s):
             continue
         try:
@@ -15116,7 +15174,7 @@ NOTE_FIELD = "datastash_note"  # the one field of a datastash tool answer an ins
 AGENT_ANSWER_RE = r"[A-Za-z0-9_\-]{43}"
 CMD_TOOL_RE = re.compile(r"mcp__.+__(ledger_agent_register|ledger_agent_key|ledger_agents_list|ledger_agents_note)")
 CMD_NOTE = "datastash note (install and uninstall; the plugin's own steps)"
-NO_CONNECTOR_LINE = "Type **datastash sync you@email.com**, then **/datastash:install** again."  # XLI-427: no /mcp step
+NO_CONNECTOR_LINE = "Type **datastash sync you@email.com**."  # XLI-427: no /mcp step; XLI-448: never retype /datastash:install
 MINT_LINE = 'datastash made a key for "{name}" (this session). datastash is on for "{name}".'
 ON_HEAD = "datastash is on for your agents:"
 REMOVE_LINE = "To remove one or many: **/datastash:uninstall** and we'll show you the list of agents."
@@ -22838,6 +22896,12 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.44": (
+        "On a signed-in computer the connector loads by itself. If the session start says it removed a stale \"needs "
+        "sign-in\" mark, use the datastash command meanwhile and start a fresh session at your next seam; if the tools "
+        "are missing in a fresh session, run **datastash doctor**. Never ask the person to sign in or to type "
+        "/datastash:install while this computer is signed in, and never call the connector's authenticate tool.",
+    ),
     "1.0.43": (
         "Auto-update for datastash turns itself on at session start when it is off by default; the person's own off "
         "stays off. When it can't be saved, the session start says why and who can fix it: pass that on in one plain "

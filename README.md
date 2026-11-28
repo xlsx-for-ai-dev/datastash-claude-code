@@ -64,6 +64,10 @@ What it adds:
   message; never in `claude -p`); the new version loads at the next start. The self-update above stays as the backstop,
   and since 1.0.27 it runs on its own, so a short `claude -p` run no longer cuts it off (a check cut off is tried again
   after 15 minutes, not the next day).
+- **The connector loads by itself on a signed-in computer** (1.0.44): a "needs sign-in" mark Claude Code left for the
+  connector is removed within seconds (sign-in, session start, turn end, the listener); a session that started with one
+  uses the datastash command and the next session connects; **datastash doctor** names and removes such a mark. No step
+  for the person.
 - **Auto-update turns itself on** (1.0.43): at session start, while this computer has an agent, an auto-update that is
   off by default (an install from before 1.0.17, or one never toggled) is turned on by the plugin itself, through the
   same files, value and record as the install step above (so the last uninstall still puts it back); never the
