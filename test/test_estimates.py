@@ -12,7 +12,8 @@ One focused test per must-have of the rebuild:
 - Card attribution: time per card's reader is unchanged (DATASTASH_CARD, then the git branch); the look-back uses the
   description, the git branch, then the subagent's first-prompt card, and never today's DATASTASH_CARD on past work.
 - The tracker comment is found across every page and edited in place; never a second one.
-- The estimate: one number from the account's own finished stages (newer weigh more), never the card's own, never refused.
+- The estimate (XLI-451): from the account's finished cards' whole time (newer weigh more), never one stage; a card at
+  work rests on cards that took longer; too few cards: "not enough data yet", never a made-up number.
 No network, no key; under test/harness.py.
 Run: python3 -I test/test_estimates.py"""
 import json
@@ -38,34 +39,65 @@ def stage(minutes, days_ago):
     return {"minutes": float(minutes), "start": end - minutes * 60, "end": end}
 
 
+def card(*stages):
+    return {"stages": list(stages)}
+
+
+def five(minutes, days_ago=1, prefix="F", parts=None):
+    return {f"{prefix}-{i}": card(dict(stage(minutes, days_ago), parts=parts)) for i in range(5)}
+
+
 class Estimate(unittest.TestCase):
-    def test_one_number_from_other_finished_stages_newer_weigh_more(self):
-        hist = {"A-1": {"stages": [stage(60, 1)]}, "A-2": {"stages": [stage(240, 4)]}, "A-3": {"stages": [stage(5, 1)]},
-                "no card": {"stages": [stage(5000, 1)]},
-                "A-4": {"stages": [stage(90, 0.1)]}}  # A-4 still going (2.4 h ago): not used yet
-        m, n = ds.est_estimate(hist, "A-9", now=NOW)
-        w1, w2 = 0.5 ** (1 / 3), 0.5 ** (4 / 3)
-        self.assertEqual((m, n), (int(round(math.exp((w1 * math.log(60) + w2 * math.log(240)) / (w1 + w2)))), 2))
-        self.assertEqual(ds.est_estimate({}, "A-1", now=NOW), (ds.EST_DEFAULT_MINUTES, 0))  # never refuses
+    def test_a_card_is_its_whole_time_and_only_finished_cards_count(self):  # XLI-451
+        hist = {f"A-{i}": card(stage(60, 2), stage(60, 1.5), stage(60, 1)) for i in range(5)}  # three stages: 3 h each
+        hist.update({"no card": card(stage(5000, 1)), "L-1": card(stage(5, 1)),  # a look: never used
+                     "W-1": card(stage(900, 0.5))})  # worked on 12 h ago: not finished yet
+        self.assertEqual(ds.est_estimate(hist, "X-9", now=NOW), (180, 5))  # never one stage's 1.0 h
+        self.assertEqual(ds.est_estimate(hist, "X-9", now=NOW, done={"W-1": NOW})[1], 6)  # marked done: it counts
 
-    def test_different_history_gives_a_different_estimate_and_lines_never_show_the_method(self):
-        a = ds.est_estimate({"A-1": {"stages": [stage(60, 1)]}}, "X-1", now=NOW)
-        b = ds.est_estimate({"A-1": {"stages": [stage(60, 1)]}, "A-2": {"stages": [stage(300, 0.5)]}}, "X-1", now=NOW)
-        self.assertNotEqual(a, b)
+    def test_newer_cards_weigh_more(self):
+        hist = five(60, 1, "N")
+        hist.update(five(240, 8, "O"))
+        m, n = ds.est_estimate(hist, "X-1", now=NOW)
+        w1, w2 = 0.5 ** (1 / 3), 0.5 ** (8 / 3)
+        self.assertEqual((m, n), (int(round(math.exp((w1 * math.log(60) + w2 * math.log(240)) / (w1 + w2)))), 10))
+
+    def test_thin_history_says_not_enough_data_yet_never_a_number(self):  # XLI-451: no flat default
+        self.assertEqual(ds.est_estimate({}, "A-1", now=NOW), (None, 0))
+        hist = {f"A-{i}": card(stage(60, 1)) for i in range(4)}
+        f = ds.est_figure(hist, "X-1", now=NOW)
+        self.assertIsNone(f["minutes"])
+        self.assertEqual(ds.est_line("X-1", None, 0, None, f), "X-1: not enough data yet (4 finished cards)")
+        self.assertEqual(ds.est_comment_body(None, 0, None, f), ds.EST_COMMENT_TITLE + "\n\nEstimate: not enough data yet (4 finished cards)")
+        self.assertNotRegex(ds.est_line("X-1", None, 0, None, f), r"\d+(\.\d)? h\b")
+
+    def test_different_histories_give_different_figures_and_a_wide_spread_its_range(self):
+        hist = {f"A-{i}": card(stage(m, 1)) for i, m in enumerate((30, 45, 60, 240, 300, 360))}
+        f = ds.est_figure(hist, "X-1", now=NOW)
+        self.assertEqual((f["low"], f["high"]), (45, 300))
+        line = ds.est_line("X-1", None, 0, None, f)
+        self.assertRegex(line, r"^X-1: about \S+ h \(45 min-5\.0 h; from 6 of your cards\)$")
+        self.assertNotRegex(line, r"weight|average|median|log|percent")
+        at_work = dict(hist, **{"X-1": card(stage(120, 0.01))})  # 2 h in: rests only on cards that took longer
+        g = ds.est_figure(at_work, "X-1", now=NOW)
+        self.assertIsNone(g["minutes"])  # 3 cards took longer: not enough
+        self.assertEqual(ds.est_line("X-1", None, 0, None, g), "X-1: not enough data yet (2.0 h so far; longer than 3 of your 6 cards)")
+        more = dict(at_work, **{f"B-{i}": card(stage(600, 1)) for i in range(3)})
+        h = ds.est_figure(more, "X-1", now=NOW)
+        self.assertGreater(h["minutes"], f["minutes"])
+        self.assertEqual(h["rests_on"], 6)
+        self.assertIn("2.0 h so far", ds.est_line("X-1", None, 0, None, h))
         self.assertEqual(ds.est_line("X-1", 150, 6), "X-1: about 2.5 h (from 6 of your cards)")
-        self.assertNotRegex(ds.est_line("X-1", 150, 0) + ds.est_line("X-1", 150, 6), r"weight|average|median|log")
 
-    def test_the_cards_shape_and_its_own_earlier_stages(self):
-        hist = {f"S-{i}": {"stages": [dict(stage(40, 1), parts="server")]} for i in range(3)}
-        hist.update({f"B-{i}": {"stages": [dict(stage(160, 1), parts="both")]} for i in range(3)})
-        self.assertEqual(ds.est_estimate(hist, "N-1", now=NOW, parts="both"), (160, 3))
-        self.assertEqual(ds.est_estimate(hist, "N-1", now=NOW, parts="server"), (40, 3))
-        self.assertEqual(ds.est_estimate(hist, "N-1", now=NOW, parts="plugin")[1], 6)  # too few of that shape: all of them
-        hist["N-1"] = {"stages": [dict(stage(400, 1), parts="both"), dict(stage(10, 0.05), parts="both")]}
-        m, n = ds.est_estimate(hist, "N-1", now=NOW)  # its stage at work gives the shape; its earlier stage counts more
-        self.assertEqual(n, 4)
-        self.assertEqual(m, int(round(math.exp((3 * math.log(160) + 3 * math.log(400)) / 6))))
-        hist2 = {"N-2": {"stages": [dict(stage(30, 0.01), parts="server")]}}
+    def test_the_cards_shape(self):
+        hist = five(40, 1, "S", "server")
+        hist.update(five(160, 1, "B", "both"))
+        self.assertEqual(ds.est_estimate(hist, "N-1", now=NOW, parts="both"), (160, 5))
+        self.assertEqual(ds.est_estimate(hist, "N-1", now=NOW, parts="server"), (40, 5))
+        self.assertEqual(ds.est_estimate(hist, "N-1", now=NOW, parts="plugin")[1], 10)  # too few of that shape: all of them
+        hist["N-1"] = card(dict(stage(10, 0.05), parts="both"))  # its stage at work gives the shape
+        self.assertEqual(ds.est_estimate(hist, "N-1", now=NOW), (160, 5))
+        hist2 = {"N-2": card(dict(stage(30, 0.01), parts="server"))}
         self.assertEqual(ds.est_shape(hist2, "N-2", now=NOW), "server")
 
     def test_stages_split_on_a_gap(self):
@@ -77,7 +109,9 @@ class Estimate(unittest.TestCase):
         spans = {"A-1": [[45, NOW - 4 * DAY, NOW - 4 * DAY + 3600]]}
         acct = {"A-1": {"minutes": 999, "last": NOW}, "B-2": {"minutes": 80, "first": NOW - DAY, "last": NOW - DAY + 60}}
         hist = ds.est_history(spans, acct)
-        self.assertEqual(hist["A-1"]["minutes"], 45)  # the look-back's own stages, never added twice
+        self.assertEqual(hist["A-1"]["minutes"], 999)  # XLI-451: every agent's and computer's work: the larger, never added
+        self.assertEqual(len(hist["A-1"]["stages"]), 1)
+        self.assertEqual(ds.est_history(spans, {"A-1": {"minutes": 10, "last": NOW}})["A-1"]["minutes"], 45)
         self.assertEqual(hist["B-2"]["stages"][0]["minutes"], 80)
 
 
@@ -173,7 +207,7 @@ class TabHandling(Base):
         ds._tpc_setup = lambda agent, key: self.fail("asked again within a day")
         self.assertEqual(ds.est_tab(self.agent, "k"), "Estimates")
         c = FakeClient()
-        ds.est_record(c, "Estimates", {"A-1": {"stages": [stage(60, 1)]}}, ["X-1"], now=NOW)
+        ds.est_record(c, "Estimates", five(60), ["X-1"], now=NOW)
         [w] = c.writes()
         self.assertEqual((w["tab"], w["key"], sorted(w["rows"][0])), ("Estimates", "card", ["card", "estimate_minutes", "estimated_at", "rests_on"]))
 
@@ -181,7 +215,7 @@ class TabHandling(Base):
 class Actual(Base):
     def test_actual_only_once_done_from_time_per_card_minutes(self):
         c = FakeClient()
-        hist = {"A-1": {"stages": [stage(60, 1)]}, "X-1": {"stages": [stage(30, 0)], "minutes": 30}}
+        hist = dict(five(60), **{"X-1": {"stages": [stage(30, 0)], "minutes": 30}})
         [(card, m, n, actual)] = ds.est_record(c, "Estimates", hist, ["X-1"], now=NOW, actuals={"X-1": 95})
         self.assertIsNone(actual)  # in progress: no actual, no difference
         self.assertNotIn("actual_minutes", c.rows["X-1"])

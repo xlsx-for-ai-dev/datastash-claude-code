@@ -49,8 +49,8 @@ class Lists(Base):
 
     def setUp(self):
         super().setUp()
-        rows = [(f"S-{i}", 40, 1, "server") for i in range(3)] + [(f"B-{i}", 160, 1, "both") for i in range(3)] + \
-               [(f"P-{i}", 70, 1, "plugin") for i in range(3)]
+        rows = [(f"S-{i}", 40, 2, "server") for i in range(5)] + [(f"B-{i}", 160, 2, "both") for i in range(5)] + \
+               [(f"P-{i}", 70, 2, "plugin") for i in range(5)]
         self.spans = spans_of(rows)
         saved = (ds.est_lookback, ds.est_spans)
         self.addCleanup(lambda: (setattr(ds, "est_lookback", saved[0]), setattr(ds, "est_spans", saved[1])))
@@ -132,7 +132,7 @@ class LocalTime(unittest.TestCase):
         saved = (ds.est_lookback, ds.est_spans)
         try:
             ds.est_lookback = lambda save=True: {}
-            ds.est_spans = lambda files: {}
+            ds.est_spans = lambda files: spans_of([(f"S-{i}", 40, 2, "server") for i in range(5)])
             with redirect_stdout(Out()) as out:
                 ds.cmd_estimate(["XLI-1", "XLI-2", "--local"])
             lines = out.getvalue()
@@ -145,17 +145,18 @@ class LocalTime(unittest.TestCase):
 class RecalcMath(Base):
     def test_older_cards_weigh_much_less_and_stay(self):
         now = time.time()
-        hist = {"O-1": {"stages": [stage(300, 2, now=now)]}, "N-1": {"stages": [stage(30, 1, now=now)]}}
+        hist = {f"O-{i}": {"stages": [stage(300, 2, now=now)]} for i in range(5)}
+        hist.update({f"N-{i}": {"stages": [stage(30, 1, now=now)]} for i in range(5)})
         since = now - 1.5 * DAY
         m, n = ds.est_estimate(hist, "X-1", now=now, since=since)
         w_old, w_new = 0.5 ** (2 / 3) * ds.EST_RECALC_OLD_WEIGHT, 0.5 ** (1 / 3)
-        self.assertEqual((m, n), (int(round(math.exp((w_old * math.log(300) + w_new * math.log(30)) / (w_old + w_new)))), 2))
+        self.assertEqual((m, n), (int(round(math.exp((w_old * math.log(300) + w_new * math.log(30)) / (w_old + w_new)))), 10))
         self.assertLess(m, ds.est_estimate(hist, "X-1", now=now)[0])
-        only_old = {"O-1": hist["O-1"]}
-        self.assertEqual(ds.est_estimate(only_old, "X-1", now=now, since=now), (300, 1))  # never deleted
+        only_old = {k: v for k, v in hist.items() if k.startswith("O-")}
+        self.assertEqual(ds.est_estimate(only_old, "X-1", now=now, since=now), (300, 5))  # never deleted
 
     def test_a_stored_estimate_from_before_the_recalc_is_made_again_until_done(self):
-        now = time.time()
+        now = ds.EST_V2_AT + 10 * DAY
 
         class Client:
             wb = WB
@@ -172,11 +173,16 @@ class RecalcMath(Base):
                 self.writes.append(args["rows"])
                 return {}
         c = Client()
-        hist = {"A-1": {"stages": [stage(60, 1, now=now)]}}
+        hist = {f"A-{i}": {"stages": [stage(60, 1, now=now)]} for i in range(5)}
         rows = ds.est_record(c, "Estimates", hist, ["X-1", "X-2"], now=now, since=now - DAY)
         self.assertEqual([(x[0], x[1]) for x in rows], [("X-1", 60), ("X-2", 999)])
         rows = ds.est_record(c, "Estimates", hist, ["X-1"], now=now)  # no recalc: the stored one stays
         self.assertEqual(rows[0][1], 999)
+        c.rows["X-1"]["estimated_at"] = ds._tpc_iso(ds.EST_V2_AT - DAY)  # XLI-451: a stage-based one, not done: made again
+        self.assertEqual(ds.est_record(c, "Estimates", hist, ["X-1", "X-2"], now=now)[0][1], 60)
+        self.assertEqual(ds.est_record(c, "Estimates", hist, ["X-2"], now=now)[0][1], 999)  # done: kept
+        self.assertEqual(ds.est_record(c, "Estimates", {}, ["X-3"], now=now), [("X-3", None, 0, None)])  # thin: nothing stored
+        self.assertNotIn("X-3", json.dumps(c.writes))
 
     def test_each_agent_starts_fresh_by_itself_once_a_month(self):
         now = time.time()

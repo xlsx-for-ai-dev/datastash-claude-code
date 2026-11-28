@@ -21489,8 +21489,8 @@ def _step_bg(args):
 
 
 # --- XLI-426: experience-based time estimates ("Uses your data. Good from day one, better every week.").
-# One best estimate per card, from the account's OWN finished work, with how many cards it rests on; it never refuses and
-# never shows how it was made. The work it learns from:
+# One best estimate per card, from the account's OWN finished work, with how many cards it rests on (XLI-451: or "not
+# enough data yet" when too few cards, never a made-up number); it never shows how it was made. The work it learns from:
 #   - the account's Time per card tab (every agent's cards, the engine's minutes per card), and
 #   - from day one the look-back: the Claude Code sessions already on this computer, read here in memory with time per
 #     card's own active-minutes rules (TpcReader, unchanged; only numbers leave the reader and nothing is sent by it).
@@ -21498,11 +21498,14 @@ def _step_bg(args):
 #     per card is off; a subagent only when its session counts too), checked at every use. Its card: the subagent's
 #     description, else the session's git branch, else (a subagent only) the card its first prompt names: the order time
 #     per card uses (DATASTASH_CARD > git branch), with the prompt last. Today's DATASTASH_CARD is never put on past work.
-# A card's work comes in stages (its stretches more than EST_STAGE_GAP_HOURS apart); each finished stage is one sample.
-# Each stage keeps its shape: the parts its edits touched (the server, the plugin, or both). The estimate is the
-# recency-weighted typical finished stage (half the weight every EST_HALF_LIFE_DAYS) of the same shape when the account
-# has a few (else of all), never the card's own. A new card's shape is what the agent read on it (--parts); a card at
-# work has its own.
+# A card's work comes in stages (its stretches more than EST_STAGE_GAP_HOURS apart); each stage keeps its shape: the
+# parts its edits touched (the server, the plugin, or both). XLI-451: one sample is one finished CARD (no work in the
+# last EST_ACTIVE_HOURS, or marked done), its whole time: every stage, PR and session, subagents included, and the
+# account's Time per card minutes when they are more (other computers and agents). The figure is the recency-weighted
+# typical finished card (half the weight every EST_HALF_LIFE_DAYS) of the same shape when there are enough (else of
+# all); a card already at work rests only on cards that took longer than it has so far. Fewer than EST_MIN_CARDS cards:
+# "not enough data yet", never a made-up number; a wide spread shows its range. A new card's shape is what the agent read
+# on it (--parts); a card at work has its own.
 # The Estimates tab (x-live burn preset, the name burn setup answers as estimates_tab; null: none of ours, so nothing is
 # written there) keeps the estimate once and, once the card is done, its actual (its Time per card minutes) and when.
 # The person's cards: only after their own typed **DDS estimates on** (kept for the whole account on datastash), each
@@ -21518,9 +21521,9 @@ EST_HALF_LIFE_DAYS = 3.0  # how a team builds changes fast: newer cards weigh mo
 EST_STAGE_GAP_HOURS = 3.0  # a card's work this far apart is a new stage
 EST_MIN_STAGE_MINUTES = 20.0  # less than this was only a look at the card, not work on it
 EST_ACTIVE_HOURS = 24.0  # a card worked on this recently is in progress
-EST_DEFAULT_MINUTES = 120  # no finished card yet: one best guess, on 0 cards
-EST_MIN_SAME = 3  # a shape rests on its own cards once the account has this many
-EST_OWN_WEIGHT = 3.0  # a card's own earlier stages weigh this much more than other cards' 
+EST_MIN_CARDS = 5  # XLI-451: fewer finished cards than this to rest on: "not enough data yet", no number
+EST_WIDE = 2.0  # XLI-451: the middle half of those cards this far apart (high / low): the range is shown
+EST_V2_AT = 1795824000  # XLI-451 (2026-11-28T00:00Z): a stored estimate made before is made again while not done
 EST_CACHE_VERSION = 3  # 2: each file keeps the parts its edits touched; 3: every cwd, nothing kept from left-off folders
 EST_PARTS = ("server", "plugin", "both")
 EST_LOOKBACK_PATH = os.path.join(STATE, "estimates-lookback.json")
@@ -21552,7 +21555,7 @@ EST_NOT_PREFIX = {"PLUGIN", "WT", "DEPLOY", "CLAUDE", "UTF", "SHA", "ISO", "RFC"
                   "XPM", "EPM", "SPM", "PM"}
 EST_RULE = ("answer every \"how long\" from `datastash estimate <card ids>` (one best estimate per card from this account's "
             "own finished cards; several cards also give a total and a done-around time; no card: the cards in progress). "
-            "Say its lines as printed; never your own guess, never how it was made. Whenever you write or show a build list, "
+            "Say its lines as printed, a range or \"not enough data yet\" too; never your own guess, never how it was made. Whenever you write or show a build list, "
             "run it on every card id of the list first and show each card's estimate inline, the total and done-around time "
             "at the end. When a card is done, run `datastash estimate done <card>`. Name what each new card will change as "
             "CARD=server, CARD=plugin or CARD=both (one call for a whole list gives each card the same figure as alone).")
@@ -21791,10 +21794,15 @@ def est_history(spans, account=None):
         if st:
             out[card] = {"stages": st, "minutes": sum(s["minutes"] for s in st), "last": st[-1]["end"]}
     for card, p in (account or {}).items():
-        if card in out or card == "no card" or not isinstance(p, dict):
+        if card == "no card" or not isinstance(p, dict):
             continue
         m, last = _est_num(p.get("minutes")), p.get("last")
         if m is None or not isinstance(last, (int, float)):
+            continue
+        if card in out:  # XLI-451: the account's minutes hold every agent's and computer's work on it: the larger counts
+            if m > out[card]["minutes"]:
+                out[card]["minutes"] = m
+            out[card]["last"] = max(out[card]["last"], last)
             continue
         first = p.get("first") if isinstance(p.get("first"), (int, float)) else last
         out[card] = {"stages": [{"minutes": m, "start": first, "end": last, "parts": None}], "minutes": m, "last": last}
@@ -21815,39 +21823,86 @@ def est_shape(history, card, now=None, parts=None):
     return cur[-1].get("parts") if cur and cur[-1].get("parts") in EST_PARTS else None
 
 
-def est_estimate(history, card, now=None, parts=None, since=None):
-    """(minutes, rests_on): the one best estimate for `card` from the account's finished stages of other cards: each
-    stage's minutes on a log scale, newer ones weighing more (half the weight every EST_HALF_LIFE_DAYS); of the card's
-    shape (parts) when at least EST_MIN_SAME cards have it, else of all; the card's own earlier finished stages count
-    EST_OWN_WEIGHT times; rests_on is how many cards those stages come from. A stage still going (work in the last
-    EST_STAGE_GAP_HOURS: the card's own stage at work too), a look (under EST_MIN_STAGE_MINUTES) and work after `now` are
-    never used. XLI-428: a stage finished before `since` (the agent's recalc) counts EST_RECALC_OLD_WEIGHT as much.
-    Never refuses."""
+def _est_total(p):
+    """A card's whole time so far: every stage (all its PRs and sessions, subagents included), or the larger total."""
+    st = [x.get("minutes") or 0.0 for x in p.get("stages") or [] if isinstance(x, dict)]
+    m = _est_num(p.get("minutes"))
+    return max(m if m is not None else 0.0, float(sum(st)))
+
+
+def _est_last(p):
+    ends = [x.get("end") for x in p.get("stages") or [] if isinstance(x, dict) and isinstance(x.get("end"), (int, float))]
+    last = p.get("last") if isinstance(p.get("last"), (int, float)) else None
+    return max(ends + ([last] if last is not None else [])) if ends or last is not None else None
+
+
+def _est_card_shape(p):
+    return _est_parts_label({x for s in p.get("stages") or [] if isinstance(s, dict)
+                             for x in ({"server", "plugin"} if s.get("parts") == "both" else {s.get("parts")})})
+
+
+def _est_quantile(vals, q):
+    """The weighted q-quantile of [(value, weight)] (sorted by value)."""
+    total, run = sum(w for _v, w in vals), 0.0
+    for v, w in vals:
+        run += w
+        if run >= q * total:
+            return v
+    return vals[-1][0]
+
+
+def est_figure(history, card, now=None, parts=None, since=None, done=None):
+    """XLI-451: the card's figure from the account's finished cards: {"minutes", "low", "high", "rests_on", "so_far",
+    "finished"}. One sample is one finished card's whole time (est_history: every stage, PR and session, subagents
+    included); a card is finished once it has no work in the last EST_ACTIVE_HOURS (or is marked done), and under
+    EST_MIN_STAGE_MINUTES was only a look. Of the card's shape when EST_MIN_CARDS have it, else of all. A card already
+    at work (so_far) rests only on cards that took longer. minutes: the recency-weighted typical card (half the weight
+    every EST_HALF_LIFE_DAYS; before `since`, the agent's recalc, EST_RECALC_OLD_WEIGHT as much); low / high: the middle
+    half of those cards. minutes None: fewer than EST_MIN_CARDS cards to rest on (no made-up number)."""
     now = time.time() if now is None else now
+    done = done or {}
     parts = est_shape(history, card, now, parts)
+    own = history.get(card) if isinstance(history.get(card), dict) else {}
+    so_far = _est_total(own) if own else 0.0
     pool = []
     for c, p in history.items():
-        if c == "no card":
+        if c in (card, "no card") or not isinstance(p, dict):
             continue
-        for s in p.get("stages") or []:
-            m, end = s.get("minutes") or 0.0, s.get("end")
-            if m < EST_MIN_STAGE_MINUTES or not isinstance(end, (int, float)) or now - end < EST_STAGE_GAP_HOURS * 3600:
-                continue
-            pool.append((c, m, end, s.get("parts")))
-    own = [x for x in pool if x[0] == card]  # the card's own earlier stages: the most like it
-    pool = [x for x in pool if x[0] != card]
+        m, last = _est_total(p), _est_last(p)
+        if m < EST_MIN_STAGE_MINUTES or last is None or last > now:
+            continue
+        if now - last < EST_ACTIVE_HOURS * 3600 and c not in done:
+            continue  # still at work: not finished yet
+        pool.append((c, m, last, _est_card_shape(p)))
+    finished = len(pool)
     same = [x for x in pool if parts is not None and x[3] == parts]
-    if len({x[0] for x in same}) >= EST_MIN_SAME:
+    if len(same) >= EST_MIN_CARDS:
         pool = same
-    num = den = 0.0
-    for c, m, end, _p in pool + own:
-        w = 0.5 ** (max(0.0, now - end) / 86400.0 / EST_HALF_LIFE_DAYS) * (EST_OWN_WEIGHT if c == card else 1.0)
+    like = len(pool)
+    if so_far >= EST_MIN_STAGE_MINUTES:
+        pool = [x for x in pool if x[1] > so_far]
+    fig = {"minutes": None, "low": None, "high": None, "rests_on": len(pool), "so_far": so_far, "finished": finished,
+           "like": like}
+    if len(pool) < EST_MIN_CARDS:
+        return fig
+    vals = []
+    for _c, m, end, _p in pool:
+        w = 0.5 ** (max(0.0, now - end) / 86400.0 / EST_HALF_LIFE_DAYS)
         if isinstance(since, (int, float)) and end < since:
             w *= EST_RECALC_OLD_WEIGHT
-        num, den = num + w * math.log(m), den + w
-    if den <= 0:
-        return EST_DEFAULT_MINUTES, 0
-    return int(round(math.exp(num / den))), len({x[0] for x in pool + own})
+        vals.append((math.log(m), w))
+    vals.sort()
+    den = sum(w for _v, w in vals)
+    mid = math.exp(sum(v * w for v, w in vals) / den)
+    low, high = math.exp(_est_quantile(vals, 0.25)), math.exp(_est_quantile(vals, 0.75))
+    fig.update({"minutes": int(round(mid)), "low": int(round(low)), "high": int(round(high))})
+    return fig
+
+
+def est_estimate(history, card, now=None, parts=None, since=None, done=None):
+    """(minutes or None, rests_on): est_figure's typical card; None when there is not enough data yet."""
+    f = est_figure(history, card, now, parts, since, done)
+    return f["minutes"], f["rests_on"]
 
 
 def est_in_progress(history, now=None):
@@ -21862,21 +21917,56 @@ def est_hours(minutes):
     return f"{minutes / 60.0:.1f} h" if minutes >= 60 else f"{int(round(minutes))} min"
 
 
-def est_line(card, minutes, rests_on, actual=None):
-    """One card's line: its estimate and how many cards it rests on; once done, its actual and the difference."""
-    line = f"{card}: about {est_hours(minutes)} (from {rests_on} of your cards)" if rests_on else \
-        f"{card}: about {est_hours(minutes)} (from your work so far; better after your first finished card)"
+def est_span(low, high):
+    a, b = est_hours(low), est_hours(high)
+    return f"{a[:-2]}-{b}" if a.endswith(" h") and b.endswith(" h") else f"{a}-{b}"
+
+
+def _est_what(fig):
+    """XLI-451: the figure in the owner's words: "about 2.5 h (1.0-4.0 h; 1.5 h so far; from 40 of your cards)", or
+    "not enough data yet (3 finished cards)". Never the method."""
+    so = fig.get("so_far") or 0.0
+    so_far = f"{est_hours(so)} so far" if so >= EST_MIN_STAGE_MINUTES else None
+    if fig.get("minutes") is None:
+        n = int(fig.get("like") or 0)
+        k = n - int(fig.get("rests_on") or 0)
+        why = (f"longer than all {n} of your cards" if k >= n else f"longer than {k} of your {n} cards") \
+            if so_far and n >= EST_MIN_CARDS else \
+            f"{int(fig.get('finished') or 0)} finished card{'' if fig.get('finished') == 1 else 's'}"
+        return "not enough data yet (" + "; ".join(x for x in (so_far, why) if x) + ")"
+    lo, hi = fig.get("low"), fig.get("high")
+    rng = est_span(lo, hi) if lo and hi and hi >= EST_WIDE * lo else None
+    return f"about {est_hours(fig['minutes'])} (" + "; ".join(
+        x for x in (rng, so_far, f"from {fig['rests_on']} of your cards") if x) + ")"
+
+
+def est_line(card, minutes, rests_on, actual=None, fig=None):
+    """One card's line: its figure (fig) or estimate and how many cards it rests on; once done, its actual and the
+    difference."""
+    if fig is not None and not actual:
+        return f"{card}: {_est_what(fig)}"
+    if minutes is None:
+        line = f"{card}: not enough data yet"
+    else:
+        line = f"{card}: about {est_hours(minutes)} (from {rests_on} of your cards)"
     if actual:
-        d = actual - minutes
-        line += f"; done in {est_hours(actual)} ({'+' if d >= 0 else '-'}{est_hours(abs(d))})"
+        line += f"; done in {est_hours(actual)}"
+        if minutes is not None:
+            d = actual - minutes
+            line += f" ({'+' if d >= 0 else '-'}{est_hours(abs(d))})"
     return line
 
 
-def est_comment_body(minutes, rests_on, actual=None):
-    body = f"{EST_COMMENT_TITLE}\n\nEstimate: {est_hours(minutes)} (from {rests_on} of your cards)"
+def est_comment_body(minutes, rests_on, actual=None, fig=None):
+    if fig is not None and not actual:
+        return f"{EST_COMMENT_TITLE}\n\nEstimate: {_est_what(fig)}"
+    body = f"{EST_COMMENT_TITLE}\n\nEstimate: " + (
+        f"{est_hours(minutes)} (from {rests_on} of your cards)" if minutes is not None else "not enough data yet")
     if actual:
-        d = actual - minutes
-        body += f"\nActual: {est_hours(actual)}\nDifference: {'+' if d >= 0 else '-'}{est_hours(abs(d))}"
+        body += f"\nActual: {est_hours(actual)}"
+        if minutes is not None:
+            d = actual - minutes
+            body += f"\nDifference: {'+' if d >= 0 else '-'}{est_hours(abs(d))}"
     return body
 
 
@@ -22202,13 +22292,14 @@ def est_record(client, tab, history, cards, now=None, done=None, actuals=None, p
         row = have.get(c) or {}
         m, n = _est_num(row.get("estimate_minutes")), _est_num(row.get("rests_on"))
         made = _week_ts(row.get("estimated_at"))
-        if m is not None and isinstance(since, (int, float)) and made is not None and made < since \
-                and not row.get("done_at") and c not in done:
-            m = None  # made before the recalc and not done yet: made again from the fresh learning
+        if m is not None and made is not None and not row.get("done_at") and c not in done and (
+                made < EST_V2_AT or isinstance(since, (int, float)) and made < since):
+            m = None  # made before the recalc (or XLI-451's whole-card figures) and not done yet: made again
         new = {}
         if m is None:
-            m, n = est_estimate(history, c, now, parts.get(c) if isinstance(parts, dict) else parts, since)
-            new.update({"estimate_minutes": int(m), "rests_on": int(n), "estimated_at": _tpc_iso(now)})
+            m, n = est_estimate(history, c, now, parts.get(c) if isinstance(parts, dict) else parts, since, done)
+            if m is not None:  # XLI-451: not enough data yet: nothing stored, made at a later call
+                new.update({"estimate_minutes": int(m), "rests_on": int(n), "estimated_at": _tpc_iso(now)})
         actual = _est_num(row.get("actual_minutes")) if row.get("done_at") else None
         if actual is None and c in done:
             actual = float(actuals.get(c) or (history.get(c) or {}).get("minutes") or 0) or None
@@ -22216,7 +22307,7 @@ def est_record(client, tab, history, cards, now=None, done=None, actuals=None, p
                 new.update({"actual_minutes": int(round(actual)), "done_at": _tpc_iso(done[c])})
         if new and tab:
             write.append({"card": c, **new})
-        out.append((c, int(m), int(n or 0), actual))
+        out.append((c, None if m is None else int(m), int(n or 0), actual))
     if write:
         client.tool("ledger_rows_upsert", {"workbook_id": client.wb, "tab": tab, "key": "card", "rows": write,
                                            "idempotency_key": "est-" + _tpc_hash(json.dumps(write, sort_keys=True))},
@@ -22448,7 +22539,7 @@ def trk_card(card):
     return None
 
 
-def trk_comment(card, minutes, rests_on, actual=None):
+def trk_comment(card, minutes, rests_on, actual=None, fig=None):
     """Writes or edits the card's one "DDS Development Time Estimate" comment (and Jira's original estimate). One card at
     a time on this computer (a lock), so two agents here never both add one. Where it was kept, or None."""
     lock = None
@@ -22461,8 +22552,9 @@ def trk_comment(card, minutes, rests_on, actual=None):
         if got is None:
             return None
         where, comments, update, create, _closed = got
-        trk_upsert(comments, update, create, est_comment_body(minutes, rests_on, actual))
-        if where == "Jira":
+        trk_upsert(comments, update, create, est_comment_body(minutes, rests_on, actual, fig))
+        minutes = fig.get("minutes") if fig is not None and not actual else minutes
+        if where == "Jira" and minutes is not None:
             _trk_jira("PUT", f"/rest/api/2/issue/{card}", {"update": {"timetracking": [{"edit": {"originalEstimate": f"{int(minutes)}m"}}]}})
         return where
     except TRK_ERRORS:
@@ -22527,10 +22619,11 @@ def est_after_send(client, cards, agent, now=None):
         hist = est_history(est_spans(est_cached_lookback()), acct)
         aid = agent.get("agent_id") or next((a.get("agent_id") for a in all_agents() if str(a.get("workbook_id") or "").lower()
                                              == str(agent.get("workbook_id") or "").lower()), None)
-        rows = est_record(client, tab, hist, new, now, parts=est_card_parts(new), since=est_recalc_since(aid, now))
+        each, since = est_card_parts(new), est_recalc_since(aid, now)
+        rows = est_record(client, tab, hist, new, now, parts=each, since=since)
         if est_choice(client.key) is True:
             for card, m, n, actual in rows:
-                trk_comment(card, m, n, actual)
+                trk_comment(card, m, n, actual, est_figure(hist, card, now, each.get(card), since))
     except Exception as e:  # noqa: BLE001  the time per card rows are sent; the estimate is made at the next send
         log("status", f"estimate after send: {type(e).__name__}")
 
@@ -22615,6 +22708,27 @@ def _est_card_arg(a):
         return a
     m = re.fullmatch(r"#?([A-Za-z][A-Za-z0-9]{1,9})-(\d{1,7})", a)
     return f"{m.group(1).upper()}-{int(m.group(2))}" if m else None
+
+
+def est_total_line(rows, figs, now):
+    """XLI-451: a list's total: the cards with a figure (actual once done), the time left (each card's figure less its time
+    so far) for the done-around time, and how many have not enough data yet."""
+    total = left = 0.0
+    thin = 0
+    for c, m, _n, actual in rows:
+        if actual:
+            total += actual
+            continue
+        f = figs.get(c) or {}
+        if f.get("minutes") is None:
+            thin += 1
+            continue
+        total += f["minutes"]
+        left += max(0.0, f["minutes"] - (f.get("so_far") or 0.0))
+    if thin == len(rows):
+        return f"All {len(rows)} cards: not enough data yet"
+    some = f" ({thin} not enough data yet)" if thin else ""
+    return f"All {len(rows)} cards: about {est_hours(total)}{some}; done around {est_when(now + left * 60)}"
 
 
 def cmd_estimate(args):
@@ -22706,14 +22820,13 @@ def cmd_estimate(args):
         if rows is None:
             rows = []
             for c in ids:
-                m, n = est_estimate(hist, c, now, each.get(c), since)
+                m, n = est_estimate(hist, c, now, each.get(c), since, done)
                 rows.append((c, m, n, float((hist.get(c) or {}).get("minutes") or 0) or None if c in done else None))
+        figs = {c: est_figure(hist, c, now, each.get(c), since, done) for c, _m, _n, actual in rows if not actual}
         for c, m, n, actual in rows:
-            print(est_line(c, m, n, actual))
+            print(est_line(c, m, n, actual, figs.get(c)))
         if len(rows) > 1:
-            left_min = sum(m for _c, m, _n, actual in rows if not actual)
-            print(f"All {len(rows)} cards: about {est_hours(sum(m for _c, m, _n, _a in rows))}; done around "
-                  f"{est_when(now + left_min * 60)}")
+            print(est_total_line(rows, figs, now))
         if on is True:
             for c, m, n, actual in rows:
                 found = trk_card(c)
@@ -22727,11 +22840,12 @@ def cmd_estimate(args):
                     if client is not None and tab:
                         got = est_record(client, tab, hist, [c], now, marks, actuals, each, since)
                         actual = got[0][3] if got else None
-                where = trk_comment(c, m, n, actual)
+                fig = None if actual else figs.get(c) or est_figure(hist, c, now, each.get(c), since, done)
+                where = trk_comment(c, m, n, actual, fig)
                 if where:
                     comments.append(f"{c}: \"{EST_COMMENT_TITLE}\" kept on {where}.")
                 else:
-                    left.append(f"{c}: {json.dumps(est_comment_body(m, n, actual))}")
+                    left.append(f"{c}: {json.dumps(est_comment_body(m, n, actual, fig))}")
     for line in comments:
         print(line)
     if left:
@@ -22903,6 +23017,13 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.48": (
+        "**datastash estimate** counts a card's whole time (every PR and session, subagents too); too few finished "
+        "cards says \"not enough data yet\", a wide spread shows its range.",
+    ),
+    "1.0.47": ("The self-update check runs at most once an hour.",),
+    "1.0.46": ("A guard refusal that names the datastash config folder says how to reword the message.",),
+    "1.0.45": ("End-of-turn nudges are one short line each.",),
     "1.0.44": (
         "On a signed-in computer the connector loads by itself. If the session start says it removed a stale \"needs "
         "sign-in\" mark, use the datastash command meanwhile and start a fresh session at your next seam; if the tools "
