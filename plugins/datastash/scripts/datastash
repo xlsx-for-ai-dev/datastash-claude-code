@@ -14259,7 +14259,7 @@ def cmd_fingerprint(args):
 # ------------------------------------------------------------------ self-update (XLI-390 P2, owner 11-23)
 # Claude Code's own marketplace auto-update is off for a third-party marketplace like ours, and only the person (/plugin,
 # Marketplaces) or an admin's managed settings can turn it on; marketplace.json has no field for it. So the plugin asks
-# Claude Code itself: at most once a day, in the background at session start, when the plugin repo has a release tag
+# Claude Code itself: at most once an hour (XLI-452), in the background at session start, when the plugin repo has a release tag
 # (vX.Y.Z; never a branch head) newer than this copy, it runs `claude plugin marketplace update datastash`, checks that
 # the refreshed catalog pins exactly that tag's commit, and only then `claude plugin update datastash@datastash`. No file
 # of Claude Code's or of the plugin is written by hand; no person step. The new version loads at the next start, which
@@ -14267,7 +14267,7 @@ def cmd_fingerprint(args):
 RELEASE_REPO = "https://github.com/xlsx-for-ai-dev/datastash-claude-code.git"
 MARKETPLACE_NAME = "datastash"
 PLUGIN_ID = "datastash@datastash"
-SELF_UPDATE_EVERY = 24 * 3600
+SELF_UPDATE_EVERY = 3600  # XLI-452: at most once an hour (was once a day); one git ls-remote per check
 SELF_UPDATE_STALE = 15 * 60  # XLI-429: an unfinished check ("checking") is tried again after this
 SELF_UPDATE_FILE = os.path.join(STATE, "self-update.json")  # last check time and result (no secret)
 VERSION_SEEN_FILE = os.path.join(STATE, "version-seen.json")  # the version the last session start ran
@@ -14361,7 +14361,7 @@ SELF_UPDATE_PHRASES = (
 )
 SELF_UPDATE_OFF_SAY = ('Self-update is off: datastash no longer updates itself on this computer. Type "turn on '
                        'self-update" to turn it back on.')
-SELF_UPDATE_ON_SAY = ('Self-update is on: datastash checks for a reviewed release once a day and updates itself. Type '
+SELF_UPDATE_ON_SAY = ('Self-update is on: datastash checks for a reviewed release at most once an hour and updates itself. Type '
                       '"turn off self-update" to stop it.')
 
 
@@ -14407,14 +14407,14 @@ def self_update_prompt_context(inp):
 
 
 def self_update(now=None):
-    """One self-update pass; returns what happened (one word, also recorded). At most once a day; never while the
+    """One self-update pass; returns what happened (one word, also recorded). At most once an hour; never while the
     person has turned self-update off."""
     now = time.time() if now is None else now
     if not self_update_on():
         return "off"  # the person's choice: no check, no network, no Claude Code run
     st = read_json(SELF_UPDATE_FILE, {})
     last = st.get("checked_at")
-    # XLI-429: a check that never finished (its process was stopped mid-way) holds the day only for a short while
+    # XLI-429: a check that never finished (its process was stopped mid-way) holds the hour only for a short while
     wait = SELF_UPDATE_STALE if st.get("result") == "checking" else SELF_UPDATE_EVERY
     if isinstance(last, (int, float)) and 0 <= now - last < wait:
         return "recent"
@@ -14429,7 +14429,7 @@ def self_update(now=None):
         except OSError:
             pass
         return result
-    done("checking")  # the day's check counts from its start, so a failing check is not retried at every start
+    done("checking")  # the check counts from its start, so a failing check is not retried at every start within the hour
     cur = version_tuple(PLUGIN_VERSION)
     if cur is None:
         return done("no-version")
@@ -14596,7 +14596,7 @@ def tidy_old_versions(base=None):
 # folder: files, entries and the values before, nothing secret); the /datastash:uninstall that removes the last agent on this computer puts back exactly
 # that: a value the person had already set is left alone, a key or entry install added is taken out, a folder file it
 # made is moved aside. With no record (an install before 1.0.17) the setting is left as it is, and the line says so.
-# The once-a-day self-update at session start stays as the backstop.
+# The hourly self-update at session start stays as the backstop.
 AUTOUPDATE_ON_LINE = "Auto-update is on for datastash."
 AUTOUPDATE_OFF_LINE = "Auto-update is off for datastash."
 AUTOUPDATE_ENV_LINE = "Auto-update is turned off on this computer by your settings."

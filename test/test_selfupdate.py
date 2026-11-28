@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline tests for XLI-390 P2 (plugin 1.0.0): the plugin updates itself, says so once, names its version on every call,
 and a release is tagged and pinned only at a reviewed commit.
-- Self-update: at most once a day; only a vX.Y.Z tag newer than this copy counts (a branch head never does, also a
+- Self-update: at most once an hour (XLI-452); only a vX.Y.Z tag newer than this copy counts (a branch head never does, also a
   newer-looking one); then Claude Code's own `claude plugin marketplace update datastash`, and `claude plugin update
   datastash@datastash` only when the refreshed catalog pins exactly that tag's commit. Same, older or untagged: nothing
   runs. A copy not installed from the datastash marketplace never updates itself.
@@ -156,14 +156,44 @@ class SelfUpdate(Base):
             self.assertEqual(ds.self_update(now=1000 + i * ds.SELF_UPDATE_EVERY), "pin-mismatch", cat)
             self.assertNotIn("plugin update datastash@datastash", self.calls)
 
-    def test_at_most_once_a_day_even_when_it_failed(self):
-        self.ls = None  # unreachable
-        self.assertEqual(ds.self_update(now=1000), "no-release")
-        self.assertEqual(ds.self_update(now=1000 + 3600), "recent")
-        self.assertEqual(ds.self_update(now=1000 + ds.SELF_UPDATE_EVERY - 1), "recent")
+    def test_at_most_once_an_hour(self):
+        self.assertEqual(ds.SELF_UPDATE_EVERY, 3600)  # XLI-452: once an hour, not once a day
+        self.assertEqual(ds.self_update(now=1000), "current")
+        self.assertEqual(ds.self_update(now=1000 + 59 * 60), "recent")  # 59 minutes later: no check
         self.assertEqual(self.calls, ["ls-remote"])
-        self.assertEqual(ds.self_update(now=1000 + ds.SELF_UPDATE_EVERY), "no-release")
+        self.assertEqual(ds.self_update(now=1000 + 61 * 60), "current")  # 61 minutes later: one more ls-remote
         self.assertEqual(self.calls, ["ls-remote", "ls-remote"])
+
+    def test_a_newer_release_an_hour_later_is_picked_up(self):
+        self.assertEqual(ds.self_update(now=1000), "current")
+        self.ls, self.cat = tags((A, "refs/tags/v1.0.0"), (B, "refs/tags/v1.0.1")), catalog("v1.0.1", B)
+        self.assertEqual(ds.self_update(now=1000 + 30 * 60), "recent")
+        self.assertEqual(ds.self_update(now=1000 + 61 * 60), "updated")
+        self.assertEqual(self.calls, ["ls-remote", "ls-remote", "plugin marketplace update datastash",
+                                      "plugin update datastash@datastash"])
+
+    def test_a_failed_check_holds_for_the_hour(self):
+        cases = (("no-release", dict(ls=None)),
+                 ("marketplace-failed", dict(ls=tags((B, "refs/tags/v1.1.0")), rc=1)),
+                 ("pin-mismatch", dict(ls=tags((B, "refs/tags/v1.1.0")), cat=catalog("v1.1.0", D))),
+                 ("update-failed", None))
+        for result, how in cases:
+            Base.setUp(self)  # a fresh state file
+            self.calls.clear()
+            self.ls, self.cat, self.rc = tags((B, "refs/tags/v1.1.0")), catalog("v1.1.0", B), 0
+            if how is None:  # the marketplace refresh works, Claude Code's plugin update fails
+                self.patch("_run_claude", lambda args: self.calls.append(" ".join(args)) or (1 if "datastash@datastash" in args else 0))
+            else:
+                for k, v in how.items():
+                    setattr(self, k, v)
+            self.assertEqual(ds.self_update(now=1000), result)
+            n = len(self.calls)
+            for minutes in (1, 15, 30, 59):  # session starts within the hour: no retry, no network
+                self.assertEqual(ds.self_update(now=1000 + minutes * 60), "recent", (result, minutes))
+            self.assertEqual(len(self.calls), n, result)
+            self.assertEqual(self.state()["result"], result)
+            self.assertNotEqual(ds.self_update(now=1000 + 61 * 60), "recent", result)  # tried again after the hour
+            self.assertEqual(self.calls[n], "ls-remote", result)
 
     def test_failed_claude_steps_stop_there(self):
         self.ls, self.cat, self.rc = tags((B, "refs/tags/v1.1.0")), catalog("v1.1.0", B), 1
@@ -178,7 +208,8 @@ class SelfUpdate(Base):
     def test_turned_off_by_the_person_nothing_is_checked_or_run(self):
         self.ls, self.cat = tags((B, "refs/tags/v1.1.0")), catalog("v1.1.0", B)
         ds.set_self_update(False)
-        self.assertEqual(ds.self_update(now=1000), "off")
+        for minutes in (0, 59, 61, 24 * 60 + 1):  # off stays off: hourly or daily, no check at all
+            self.assertEqual(ds.self_update(now=1000 + minutes * 60), "off")
         self.assertEqual(self.calls, [])  # no tag check, no Claude Code run
         self.assertEqual(self.state(), {})  # not stamped: turning it back on checks at once
         ds.set_self_update(True)

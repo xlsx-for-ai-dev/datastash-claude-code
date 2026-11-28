@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.47**: datastash looks for a newer reviewed release at a fresh session start at most once an hour, instead of once a day, so a new release reaches you within the hour. Turning self-update off still stops every check.
 - **1.0.46**: When the guard refuses a call that names the datastash config folder, the refusal now also says: if you only named the folder in message text, say 'the datastash config folder' instead of its path and run it again. What is refused does not change.
 - **1.0.45**: The end-of-turn notes are one short line each: "update your status" and "N new messages from ...; read your inbox". Nothing else changes.
 - **1.0.44**: On a signed-in computer the datastash connector loads by itself: a "needs sign-in" mark Claude Code left behind is removed within seconds, a session that started with one says so plainly and the next one connects, and **datastash doctor** names such a mark as a problem and removes it; your agent never asks you to sign in again or to retype **/datastash:install** while this computer is signed in.

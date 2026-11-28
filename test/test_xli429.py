@@ -43,7 +43,7 @@ class StaleCheck(Base):
         self.assertEqual(ds.self_update(now=1000 + ds.SELF_UPDATE_STALE), "current")
         self.assertEqual(self.calls, ["ls-remote"])
 
-    def test_finished_check_still_holds_the_day(self):
+    def test_finished_check_still_holds_the_hour(self):
         self.write_state({"checked_at": 1000, "result": "current"})
         self.assertEqual(ds.self_update(now=1000 + ds.SELF_UPDATE_STALE + 60), "recent")
         self.assertEqual(self.calls, [])
