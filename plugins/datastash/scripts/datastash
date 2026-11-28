@@ -21523,7 +21523,8 @@ EST_MIN_STAGE_MINUTES = 20.0  # less than this was only a look at the card, not 
 EST_ACTIVE_HOURS = 24.0  # a card worked on this recently is in progress
 EST_MIN_CARDS = 5  # XLI-451: fewer finished cards than this to rest on: "not enough data yet", no number
 EST_WIDE = 2.0  # XLI-451: the middle half of those cards this far apart (high / low): the range is shown
-EST_V2_AT = 1795824000  # XLI-451 (2026-11-28T00:00Z): a stored estimate made before is made again while not done
+EST_V2_AT = 1795910400  # XLI-451 (2026-11-29T00:00Z, after the 1.0.48 release): any estimate stored before it, by
+# 1.0.47 or earlier (rows record no version), is made again while the card is not done
 EST_CACHE_VERSION = 3  # 2: each file keeps the parts its edits touched; 3: every cwd, nothing kept from left-off folders
 EST_PARTS = ("server", "plugin", "both")
 EST_LOOKBACK_PATH = os.path.join(STATE, "estimates-lookback.json")

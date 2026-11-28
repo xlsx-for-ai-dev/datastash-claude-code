@@ -181,6 +181,8 @@ class RecalcMath(Base):
         c.rows["X-1"]["estimated_at"] = ds._tpc_iso(ds.EST_V2_AT - DAY)  # XLI-451: a stage-based one, not done: made again
         self.assertEqual(ds.est_record(c, "Estimates", hist, ["X-1", "X-2"], now=now)[0][1], 60)
         self.assertEqual(ds.est_record(c, "Estimates", hist, ["X-2"], now=now)[0][1], 999)  # done: kept
+        c.rows["X-1"].update({"estimate_minutes": 60 * 3, "estimated_at": "2026-11-28T09:00:00.000Z"})
+        self.assertEqual(ds.est_record(c, "Estimates", hist, ["X-1"], now=now)[0][1], 60)  # 1.0.47, later on 11-28: made again
         self.assertEqual(ds.est_record(c, "Estimates", {}, ["X-3"], now=now), [("X-3", None, 0, None)])  # thin: nothing stored
         self.assertNotIn("X-3", json.dumps(c.writes))
 
