@@ -4821,8 +4821,8 @@ def setup_findings(project, me=None, deep=False):
                                 "the person restarts Claude Code or types /reload-plugins.", wake=True))
     if not signed_in() and not keyed_agent_here(project, me=me):  # XLI-385 item 4: an agent on its own key needs no login
         out.append(_finding("not_signed_in", "this folder's datastash agent has no key on this computer yet, so it "
-                            "can't get messages.", "the person types /datastash:install in this session (the plugin "
-                            "does every step)."))
+                            "can't get messages.", "the person types datastash sync you@email.com on every machine "
+                            "they are using."))
     # Key files: every key here must be a private file of this user; the folder's agent needs one.
     try:
         names = sorted(n for n in os.listdir(CONF) if n.endswith(".key"))
@@ -15879,7 +15879,7 @@ NOTE_FIELD = "datastash_note"  # the one field of a datastash tool answer an ins
 AGENT_ANSWER_RE = r"[A-Za-z0-9_\-]{43}"
 CMD_TOOL_RE = re.compile(r"mcp__.+__(ledger_agent_register|ledger_agent_key|ledger_agents_list|ledger_agents_note)")
 CMD_NOTE = "datastash note (install and uninstall; the plugin's own steps)"
-NO_CONNECTOR_LINE = "Type **datastash sync you@email.com**."  # XLI-427: no /mcp step; XLI-448: never retype /datastash:install
+NO_CONNECTOR_LINE = "Type **datastash sync you@email.com** on every machine you are using."  # XLI-427: no /mcp step; XLI-448: never retype /datastash:install
 MINT_LINE = 'datastash made a key for "{name}" (this session). datastash is on for "{name}".'
 ON_HEAD = "datastash is on for your agents:"
 REMOVE_LINE = "To remove one or many: **/datastash:uninstall** and we'll show you the list of agents."
@@ -16877,7 +16877,7 @@ EMAIL_CODE_LIFE = 600  # the emailed code works for 10 minutes
 LOGIN_STEP_KINDS = ("sync_email", "sync_code", "login_install", "login_uninstall", "fleet_create", "fleet_list",
                     "fleet_revoke", "computers_list", "computer_remove")  # XLI-419: the fleet-key and computers lines too
 LOGIN_STEP_WAIT = 25.0  # the Stop hook (30 s) waits this long at most for the plugin's own step to finish (XLI-427)
-SIGN_IN_FIRST_LINE = "Type **datastash sync you@email.com**"
+SIGN_IN_FIRST_LINE = "Type **datastash sync you@email.com** on every machine you are using."
 CHECK_EMAIL_LINE = "Check your email for a 6-digit code. Then type **datastash sync CODE** here."
 DONE_LINE = "Done."
 NAME_TAKEN_LINE = "That name is taken. Type /datastash:install NEWNAME."
@@ -23697,7 +23697,7 @@ SETUP_ROW_RETRY_SECONDS = float(os.environ.get("DATASTASH_SETUP_ROW_RETRY_SECOND
 WHO_TIMEOUT = 4  # the prompt hook has 10 s
 SETUP_CACHE_MAX = 7 * 86400
 NOT_SIGNED_IN_LINE = ("This computer is not signed in to datastash, so this folder's agent is not set up yet. Type "
-                      "**datastash sync you@email.com** to sign in.")  # card 1
+                      "**datastash sync you@email.com** on every machine you are using.")  # card 1
 NOT_SIGNED_IN_AI = (f"{SETUP_NOTE}: this folder has no datastash agent yet and this computer is not signed in to "
                     "datastash, so the plugin set nothing up and tried nothing. Never register an agent, get a key or "
                     "sign anything in yourself. Tell the person exactly this line, word for word, once: "
@@ -23728,7 +23728,7 @@ FULL_DDS = (
         ("A3", "The computer is unlocked: the person typed **datastash sync** once per OS user per machine.", "sync",
          "type **datastash sync** in this session", "the person"),
         ("A4", "This computer is signed in to datastash.", "signed_in",
-         "sign this computer in to datastash", "the person"),
+         "type **datastash sync you@email.com** on every machine you are using", "the person"),
         ("A5", "Clean sessions are on if the person wants code out of the session (**clean sessions**).", None, "", ""))),
     ("B. Running, automatic once set up", (
         ("B6", "Wake: the inbox listener runs, so messages wake the agent. No polling crons.", "listener",
@@ -23768,6 +23768,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.55": ("The sign-in line says to type **datastash sync you@email.com** on every machine you are using.",),
     "1.0.54": ("A guard refusal says to use the Edit tool to change one of your own files.",),
     "1.0.53": (
         "Use datastash first (C24): before you build a list, table, tracker, export or status by hand, or answer about a "

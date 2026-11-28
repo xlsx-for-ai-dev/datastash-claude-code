@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.55**: The sign-in step now says to type **datastash sync you@email.com** on every machine you are using.
 - **1.0.54**: When the guard refuses a call, the refusal now also says: to change one of your own files, use the Edit tool instead of sed, perl or awk. What is refused does not change.
 - **1.0.53**: Your agents use datastash first: before building a list, tracker, export or spreadsheet by hand, or answering about a plan or status from memory, they read or make the datastash tab, and a spreadsheet comes from datastash export (xlsx or csv). Nothing new is shown to you.
 - **1.0.51**: Estimates: a finished card no longer counts toward what is left in a list's total or its "done around" time, and reads just "done in 13.5 h"; a card's finished time also counts every session this computer saw, and a session's lead-in just before the card's first entry (time that ends before it, at most 3 h; never other work after it); an estimate with no cards of its kind to go on says "rough". The plugin now removes a hand-added datastash server only when Claude Code really treats it as a duplicate, and one that may have its own working sign-in only once the plugin's connector is confirmed working; **datastash doctor** shows each removal, its backup and the command to add it back.

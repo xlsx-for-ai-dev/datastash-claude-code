@@ -2394,7 +2394,7 @@ class SignInHint(Base):
         self.assertIsNone(found["not_signed_in"]["cmd"])
         err = io.StringIO()
         ds.auto_setup_check(self.proj, stream=err)
-        self.assertIn("types /datastash:install", err.getvalue())
+        self.assertIn("types datastash sync you@email.com on every machine they are using", err.getvalue())  # XLI-456
         self.assertNotIn("datastash login", err.getvalue())  # XLI-390 P1: no login path
         self.login_on_file()
         self.assertNotIn("not_signed_in", {f["id"] for f in ds.setup_findings(self.proj)})

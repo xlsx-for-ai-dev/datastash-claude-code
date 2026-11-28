@@ -92,7 +92,7 @@ Inside a Claude Code session:
 - **Install the plugin:** type **/plugin install datastash@datastash** and pick "for you"
 - **Restart:** quit Claude Code and start it again
 - **Turn it on:** type **/datastash:install**
-- **Sign in:** type **datastash sync you@email.com** (your own email)
+- **Sign in:** type **datastash sync you@email.com** (your own email) on every machine you are using
 - **Code:** type **datastash sync CODE**, with the 6-digit code from the email; the plugin shows "Done."
 
 After that:
@@ -105,7 +105,7 @@ In Claude chat on claude.ai, the desktop app and Cowork, nothing changes: the da
 usual **Connect** button. The plugin needs no shell or keychain there.
 
 **Updating from an earlier version.** An older install's sign-in keeps working. Anything not signed in signs in with
-**datastash sync you@email.com**, then **datastash sync CODE**. `datastash doctor` shows the mode, since when, and what
+**datastash sync you@email.com** on every machine you are using, then **datastash sync CODE**. `datastash doctor` shows the mode, since when, and what
 the connector gets on this host.
 
 About `datastash login`:
@@ -487,7 +487,7 @@ session (`state/session-agent-<session>.json`: its local name and id only), and 
 with no folder of its own is used as the session's agent, so typing `/datastash:install` again reuses it and makes no
 "-2". In any other folder `/datastash:install` makes that folder's own agent (after a home-folder install too). Any refusal is one line
 that says why and who refused (the plugin here, before anything is sent, or datastash, with its code and message). With
-no datastash connector the line is "Type **datastash sync you@email.com**, then **/datastash:install** again."
+no datastash connector the line is "Type **datastash sync you@email.com** on every machine you are using."
 
 After `/datastash:install` the plugin shows its result as plain text, which the AI repeats word for word as its whole reply. First this agent's line, then the agents datastash is on (name, public or private), anything waiting for you (one line each, with how to answer), and:
 
@@ -952,8 +952,8 @@ Common causes:
 - **The plugin was installed or turned on after the session started**: restart Claude Code or type `/reload-plugins`.
 - **A locked-down machine** where the install fails: the install needs to write `~/.claude/` and to reach github.com.
   If it can't, run from a copy with `claude --plugin-dir <copy>/plugins/datastash`.
-- **This computer isn't signed in**: type **datastash sync you@email.com**, then **datastash sync CODE** with the
-  code from the email.
+- **This computer isn't signed in**: type **datastash sync you@email.com** on every machine you are using, then **datastash sync CODE**
+  with the code from the email.
 - **New datastash tools not showing**: current versions of datastash tell Claude Code when its tools change; on an older
   session, start a new session (new and resumed sessions connect by themselves).
 
