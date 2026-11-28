@@ -113,6 +113,9 @@ Subcommands (run `datastash help`); `datastash --agent NAME COMMAND ...` runs an
   setup-row [--retry]       write this agent's own row in its Setup tab now
   self-update [--here]      check for a newer datastash and update it (the session start runs it); --here: in this process
   dds-update [--auto]       this agent's open list and every agent's together (the person's typed "DDS update")
+  dds [list|adopt ITEM|decline ITEM REASON]
+                            this agent's own rows in the "DDS implementation" tab: its decision per checklist item
+                            (setup items A1 to A4 are never declined) and datastash's status, which nobody sets
   outbox-send AGENT         send the writes kept on this computer for AGENT while datastash was away (started by itself)
   status-verify ID          the typed-answer checker: started by the plugin after the person's own typed answer, never
                             by an agent (a tool call that runs it is refused)
@@ -3046,10 +3049,16 @@ def cmd_check(_args):
             note8e = checklist_note(agent, project)
         except Exception:  # noqa: BLE001
             note8e = None
+        try:  # 1.0.49 (XLI-447): this agent's own open DDS implementation rows, model-only, once per change
+            n447 = dds_note(agent)
+            note8e = (note8e + " " + n447) if note8e and n447 else (note8e or n447)
+        except Exception:  # noqa: BLE001
+            pass
     ctx = pre + ctx + tail + (" " + note8e if note8e else "")
     emit(ctx)
     if key is not None and not is_person(agent):
         setup_row_kick(agent, project)  # 1.0.21 (card 8e): this agent's own Setup row, in the background
+        dds_rows_kick(agent, project)  # 1.0.49 (XLI-447): this agent's own DDS implementation rows, in the background
         skills_sync_kick(agent, project)  # XLI-416: the person's kept skills onto this computer, in the background
     if key is not None and out.get("chat_told") is not None and out.get("sid"):
         chat_told(s, out["sid"], out["chat_told"])  # XLI-391: told only after the session start printed it
@@ -15784,6 +15793,10 @@ def dds_update_text(d, auto=False):
         j = _clean(j, 300) if isinstance(j, str) else ""
         if j:
             lines.append(f"  - {j}")
+    # XLI-447: the steps only the person can take, from the DDS implementation tab; datastash hands each out once
+    for p in d.get("person_steps") or [] if isinstance(d.get("person_steps"), list) else []:
+        if isinstance(p, dict) and _clean(p.get("step"), 300):
+            lines.append(f"  - **For you ({_clean(p.get('agent'), 64) or 'an agent'}):** {_clean(p.get('step'), 300)}.")
     own = d.get("own") if isinstance(d.get("own"), dict) else {}
     lines += _dds_list_lines(own, mine=True)
     others = [x for x in d.get("agents") or [] if isinstance(x, dict) and _fold(str(x.get("agent") or "")) != _fold(str(own.get("agent") or ""))]
@@ -23018,6 +23031,13 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.49": (
+        "Your own rows in the \"DDS implementation\" tab (one per checklist item) are written by the plugin at session "
+        "start; datastash works out each status (in use, not in use, blocked) and nobody sets it. Record your own "
+        "decision on each: **datastash dds adopt ITEM**, or **datastash dds decline ITEM \"one-line reason\"** (A1 to A4 "
+        "are never declined); **datastash dds list** shows them. Act on your own open rows yourself and never show the "
+        "tab or a report of it to the person; datastash may wake you once with an inbox message about them.",
+    ),
     "1.0.48": (
         "**datastash estimate** counts a card's whole time (every PR and session, subagents too); too few finished "
         "cards says \"not enough data yet\", a wide spread shows its range.",
@@ -23771,6 +23791,280 @@ def cmd_self_check(args):
     return 0
 
 
+# ------------------------------------------------------------------ 1.0.49 (XLI-447, owner 11-28)
+# The "DDS implementation" tab: one row per agent per full-DDS item (sections A, B, C of FULL_DDS), kept by datastash.
+# The plugin writes only this agent's own rows (item, what, its own self-check as "reported", the one step and who) in the
+# background at session start, through the existing row door; datastash works out every status (in use / not in use /
+# blocked, from its own records and this check) and never takes one from the agent. The agent records its own decision
+# with `datastash dds adopt ITEM` / `datastash dds decline ITEM "reason"` (setup items A1 to A4 are never declined).
+# The agent is told its own open rows in model-only context, once per change; nothing about the tab is shown to the
+# person, except the person-only steps, which datastash puts once in the morning update.
+DDS_TAB = "DDS implementation"
+DDS_TAB_KEY = "key"
+DDS_REQUIRED = ("A1", "A2", "A3", "A4")
+DDS_SECTIONS = ("A", "B", "C")
+DDS_NOTE = "datastash note (DDS implementation; for you, the agent, only)"
+DDS_TIMEOUT = 20
+DDS_UNDECIDED = "not decided yet"
+DDS_HELP = """usage:
+  datastash dds [list]               your own rows in the "DDS implementation" tab: your decision and datastash's status
+  datastash dds adopt ITEM           you use this checklist item (e.g. C12)
+  datastash dds decline ITEM REASON  you don't, with a one-line reason; a declined item is never asked about again
+Setup items A1 to A4 are never declined. The status is datastash's own; nobody sets it. Never show this to the person."""
+
+
+def dds_items():
+    """[(id, what, kind, step, who)] of FULL_DDS sections A, B and C (D, the per-role extras, has no rows)."""
+    return [it for head, items in FULL_DDS if head[:1] in DDS_SECTIONS for it in items]
+
+
+def _dds_reported(kind, agent, here):
+    """This computer's own check of one item for the tab: "ok", "missing", "blocked: why" or "not checked"."""
+    if kind is None:
+        return None
+    if kind == "autoupdate":
+        try:
+            st, why = autoupdate_state()
+        except Exception:  # noqa: BLE001
+            st, why = None, None
+        if st == "blocked":
+            return "blocked: " + (_plain_typed(_clean(why, 180)) if why else "auto-update can't be saved on this computer")
+    v = _check_item(kind, agent, here)
+    return "ok" if v is True else "missing" if v is False else "not checked"
+
+
+def _dds_newest():
+    """The newest datastash this computer knows of: this session's, the installed one, or the one self-update fetched."""
+    best = plugin_version()
+    for v in (_installed_version(), read_json(SELF_UPDATE_FILE, {}).get("updated_to")):
+        if isinstance(v, str) and version_tuple(v) and (version_tuple(best) is None or version_tuple(v) > version_tuple(best)):
+            best = v
+    return best
+
+
+def dds_rows(agent, here, only=None):
+    """This agent's rows as the plugin sends them (never a status: that is datastash's)."""
+    out = []
+    for iid, what, kind, step, who in dds_items():
+        if only is not None and iid not in only:
+            continue
+        r = {"item": iid, "what": what}
+        rep = _dds_reported(kind, agent, here)
+        if rep is not None:
+            r["reported"] = rep
+            if step:
+                r["fix"], r["who"] = step, who
+        if iid == "A1":
+            r["version"], r["newest"] = plugin_version(), _dds_newest()
+        out.append(r)
+    return out
+
+
+def _dds_cache_path(agent):
+    return os.path.join(STATE, f"dds-{agent['slug']}.json")
+
+
+def _ensure_dds_tab(agent, key):
+    """The tab, made when this agent reaches none (datastash gives it its fixed columns)."""
+    try:
+        api_json("POST", "/api/v1/agent/tabs", key, body={
+            "workbook_id": agent["workbook_id"], "name": DDS_TAB, "key_column": DDS_TAB_KEY,
+            "columns": [{"name": DDS_TAB_KEY, "type": "text"}]}, timeout=DDS_TIMEOUT)
+    except ApiError as e:
+        if e.status != 409:
+            raise
+
+
+def read_dds_rows(agent, key, timeout=DDS_TIMEOUT):
+    """This agent's own rows of the tab: {item: cells}; None when there is no such tab it reaches. Saved for the note."""
+    out, cursor, me = {}, None, _fold(agent["name"])
+    for _ in range(50):
+        q = {"workbook_id": agent["workbook_id"], "tab": DDS_TAB, "limit": 200}
+        if cursor:
+            q["after"] = cursor
+        try:
+            body = api_json("GET", ROWS_PATH + "?" + urllib.parse.urlencode(q, quote_via=urllib.parse.quote), key,
+                            timeout=timeout)
+        except ApiError as e:
+            if e.status in (403, 404):
+                return None
+            raise
+        for r in body.get("rows") or []:
+            c = r.get("cells") if isinstance(r, dict) and not r.get("deleted") else None
+            if isinstance(c, dict) and _fold(str(c.get("agent") or "")) == me and isinstance(c.get("item"), str):
+                out[c["item"]] = c
+        cursor = body.get("cursor")
+        if not body.get("more") or not cursor:
+            break
+    try:
+        ensure_dirs()
+        write_private(_dds_cache_path(agent), json.dumps({"at": int(time.time()), "rows": out}))
+    except OSError:
+        pass
+    return out
+
+
+def write_dds_rows(agent, here):
+    """Write this agent's own rows (one call). "written", "no_key", or raises on a network or server fault."""
+    key = read_key(agent["slug"])
+    if not key:
+        return "no_key"
+    mark = os.path.join(STATE, f"dds-tab-{agent['slug']}.json")
+    if read_json(mark, {}).get("workbook_id") != agent["workbook_id"]:
+        _ensure_dds_tab(agent, key)
+        try:
+            ensure_dirs()
+            write_private(mark, json.dumps({"workbook_id": agent["workbook_id"]}))
+        except OSError:
+            pass
+    is_err, body = mcp_tool(key, "ledger_rows_upsert", {"workbook_id": agent["workbook_id"], "tab": DDS_TAB,
+                                                        "key": DDS_TAB_KEY, "rows": dds_rows(agent, here)},
+                            timeout=DDS_TIMEOUT)
+    if is_err:
+        raise ApiError(400, body if isinstance(body, dict) else {})
+    read_dds_rows(agent, key)
+    log(agent["slug"], "dds rows: written")
+    return "written"
+
+
+def dds_rows_kick(agent, here):
+    """Write the rows in the background (the hook goes on at once)."""
+    if agent is None or is_person(agent):
+        return
+    try:
+        spawn_detached([sys.executable, os.path.realpath(__file__), "--agent", agent["name"], "dds", "write",
+                        "--folder", here or ""], here if here and os.path.isdir(here) else HOME)
+    except OSError:
+        pass
+
+
+def _dds_open(rows):
+    """(undecided ids, [(id, status, why, fix)] the agent acts on): never a declined item, never a person's step."""
+    undecided, act = [], []
+    for iid in sorted(rows, key=lambda x: (x[:1], int(x[1:]) if x[1:].isdigit() else 0)):
+        c = rows[iid]
+        if c.get("decision") == DDS_UNDECIDED:
+            undecided.append(iid)
+        if c.get("decision") == "declined" or c.get("status") not in ("not in use", "blocked"):
+            continue
+        if _fold(str(c.get("who") or "")) in ("the person", "") or not c.get("fix"):
+            continue
+        act.append((iid, c.get("status"), _clean(c.get("why"), 200), _clean(c.get("fix"), 300)))
+    return undecided, act
+
+
+def dds_note(agent):
+    """The session start's model-only note on this agent's own open rows (from the last write), once per change; or None."""
+    if agent is None or is_person(agent):
+        return None
+    rows = read_json(_dds_cache_path(agent), {}).get("rows")
+    if not isinstance(rows, dict) or not rows:
+        return None
+    undecided, act = _dds_open(rows)
+    if not undecided and not act:
+        return None
+    parts = []
+    if undecided:
+        parts.append("not decided yet: " + ", ".join(undecided) + " (decide each: datastash dds adopt ID, or datastash dds "
+                     "decline ID \"one-line reason\"; A1 to A4 are never declined)")
+    for iid, st, why, fix in act:
+        parts.append(f"{iid} {st}" + (f" ({why})" if why else "") + f": {fix}")
+    text = (f"{DDS_NOTE}: your own rows in the \"{DDS_TAB}\" tab that need you. Never show, mention or send this to the "
+            "person; act yourself at your next seam. Steps only the person can take reach them once in the morning update "
+            "from datastash: never ask them yourself. " + "; ".join(parts) + ". datastash dds list shows your rows.")
+    told = os.path.join(STATE, f"dds-told-{agent['slug']}.json")
+    h = hashlib.sha256(text.encode()).hexdigest()
+    if read_json(told, {}).get("h") == h:
+        return None
+    try:
+        ensure_dirs()
+        write_private(told, json.dumps({"h": h, "at": int(time.time())}))
+    except OSError:
+        return None
+    return text
+
+
+def _dds_line(iid, c):
+    dec = _clean(c.get("decision"), 40) or DDS_UNDECIDED
+    if dec == "declined" and c.get("reason"):
+        dec += f" ({_clean(c.get('reason'), 200)})"
+    st = _clean(c.get("status"), 20) or "not written yet"
+    why = _clean(c.get("why"), 200)
+    line = f"  - {iid}: {dec}; {st}" + (f" ({why})" if why else "")
+    if c.get("fix"):
+        line += f". Fix: {_plain_typed(_clean(c.get('fix'), 300))} ({_clean(c.get('who'), 40)})"
+    return line
+
+
+def cmd_dds(args):
+    """`datastash dds [list | adopt ITEM | decline ITEM REASON | write]`: this agent's own rows of the DDS tab."""
+    rest = list(args)
+    if "--folder" in rest:
+        i = rest.index("--folder")
+        del rest[i:i + 2]
+    agent, here = _agent_here(args)
+    if agent is None or is_person(agent):
+        print("datastash: no agent here, so there are no DDS implementation rows.")
+        return 1
+    key = read_key(agent["slug"])
+    if not key:
+        print("datastash: this agent has no key here.")
+        return 1
+    sub = rest[0] if rest else "list"
+    try:
+        if sub == "write":
+            write_dds_rows(agent, here)
+            return 0
+        if sub in ("adopt", "decline"):
+            known = {it[0] for it in dds_items()}
+            item = (rest[1] if len(rest) > 1 else "").strip().upper()
+            if item not in known:
+                print(f"datastash: send a checklist item: one of {', '.join(sorted(known, key=lambda x: (x[:1], int(x[1:]))))}.")
+                return 1
+            reason = " ".join(rest[2:]).strip()
+            if sub == "decline" and item in DDS_REQUIRED:
+                print(f"datastash: {item} is a setup and safety item: it can't be declined. Nothing changed.")
+                return 1
+            if sub == "decline" and not reason:
+                print('datastash: a decline needs a one-line reason: datastash dds decline ITEM "reason". Nothing changed.')
+                return 1
+            mark = os.path.join(STATE, f"dds-tab-{agent['slug']}.json")
+            if read_json(mark, {}).get("workbook_id") != agent["workbook_id"]:
+                _ensure_dds_tab(agent, key)
+            row = dds_rows(agent, here, only={item})[0]
+            row["decision"] = "adopted" if sub == "adopt" else "declined"
+            if sub == "decline":
+                row["reason"] = reason
+            api_json("POST", ROWS_PATH, key, body={"workbook_id": agent["workbook_id"], "tab": DDS_TAB,
+                                                   "key": DDS_TAB_KEY, "row": row}, timeout=DDS_TIMEOUT)
+            rows = read_dds_rows(agent, key) or {}
+            c = rows.get(item) or {}
+            print(f"datastash: {item} is recorded as {c.get('decision') or row['decision']}; datastash's status: "
+                  f"{c.get('status') or 'worked out at the next write'}.")
+            return 0
+        if sub != "list":
+            print(DDS_HELP)
+            return 1
+        write_dds_rows(agent, here)
+        rows = read_dds_rows(agent, key) or {}
+    except ApiError as e:
+        msg = _clean(e.body.get("message") or (e.body.get("error") if isinstance(e.body.get("error"), str) else ""), 300)
+        print(f"datastash: not saved ({_body_code(e) or e.status}){': ' + msg if msg else ''}.")
+        return 1
+    except (urllib.error.URLError, httpclient.HTTPException, OSError, ValueError) as e:
+        print(f"datastash: datastash didn't answer just now ({type(e).__name__}); nothing changed.")
+        return 1
+    lines = [f"DDS implementation, {agent['name']} (your own rows; the status is datastash's, never set by hand):"]
+    order = [it[0] for it in dds_items()]
+    lines += [_dds_line(i, rows[i]) for i in order if i in rows] + [_dds_line(i, rows[i]) for i in rows if i not in order]
+    undecided, _act = _dds_open(rows)
+    if undecided:
+        lines.append(f"Not decided yet: {', '.join(undecided)}. Decide: datastash dds adopt ID, or datastash dds decline ID "
+                     "\"one-line reason\".")
+    print("\n".join(lines))
+    return 0
+
+
 # --- who are you
 def who_phrase(text):
     """("self", None), ("all", None), ("named", words) or None for the person's whole prompt."""
@@ -24207,7 +24501,8 @@ HELP_WORDS = ("-h", "--help")
 # XLI-435 #6: the commands whose own usage line is a constant; the rest answer with their entries of the help text
 OWN_USAGE = {"api": "API_USAGE", "share": "SHARE_USAGE", "repeat": "REPEAT_USAGE", "fingerprint": "FP_USAGE",
              "ci-report": "CI_USAGE", "eval-report": "EV_USAGE", "xlsx-test": "XT_USAGE", "time-per-card": "TPC_USAGE",
-             "heartbeat": "STEP_USAGE", "estimate": "EST_USAGE", "remember": "REMEMBER_USAGE", "timer": "TIMER_HELP"}
+             "heartbeat": "STEP_USAGE", "estimate": "EST_USAGE", "remember": "REMEMBER_USAGE", "timer": "TIMER_HELP",
+             "dds": "DDS_HELP"}
 HELP_SAME = {"repeats": "repeat", "estimates": "estimate", "timers": "timer", "unfilter": "filter", "disallow": "allow"}
 HOOK_COMMANDS = ("check", "listen", "end", "prompt", "agent-tool", "status-check", "map-refresh", "status-send",
                  "chat-save")
@@ -24263,7 +24558,7 @@ def command_table():
             "time-per-card": cmd_time_per_card, "heartbeat": cmd_heartbeat, "outbox-send": cmd_outbox_send,
             "chat-save": cmd_chat_save, "setup-row": cmd_setup_row, "self-check": cmd_self_check, "share": cmd_share,
             "remember": cmd_remember, "skills-sync": cmd_skills_sync, "repeat": cmd_repeat, "repeats": cmd_repeat,
-            "estimate": cmd_estimate, "estimates": cmd_estimate, "timer": cmd_timer, "timers": cmd_timer, "dds-update": cmd_dds_update,
+            "estimate": cmd_estimate, "estimates": cmd_estimate, "timer": cmd_timer, "timers": cmd_timer, "dds-update": cmd_dds_update, "dds": cmd_dds,
             "fleet-key": cmd_fleet_key, "fleet-setup": cmd_fleet_setup, "computers": cmd_computers, "computer": cmd_computers,
             "allow": cmd_allow, "disallow": lambda a: cmd_allow(a, disallow=True)}
 

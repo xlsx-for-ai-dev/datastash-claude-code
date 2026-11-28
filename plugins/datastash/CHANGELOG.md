@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.49**: Your agents keep their own datastash setup checklist up to date by themselves, in the background; nothing to type.
 - **1.0.48**: **datastash estimate** gives each card a figure from your finished cards' whole time (every PR and session, subagents included), not one stretch of work: a card already at work rests on cards that took longer, a wide spread shows its range, and too few finished cards says "not enough data yet" instead of a number.
 - **1.0.47**: datastash looks for a newer reviewed release at a fresh session start at most once an hour, instead of once a day, so a new release reaches you within the hour. Turning self-update off still stops every check.
 - **1.0.46**: When the guard refuses a call that names the datastash config folder, the refusal now also says: if you only named the folder in message text, say 'the datastash config folder' instead of its path and run it again. What is refused does not change.
