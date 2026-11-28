@@ -455,6 +455,136 @@ class Restore(Base):
         self.assertEqual(self.read(self.known), before, "what can't be recorded is never changed")
 
 
+class SelfOn(Base):
+    """XLI-446: at session start the plugin turns auto-update on by itself when it is off by default; the person's own
+    off stays off; a settings folder that can't be written gives one plain line and changes nothing."""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(setattr, ds, "all_agents", ds.all_agents)
+        ds.all_agents = lambda: [{"slug": "builder", "name": "builder"}]
+        self.cwd_folder = os.path.join(TMP, f"cwd-{self.id().rsplit('.', 1)[-1]}")
+        os.makedirs(self.cwd_folder)
+        old = os.getcwd()
+        os.chdir(self.cwd_folder)
+        self.addCleanup(os.chdir, old)
+
+    def test_off_by_default_gets_turned_on_and_recorded(self):
+        self.write(self.known, known())
+        self.assertEqual(ds.autoupdate_state(), ("off", None))
+        self.assertEqual(ds.autoupdate_session_note(), ds.AUTOUPDATE_SELF_ON_AI)
+        self.assertIs(json.loads(self.read(self.known))["datastash"]["autoUpdate"], True)
+        self.assertEqual(ds.autoupdate_state(), ("on", None))
+        self.assertEqual(ds.autoupdate_doctor_line(), ("ok", "auto-update: on for datastash."))
+        self.assertEqual(ds._au_record(), [{"file": self.known, "keys": ["datastash"], "had": False, "bak": True}],
+                         "the 1.0.17 install's own record, so the last uninstall puts it back")
+        self.assertIsNone(ds.autoupdate_session_note(), "already on: nothing more is said")
+        self.assertEqual(ds.restore_marketplace_autoupdate(), "off")
+        self.assertNotIn("autoUpdate", json.loads(self.read(self.known))["datastash"])
+        self.assertFalse(os.path.exists(os.path.join(self.cwd_folder, ".claude")), "never the folder fallback")
+
+    def test_a_settings_entry_without_a_value_is_turned_on_too(self):
+        self.write(self.settings, SETTINGS_TEXT)
+        self.write(self.known, known())
+        self.assertEqual(ds.autoupdate_session_note(), ds.AUTOUPDATE_SELF_ON_AI)
+        self.assertIs(json.loads(self.read(self.settings))["extraKnownMarketplaces"]["datastash"]["autoUpdate"], True)
+
+    def test_an_explicit_off_stays_off(self):
+        for where in ("known", "settings"):
+            with self.subTest(where):
+                if where == "known":
+                    self.write(self.known, known({"autoUpdate": False}))
+                else:
+                    self.write(self.known, known())
+                    self.write(self.settings, {"extraKnownMarketplaces": {"datastash": {"source": SOURCE,
+                                                                                        "autoUpdate": False}}})
+                before = {p: self.read(p) for p in (self.known, self.settings) if os.path.exists(p)}
+                self.assertEqual(ds.autoupdate_state(), ("person", None))
+                self.assertIsNone(ds.autoupdate_session_note())
+                self.assertEqual({p: self.read(p) for p in before}, before, "nothing written")
+                self.assertIsNone(ds._au_record())
+                kind, text = ds.autoupdate_doctor_line()
+                self.assertEqual(kind, "note")
+                self.assertIn("the person turned it off", text)
+                self.assertIsNone(ds._check_item("autoupdate", None, None), "the person's choice: not a missing item")
+
+    def test_an_off_the_person_set_after_the_plugin_turned_it_on_stays_off(self):
+        self.write(self.known, known())
+        self.assertEqual(ds.autoupdate_session_note(), ds.AUTOUPDATE_SELF_ON_AI)
+        d = json.loads(self.read(self.known))
+        d["datastash"]["autoUpdate"] = False  # the /plugin Marketplaces toggle
+        self.write(self.known, d)
+        self.assertIsNone(ds.autoupdate_session_note())
+        self.assertIs(json.loads(self.read(self.known))["datastash"]["autoUpdate"], False)
+
+    def test_settings_that_turn_updates_off_stay_off(self):
+        self.write(self.known, known())
+        os.environ["DISABLE_AUTOUPDATER"] = "1"
+        self.assertEqual(ds.autoupdate_state(), ("env", None))
+        self.assertIsNone(ds.autoupdate_session_note())
+        self.assertNotIn("autoUpdate", json.loads(self.read(self.known))["datastash"])
+
+    def test_no_agent_on_this_computer_turns_nothing_on(self):
+        self.write(self.known, known())
+        ds.all_agents = lambda: []
+        self.assertIsNone(ds.autoupdate_session_note(), "after the last uninstall, nothing is turned back on")
+        self.assertNotIn("autoUpdate", json.loads(self.read(self.known))["datastash"])
+
+    def test_no_marketplace_says_nothing(self):
+        self.write(self.known, {"other": OTHER})
+        self.assertIsNone(ds.autoupdate_session_note())
+        self.assertEqual(ds.autoupdate_doctor_line()[0], "note")
+
+    def test_an_unwritable_folder_gives_the_plain_line_and_changes_nothing(self):
+        if os.geteuid() == 0:
+            self.skipTest("root can write any file")
+        self.write(self.known, known())
+        before = self.read(self.known)
+        os.chmod(self.plugins, 0o555)
+        self.addCleanup(os.chmod, self.plugins, 0o700)
+        st, why = ds.autoupdate_state()
+        self.assertEqual(st, "blocked")
+        self.assertIn("is read-only; ask the box admin to make it writable", why)
+        note = ds.autoupdate_session_note()
+        self.assertEqual(note, ds.AUTOUPDATE_BLOCKED_AI.format(why=why))
+        self.assertIn("settings folder", note)
+        self.assertIn("Never ask them to type /datastash:install", note)
+        self.assertNotIn("type **/datastash:install**", note)
+        self.assertEqual(self.read(self.known), before, "nothing changed")
+        self.assertEqual(sorted(os.listdir(self.plugins)), ["known_marketplaces.json"], "no backup, no temp file")
+        self.assertIsNone(ds._au_record(), "no record either")
+        self.assertFalse(os.path.exists(os.path.join(self.cwd_folder, ".claude")), "never the folder fallback")
+        self.assertEqual(ds.autoupdate_doctor_line(), ("problem", f"auto-update: off and can't be saved: {why}."))
+        self.assertIs(ds._check_item("autoupdate", None, None), False)
+
+    def test_a_folder_another_user_owns_names_that_user(self):
+        real_stat, real_access = os.stat, os.access
+        target = os.path.realpath(self.plugins)
+
+        def fake_stat(p, *a, **k):
+            st = real_stat(p, *a, **k)
+            if os.path.realpath(p) == target:
+                return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, 0, 0) + tuple(st)[6:])
+            return st
+        self.addCleanup(setattr, os, "stat", real_stat)
+        self.addCleanup(setattr, os, "access", real_access)
+        os.stat = fake_stat
+        os.access = lambda p, m, *a, **k: False if os.path.realpath(p) == target else real_access(p, m, *a, **k)
+        self.write(self.known, known())
+        before = self.read(self.known)
+        st, why = ds.autoupdate_state()
+        self.assertEqual(st, "blocked")
+        self.assertIn(f"your settings folder ({ds._tilde(target)}) belongs to {ds._owner(0)}; ask the box admin to give "
+                      "it back", why)
+        self.assertIn(why, ds.autoupdate_session_note())
+        self.assertEqual(self.read(self.known), before, "nothing changed")
+
+    def test_the_checklist_no_longer_asks_the_person_to_retype_install(self):
+        a1 = [i for _h, items in ds.FULL_DDS for i in items if i[0] == "A1"][0]
+        self.assertNotIn("/datastash:install", a1[3])
+        self.assertEqual(a1[4], "the plugin")
+
+
 class JsonEdit(unittest.TestCase):
     def test_delete_is_the_inverse_of_set(self):
         for t, path in (('{"datastash":{"x":1}}', ["datastash"]), ('{"datastash":{}}', ["datastash"]),

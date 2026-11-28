@@ -64,6 +64,14 @@ What it adds:
   message; never in `claude -p`); the new version loads at the next start. The self-update above stays as the backstop,
   and since 1.0.27 it runs on its own, so a short `claude -p` run no longer cuts it off (a check cut off is tried again
   after 15 minutes, not the next day).
+- **Auto-update turns itself on** (1.0.43): at session start, while this computer has an agent, an auto-update that is
+  off by default (an install from before 1.0.17, or one never toggled) is turned on by the plugin itself, through the
+  same files, value and record as the install step above (so the last uninstall still puts it back); never the
+  folder-only fallback. The person's own off (`autoUpdate: false` on the datastash entry, from the `/plugin` toggle or
+  their settings) stays off, and so do the settings that turn updates off. When nothing that holds the setting can be
+  written, nothing is changed (never an owner or mode) and the agent gets one plain line, for example "your settings
+  folder (~/.claude/plugins) belongs to admin; ask the box admin to give it back", never "type /datastash:install".
+  `datastash doctor` shows auto-update's state and why.
 
 Requires `python3` (3.8 or later, standard library only) and Claude Code with plugin hooks.
 
