@@ -92,7 +92,7 @@ class CodeLimit(signin.EmailSignIn):
         self.assertEqual(line(300, "Too many sign-in codes for this computer. Wait a few minutes and try again."),
                          "Not done: too many sign-in codes for this computer. No code was sent. Try again in 5 minutes.")
         self.assertEqual(line(300, "Too many sign-in requests from this network. Wait a few minutes."),
-                         "Not done: too many sign-in codes from this network. No code was sent. Try again in 5 minutes.")
+                         "Not done: too many sign-in requests from this network. No code was sent. Try again in 5 minutes.")
         self.assertEqual(line(300, ""), "Not done: too many sign-in codes. No code was sent. Try again in 5 minutes.")
         self.assertIsNone(ds.code_limit_line(ds.ApiError(400, {"error": "bad_email"})))
         self.assertIsNone(ds.code_limit_line(ds.ApiError(429, {"error": "rate_limited"})))
@@ -103,9 +103,28 @@ class CodeLimit(signin.EmailSignIn):
                      path=ds.EMAIL_WAIT_PATH)
         _v, pid = self.prompt(f"datastash sync {EMAIL}")
         self.check(pid)
-        self.assertEqual(self.stop()["systemMessage"], "datastash: Not done: too many sign-in codes from this computer. "
+        self.assertEqual(self.stop()["systemMessage"], "datastash: Not done: too many sign-in requests from this computer. "
                                                        "No code was sent. Try again in 4 minutes.")
         self.assertEqual(self.paths(), [ds.EMAIL_WAIT_PATH])  # no code asked for
+
+    def test_a_waiting_check_your_email_never_shows_next_to_the_codes_result(self):
+        _v, pid = self.prompt(f"datastash sync {EMAIL}")
+        self.check(pid)  # no Stop or tool call yet: "Check your email" still waits (a slow request, a busy turn)
+        _v, pid = self.prompt("datastash sync 482913")
+        self.check(pid)
+        shown = self.stop()["systemMessage"]
+        self.assertTrue(shown.startswith("datastash: Done. "), shown)
+        self.assertNotIn("Check your email", shown)
+
+    def test_a_wrong_code_drops_it_too(self):
+        self.answers[ds.EMAIL_CODE_PATH] = (400, {"error": "invalid_code"})
+        _v, pid = self.prompt(f"datastash sync {EMAIL}")
+        self.check(pid)
+        _v, pid = self.prompt("datastash sync 482913")
+        self.check(pid)
+        shown = self.stop()["systemMessage"]
+        self.assertNotIn("Check your email", shown)
+        self.assertIn("Not done", shown)
 
     def test_another_refusal_keeps_its_own_line(self):
         self.answers[ds.EMAIL_START_PATH] = (400, {"error": "bad_email", "message": "Type datastash sync and your email"})

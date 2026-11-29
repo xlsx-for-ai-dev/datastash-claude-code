@@ -12874,6 +12874,22 @@ def add_outcome(sid, line):
         pass
 
 
+def drop_outcome(sid, line):
+    """XLI-488: take one waiting line out of this session's outcome (a later step made it out of date)."""
+    try:
+        rec = read_json(_outcome_path(sid), None)
+        lines = rec.get("lines") if isinstance(rec, dict) and isinstance(rec.get("lines"), list) else None
+        if not lines or line not in lines:
+            return
+        left = [x for x in lines if x != line]
+        if left:
+            write_private(_outcome_path(sid), json.dumps({"lines": left}))
+        else:
+            _drop(_outcome_path(sid))
+    except OSError:
+        pass
+
+
 def take_step_outcomes(sid):
     """XLI-430: the lines a finished sign-in step left for this session, once (a file check first: cheap on every tool
     call), and only once no step of this session is still running."""
@@ -17616,7 +17632,7 @@ LOGIN_STEP_AI = (f"{ONBOARD_NOTE}: the plugin does this step itself once it has 
 CHECKING_CODE_LINE = "Checking the code."
 # XLI-488: the email step's own first line; "Check your email" (or why no code was sent) comes once datastash answered
 ASKING_CODE_LINE = "Asking datastash for a code."
-CODE_LIMIT_LINE = "Not done: too many sign-in codes{whose}. No code was sent. Try again in {wait}."
+CODE_LIMIT_LINE = "Not done: too many sign-in {what}{whose}. No code was sent. Try again in {wait}."
 # XLI-435 (1.0.30 review): a line the hook itself already showed the person is shown once: the model never says it again
 LOGIN_SHOWN_AI = LOGIN_STEP_AI.split(" If you were in the middle of ")[0] + (
     " The plugin has already shown the person this line, so never repeat, reword or add to it: \"{line}\" If you "
@@ -17696,7 +17712,8 @@ def code_limit_line(e):
     else:
         mins = -(-secs // 60)
         wait = f"{mins} minutes" if mins < 90 else f"{-(-mins // 60)} hours"
-    return CODE_LIMIT_LINE.format(whose=" " + who.group(1).lower() if who else "", wait=wait)
+    what = "requests" if re.search(r"\bsign-in requests\b", msg, re.I) else "codes"  # the waiting request's own limit
+    return CODE_LIMIT_LINE.format(what=what, whose=" " + who.group(1).lower() if who else "", wait=wait)
 
 
 def email_sign_in_start(sid, email):
@@ -18091,6 +18108,10 @@ def login_step_verify(rec, pending=None):
             lines = computer_step(rec, rec["kind"], int(t * 1000))
         else:
             lines = login_uninstall(sid, int(t * 1000))
+        if rec["kind"] not in ("sync_email", "install_email"):
+            # XLI-488: a "Check your email" still waiting (shown at a later tool call, or after a slow request) is out
+            # of date once a later sign-in step has its result: never shown next to that result
+            drop_outcome(sid, _plain_typed(CHECK_EMAIL_LINE))
         for line in lines:
             add_outcome(sid, line)
         if lines and not os.path.exists(_outcome_path(sid)):
