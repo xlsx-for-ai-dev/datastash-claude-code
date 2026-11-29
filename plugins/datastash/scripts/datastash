@@ -25784,6 +25784,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.70": ("A headless run's **datastash implement** is answered by the plugin itself with its Not done line, with no model turn; nothing to adopt.",),
     "1.0.69": ("When the person types **datastash implement** (or **dds implement**), the plugin gives you a note: run **datastash dds implement**, adopt or decline each item it lists, then show **datastash dds summary** word for word.",),
     "1.0.68": ("The person can type **dds sync** (and **dds sync EMAIL**, **dds sync CODE**) wherever **datastash sync** works, with the same checks; nothing to adopt.",),
     "1.0.67": ("Your real waits are measured now (a notice until your next step, a helper agent until you read its result, an ask until the person answers, idle until the person types), timestamps only, in your Waits tab; nothing to adopt.",),
@@ -26962,8 +26963,27 @@ def _dds_undecided(rows):
     return out
 
 
+def headless_host_seen(chain=None):
+    """XLI-503 fix (1.0.70): True when the process table shows this hook under a Claude Code started headless
+    (-p/--print): the nearest Claude Code above it. Such a run never has a person's typed line (the checker refuses it
+    too), so the prompt hook answers it itself and no model turn runs. Unread or no Claude Code seen: False (the
+    checker still refuses anything not typed)."""
+    try:
+        chain = process_chain() if chain is None else chain
+        if not chain:
+            return False
+        c = next((x for x in chain if _is_cc(x)), None)
+        return c is not None and bool(c.get("headless") or _headless(c.get("flags") or []))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def implement_prompt_context(inp):
-    """The prompt hook's note to the agent for the person's typed "datastash implement" (file checks only: no network)."""
+    """The prompt hook's note to the agent for the person's typed "datastash implement" (file checks only: no network).
+    1.0.70: under a headless Claude Code (`claude -p`) the hook answers with the refusal line itself (a blocked prompt:
+    no model turn, so nothing starts and no decision is written in that run)."""
+    if headless_host_seen():
+        return {"show": _plain_typed(IMPLEMENT_NOT_TYPED_LINE)}
     agent = None
     if not off_here(inp):
         project = project_of(inp)

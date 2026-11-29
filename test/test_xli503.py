@@ -31,6 +31,27 @@ class TabServer(Server):
             self.rows[f"{name} · {r['item']}"]["decision"] = "adopted (required)"
 
 
+def cc(*flags):
+    return {"name": "claude", "bundle": "", "flags": list(flags), "headless": ds._headless(list(flags))}
+
+
+SHELL = {"name": "bash", "bundle": "", "flags": ["-c"], "headless": False}
+TERMINAL = [SHELL, cc("--model"), {"name": "tmux", "bundle": "", "flags": [], "headless": False}]  # the person's terminal
+PRINT = [SHELL, cc("-p", "--model"), SHELL, cc("--model")]  # `claude -p` (here started by another session's tool call)
+
+
+class Headless(unittest.TestCase):
+    def test_the_nearest_claude_code_started_headless(self):
+        for flags in (["-p"], ["--print"], ["-dp"], ["--print=x"], ["--model", "-p"]):
+            self.assertTrue(ds.headless_host_seen([SHELL, cc(*flags)]), flags)
+        self.assertTrue(ds.headless_host_seen(PRINT))
+
+    def test_an_interactive_or_unread_chain_is_not_seen(self):
+        for chain in (TERMINAL, [SHELL, cc()], [SHELL, cc("--model"), SHELL, cc("-p")], [SHELL], [], None):
+            with mock.patch.object(ds, "process_chain", lambda: chain):
+                self.assertFalse(ds.headless_host_seen(), chain)
+
+
 class Parse(unittest.TestCase):
     def test_both_forms_any_case_whole_line(self):
         for t in ("datastash implement", "dds implement", "DDS Implement", "Datastash IMPLEMENT.", "  dds implement  ",
@@ -49,7 +70,8 @@ class Implement(Base):
         super().setUp()
         self.srv = TabServer()
         self.p = [mock.patch.object(ds, "api_json", self.srv.api_json), mock.patch.object(ds, "mcp_tool", self.srv.mcp_tool),
-                  mock.patch.object(ds, "VERIFY_WAIT", 0.5), mock.patch.object(ds, "IMPLEMENT_WAIT", 2.0)]
+                  mock.patch.object(ds, "VERIFY_WAIT", 0.5), mock.patch.object(ds, "IMPLEMENT_WAIT", 2.0),
+                  mock.patch.object(ds, "process_chain", lambda: [dict(c) for c in TERMINAL])]
         for x in self.p:
             x.start()
 
@@ -169,6 +191,22 @@ class Implement(Base):
 
     def test_a_piped_claude_p_line_is_refused(self):
         self.prompt("datastash implement", writer=self.headless)
+        self.refused()
+
+    def test_claude_p_is_answered_by_the_hook_itself_and_starts_nothing(self):
+        # 1.0.70: the release e2e's `claude -p "datastash implement"`: the model paraphrased the relayed line and could
+        # still write decisions in its own turn. Now the hook blocks the prompt: no model turn, the line verbatim.
+        n = len(self.spawned)
+        with mock.patch.object(ds, "process_chain", lambda: [dict(c) for c in PRINT]):
+            for text in ("datastash implement", "DDS Implement"):
+                note = self.prompt(text, writer=self.headless)
+                self.assertEqual(self.last_hook.get("decision"), "block", self.last_hook)
+                self.assertTrue(self.last_hook["hookSpecificOutput"]["suppressOriginalPrompt"])
+                self.assertEqual(note, ds._plain_typed(ds.IMPLEMENT_NOT_TYPED_LINE))
+                self.assertTrue(note.startswith("Not done: DDS implementation starts only when you type"), note)
+                self.assertIn("Nothing changed.", note)
+        self.assertEqual([a for a in self.spawned[n:] if "status-verify" in a], [])  # no check started
+        self.assertFalse([f for f in os.listdir(ds.STATE) if f.startswith("status-pending-")])
         self.refused()
 
     def test_an_sdk_line_is_refused(self):
