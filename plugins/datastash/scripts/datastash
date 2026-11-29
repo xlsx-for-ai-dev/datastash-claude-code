@@ -12905,6 +12905,8 @@ def start_check(shape, kind, prompt, data):
                                                       "midturn": (kind in LOGIN_STEP_KINDS[:2] or kind in CLEAN_TYPED_KINDS)
                                                       and terminal_host_proven(),
                                                       "cwd": getattr(shape, "cwd", None)}))
+        if kind in LOGIN_STEP_KINDS:  # XLI-495: the person's sign-in or install turn, as save_cmd marks the connector's:
+            write_private(_turn_path(sid, ".cmd"), "1")  # it ends with the plugin's lines, never a status reminder
         spawn_detached([sys.executable, os.path.abspath(__file__), "status-verify", pid], CONF)
         return True
     except OSError:
@@ -24647,6 +24649,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.63": ("Signing in or installing with your email never ends with a request to update your status; nothing to adopt.",),
     "1.0.62": ("A new folder on a signed-in computer gets its own agent and key from the plugin itself at session start; nothing to call or run.",),
     "1.0.61": ("The install through the emailed code shows the install onboarding after its Done line, as every install does; nothing to adopt.",),
     "1.0.60": ("Self-update brings datastash to the newest release in every scope it is installed in (user and project); doctor names each copy and this folder's agent.",),

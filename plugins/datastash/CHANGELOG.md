@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.63**: Includes 1.0.62's change (1.0.62 was never published). Signing in or installing with your email (**datastash sync you@email.com**, the emailed code, or **/datastash:install** on that sign-in) now always ends with the Done line and the next step, never with a request to update the agent's status.
 - **1.0.62**: On a signed-in computer, a session in a new folder now sets up that folder's agent completely by itself: the agent is registered and its key is saved on this computer, with no step for you or the agent.
 - **1.0.61**: Installing with your email (**/datastash:install you@email.com**, then the emailed code) now ends like every other install: after the Done line, the sync line (while sync is off) or the first question, then the rest one step at a time.
 - **1.0.60**: datastash installed in more than one scope (for you and for a project) is now brought to the newest release in every scope by the plugin itself at session start, so a new session never loads an old copy; **datastash doctor** names each copy, says why and who can when a copy could not be updated, and names this folder's agent.

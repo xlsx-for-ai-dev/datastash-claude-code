@@ -434,7 +434,10 @@ step_O() {  # step_O <id>: the install onboarding (owner 11-25), in the install'
   sl="$(ds_py "$1" 'm._plain_typed(m.SYNC_TYPE_LINE)' 2>/dev/null | tail -n 1 | tr -d '"' | cut -c1-40)"  # bold shows as plain
   sy="$(ds_py "$1" 'm._plain_typed(m.SYNCED_LINE)' 2>/dev/null | tail -n 1 | tr -d '"' | cut -c1-40)"
   [[ -n "$sl" && -n "$sy" ]] || { fail "O: this plugin has no onboarding lines to show"; return; }
-  after="$(flat_after "datastash sync ")"
+  # XLI-495: read from the install's Done line (the last one), not after the last "datastash sync ": the model's own
+  # words after the Done line can repeat that phrase
+  after="$(flat_after "says: datastash: Done.")"
+  [[ "$(pane | grep -c 'says: datastash: Done.')" -gt 0 ]] || after="$(flat_after "datastash sync ")"
   if grep -qF "$sl" <<<"$after"; then
     pass "O: the sync line follows the Done line (sync is off)"
     grep -qF "$q2" <<<"$after" && fail "O: question 2 was shown with the sync line"
