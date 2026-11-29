@@ -2891,7 +2891,7 @@ def cmd_check(_args):
         except Exception:  # noqa: BLE001  never in the session's way
             joined = None
         try:
-            fleet_setup_kick(inp)  # a fleet login: this folder's agent is set up on it in the background
+            login_setup_kick(inp)  # XLI-493: this computer's login: this folder's agent is set up on it in the background
         except Exception:  # noqa: BLE001
             pass
         try:  # XLI-419: a computer signed out at datastash says so (why and when) and how to bring it back
@@ -17767,7 +17767,48 @@ def email_sign_in_code(sid, code, name, here):
     return [with_onboarding(line, sid, NEXT_SESSION_LINE) if _login_done(line) else line]
 
 
+class _FolderSetupLock:
+    """XLI-493: one setup of a folder's agent at a time on this computer (the session start's background setup and the
+    person's typed /datastash:install in the same folder). None where there is no file locking."""
+
+    def __init__(self, here):
+        h = hashlib.sha256(os.path.realpath(here).encode()).hexdigest()[:16]
+        self.path = os.path.join(STATE, f"setup-{h}.lock")
+
+    def __enter__(self):
+        ensure_dirs()
+        self.fd = None
+        if fcntl is not None:
+            self.fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            fcntl.flock(self.fd, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *a):
+        if self.fd is not None:
+            fcntl.flock(self.fd, fcntl.LOCK_UN)
+            os.close(self.fd)
+
+
+def _keyed_here(here):
+    """This folder's own agent when its key is on this computer, else None."""
+    a = agent_for(os.path.realpath(here))
+    return a if a is not None and read_key(a["slug"]) else None
+
+
 def login_install(name, here):
+    """This folder's agent on this computer's login, one setup of a folder at a time (XLI-493): when this folder's agent
+    got its key while this one waited (the other setup), that is the result; else _login_install. The person's line."""
+    if not (isinstance(name, str) and name and isinstance(here, str) and here):
+        return INSTALL_FAILED_LINE
+    before = _keyed_here(here)
+    with _FolderSetupLock(here):
+        a = None if before is not None else _keyed_here(here)
+        if a is not None:
+            return DONE_LINE if a["slug"] == slug(name) else INSTALL_DONE_LINE.format(name=a["name"])
+        return _login_install(name, here)
+
+
+def _login_install(name, here):
     """This folder's agent on this computer's login: register, its first key (bound, only_if_no_key), the pickup with its
     answer key, saved here (mode 600) and linked. The person's one line."""
     tok = login_token() if isinstance(name, str) and name and isinstance(here, str) and here else None
@@ -18202,10 +18243,11 @@ def fleet_join():
     return FLEET_JOINED_LINE.format(fleet=fleet)
 
 
-def fleet_setup_kick(inp):
-    """On a fleet machine's login, a folder with no agent of its own: set it up on the login in the background (once per
-    folder per AUTO_SETUP_RETRY), as /datastash:install does."""
-    if fleet_login() is None:
+def login_setup_kick(inp):
+    """On this computer's own login (the emailed code, or a fleet key's join), a folder with no agent of its own: set it
+    up on the login in the background (once per folder per AUTO_SETUP_RETRY), as /datastash:install does. XLI-493: the
+    plugin's own code registers, gets the bound key and saves it (mode 600); no model step, so no model can stall it."""
+    if not email_login():
         return
     project, me = project_of(inp), this_session(inp)
     name = auto_setup_name(project, me, inp)
@@ -18220,16 +18262,22 @@ def fleet_setup_kick(inp):
 
 
 def cmd_fleet_setup(args):
-    """Background only (the session start on a fleet machine): this folder's agent on the fleet login."""
+    """Background only (the session start on a signed-in computer): this folder's agent on this computer's login. The
+    command keeps its 1.0.24 name; XLI-493 runs it on every login of this computer, not only a fleet one."""
     def val(flag):
         i = args.index(flag) if flag in args else -1
         return args[i + 1] if 0 <= i < len(args) - 1 else None
     name, here = val("--name"), val("--folder")
-    if fleet_login() is None or not name or not here:
+    if not email_login() or not name or not here:
         return 1
+    if auto_setup_name(os.path.realpath(here), None) is None:
+        return 0  # set up meanwhile (the person's typed install), or no longer a folder to set up
     line = login_install(name, os.path.realpath(here))
-    log("enroll", "fleet setup: " + ("done" if _login_done(line) else "not done"))
+    log("enroll", "login setup: " + ("done" if _login_done(line) else "not done"))
     return 0 if _login_done(line) else 1
+
+
+fleet_setup_kick = login_setup_kick  # the 1.0.24 name
 
 
 def cmd_computers(_args):
@@ -24426,8 +24474,10 @@ def cmd_heartbeat(args):
 #    here: a datastash connector answer seen on this computer, or Claude Code's own `claude mcp list` saying it is
 #    connected; never a read of Claude Code's own secret stores), a session whose folder has no agent of its own gets one
 #    with no person step: its listener wakes the session once with the plugin's own two connector calls (register with
-#    the auto-name, then the key with this machine's code_challenge); the key is collected and saved as at install. Never
-#    in the person's main session, a folder left off or private, the home folder or "/", a folder whose agent the person
+#    the auto-name, then the key with this machine's code_challenge); the key is collected and saved as at install.
+#    XLI-493: on this computer's OWN login (the emailed code or a fleet key) there is no model step at all: the session
+#    start's background step registers the agent, gets its bound key and saves it (login_setup_kick, login_install).
+#    Never in the person's main session, a folder left off or private, the home folder or "/", a folder whose agent the person
 #    uninstalled (only their typed /datastash:install brings it back), right after an uninstall, or while this session's
 #    typed install runs. A computer that is NOT signed in is said plainly (the session start, and a one-time wake per
 #    folder per day); nothing is tried, and there is no /mcp text.
@@ -24470,6 +24520,10 @@ NOT_SIGNED_IN_AI = (f"{SETUP_NOTE}: this folder has no datastash agent yet and t
 SETTING_UP_AI = (f"{SETUP_NOTE}: this folder has no datastash agent yet; this computer is signed in, so the plugin sets "
                  "it up itself (its steps come as a datastash note). Never register an agent or get a key in any other "
                  "way.")
+LOGIN_SETTING_UP_AI = (f"{SETUP_NOTE}: this folder has no datastash agent yet; this computer is signed in, so the plugin "
+                       "is setting it up itself now, in the background: it registers the agent and saves its key on "
+                       "this computer. There is no call to make and nothing to run or tell the person. Never register "
+                       "an agent or get a key yourself.")
 CHECKING_AI = (f"{SETUP_NOTE}: this folder has no datastash agent yet; the plugin is checking whether this computer is "
                "signed in to datastash and sets the agent up itself if it is. Never register an agent or get a key "
                "yourself.")
@@ -24532,6 +24586,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.62": ("A new folder on a signed-in computer gets its own agent and key from the plugin itself at session start; nothing to call or run.",),
     "1.0.61": ("The install through the emailed code shows the install onboarding after its Done line, as every install does; nothing to adopt.",),
     "1.0.60": ("Self-update brings datastash to the newest release in every scope it is installed in (user and project); doctor names each copy and this folder's agent.",),
     "1.0.59": ("Your agent_id is in the session-start note, and the connector's agent tools (tabs, inbox, hand-offs, "
@@ -24866,8 +24921,8 @@ def auto_setup_wake(inp, project, me):
     """The listener's one wake for a folder with no agent on a signed-in computer: the plugin's own setup steps; None
     otherwise (not signed in: nothing is tried, and the next session start says so plainly)."""
     name = auto_setup_name(project, me, inp)
-    if name is None or fleet_login() is not None:
-        return None  # XLI-419: a fleet login's folder is set up by the session start's background step, never the model
+    if name is None or email_login():
+        return None  # XLI-419, XLI-493: on this computer's login the session start's background step sets it up, never the model
     if AUTO_SETUP_WAIT > 0:
         time.sleep(AUTO_SETUP_WAIT)
         name = auto_setup_name(project, me, inp)  # the person's typed install may have started meanwhile
@@ -24887,6 +24942,8 @@ def no_agent_setup_note(inp, project, me):
     """The session start's line for a folder with no agent here (or None to keep the older line)."""
     if auto_setup_name(project, me, inp) is None:
         return None
+    if email_login():
+        return LOGIN_SETTING_UP_AI  # XLI-493: the background step does it all
     k = signin_known()
     if k == "in":
         return SETTING_UP_AI

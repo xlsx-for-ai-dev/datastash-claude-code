@@ -39,7 +39,7 @@
 #      (signed in already: no code), so the uninstall below is not A's last one (the last agent's uninstall takes the
 #      whole datastash folder, sign-in included); "/datastash:uninstall <FOLDER>" typed in a third folder's session (a
 #      signed-in computer registers that folder as its own agent "notes-<run>" at session start, so no session here is
-#      agent-less any more): done; the server no longer lists it, "<FOLDER>-2" (B) and "keep-<run>" are left alone, its key file on A is gone,
+#      agent-less any more; XLI-493: its key file is on A after that first session): done; the server no longer lists it, "<FOLDER>-2" (B) and "keep-<run>" are left alone, its key file on A is gone,
 #      the sign-in stays; then "/datastash:install" in its own folder again: the same name (no "-2"), on the server.
 #   Z  cleanup, pass or fail: "/datastash:uninstall all" and the typed "remove all N" from a signed-in computer of this
 #      run ("Auto-update is off for datastash." on that last uninstall); then the account's agent list is read from the
@@ -597,6 +597,10 @@ step_R() {  # the owner's install, uninstall, reinstall gate on computer A, whic
     || { fail "R: the uninstall by name did not say it was done"; show_tail; }
   idle; say "R: what the person sees:"; after_typed "/datastash:uninstall $FOLDER" | tail -n 8
   stop
+  # XLI-493: the new folder's own agent is set up by the plugin itself, its key saved here, with no model step
+  wait_until "[[ -e $H_A/.config/datastash/agent-notes-$RS.key ]]" 60 \
+    && pass "R: the new folder's first session saved its own agent's key (\"notes-$RS\"), with no step for the person or the model" \
+    || fail "R: no key file for \"notes-$RS\" after the new folder's first session (XLI-493)"
   names="$(account_names A)"; say "R: the account's agent list on the server: ${names:-could not be read}"
   [[ -n "$names" ]] && ! on_account A "$FOLDER" && pass "R: the server no longer lists \"$FOLDER\"" || fail "R: the server still lists \"$FOLDER\" (or the list could not be read)"
   on_account A "$FOLDER-2" && on_account A "$keep" && pass "R: the other agents (\"$FOLDER-2\" on B, \"$keep\" here) are left alone" || fail "R: another agent went too"

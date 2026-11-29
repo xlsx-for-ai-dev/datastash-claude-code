@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Offline tests for XLI-493 (plugin 1.0.62): a new folder on a signed-in computer saves its own agent's key by itself.
+Before: on this computer's own login (the emailed code), the session start in a new folder woke the MODEL with two
+connector calls; the connector rides on that login, so datastash answered the key call with a pickup code (not
+"collect: ready"), and the key was saved only if the model piped that code into `datastash fetch`, which the setup note
+itself forbade. The agent was registered on the server and its key never reached this computer.
+Now:
+- The session start on a computer with its own login starts the plugin's background setup for a folder with no agent:
+  register (the folder's name), its first key bound to a verifier that never leaves this process (only_if_no_key), the
+  pickup, saved here mode 600 and linked to this folder. No wake and no connector step for the model; the session-start
+  note says there is nothing to call.
+- Never in a folder whose agent the person uninstalled, the home folder, a folder left off, or with no login here.
+- One setup per folder at a time: the person's typed /datastash:install in the same folder, after or during the
+  background setup, finds the key and says Done (no second register, no second key).
+- A computer with no login of its own (a connector sign-in only) keeps the 1.0.21 wake (collect: ready).
+No network; a throwaway HOME and config folder, enforced by test/harness.py.
+Run: python3 -I test/test_xli493.py"""
+import json
+import os
+import stat
+import sys
+import threading
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from test_install import ANSWER, KEY, OWN, WB, Base, ds  # noqa: E402
+import harness  # noqa: E402
+
+REFRESH, ACCESS = "dsrt_" + "r" * 40, "dsat_" + "a" * 40
+LOGIN_ANSWER, GRANT = "dsak_" + "g" * 43, "99999999-8888-7777-6666-555555555555"
+FILES = ("LOGIN_FILE", "LOGIN_REFRESH_FILE", "LOGIN_ACCESS_FILE", "LOGIN_LOCK_FILE", "EMAIL_LOGIN_FILE", "FLEET_LOGIN_FILE",
+         "FLEET_KEY_FILE")
+
+
+class NewFolderKey(Base):
+    def setUp(self):
+        super().setUp()
+        for k in FILES + ("_keychain_set", "setup_row_kick", "computer_signed_in", "AUTO_SETUP_WAIT"):
+            self.saved.setdefault(k, getattr(ds, k))
+        for k in FILES:
+            setattr(ds, k, os.path.join(ds.CONF, os.path.basename(getattr(ds, k))))
+        ds._keychain_set = lambda token: False
+        ds.setup_row_kick = lambda agent, here: None
+        ds.computer_signed_in = lambda deep=False: True
+        ds.AUTO_SETUP_WAIT = 0
+        os.makedirs(ds.STATE, exist_ok=True)
+        self.answers.update({
+            ds.AGENT_REGISTER_PATH: (200, {"agent_id": OWN, "name": "web-app", "notes_tabs": [{"workbook_id": WB}]}),
+            ds.AGENT_KEY_PATH: (200, {"pickup_code": "pickup-code-123456"}),
+            ds.PICKUP_PATH: (200, {"agent_id": OWN, "name": "web-app", "key": KEY, "answer_key": ANSWER}),
+        })
+
+    def signed_in(self):
+        """This computer signed in with the emailed code (no agent in this folder yet)."""
+        ds._save_login(REFRESH, ACCESS, 900, LOGIN_ANSWER, GRANT)
+        ds.write_private(ds.EMAIL_LOGIN_FILE, json.dumps({"at": 1}))
+
+    def start_inp(self, sid="s1", folder=None):
+        return {"session_id": sid, "cwd": folder or self.folder, "hook_event_name": "SessionStart",
+                "transcript_path": self.transcript(sid)}
+
+    def bg(self):
+        return [a for a, _cwd in self.spawned if "fleet-setup" in a]
+
+    def run_bg(self):
+        argv = self.bg()[-1]
+        i = argv.index("fleet-setup")
+        return ds.cmd_fleet_setup(argv[i + 1:])
+
+    def paths(self):
+        return [c[1] for c in self.calls]
+
+    def test_the_session_start_saves_the_new_folders_key_with_no_model_step(self):
+        self.signed_in()
+        inp = self.start_inp()
+        ds.login_setup_kick(inp)
+        self.assertEqual(len(self.bg()), 1, "the session start started no background setup")
+        self.assertIsNone(ds.auto_setup_wake(inp, self.folder, ds.this_session(inp)))  # no wake for the model
+        self.assertEqual(ds.no_agent_setup_note(inp, self.folder, ds.this_session(inp)), ds.LOGIN_SETTING_UP_AI)
+        self.assertNotIn("ledger_agent", ds.LOGIN_SETTING_UP_AI)
+        self.assertEqual(self.run_bg(), 0)
+        self.assertEqual(self.paths()[:3], [ds.AGENT_REGISTER_PATH, ds.AGENT_KEY_PATH, ds.PICKUP_PATH])
+        self.assertEqual(ds.read_key("web-app"), KEY)
+        self.assertEqual(stat.S_IMODE(os.stat(ds.key_path("web-app")).st_mode), 0o600)
+        self.assertEqual(ds.agent_for(self.folder)["name"], "web-app")
+        self.assertEqual(ds.agent_for(self.folder)["agent_id"], OWN)
+        # set up: the next session start starts nothing
+        self.spawned.clear()
+        ds.login_setup_kick(self.start_inp("s2"))
+        self.assertEqual(self.bg(), [])
+
+    def test_the_key_is_bound_to_this_computer_and_only_ever_this_new_agents_first_key(self):
+        self.signed_in()
+        ds.login_setup_kick(self.start_inp())
+        self.run_bg()
+        reg = [c for c in self.calls if c[1] == ds.AGENT_REGISTER_PATH][0]
+        key = [c for c in self.calls if c[1] == ds.AGENT_KEY_PATH][0]
+        self.assertEqual((reg[2], key[2]), (ACCESS, ACCESS))  # this computer's own login, nothing else
+        self.assertEqual(reg[3]["name"], "web-app")
+        body = key[3]
+        self.assertEqual((body["name"], body["agent_id"], body["only_if_no_key"]), ("web-app", OWN, True))
+        self.assertEqual(body["agent_proof"], reg[3]["agent_proof"])
+        self.assertRegex(body["code_challenge"], r"^[A-Za-z0-9_\-]{43}$")
+        self.assertFalse(os.listdir(ds.PENDING) if os.path.isdir(ds.PENDING) else [])  # the verifier never hit disk
+
+    def test_a_refused_key_saves_nothing(self):
+        self.signed_in()
+        self.answers[ds.AGENT_KEY_PATH] = (409, {"error": "agent_has_key"})
+        ds.login_setup_kick(self.start_inp())
+        self.assertEqual(self.run_bg(), 1)
+        self.assertIsNone(ds.read_key("web-app"))
+        self.assertNotIn(ds.PICKUP_PATH, self.paths())
+
+    def test_a_typed_install_after_the_background_setup_says_done_and_sends_nothing_more(self):
+        self.signed_in()
+        ds.login_setup_kick(self.start_inp())
+        self.run_bg()
+        n = len(self.calls)
+        v, _pid = self.slash("/datastash:install")
+        self.assertIn(ds.DONE_LINE, json.dumps(v))
+        self.assertEqual(self.run_bg(), 0)  # a second background run: set up already, nothing sent
+        self.assertEqual(self.paths()[n:].count(ds.AGENT_REGISTER_PATH), 0)
+        self.assertEqual(self.paths()[n:].count(ds.AGENT_KEY_PATH), 0)
+
+    def test_two_setups_of_one_folder_at_once_register_once(self):
+        self.signed_in()
+        gate, started = threading.Event(), threading.Event()
+        real = ds.http
+
+        def slow_http(method, path, *a, **k):
+            if path == ds.AGENT_REGISTER_PATH and not started.is_set():
+                started.set()
+                gate.wait(5)
+            return real(method, path, *a, **k)
+        ds.http = slow_http
+        out = {}
+        t = threading.Thread(target=lambda: out.setdefault("bg", ds.login_install("web-app", self.folder)))
+        t.start()
+        started.wait(5)
+        t2 = threading.Thread(target=lambda: out.setdefault("typed", ds.login_install("web-app", self.folder)))
+        t2.start()
+        t2.join(0.5)
+        self.assertTrue(t2.is_alive(), "the second setup did not wait for the first")
+        gate.set()
+        t.join(5)
+        t2.join(5)
+        self.assertEqual((out["bg"], out["typed"]), (ds.DONE_LINE, ds.DONE_LINE))
+        self.assertEqual(self.paths().count(ds.AGENT_REGISTER_PATH), 1)
+        self.assertEqual(self.paths().count(ds.AGENT_KEY_PATH), 1)
+
+    def test_never_where_the_plugin_must_not_set_up(self):
+        self.signed_in()
+        home = self.start_inp(folder=ds.HOME)
+        ds.login_setup_kick(home)
+        gone = os.path.realpath(harness.tmpdir(self, prefix="gone-", dir=os.path.dirname(self.folder)))
+        ds.write_private(ds._auto_mark_path(gone), json.dumps({"at": 1}))  # an old try: due again
+        real = ds._folder_uninstalled
+        ds._folder_uninstalled = lambda here: os.path.realpath(here) == gone
+        self.addCleanup(setattr, ds, "_folder_uninstalled", real)
+        ds.login_setup_kick(self.start_inp(folder=gone))
+        self.assertEqual(self.bg(), [])
+
+    def test_no_login_here_no_background_setup_and_the_connector_wake_stays(self):
+        ds.login_setup_kick(self.start_inp())
+        self.assertEqual(self.bg(), [])
+        self.assertEqual(ds.cmd_fleet_setup(["--name", "web-app", "--folder", self.folder]), 1)
+        self.assertEqual(self.calls, [])
+        inp = self.start_inp()
+        self.assertEqual(ds.auto_setup_wake(inp, self.folder, ds.this_session(inp)), ds.AUTO_SETUP_AI.format(name="web-app"))
+
+
+if __name__ == "__main__":
+    unittest.main()
