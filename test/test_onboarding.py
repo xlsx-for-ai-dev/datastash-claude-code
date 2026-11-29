@@ -473,7 +473,7 @@ class Functions(OnboardBase):
         self.assertIn("Show asks", names)  # XLI-415: its gate is open
         self.assertIn("Show DDS stats", names)  # card 8b: its gate is open (1.0.19)
         self.assertEqual([n for n, _t in dict(ds.features())["Cost"]], ["Time per card", "Show DDS stats"])
-        self.assertIn("  - **Show DDS stats:** your agents, what they used, and the time datastash saved you, any time.",
+        self.assertIn("  - **Show DDS stats:** the hours your agents waited, measured, with DDS on and off, any time.",
                       ds.features_post())
         keep = ds.FEATURES_LIVE
         try:

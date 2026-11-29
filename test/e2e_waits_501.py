@@ -9,7 +9,7 @@ A real notice wait, end to end:
      posts to the agent's inbox;
   4. PASS needs: the listener opens a notice wait when it sees the message; the real PreToolUse hook (the plugin's own
      `agent-tool` command, hook JSON on stdin, E2E_GAP seconds later) ends it as one row (label notice, about E2E_GAP
-     seconds); the plugin's send puts that row in the agent's "Waits: <test name>" tab and its day in "Waits per day:
+     seconds); the plugin's own background send (never a send by hand) puts that row in the agent's "Waits: <test name>" tab and its day in "Waits per day:
      <test name>"; both rows are read back from datastash and hold only labels and times;
   5. the A/B day (the switch the checker sets after the person's typed "datastash dds off for a day"): a second real
      notice opens a wait but wakes nobody (no wake line, the held-wake log line), and is recorded and sent as DDS off.
@@ -37,6 +37,19 @@ SID = "e2e50100-0000-4000-8000-%012d" % (int(time.time()) % 10 ** 12)
 def fail(why):
     print(f"FAIL: {why}")
     sys.exit(1)
+
+
+def wait_rows(ds, key, wb, tab, k, ok=lambda c: True, within=120):
+    """The tab's row with key k, read back from datastash, once the plugin's background send has put it there."""
+    end = time.time() + within
+    while time.time() < end:
+        err, got = ds.mcp_tool(key, "ledger_rows_get", {"workbook_id": wb, "tab": tab, "keys": [k]})  # the tab is keyed
+        cells = [x.get("cells", x) for x in (got.get("rows") or [])] if not err and isinstance(got, dict) else []
+        cells = [c for c in cells if isinstance(c, dict) and c.get("key") == k and ok(c)]
+        if cells:
+            return cells
+        time.sleep(3)
+    return []
 
 
 def main():
@@ -109,24 +122,20 @@ def main():
         if abs(r["start"] - opened) > 0.01 or not (acted - 1 <= r["end"] <= acted + 30):
             fail("the row's times are not the notice's arrival and the next step")
         print(f"recorded: {json.dumps({k: r[k] for k in ('key', 'label', 'seconds', 'dds')})}")
-        n = ds.waits_send(dict(ds.read_json(ds.conf_path(tslug), {}), slug=tslug), key)
-        if n < 1:
-            fail("nothing was sent to the tab")
-        err, got = ds.mcp_tool(key, "ledger_rows_get", {"workbook_id": wb, "tab": ds.WAITS_TAB.format(name=name),
-                                                         "keys": [r["key"]]})  # by key: the tab is keyed
-        cells = [x.get("cells", x) for x in (got.get("rows") or [])] if not err and isinstance(got, dict) else []
-        cells = [c for c in cells if isinstance(c, dict) and c.get("key") == r["key"]]
+        # no send by hand: the plugin's own background send (started by the hook when the wait closed, or the
+        # listener's) puts the row in the tab
+        cells = wait_rows(ds, key, wb, ds.WAITS_TAB.format(name=name), r["key"])
         if not cells:
-            fail(f"the row is not in the tab ({got.get('code') if isinstance(got, dict) else got})")
+            fail("the background send did not put the row in the tab within 120 s")
+        print(f"row in the tab {time.time() - acted:.1f} s after the wait closed (background send)")
+        if "(soon after they closed)" not in open(logp).read():
+            fail("the row did not go by the background send the closed wait started")
         c = {k: v for k, v in cells[0].items() if not k.startswith("_")}
         if not {"key", "label", "start", "end", "seconds", "dds"} <= set(c) or c["label"] != "notice to next step":
             fail(f"the tab row is not the wait: {sorted(c)}")
         print(f"tab row read back: {json.dumps({k: c[k] for k in ('label', 'start', 'end', 'seconds', 'dds')})}")
         day = ds._waits_day(r["start"])
-        err, got = ds.mcp_tool(key, "ledger_rows_get", {"workbook_id": wb, "tab": ds.WAITS_DAY_TAB.format(name=name),
-                                                         "keys": [day]})
-        drows = [x.get("cells", x) for x in (got.get("rows") or [])] if not err and isinstance(got, dict) else []
-        drows = [d for d in drows if isinstance(d, dict) and d.get("key") == day]
+        drows = wait_rows(ds, key, wb, ds.WAITS_DAY_TAB.format(name=name), day)
         if not drows:
             fail("the day row is not in the per-day tab")
         print(f"day row read back: {json.dumps({k: drows[0].get(k) for k in ('day', 'waited_seconds', 'dds_on_seconds', 'dds_off_seconds')})}")
@@ -160,11 +169,8 @@ def main():
         if [(x["label"], x["dds"]) for x in rows] != [("notice", "off")]:
             fail(f"off day: expected one notice row with DDS off, got {[(x.get('label'), x.get('dds')) for x in rows]}")
         print(f"off day: no wake; recorded {json.dumps({k: rows[0][k] for k in ('label', 'seconds', 'dds')})}")
-        ds.waits_send(dict(ds.read_json(ds.conf_path(tslug), {}), slug=tslug), key)
-        err, got = ds.mcp_tool(key, "ledger_rows_get", {"workbook_id": wb, "tab": ds.WAITS_DAY_TAB.format(name=name),
-                                                         "keys": [day]})
-        drows = [x.get("cells", x) for x in (got.get("rows") or [])] if not err and isinstance(got, dict) else []
-        drows = [d for d in drows if isinstance(d, dict) and d.get("key") == day]
+        drows = wait_rows(ds, key, wb, ds.WAITS_DAY_TAB.format(name=name), day,
+                          ok=lambda d: bool(d.get("dds_off_seconds")))  # the background send again, no send by hand
         if not drows or not drows[0].get("dds_off_seconds"):
             fail("off day: the day row has no DDS-off seconds")
         print(f"day row read back: {json.dumps({k: drows[0].get(k) for k in ('day', 'waited_seconds', 'dds_on_seconds', 'dds_off_seconds')})}")

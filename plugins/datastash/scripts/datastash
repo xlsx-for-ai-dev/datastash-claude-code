@@ -117,6 +117,7 @@ Subcommands (run `datastash help`); `datastash --agent NAME COMMAND ...` runs an
                             this agent's own rows in the "DDS implementation" tab: its decision per checklist item
                             (setup items A1 to A4 are never declined) and datastash's status, which nobody sets
   outbox-send AGENT         send the writes kept on this computer for AGENT while datastash was away (started by itself)
+  waits-send AGENT          send AGENT's measured waits to its Waits tabs soon after they close (started by itself)
   status-verify ID          the typed-answer checker: started by the plugin after the person's own typed answer, never
                             by an agent (a tool call that runs it is refused)
   COMMAND --help            any command's usage; help writes and sends nothing (words after -- are never read as help)
@@ -3446,6 +3447,7 @@ def _listen_loop(agent, s, session_id, printer, me=None, mine=None, project=None
     # for, never neither.
     catching_up = True
     pending_since = None  # when the first arrival not yet woken for was seen
+    got_new = False  # XLI-501: an item turned new in the pages read since the last notice check
     chat_next = time.time() + CHATSTASH_FIRST  # XLI-391: when to read the person's chatstash setting next
     log(s, f"listen: start session={session_id[:8]} parent={parent}")
     # The local status copy, refreshed beside the inbox poll; for an agent, only while the listener polls with a live
@@ -3454,8 +3456,8 @@ def _listen_loop(agent, s, session_id, printer, me=None, mine=None, project=None
     # XLI-307: the project map of each linked git folder, mapped again only when HEAD moves (never for the person).
     start_map_refresher(agent, live)
     start_outbox_sender(agent, live)  # XLI-408: the kept writes go out in the background once datastash answers
-    if not is_person(agent) and printer is None:
-        start_waits_sender(agent, live, hello_stop)  # XLI-501: the measured waits go to the agent's own tabs
+    if not is_person(agent):
+        start_waits_sender(agent, live, hello_stop)  # XLI-501: the measured waits go to the agent's own tabs (hook or watch)
 
     def pause(seconds):
         _sleep(seconds, parent)
@@ -3471,6 +3473,8 @@ def _listen_loop(agent, s, session_id, printer, me=None, mine=None, project=None
             try:
                 if parent is not None and not _parent_alive(parent):
                     log(s, "listen: session gone; stops")
+                    if not is_person(agent):
+                        waits_session_gone(s, session_id)  # XLI-501: its open waits close at its last activity
                     return 0
                 if me is not None and not is_person(agent) and is_main_session(me):
                     # This session became the person's main session: it never wakes as an agent again. (Its Stop hook starts
@@ -3530,14 +3534,14 @@ def _listen_loop(agent, s, session_id, printer, me=None, mine=None, project=None
                         if me is not None and not is_person(agent) and is_main_session(me):
                             log(s, "listen: this session is now the person's datastash main; agent listener stops")
                             return 0
-                        if not is_person(agent) and ab_off(s):
+                        until = ab_off_until(s) if not is_person(agent) else None
+                        if until is not None:
                             # XLI-501: the person's typed A/B day: no wake for this agent, from the hook or a watch (the
-                            # waits are still measured); the items are marked told, as after a wake
+                            # waits are still measured). Nothing is marked told and no wake is recorded, so the pacing
+                            # afterwards is as if the day never happened; the items wait, and once the window ends (looked
+                            # at again every AB_RECHECK_SECONDS, so a typed "dds on" counts soon) they wake it once.
                             log(s, f"listen: {len(ids)} arrived; no wake (DDS off for the A/B day)")
-                            try:
-                                announce_ids(agent, ids, time.time())
-                            except OSError as e:
-                                log(s, f"listen: announced state not saved ({type(e).__name__})")
+                            pending_since = min(until, time.time() + AB_RECHECK_SECONDS) - WAKE_GATHER_SECONDS
                             continue
                         msg = wake_text(agent, n, ids)
                         log(s, f"listen: wake, {len(ids)} arrived, {n} new")
@@ -3628,13 +3632,17 @@ def _listen_loop(agent, s, session_id, printer, me=None, mine=None, project=None
                 if not applied:
                     pause(random.uniform(0.2, 1.0))  # another process moved the cursor; read again shortly
                     continue
+                got_new = got_new or bool(arrived)
                 if more:
                     if not items:
                         pause(random.uniform(1.0, 2.0))  # "more" with an empty page: keep a floor
                     continue
                 catching_up = False
-                if fresh and not is_person(agent):
-                    waits_notice(s)  # XLI-501: a notice arrived: the measured wait runs until the agent's next step
+                if got_new and not is_person(agent):
+                    # XLI-501: a notice arrived: the measured wait runs until the agent's next step (only a new arrival:
+                    # items held back on an off day are not new notices each poll)
+                    waits_notice(s, sid=session_id if printer is None else None)
+                got_new = False
                 if fresh and pending_since is None:
                     pending_since = time.time() - (WAKE_GATHER_SECONDS if wait == 0 else 0)
                 elif arrived and pending_since is not None and pending_since > time.time():
@@ -12135,7 +12143,11 @@ def take_morning(c):
             write_private(MORNING_PATH, json.dumps({"shown": today}))
     except OSError:
         return []
-    return [x for x in (_clean(v, 600) for v in server) if x] + extra
+    return [x for x in (_clean(v, 600) for v in server) if x and not MORNING_ESTIMATE_RE.search(x)] + extra
+
+
+# XLI-501 (owner 11-29, "measurements only"): the server's estimated "saved you X hours" line is never shown
+MORNING_ESTIMATE_RE = re.compile(r"\bsaved you\b.*\bhours?\b|\bhours?\b.*\bsaved\b", re.I)
 
 
 def render_status_all(here, me, install=False, live_timeout=10, only=None, for_person=False):
@@ -16954,7 +16966,7 @@ FEATURES = (
 FEATURES_GATED = (
     ("Seeing your agents", "Morning update", "Show asks", "every open ask across all your agents in one list.",
      "XLI-415"),
-    ("Cost", "Time per card", "Show DDS stats", "your agents, what they used, and the time datastash saved you, any time.",
+    ("Cost", "Time per card", "Show DDS stats", "the hours your agents waited, measured, with DDS on and off, any time.",
      "card 8b"),
 )
 FEATURES_LIVE = frozenset({"card 8b", "XLI-415"})  # the gates that are live on prod; add one here when its card ships (card 8b: 1.0.19; XLI-415 with it)
@@ -17252,6 +17264,11 @@ WAITS_LABEL_WORDS = {"notice": "notice to next step", "subagent": "subagent to r
 WAITS_KEEP = 31 * 86400  # rows kept on this computer (sent ones); the tabs keep them all
 WAITS_MIN_SECONDS = 1  # a wait under a second is not a wait
 WAITS_SEND_EVERY = float(os.environ.get("DATASTASH_WAITS_SEND_EVERY", "300"))  # the listener's send, about every 5 min
+WAITS_FIRST_SEND = float(os.environ.get("DATASTASH_WAITS_FIRST_SEND", "5"))  # the listener's first send, soon after it starts
+WAITS_SOON = float(os.environ.get("DATASTASH_WAITS_SOON", "10"))  # a wait just closed goes out about this soon (background)
+WAITS_SOON_ROUNDS = 6  # the background send goes round again while rows came in meanwhile, at most this often
+WAITS_KICK_HOLD = 300  # a background send started this recently (and not done) is not started again
+WAITS_ACT_EVERY = 30  # a session's last activity is written at most this often from its tool calls (always at a turn end)
 WAITS_TIMELINE_PAGES = 20  # event-log pages read per send (50 events each); the rest at the next send
 WAITS_SID_RECHECK = 600  # a session with no agent of its own is looked up again after this long
 WAITS_TAB = "Waits: {name}"
@@ -17260,6 +17277,7 @@ WAITS_PAGE = 200
 AGENT_EVENTS_PATH = "/api/v1/agent/events"  # XLI-366: the agent's own event log (ledger_agent_status "timeline")
 AB_PATH = os.path.join(CONF, "dds-ab.json")  # {"agents": {slug: [{"from", "until", "by"}]}} (the person's typed switch)
 AB_LENGTH = 86400
+AB_RECHECK_SECONDS = float(os.environ.get("DATASTASH_AB_RECHECK_SECONDS", "60"))  # a held wake looks again this often
 AB_KINDS = ("dds_ab_off", "dds_ab_on")
 AB_OFF_RE = re.compile(r"\s*(?:datastash\s+)?dds\s+off\s+for\s+(?:a|one|1)\s+day\s*[.!]?\s*", re.I)
 AB_ON_RE = re.compile(r"\s*(?:datastash\s+)?dds\s+(?:back\s+)?on\s*[.!]?\s*", re.I)
@@ -17271,6 +17289,7 @@ AB_OFF_ALREADY = "DDS wake-ups are already off for {agent} until {until}. Nothin
 AB_ON_DONE = "DDS wake-ups are on again for {agent}."
 AB_ON_ALREADY = "DDS wake-ups were already on for {agent}. Nothing changed."
 AB_NO_AGENT = "This folder has no datastash agent, so nothing changed. Type **/datastash:install** first."
+AB_NOT_READ = "The plugin could not read this prompt, so nothing changed. Type it again on its own."
 STATS_HEAD = "DDS stats (measured waits only, days in UTC)"
 STATS_NONE = "  - **Measured waits:** none recorded on this computer yet."
 STATS_NO_AB = ("  - **Measured difference:** no A/B day yet. To measure one, type **datastash dds off for a day** in an "
@@ -17309,7 +17328,7 @@ def _waits_read(s):
     st["new"] = []
     if not isinstance(st.get("open"), dict):
         st["open"] = {}
-    for k in ("idle", "sub"):
+    for k in ("idle", "sub", "act"):
         if not isinstance(st["open"].get(k), dict):
             st["open"][k] = {}
     if not isinstance(st.get("asks"), dict):
@@ -17329,16 +17348,81 @@ def _waits_update(s, fn):
         st = _waits_read(s)
         changed = fn(st)
         new = st.pop("new", [])
+        kick = False
         if new:
             fd = os.open(_waits_rows_path(s), os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)
             with os.fdopen(fd, "a") as f:
                 f.write("".join(json.dumps(r) + "\n" for r in new))
+            kick = _waits_kick_due(st, s)
         if changed or new:
             st.setdefault("since", time.time())
             write_private(_waits_path(s), json.dumps(st))
-        return st
     finally:
         lock.close()
+    if kick:
+        _waits_kick(s)
+    return st
+
+
+def _waits_kick_due(st, s):
+    """Under the waits lock, after new rows: True (and marked) when a background send should start for them now, so a
+    closed wait reaches the tabs soon whatever the listener does (one at a time; none for a private agent)."""
+    if WAITS_SOON < 0 or WAITS_SEND_EVERY <= 0 or os.environ.get("DATASTASH_NO_NETWORK") == "1":
+        return False
+    if _waits_num(st.get("kick_at")) and time.time() - st["kick_at"] < WAITS_KICK_HOLD:
+        return False  # one is on its way: it takes these rows too before it ends
+    agent = read_json(conf_path(s), None)
+    if not isinstance(agent, dict) or not agent.get("workbook_id") or agent.get("via") \
+            or is_person(dict(agent, slug=s)) or not shares_from(dict(agent, slug=s)):
+        return False
+    st["kick_at"] = time.time()
+    return True
+
+
+def _waits_kick(s):
+    try:
+        spawn_detached([sys.executable, os.path.realpath(__file__), "waits-send", s], HOME)
+    except OSError as e:
+        log(s, f"waits: background send not started ({type(e).__name__})")
+        _waits_update(s, lambda st: st.pop("kick_at", None) is not None)
+
+
+def cmd_waits_send(args):
+    """Internal (started detached when a wait closes): send this agent's new waits soon, then again while more came in
+    meanwhile; it ends once all are sent (or at a failure: they go at the next send). Prints nothing."""
+    if len(args) != 1 or not re.fullmatch(r"[a-z0-9][a-z0-9\-]{0,63}", args[0]):
+        return 1
+    s = args[0]
+    for _ in range(WAITS_SOON_ROUNDS):
+        time.sleep(max(0.0, WAITS_SOON))
+        rec, key = read_json(conf_path(s), None), read_key(s)
+        if not isinstance(rec, dict) or not key:
+            break
+        try:
+            n = waits_send(dict(rec, slug=s), key)
+            if n:
+                log(s, f"waits: sent {n} measured wait rows (soon after they closed)")
+        except Exception as e:  # noqa: BLE001  the rows stay and go at the next send
+            log(s, f"waits: not sent ({type(e).__name__})")
+            return 0
+        done = []
+
+        def fn(st):
+            mark = st.get("sent_to") if isinstance(st.get("sent_to"), int) else 0
+            try:
+                left = os.path.getsize(_waits_rows_path(s)) > mark
+            except OSError:
+                left = False
+            if not left:
+                st.pop("kick_at", None)
+                done.append(True)
+            return True
+
+        _waits_update(s, fn)
+        if done:
+            return 0
+    _waits_update(s, lambda st: st.pop("kick_at", None) is not None)
+    return 0
 
 
 def _waits_num(v):
@@ -17356,6 +17440,13 @@ def ab_off(s, at=None):
     """True while the person's typed A/B switch has DDS wake-ups off for agent s (at: that time; default now)."""
     at = time.time() if at is None else at
     return any(w["from"] <= at < w["until"] for w in ab_windows(s))
+
+
+def ab_off_until(s, at=None):
+    """The end of the off window agent s is in at that time (default now), or None while DDS is on."""
+    at = time.time() if at is None else at
+    live = [w["until"] for w in ab_windows(s) if w["from"] <= at < w["until"]]
+    return max(live) if live else None
 
 
 def ab_mode(s, at):
@@ -17477,8 +17568,11 @@ def _waits_hook(inp, now):
     sub_stop = ev == "SubagentStop"
     if inp.get("agent_id") and not sub_stop:
         return None  # a subagent's own tool calls: not the agent's waits
-    if ev not in ("PreToolUse", "PostToolUse", "PostToolUseFailure", "UserPromptSubmit", "Stop", "SubagentStop"):
+    if ev not in ("PreToolUse", "PostToolUse", "PostToolUseFailure", "UserPromptSubmit", "Stop", "SubagentStop",
+                  "SessionEnd", "SessionStart"):
         return None
+    if ev == "SessionStart" and inp.get("source") != "resume":
+        return None  # a resumed session: what it left open (no SessionEnd, a crash) closes at its last activity
     if ev in ("PostToolUse", "PostToolUseFailure") and inp.get("tool_name") not in ("Agent", "Task"):
         return None  # nothing to end: no file is read
     s = _waits_agent(inp)
@@ -17490,10 +17584,25 @@ def _waits_hook(inp, now):
 
     def fn(st):
         o, changed = st["open"], False
+        if ev in ("SessionEnd", "SessionStart"):
+            return _waits_end_session(st, s, sid)
+        if ev != "PreToolUse" or now - (o["act"].get(sid) or 0) >= WAITS_ACT_EVERY:
+            o["act"][sid] = now  # the session's last activity: where a wait it leaves open at its end closes
+            if len(o["act"]) > 50:
+                o["act"] = dict(sorted(o["act"].items(), key=lambda kv: kv[1] or 0)[-50:])
+            changed = True
         if ev in ("PreToolUse", "UserPromptSubmit"):
             if _waits_num(o.get("notice")) and o["notice"] <= now:
-                _waits_add(st, s, "notice", o["notice"], now)
-                o["notice"] = None
+                other = o.get("notice_sid")
+                if other and other != sid:
+                    # the notice came to another session that ended with no SessionEnd (a crash, a kill): it closes at
+                    # that session's last activity, never at this later step
+                    end = o["act"].get(other)
+                    if _waits_num(end):
+                        _waits_add(st, s, "notice", o["notice"], min(end, now))
+                else:
+                    _waits_add(st, s, "notice", o["notice"], now)
+                o["notice"], o["notice_sid"] = None, None
                 changed = True
             changed = _waits_close_subs(st, s, now) or changed
             if sid in o["idle"]:
@@ -17528,14 +17637,52 @@ def _waits_hook(inp, now):
     return _waits_update(s, fn)
 
 
-def waits_notice(s, now=None):
-    """The listener saw a new inbox item for agent s: a notice wait starts now, unless one is already waiting."""
+def _waits_end_session(st, s, sid):
+    """The session sid ended (or was resumed after it ended with no SessionEnd): every wait it left open closes at its
+    last activity, never later (no time with no agent running is recorded); one that starts after it is dropped."""
+    o = st["open"]
+    last = o["act"].pop(sid, None)
+    changed = last is not None
+    if sid in o["idle"]:
+        if _waits_num(last):
+            _waits_add(st, s, "idle", o["idle"][sid], last)
+        del o["idle"][sid]
+        changed = True
+    if _waits_num(o.get("notice")) and o.get("notice_sid") in (sid, None):
+        if _waits_num(last):
+            _waits_add(st, s, "notice", o["notice"], last)
+        o["notice"], o["notice_sid"] = None, None
+        changed = True
+    for k, v in list(o["sub"].items()):
+        if isinstance(v, dict) and v.get("sid") == sid:
+            if _waits_num(last):
+                _waits_add(st, s, "subagent", v.get("at"), last)
+            del o["sub"][k]
+            changed = True
+    return changed
+
+
+def waits_session_gone(s, sid):
+    """The listener saw its session's process end: the waits that session left open close at its last activity."""
+    if not isinstance(sid, str) or not sid:
+        return None
+    try:
+        return _waits_update(s, lambda st: _waits_end_session(st, s, sid))
+    except Exception as e:  # noqa: BLE001  never in the listener's way
+        log(s, f"waits: session end {type(e).__name__}")
+        return None
+
+
+def waits_notice(s, now=None, sid=None):
+    """The listener saw a new inbox item for agent s: a notice wait starts now, unless one is already waiting. sid: the
+    session the listener wakes (a wait it leaves open closes at that session's end)."""
     now = time.time() if now is None else now
 
     def fn(st):
         if _waits_num(st["open"].get("notice")):
             return False
         st["open"]["notice"] = now
+        st["open"]["notice_sid"] = sid if isinstance(sid, str) and sid else None
         return True
 
     try:
@@ -17566,8 +17713,9 @@ def _waits_day(t):
 
 
 def waits_by_day(rows):
-    """{day: {"on": seconds, "off": seconds}}: the measured waiting of each UTC day, overlaps counted once (a wait that
-    runs past midnight counts in each day it covers), split by whether DDS was on or off when the wait began."""
+    """{day: {"on": seconds, "off": seconds, "all": seconds}}: the measured waiting of each UTC day, overlaps counted once
+    (a wait that runs past midnight counts in each day it covers), split by whether DDS was on or off when the wait began;
+    "all" is the day's waiting with every overlap counted once (an on wait overlapping an off one too)."""
     spans = {}
     for r in rows:
         if not isinstance(r, dict) or not (_waits_num(r.get("start")) and _waits_num(r.get("end"))):
@@ -17578,7 +17726,8 @@ def waits_by_day(rows):
             nxt = (int(a // 86400) + 1) * 86400.0
             spans.setdefault(day, {}).setdefault(mode, []).append((a, min(b, nxt)))
             a = nxt
-    return {d: {m: _union_seconds(v.get(m, [])) for m in ("on", "off")} for d, v in spans.items()}
+    return {d: dict({m: _union_seconds(v.get(m, [])) for m in ("on", "off")},
+                    all=_union_seconds(v.get("on", []) + v.get("off", []))) for d, v in spans.items()}
 
 
 def _waited_in(rows, a, b):
@@ -17685,7 +17834,7 @@ def ab_prompt_context(inp):
     shape = hook_shape(inp)
     if agent is None or shape is None:
         return ("datastash dds: nothing changed. Make no datastash calls and run no command for it. Your whole reply is "
-                "exactly this line: \"" + AB_NO_AGENT + "\"")
+                "exactly this line: \"" + (AB_NO_AGENT if agent is None else AB_NOT_READ) + "\"")
     if not start_check(shape, kind, prompt, {"slug": agent["slug"]}):
         return None
     return ("datastash dds: the plugin itself does this once it has checked the person typed it. Make no datastash calls "
@@ -17797,12 +17946,17 @@ def waits_send(agent, key):
         if is_err:
             raise ApiError(400, body if isinstance(body, dict) else {})
     days = waits_by_day(waits_rows(s)[0])
-    touched = sorted({_waits_day(t) for r in todo for t in (r["start"], r["end"])})
+    touched = set()
+    for r in todo:  # every UTC day a wait touches, the days between its start and end too
+        t = int(r["start"] // 86400)
+        while t <= int(r["end"] // 86400):
+            touched.add(_waits_day(t * 86400))
+            t += 1
     drows = []
-    for d in touched:
-        on, off = (int(round(days.get(d, {}).get(m, 0))) for m in ("on", "off"))
-        drows.append({"key": d, "day": d, "waited_seconds": on + off, "dds_on_seconds": on, "dds_off_seconds": off,
-                      "waited_hours": round((on + off) / 3600, 2)})
+    for d in sorted(touched):
+        on, off, both = (int(round(days.get(d, {}).get(m, 0))) for m in ("on", "off", "all"))
+        drows.append({"key": d, "day": d, "waited_seconds": both, "dds_on_seconds": on, "dds_off_seconds": off,
+                      "waited_hours": round(both / 3600, 2)})
     if drows:
         is_err, body = mcp_tool(key, "ledger_rows_upsert", {"workbook_id": wb, "tab": WAITS_DAY_TAB.format(name=name),
                                                             "rows": drows, "key": "key"}, timeout=60)
@@ -17874,8 +18028,18 @@ def waits_rows_from(data):
 
 
 def waits_sender(agent, live, stop):
+    """The listener's send (hook or watch): soon after it starts (a listener that a wake ends quickly still sends), then
+    about every WAITS_SEND_EVERY; each send also reads the ask times."""
     s = agent["slug"]
-    while not stop.wait(WAITS_SEND_EVERY * random.uniform(0.9, 1.1)):
+    first = [True]
+
+    def gap():
+        if first[0]:
+            first[0] = False
+            return max(0.0, WAITS_FIRST_SEND) * random.uniform(0.8, 1.2)
+        return WAITS_SEND_EVERY * random.uniform(0.9, 1.1)
+
+    while not stop.wait(gap()):
         key = live.get("key") if live is not None else None
         if not key:
             continue
@@ -25610,7 +25774,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
-    "1.0.67": ("Your real waits are measured now (a notice until your next step, a subagent until you read its result, an ask until the person answers, idle until the person types), timestamps only, in your Waits tab; nothing to adopt.",),
+    "1.0.67": ("Your real waits are measured now (a notice until your next step, a helper agent until you read its result, an ask until the person answers, idle until the person types), timestamps only, in your Waits tab; nothing to adopt.",),
     "1.0.66": ("Installing or updating leaves exactly one datastash copy (your user copy at the newest release); older copies for a project or folder are removed by the plugin; nothing to adopt.",),
     "1.0.65": ("Time estimates are off for now while we improve them: datastash estimate says so in one line; answer how-long questions without it until it says they are back; nothing to adopt.",),
     "1.0.64": ("The email sign-in says \"Check your email\" only once datastash took the request, and says plainly when the code limit was hit and when to try again; nothing to adopt.",),
@@ -27210,6 +27374,7 @@ def command_table():
             "where": cmd_where, "file": cmd_file, "map-refresh": cmd_map_refresh,
             "fingerprint": cmd_fingerprint, "self-update": cmd_self_update, "ci-report": cmd_ci_report, "eval-report": cmd_eval_report, "xlsx-test": cmd_xlsx_test,
             "time-per-card": cmd_time_per_card, "heartbeat": cmd_heartbeat, "outbox-send": cmd_outbox_send,
+            "waits-send": cmd_waits_send,
             "chat-save": cmd_chat_save, "setup-row": cmd_setup_row, "self-check": cmd_self_check, "share": cmd_share,
             "remember": cmd_remember, "skills-sync": cmd_skills_sync, "repeat": cmd_repeat, "repeats": cmd_repeat,
             "estimate": cmd_estimate, "estimates": cmd_estimate, "timer": cmd_timer, "timers": cmd_timer, "dds-update": cmd_dds_update, "dds": cmd_dds,

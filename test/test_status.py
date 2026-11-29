@@ -1005,7 +1005,7 @@ class Paging(Base):
 class Morning(Base):
     """XLI-359: the person's first status of the day starts with the server's morning lines (hours saved yesterday, then
     new agents waiting for the OK); once per local day; none when the server sent none; an agent key's read keeps them."""
-    LINES = ["Yesterday datastash saved you 1.2 hours across all your agents.", "New agents waiting for your OK:",
+    LINES = ["Good morning from datastash.", "New agents waiting for your OK:",
              "Builder (Laptop)", "https://x.example/agents"]
 
     def setUp(self):
@@ -1068,10 +1068,19 @@ class Morning(Base):
             self.morning = bad
             self.person_fetch()
             self.assertTrue(ds.render_status_all(self.folder, ds.this_session(), for_person=True)[0].startswith(ds.STATUS_HEAD))
-        self.morning = {"day": self.today, "lines": ["Yesterday datastash saved you 0.5 hours\x1b[2J across all your agents."]}
+        self.morning = {"day": self.today, "lines": ["Good morning\x1b[2J from datastash."]}
         self.person_fetch()
         self.assertEqual(ds.render_status_all(self.folder, ds.this_session(), for_person=True)[0],
-                         "Yesterday datastash saved you 0.5 hours [2J across all your agents.")
+                         "Good morning [2J from datastash.")
+
+    def test_xli501_the_estimated_hours_saved_line_is_never_shown(self):
+        """XLI-501 (owner 11-29, measurements only): the server's "saved you X hours" estimate is dropped."""
+        self.morning = {"day": self.today, "lines": ["Yesterday datastash saved you 1.2 hours across all your agents."]
+                        + self.LINES[1:]}
+        self.person_fetch()
+        out = ds.render_status_all(self.folder, ds.this_session(), for_person=True)
+        self.assertEqual(out[:3], self.LINES[1:])
+        self.assertNotIn("saved you", "\n".join(out))
 
 
 class AskedRead(Base):

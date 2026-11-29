@@ -107,7 +107,7 @@ class Listening(Base):
 
     def test_the_morning_adds_one_not_listening_line_after_the_servers_lines(self):
         today = time.strftime("%Y-%m-%d", time.localtime())
-        self.morning = {"day": today, "lines": ["Yesterday datastash saved you 1.2 hours across all your agents."]}
+        self.morning = {"day": today, "lines": ["Good morning from datastash."]}
         self.person_fetch()
         out = ds.render_status_all(self.folder, ds.this_session(), for_person=True)
         self.assertEqual(out[0], self.morning["lines"][0])
@@ -132,7 +132,7 @@ class Listening(Base):
         self.assertIn("Not listening: Web (Desk): its datastash hooks are off.", "\n".join(first))  # the details still show
         self.assertFalse(os.path.exists(ds.MORNING_PATH))  # the day is not marked shown
         today = time.strftime("%Y-%m-%d", time.localtime())
-        self.morning = {"day": today, "lines": ["Yesterday datastash saved you 2.0 hours across all your agents."]}
+        self.morning = {"day": today, "lines": ["Good morning again from datastash."]}
         self.person_fetch()  # the server's lines arrive
         out = ds.render_status_all(self.folder, ds.this_session(), for_person=True)
         self.assertEqual(out[0], self.morning["lines"][0])
