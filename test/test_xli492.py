@@ -22,7 +22,7 @@ from test_email_signin import EMAIL, EmailSignIn, ds  # noqa: E402
 from test_install import OWN, WB  # noqa: E402
 
 SYNCED_PLAIN = 'Synced. Want to see what all your agents are doing right now? Say "status of all my agents".'
-SYNC_PLAIN = ('Type "datastash sync" to keep your agents\' status, what you tell them to remember, and your data as '
+SYNC_PLAIN = ('Type "datastash sync" (or "dds sync") to keep your agents\' status, what you tell them to remember, and your data as '
               'you go.')
 Q2 = "Who's online"
 

@@ -8397,7 +8397,8 @@ def cmd_prompt(_args):
                               "hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
                                                      "suppressOriginalPrompt": True}}))
             return 0
-        person, ai = _safe_followup(inp, isinstance(prompt, str) and "datastash" in prompt.lower())
+        person, ai = _safe_followup(inp, isinstance(prompt, str) and (  # XLI-502: "dds sync" names datastash too
+            "datastash" in prompt.lower() or re.search(r"\b" + SYNC_WORDS + r"\b", prompt.lower()) is not None))
         if back and ctx is None and welcome_here(inp):  # XLI-415: the first prompt after a long gap opens with the asks
             try:
                 w_person, w_ai = welcome_asks(sid)
@@ -16920,8 +16921,8 @@ def install_text(inp, rec, lst):
 # counter, never made up) and how to see the list again. The plugin writes every line; the model relays them word for word, or the
 # plugin shows them itself. Phrases the person types are **bold**; where the plugin shows text itself (no markdown
 # there) they are in quotes instead.
-SYNC_TYPE_LINE = ("Type **datastash sync** to keep your agents' status, what you tell them to remember, and your data as "
-                  "you go.")
+SYNC_TYPE_LINE = ("Type **datastash sync** (or **dds sync**) to keep your agents' status, what you tell them to remember, "
+                  "and your data as you go.")  # XLI-502: the short form, once
 SYNCED_LINE = "Synced. Want to see what all your agents are doing right now? Say **status of all my agents**."
 # The feature list (owner 11-25, verbatim; ONE place: add a group or a line here and every surface shows it). Each line
 # is (name, what it does); the name is shown bold.
@@ -17007,7 +17008,9 @@ SYNC_NOT_TYPED_LINE = ("Not done: sync turns on only when you type **datastash s
 TIMERS_NOT_TYPED_LINE = "Not done: timers turn on only when you type **turn on timers** yourself. Nothing changed."
 CHATS_NOT_TYPED_LINE = ("Not done: session saving turns on only when you type **save my sessions** yourself. Nothing "
                         "changed.")
-SYNC_PHRASE_RE = re.compile(r"(?:datastash sync|sync datastash)")
+# XLI-502 (owner 11-29): "dds sync" (and "sync dds") works everywhere "datastash sync" does, through the same checks
+SYNC_WORDS = r"(?:(?:datastash|dds) sync|sync (?:datastash|dds))"
+SYNC_PHRASE_RE = re.compile(SYNC_WORDS)
 CHATS_PHRASE_RE = re.compile(r"(?:save my sessions|save my chats|sync chatstash|chatstash sync)")
 SESSIONS_OFF_RE = re.compile(r"(?:do not|don t|dont) save my (?:sessions|chats)")
 ONBOARD_NOTE = "datastash note (onboarding; the plugin's own lines)"
@@ -18616,8 +18619,8 @@ AGENTS_LIST_PATH = "/api/v1/agent/agents"
 AGENTS_NOTE_PATH = "/api/v1/agent/agents/note"
 EMAIL_LOGIN_FILE = os.path.join(CONF, "login.email.json")  # {"at"}: this computer's login came from the emailed code
 EMAIL_RE = r"[^\s@<>\"'`]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}"
-SYNC_EMAIL_RE = re.compile(r"\s*(?:datastash sync|sync datastash)\s+(" + EMAIL_RE + r")\s*", re.I)
-SYNC_CODE_RE = re.compile(r"\s*(?:datastash sync|sync datastash)\s+(\d{6})\s*", re.I)
+SYNC_EMAIL_RE = re.compile(r"\s*" + SYNC_WORDS + r"\s+(" + EMAIL_RE + r")\s*", re.I)  # XLI-502
+SYNC_CODE_RE = re.compile(r"\s*" + SYNC_WORDS + r"\s+(\d{6})\s*", re.I)  # XLI-502
 # XLI-470: the install command with an email instead of a name: install, and sign in with that email (never a name)
 INSTALL_EMAIL_RE = re.compile(r"\s*(?:/datastash:install|datastash install)\s+(" + EMAIL_RE + r")\s*", re.I)
 ALREADY_SIGNED_IN_LINE = "This computer is already signed in."
@@ -25774,6 +25777,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.68": ("The person can type **dds sync** (and **dds sync EMAIL**, **dds sync CODE**) wherever **datastash sync** works, with the same checks; nothing to adopt.",),
     "1.0.67": ("Your real waits are measured now (a notice until your next step, a helper agent until you read its result, an ask until the person answers, idle until the person types), timestamps only, in your Waits tab; nothing to adopt.",),
     "1.0.66": ("Installing or updating leaves exactly one datastash copy (your user copy at the newest release); older copies for a project or folder are removed by the plugin; nothing to adopt.",),
     "1.0.65": ("Time estimates are off for now while we improve them: datastash estimate says so in one line; answer how-long questions without it until it says they are back; nothing to adopt.",),
