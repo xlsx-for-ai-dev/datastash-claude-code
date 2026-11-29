@@ -392,7 +392,7 @@ class GuardReadsPaths(OffBase):
 
 class ReviewFollowUps(Base):
     def test_the_check_email_line_is_not_repeated_by_the_model(self):
-        for line in (ds.CHECK_EMAIL_LINE, ds.CHECKING_CODE_LINE):
+        for line in (ds.ASKING_CODE_LINE, ds.CHECKING_CODE_LINE):
             ai = ds.LOGIN_SHOWN_AI.format(line=line)
             self.assertIn(line, ai)
             self.assertIn("never repeat", ai)
@@ -400,8 +400,8 @@ class ReviewFollowUps(Base):
         self.addCleanup(setattr, ds, "start_check", ds.start_check)
         ds.start_check = lambda *a, **k: True
         line, ai, block = ds.login_step_prompt({"cwd": self.folder}, None, "datastash sync sam.rivera@northwind-labs.com")
-        self.assertEqual((line, block), (ds.CHECK_EMAIL_LINE, False))
-        self.assertEqual(ai, ds.LOGIN_SHOWN_AI.format(line=ds.CHECK_EMAIL_LINE))
+        self.assertEqual((line, block), (ds.ASKING_CODE_LINE, False))  # XLI-488
+        self.assertEqual(ai, ds.LOGIN_SHOWN_AI.format(line=ds.ASKING_CODE_LINE))
 
     def test_the_busy_mark_keeps_its_first_time(self):
         rec = {"sid": "sess1", "kind": "sync_email", "tp": "/nope", "pid": "p1", "prompt": "x", "at": time.time()}

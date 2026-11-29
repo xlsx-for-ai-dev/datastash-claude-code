@@ -86,6 +86,7 @@ class EmailSignIn(Base):
     def signed_in_by_code(self):
         _v, pid = self.prompt(f"datastash sync {EMAIL}")
         self.check(pid)
+        self.assertEqual(self.stop()["systemMessage"], "datastash: " + ds._plain_typed(ds.CHECK_EMAIL_LINE))  # XLI-488
         v, pid = self.prompt("datastash sync 482913")
         self.check(pid)
         return v
@@ -100,7 +101,7 @@ class EmailSignIn(Base):
     def test_step_one_the_typed_email_asks_for_one_code_for_this_computer(self):
         v, pid = self.prompt(f"datastash sync {EMAIL}")
         ai = v["hookSpecificOutput"]["additionalContext"]
-        self.assertIn(ds.CHECK_EMAIL_LINE, ai)
+        self.assertIn(ds.ASKING_CODE_LINE, ai)  # XLI-488: "Check your email" only once datastash took the request
         self.assertNotIn(EMAIL, ai)
         self.assertEqual(self.calls, [])  # nothing goes out before the transcript shows the person typed it
         self.check(pid)
@@ -108,7 +109,7 @@ class EmailSignIn(Base):
         start = self.calls[1][3]
         self.assertEqual((start["email"], start["waiting_code"]), (EMAIL, WAITING))
         self.assertEqual(ds._read_private_json(ds._code_req_path("s1"))["device_code"], CODE_REQ)
-        self.assertIsNone(self.stop())  # all went well: no extra line
+        self.assertEqual(self.stop()["systemMessage"], "datastash: " + ds._plain_typed(ds.CHECK_EMAIL_LINE))  # XLI-488
 
     def test_steps_two_and_three_the_code_signs_in_registers_this_folder_and_says_done(self):
         v = self.signed_in_by_code()

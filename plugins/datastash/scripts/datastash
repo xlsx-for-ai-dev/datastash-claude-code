@@ -17614,6 +17614,9 @@ LOGIN_STEP_AI = (f"{ONBOARD_NOTE}: the plugin does this step itself once it has 
                  "other work, carry on with it and say nothing about this line. Otherwise your whole reply is exactly "
                  "this line, word for word (keep its bold): \"{line}\"")
 CHECKING_CODE_LINE = "Checking the code."
+# XLI-488: the email step's own first line; "Check your email" (or why no code was sent) comes once datastash answered
+ASKING_CODE_LINE = "Asking datastash for a code."
+CODE_LIMIT_LINE = "Not done: too many sign-in codes{whose}. No code was sent. Try again in {wait}."
 # XLI-435 (1.0.30 review): a line the hook itself already showed the person is shown once: the model never says it again
 LOGIN_SHOWN_AI = LOGIN_STEP_AI.split(" If you were in the middle of ")[0] + (
     " The plugin has already shown the person this line, so never repeat, reword or add to it: \"{line}\" If you "
@@ -17678,9 +17681,28 @@ def _post_json(path, body, tok=None, timeout=30):
     return got if isinstance(got, dict) else {}
 
 
+def code_limit_line(e):
+    """XLI-488: ONE plain line for datastash's code limit (its 429 slow_down): whose limit, as datastash's own message
+    names it, and when to try again, from its Retry-After. None for any other refusal."""
+    if not isinstance(e, ApiError) or e.status != 429 or e.body.get("error") != "slow_down":
+        return None
+    msg = e.body.get("message") if isinstance(e.body.get("message"), str) else ""
+    who = re.search(r"\b(for this email|for this computer|from this network|from this computer)\b", msg, re.I)
+    secs = e.retry_after if isinstance(e.retry_after, int) and 0 < e.retry_after <= 86400 else None
+    if secs is None:
+        wait = "a few minutes"
+    elif secs <= 60:
+        wait = "a minute"
+    else:
+        mins = -(-secs // 60)
+        wait = f"{mins} minutes" if mins < 90 else f"{-(-mins // 60)} hours"
+    return CODE_LIMIT_LINE.format(whose=" " + who.group(1).lower() if who else "", wait=wait)
+
+
 def email_sign_in_start(sid, email):
     """The person's own typed `datastash sync <email>`: file this computer's own request and ask for one code, bound to
-    this session. Lines for the person (none when all went well: the model already said to check the email)."""
+    this session. Lines for the person: XLI-488: "Check your email" only once datastash took the request, else why not
+    (the code limit in one line, with when to try again)."""
     try:
         w = _post_json(EMAIL_WAIT_PATH, dict(_computer(), email=email))
         waiting = w.get("device_code")
@@ -17688,7 +17710,7 @@ def email_sign_in_start(sid, email):
             return [SIGN_IN_FAILED_LINE]
         s = _post_json(EMAIL_START_PATH, dict(_computer(), email=email, waiting_code=waiting))
     except ApiError as e:
-        return [server_refused(e.body, SIGN_IN_FAILED_LINE)]
+        return [code_limit_line(e) or server_refused(e.body, SIGN_IN_FAILED_LINE)]
     except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
         return [SIGN_IN_FAILED_LINE]
     dev = s.get("device_code")
@@ -17697,7 +17719,7 @@ def email_sign_in_start(sid, email):
     ensure_dirs()
     write_private(_code_req_path(sid), json.dumps({"device_code": dev, "waiting": waiting,
                                                    "until": int(time.time()) + EMAIL_CODE_LIFE}))
-    return []
+    return [_plain_typed(CHECK_EMAIL_LINE)]  # a hook line shows no markdown
 
 
 def _pick_up_login(waiting):
@@ -17988,7 +18010,7 @@ def login_step_prompt(inp, shape, prompt):
     if email:
         ok = start_check(shape, "sync_email", prompt, {"email": email})
         # XLI-427: the person's line comes from the hook itself (systemMessage), never only from the model
-        return (CHECK_EMAIL_LINE, LOGIN_SHOWN_AI.format(line=CHECK_EMAIL_LINE), False) if ok else None
+        return (ASKING_CODE_LINE, LOGIN_SHOWN_AI.format(line=ASKING_CODE_LINE), False) if ok else None
     name, here = None, project_of(inp)
     try:
         kind, got = auto_name(here, this_session(inp), session_name=_session_name(inp))
@@ -19759,7 +19781,7 @@ def command_prompt(inp):
             if not start_check(shape, "install_email", prompt, {"email": email}):
                 return INSTALL_FAILED_LINE, None, True
             hours_kick()  # XLI-492: the code installs; the onboarding's hours line is counted meanwhile
-            return CHECK_EMAIL_LINE, LOGIN_SHOWN_AI.format(line=CHECK_EMAIL_LINE), False
+            return ASKING_CODE_LINE, LOGIN_SHOWN_AI.format(line=ASKING_CODE_LINE), False
         line, ai, block = _install_prompt(inp, shape, base)  # signed in already: the install alone
         if line:  # XLI-492: the Done line's first line, then the onboarding lines under it
             head, nl, rest = line.partition("\n")
@@ -24649,6 +24671,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.64": ("The email sign-in says \"Check your email\" only once datastash took the request, and says plainly when the code limit was hit and when to try again; nothing to adopt.",),
     "1.0.63": ("Signing in or installing with your email never ends with a request to update your status; nothing to adopt.",),
     "1.0.62": ("A new folder on a signed-in computer gets its own agent and key from the plugin itself at session start; nothing to call or run.",),
     "1.0.61": ("The install through the emailed code shows the install onboarding after its Done line, as every install does; nothing to adopt.",),

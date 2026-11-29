@@ -139,15 +139,16 @@ class NoMcpForThePerson(test_email_signin.EmailSignIn):
         self.assertIn("Done.", " ".join(seen))
         for line in seen:
             self.assertIsNone(NO_MCP.search(line), line)
-        for line in (ds.SIGN_IN_FIRST_LINE, ds.CHECK_EMAIL_LINE, ds.CHECKING_CODE_LINE, ds.DONE_LINE, ds.NO_CODE_ASKED_LINE,
+        for line in (ds.SIGN_IN_FIRST_LINE, ds.CHECK_EMAIL_LINE, ds.ASKING_CODE_LINE, ds.CODE_LIMIT_LINE, ds.CHECKING_CODE_LINE, ds.DONE_LINE, ds.NO_CODE_ASKED_LINE,
                      ds.BAD_CODE_LINE, ds.SIGN_IN_FAILED_LINE, ds.NO_CONNECTOR_LINE, ds.CONNECT_LINE, ds.RESTART_LINE,
                      ds.INSTALL_FAILED_LINE, ds.EXAMPLE_EMAIL_LINE, ds.INSTALL_EMAIL_ONLY_LINE, ds.IMPORTED_HINT):
             self.assertIsNone(NO_MCP.search(line), line)
 
     def test_the_sign_in_lines_come_from_the_hook_itself(self):
         v, pid = self.prompt(f"datastash sync {test_email_signin.EMAIL}")
-        self.assertEqual(v["systemMessage"], ds._plain_typed(ds.CHECK_EMAIL_LINE))  # shown with no model turn
+        self.assertEqual(v["systemMessage"], ds.ASKING_CODE_LINE)  # shown with no model turn
         self.check(pid)
+        self.assertEqual(self.stop()["systemMessage"], "datastash: " + ds._plain_typed(ds.CHECK_EMAIL_LINE))  # XLI-488
         v, pid = self.prompt("datastash sync 482913")
         self.assertEqual(v["systemMessage"], ds.CHECKING_CODE_LINE)
         self.assertIn("Never ask the person for /mcp", v["hookSpecificOutput"]["additionalContext"])

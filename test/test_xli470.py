@@ -34,8 +34,8 @@ class InstallWithEmail(signin.EmailSignIn):
     def test_not_signed_in_starts_the_email_sign_in_and_shows_the_code_line(self):
         v, pid = self.slash(LINE)
         self.assertNotIn("decision", v)  # never the name refusal
-        self.assertEqual(v["systemMessage"], ds._plain_typed(ds.CHECK_EMAIL_LINE))
-        self.assertIn(ds.CHECK_EMAIL_LINE, v["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(v["systemMessage"], ds.ASKING_CODE_LINE)  # XLI-488: "Check your email" once datastash took it
+        self.assertIn(ds.ASKING_CODE_LINE, v["hookSpecificOutput"]["additionalContext"])
         self.assertNotIn(EMAIL, v["hookSpecificOutput"]["additionalContext"])
         self.assertEqual(self.calls, [])  # nothing goes out before the transcript shows the person typed it
         self.assertEqual(len(self.spawned), 1)  # one step, handed to the checker once
@@ -43,15 +43,16 @@ class InstallWithEmail(signin.EmailSignIn):
         self.check(pid)
         self.assertEqual(self.paths(), [ds.EMAIL_WAIT_PATH, ds.EMAIL_START_PATH])
         self.assertEqual(self.calls[1][3]["email"], EMAIL)
-        self.assertIsNone(self.stop())  # all went well: no extra line
+        self.assertEqual(self.stop()["systemMessage"], "datastash: " + ds._plain_typed(ds.CHECK_EMAIL_LINE))  # XLI-488
         self.check(pid)  # the same typed line again: the step is spent, nothing more goes out
         self.assertEqual(len(self.calls), 2)
         self.no_email_name()
 
     def test_the_plain_form_too_and_the_code_installs_this_folders_agent_by_its_own_name(self):
         v, pid = self.prompt("datastash install " + EMAIL.upper())
-        self.assertEqual(v["systemMessage"], ds._plain_typed(ds.CHECK_EMAIL_LINE))
+        self.assertEqual(v["systemMessage"], ds.ASKING_CODE_LINE)
         self.check(pid)
+        self.assertEqual(self.stop()["systemMessage"], "datastash: " + ds._plain_typed(ds.CHECK_EMAIL_LINE))  # XLI-488
         self.assertEqual(self.calls[1][3]["email"], EMAIL)  # lower case, as the typed sync sends it
         _v, pid = self.prompt("datastash sync 482913")
         self.check(pid)
@@ -123,7 +124,7 @@ class InstallWithEmail(signin.EmailSignIn):
     def test_an_address_like_the_example_is_a_real_one(self):
         for i, line in enumerate(("datastash sync someone@email.com", "/datastash:install someone@email.com")):
             v, pid = (self.slash if line.startswith("/") else self.prompt)(line, sid=f"r{i}")
-            self.assertEqual(v["systemMessage"], ds._plain_typed(ds.CHECK_EMAIL_LINE), line)
+            self.assertEqual(v["systemMessage"], ds.ASKING_CODE_LINE, line)
             self.check(pid)
             self.assertEqual(self.calls[-1][3]["email"], "someone@email.com")
 

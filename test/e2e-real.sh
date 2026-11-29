@@ -10,8 +10,8 @@
 #   C  computer A, a repo folder ~/code/<FOLDER> (FOLDER carries this run's time, so no earlier run's name is in the way):
 #      the published plugin installs; the "/datastash:install" hint reads "[email]"; "/datastash:install notanemail"
 #      gets the one short line and installs nothing; the example address (install and sync forms) gets "That's the
-#      example address" and asks for no code; "/datastash:install <test email>" shows "Check your email for a 6-digit
-#      code"; the code signs the computer in and shows "datastash: Done."; no line sends the person to /mcp or
+#      example address" and asks for no code; "/datastash:install <test email>" shows "Asking datastash for a code.",
+#      then "Check your email for a 6-digit code" and no "datastash did not answer" line (XLI-488); the code signs the computer in and shows "datastash: Done."; no line sends the person to /mcp or
 #      Authenticate or asks for a name; the agent registered itself with the folder's name.
 #   O  the install onboarding (owner 11-25), right after C's Done line: the sync line while sync is off, question 1
 #      alone, question 2 only after the person answers. A hard check (XLI-492 shipped the email-code install's
@@ -371,8 +371,12 @@ signin_typed() {  # signin_typed <id> <step>: "/datastash:install <test email>",
   else fail "$tag: \"/datastash:install <test email>\" asked for no code"; show_tail; return 1; fi
   if wait_until 'pane | grep -qF "Check your email for a 6-digit code"' 60; then pass "$tag: shown \"Check your email for a 6-digit code. Then type datastash sync CODE here.\""
   else fail "$tag: the check-your-email line is not shown"; show_tail; fi
+  pane | grep -qF "Asking datastash for a code." && pass "$tag: shown \"Asking datastash for a code.\" first (XLI-488)" \
+    || fail "$tag: the \"Asking datastash for a code.\" line is not shown"
   idle; say "$tag: what the person sees:"; after_typed "$first"
-  if pane | grep -qiE "slow_down|too many codes"; then fail "$tag: datastash refused the code (the 5-codes-an-hour limit; wait and run again)"; return 1; fi
+  if pane | grep -qF "datastash did not answer"; then fail "$tag: the stray \"datastash did not answer\" line is shown (XLI-488)"
+  else pass "$tag: no \"datastash did not answer\" line after the code request (XLI-488)"; fi
+  if pane | grep -qiE "slow_down|too many codes|too many sign-in codes"; then fail "$tag: datastash refused the code (the 5-codes-an-hour limit; wait and run again)"; return 1; fi
   local code; code="$(selftest_code)"
   [[ -n "$code" ]] || { fail "$tag: the selftest door gave no code"; return 1; }
   type_code "$code"; code=""

@@ -47,8 +47,9 @@ class EmailInstallOnboarding(EmailSignIn):
 
     def install_by_email(self):
         v, pid = self.slash(f"/datastash:install {EMAIL}")
-        self.assertEqual(v.get("systemMessage"), ds.CHECK_EMAIL_LINE.replace("**", "\""))  # the plugin's plain line
+        self.assertEqual(v.get("systemMessage"), ds.ASKING_CODE_LINE)  # XLI-488: the plugin's own first line
         self.check(pid)
+        self.assertEqual(self.stop()["systemMessage"], "datastash: " + ds._plain_typed(ds.CHECK_EMAIL_LINE))
         v, pid = self.prompt("datastash sync 482913")
         self.check(pid)
         return self.stop()["systemMessage"]
