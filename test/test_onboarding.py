@@ -75,7 +75,7 @@ class OnboardBase(Base):
 class SyncOff(OnboardBase):
     def test_install_ends_with_the_sync_line_and_never_starts_the_counter(self):
         text = self.install()
-        self.assertTrue(text.endswith("\nType **datastash sync** to keep your agents' status, what you tell them to "
+        self.assertTrue(text.endswith("\nType **datastash sync** (or **dds sync**) to keep your agents' status, what you tell them to "
                                       "remember, and your data as you go."))
         self.assertNotIn("Synced.", text)
         self.assertEqual(ds.onboard_state("s1")["stage"], "sync")
