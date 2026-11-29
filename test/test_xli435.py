@@ -399,7 +399,7 @@ class ReviewFollowUps(Base):
             self.assertNotIn("whole reply is exactly", ai)
         self.addCleanup(setattr, ds, "start_check", ds.start_check)
         ds.start_check = lambda *a, **k: True
-        line, ai, block = ds.login_step_prompt({"cwd": self.folder}, None, "datastash sync you@email.com")
+        line, ai, block = ds.login_step_prompt({"cwd": self.folder}, None, "datastash sync sam.rivera@northwind-labs.com")
         self.assertEqual((line, block), (ds.CHECK_EMAIL_LINE, False))
         self.assertEqual(ai, ds.LOGIN_SHOWN_AI.format(line=ds.CHECK_EMAIL_LINE))
 

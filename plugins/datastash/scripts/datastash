@@ -4881,6 +4881,39 @@ def auto_setup_check(project, me=None, stream=None, once=False):
         pass
 
 
+def doctor_agent_line(project, me):
+    """XLI-475: doctor's agent line, always printed: which agent this folder is and how (its linked folder, through a
+    symlink when the link's path is not the real one; DATASTASH_AGENT; the one agent with no folder), or the person's
+    session, or no agent with the reason. Before 1.0.57 doctor had no agent line at all (only the listener line, which
+    names no agent), so a folder that IS an agent through its link showed none."""
+    here = os.path.realpath(project) if project else None
+    sess = listen_target(project, me=me) if project else None
+    if sess is not None and is_person(sess):
+        return "ok: agent: this is the person's own session (\"datastash main\"), never an agent."
+    if sess is not None:
+        name = disp(sess.get("name") or sess["slug"])
+        if sess.get("via") == "only-agent":
+            return f"ok: agent: this folder is \"{name}\" (the one agent on this computer with no folder of its own)."
+        if os.environ.get("DATASTASH_AGENT", "").strip():
+            return f"ok: agent: this folder is \"{name}\" (DATASTASH_AGENT)."
+        links = [p for p in sess.get("projects") or [] if isinstance(p, str) and here and _within(here, os.path.realpath(p))]
+        link = max(links, key=lambda p: len(os.path.realpath(p)), default=None)
+        if link is None:
+            return f"ok: agent: this folder is \"{name}\"."
+        via = (f", a link to {_tilde(os.path.realpath(link))}"
+               if os.path.realpath(link) != os.path.normpath(link) else "")
+        return f"ok: agent: this folder is \"{name}\" (its linked folder {_tilde(link)}{via})."
+    if project and is_off(project):
+        return "note: agent: none here: this folder is off datastash on this computer."
+    for a in all_agents():  # a link to the home folder or "/" covers only that folder itself, never one under it
+        for p in a.get("projects") or []:
+            rp = os.path.realpath(p) if isinstance(p, str) else None
+            if rp and here and _home_or_root(rp) and here != rp and _within(here, rp):
+                return (f"note: agent: none here: \"{disp(a['name'])}\" is linked to {_tilde(p)}, the home folder, which "
+                        "covers only that folder itself, never a folder under it.")
+    return "note: agent: this folder has no datastash agent."
+
+
 def _listener_line(project, me):
     agent = listen_target(project, me=me) if project else None
     if agent is None:
@@ -4928,6 +4961,191 @@ def installed_version(root=None):
     found = [r.get("version") for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
     found = [v for v in found if version_tuple(v)]
     return max(found, key=version_tuple) if found else None
+
+
+# XLI-475 (owner 11-29: "475 should just fix the issue"): Claude Code 2.1.332 keeps one installed_plugins.json entry per
+# scope (user, project or local for a project folder, managed), each with its own version. Real runs in a throwaway HOME
+# (two published tags, user and project scope): a session loads the FIRST entry in that file's list that applies to its
+# folder (a user or managed entry, or a project/local entry for that folder or a folder above it), only that copy's hooks
+# run, so the datastash on PATH is that copy too; `claude plugin update datastash@datastash` with no --scope updates only
+# the entry the folder it runs in picks (in the folder of a project entry, that project entry), and says "already at the
+# latest version" while another scope stays old; `--scope S` (run in the project's folder for project/local) updates
+# exactly that entry and writes only Claude Code's own plugins folder (installed_plugins.json and its cache), never a
+# settings file. So self-update brings EVERY entry to the reviewed release, one --scope run each. A duplicate is never
+# uninstalled: the person (or a team's project settings) chose each scope, and an uninstall would change their settings.
+def installed_entries(root=None):
+    """(plugins folder, [entry dicts in the file's order]) for datastash@datastash in installed_plugins.json; the list is
+    None when the file is missing, can't be read or has a shape not known here."""
+    root = os.path.realpath(root or os.environ.get("CLAUDE_PLUGIN_ROOT") or PLUGIN_ROOT)
+    plugins = (os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(root))))
+               if installed_from_marketplace(root) else os.path.join(CLAUDE_DIR, "plugins"))
+    rows = read_json(os.path.join(plugins, "installed_plugins.json"), {}).get("plugins")
+    rows = rows.get(PLUGIN_ID) if isinstance(rows, dict) else None
+    if not isinstance(rows, list) or not rows:
+        return plugins, None
+    out = []
+    for r in rows:
+        if not isinstance(r, dict) or not version_tuple(r.get("version")) or not isinstance(r.get("scope"), str):
+            return plugins, None
+        out.append(r)
+    return plugins, out
+
+
+def _entry_applies(e, project):
+    if e.get("scope") in ("user", "managed"):
+        return True
+    p = e.get("projectPath")
+    if e.get("scope") not in ("project", "local") or not isinstance(p, str) or not p or not project:
+        return False
+    return _within(os.path.realpath(project), os.path.realpath(p))
+
+
+def next_session_version(project=None, entries=None):
+    """The datastash version a new Claude Code session in this folder loads (the first entry that applies), or None when
+    that can't be known (no readable list, or no entry for this folder)."""
+    if entries is None:
+        entries = installed_entries()[1]
+    project = project or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    return next((e["version"] for e in (entries or []) if _entry_applies(e, project)), None)
+
+
+def scope_name(e):
+    """"user", "project (/path)", ... for one entry, as doctor and the record say it."""
+    p = e.get("projectPath")
+    return f"{e.get('scope')} ({_tilde(p)})" if e.get("scope") in ("project", "local") and isinstance(p, str) else str(e.get("scope"))
+
+
+def scope_blocked(e, plugins):
+    """Why this entry may not be updated by this user (who can fix it), or None when it may."""
+    if e.get("scope") == "managed":
+        return "it is managed by an admin (enterprise settings); only an admin can update it"
+    f = os.path.join(plugins, "installed_plugins.json")
+    try:
+        st = os.lstat(f)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or not os.access(plugins, os.W_OK) \
+                or not os.access(f, os.W_OK):
+            return f"Claude Code's plugins file ({_tilde(f)}) is not this user's to write; its owner or an admin can update it"
+    except OSError:
+        return f"Claude Code's plugins file ({_tilde(f)}) can't be read"
+    if e.get("scope") in ("project", "local"):
+        p = e.get("projectPath")
+        try:
+            st = os.stat(p)
+        except (OSError, TypeError, ValueError):
+            return f"its project folder ({_tilde(str(p))}) is gone; it is only used there, so it is left as it is"
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+            return f"its project folder ({_tilde(p)}) belongs to another user; that user can update it"
+    elif e.get("scope") != "user":
+        return f"Claude Code's scope \"{_clean(e.get('scope'), 20)}\" is not one the plugin knows"
+    return None
+
+
+def heal_scopes(version, plugins, entries):
+    """Brings every entry older than `version` to it, one `claude plugin update --scope S` each (in the project's folder
+    for project/local). [record dicts]: scope, from, result ("updated", "left", "failed"), why."""
+    out, done = [], set()
+    for e in entries:
+        if version_tuple(e["version"]) >= version_tuple(version):
+            continue
+        key = (e.get("scope"), e.get("projectPath"))
+        if key in done:
+            continue
+        done.add(key)
+        rec = {"scope": scope_name(e), "from": e["version"]}
+        why = scope_blocked(e, plugins)
+        if why:
+            out.append(dict(rec, result="left", why=why))
+            continue
+        cwd = e["projectPath"] if e.get("scope") in ("project", "local") else HOME
+        rc = _run_claude(["plugin", "update", PLUGIN_ID, "--scope", e["scope"]], cwd=cwd)
+        now = next((x for x in (installed_entries_at(plugins) or []) if (x.get("scope"), x.get("projectPath")) == key), None)
+        if rc == 0 and now is not None and version_tuple(now.get("version")) >= version_tuple(version):
+            out.append(dict(rec, result="updated", to=now["version"]))
+        else:
+            out.append(dict(rec, result="failed", why=f"Claude Code's update did not finish (exit {rc})"))
+    return out
+
+
+def installed_entries_at(plugins):
+    """The entry list of installed_plugins.json in this plugins folder (see installed_entries), or None."""
+    rows = read_json(os.path.join(plugins, "installed_plugins.json"), {}).get("plugins")
+    rows = rows.get(PLUGIN_ID) if isinstance(rows, dict) else None
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else None
+
+
+def _scope_fix_cmd(e):
+    base = f"claude plugin update {PLUGIN_ID} --scope {e.get('scope')}"
+    p = e.get("projectPath")
+    return f"cd {shlex.quote(p)} && {base}" if e.get("scope") in ("project", "local") and isinstance(p, str) else base
+
+
+def version_lines(newest, loaded, project, heal=None):
+    """doctor's version lines with every scope (XLI-475): [(kind, text)]. When a copy is older than the newest reviewed
+    release, or the scopes disagree, the self-update pass runs first (its own hour, pin and off rules; heal() for tests),
+    and a problem is named only when that fix could not be done: the scopes, their versions, which copy this session
+    loaded, and who can fix it. A list that can't be read, or one current copy: version_report as before."""
+    plugins, entries = installed_entries()
+    running = loaded or PLUGIN_VERSION or "unknown"
+    if entries is None:
+        return version_report(newest, installed_version(), loaded)
+    target = max([e["version"] for e in entries] + ([newest] if version_tuple(newest) else []), key=version_tuple)
+    split = len({e["version"] for e in entries}) > 1
+    healed = None
+    if split or any(version_tuple(e["version"]) < version_tuple(target) for e in entries):
+        healed = (heal or (lambda: self_update_locked(tidy=False)))()
+        plugins, entries = installed_entries()
+        if entries is None:
+            return version_report(newest, installed_version(), loaded)
+    nxt = next_session_version(project, entries)
+    scopes = ", ".join(f"{scope_name(e)} {e['version']}" for e in entries)
+    first = (f"version: this session runs datastash {running}; installed: {scopes}; a new session here loads "
+             f"{nxt or 'no copy (no scope applies to this folder)'}; newest: {newest or 'could not be read right now'}.")
+    old = [e for e in entries if version_tuple(e["version"]) < version_tuple(target)]
+    if not old:
+        lines = [("ok" if version_tuple(running) == version_tuple(nxt) or nxt is None else "note", first)]
+        rec = read_json(SELF_UPDATE_FILE, {})
+        if healed in ("updated", "partial") and rec.get("scopes"):
+            lines.append(("fixed", "version: brought " + ", ".join(r["scope"] for r in rec["scopes"]
+                                                                if r.get("result") == "updated")
+                          + f" to datastash {target} (every scope datastash is installed in now has it)."))
+        if version_tuple(nxt) and version_tuple(running) and version_tuple(nxt) > version_tuple(running):
+            lines[0] = ("note", first + " " + NEW_SESSION_LINE.format(version=nxt))
+        return lines
+    # some copy is still older: say why the plugin could not fix it, and who can
+    which = next((e for e in entries if _entry_applies(e, project) and e["version"] == running), None)
+    loaded_txt = (f"this session loaded {running}" + (f" (the {scope_name(which)} copy)" if which else "")
+                  + f", and a new session here loads {nxt or 'no copy'}")
+    rec = read_json(SELF_UPDATE_FILE, {})
+    res = rec.get("result") if healed in (None, "recent", "busy") else healed  # within the hour: the last pass's own result
+    whys = {r.get("scope"): r.get("why") for r in rec.get("scopes") or [] if r.get("why")}
+    if res == "off":
+        who = ("self-update is off on this computer (the person's own choice), so the plugin does not update it; the "
+               "person can type \"turn on self-update\", or run the fix below")
+    elif res in ("recent", "busy", "checking", "current") and not whys:
+        return [("note", first),
+                ("note", f"version: {', '.join(scope_name(e) + ' ' + e['version'] for e in old)} is older than "
+                         f"{target}; {loaded_txt}. The plugin brings every copy to {target} by itself at its next check "
+                         "(within the hour). Nothing to do.")]
+    elif res == "pin-mismatch":
+        return [("note", first),
+                ("note", f"version: datastash {target} is tagged but the catalog does not pin it yet, so nothing is "
+                         "updated until it does (a release in progress). Nothing to do.")]
+    elif whys:
+        who = "; ".join(f"{s}: {w}" for s, w in whys.items())
+    else:
+        why = {"no-release": "the release list could not be read right now",
+               "marketplace-failed": "Claude Code could not refresh the datastash catalog",
+               "not-installed": "this copy is not one Claude Code installed from the datastash marketplace"}.get(
+                   res, f"the plugin's update could not finish ({_clean(res, 40) or 'no result'})")
+        who = f"{why}; the plugin tries again within the hour, or run the fix below"
+    out = [("note", first),
+           ("problem", f"version: datastash is installed in {len(entries)} scope{'s' if len(entries) != 1 else ''} and "
+                       f"{', '.join(scope_name(e) + ' ' + e['version'] for e in old)} is older than {target}; "
+                       f"{loaded_txt}. Not fixed: {who}.")]
+    for e in old:
+        if e.get("scope") != "managed" and not (whys.get(scope_name(e)) or "").endswith("is left as it is"):
+            out.append(("fix", f"claude plugin marketplace update {MARKETPLACE_NAME} && {_scope_fix_cmd(e)}"))
+    return out
 
 
 def version_report(newest, on_disk, running=None):
@@ -5621,8 +5839,9 @@ def session_loaded_version(me=None):
 
 def new_session_line(inp, me):
     """XLI-434: a session (often a resumed one) that runs an older copy than Claude Code has installed: the person's
-    one plain line, once per session, else None."""
-    disk = installed_version()
+    one plain line, once per session, else None. XLI-475: only when a new session in this folder really loads that newer
+    copy (the first entry of Claude Code's list that applies here), never the newest entry of another scope."""
+    disk = next_session_version(project_of(inp if isinstance(inp, dict) else {}))
     if not (version_tuple(disk) and version_tuple(PLUGIN_VERSION) and version_tuple(disk) > version_tuple(PLUGIN_VERSION)):
         return None
     sid = _sid(inp) or (me or {}).get("sid")
@@ -5703,10 +5922,14 @@ def cmd_doctor(_args):
         print("note: " + chain_line())  # XLI-420: the desktop app's process chain, as the process table shows it
     except Exception:  # noqa: BLE001
         pass
+    try:
+        print(doctor_agent_line(project, me))  # XLI-475
+    except Exception:  # noqa: BLE001
+        pass
     print(_listener_line(project, me))
     try:
         loaded, how = session_loaded_version(me)
-        vlines = version_report(published_version(), installed_version(), loaded)
+        vlines = version_lines(published_version(), loaded, project)  # XLI-475: every scope, fixed first
         if loaded is None and os.environ.get("CLAUDE_CODE_SESSION_ID"):
             vlines = [(k, t.replace(f"this session runs datastash {PLUGIN_VERSION or 'unknown'}",
                                     f"this copy is datastash {PLUGIN_VERSION or 'unknown'} (the session's own version is "
@@ -15043,14 +15266,15 @@ def _ls_remote(repo=RELEASE_REPO):
     return r.stdout if r.returncode == 0 else None
 
 
-def _run_claude(args):
-    """Claude Code's own plugin command; its exit code (127 when there is no `claude` on PATH)."""
+def _run_claude(args, cwd=None):
+    """Claude Code's own plugin command (in folder cwd, XLI-475: a project scope's own folder); its exit code (127 when
+    there is no `claude` on PATH)."""
     claude = shutil.which("claude")
     if not claude:
         return 127
     try:
         return subprocess.run([claude] + args, capture_output=True, timeout=CLAUDE_RUN_SECONDS,
-                              stdin=subprocess.DEVNULL).returncode
+                              stdin=subprocess.DEVNULL, cwd=cwd).returncode
     except (OSError, subprocess.SubprocessError):
         return 1
 
@@ -15133,6 +15357,7 @@ def self_update(now=None):
         except OSError:
             pass
         return result
+    st.pop("scopes", None)  # XLI-475: each pass records its own scopes
     done("checking")  # the check counts from its start, so a failing check is not retried at every start within the hour
     cur = version_tuple(PLUGIN_VERSION)
     if cur is None:
@@ -15141,15 +15366,30 @@ def self_update(now=None):
     if rel is None:
         return done("no-release")
     version, commit = rel
-    if version_tuple(version) <= cur:
+    # XLI-475: every scope datastash is installed in (Claude Code's own list), not only the one this folder picks
+    plugins, entries = installed_entries()
+    behind = [e for e in entries or [] if version_tuple(e["version"]) < version_tuple(version)]
+    if entries is None and version_tuple(version) <= cur:
         return done("current")
+    if entries is not None and not behind:
+        return done("current", scopes=[])
+    if behind and all(scope_blocked(e, plugins) for e in behind):  # nothing this user may update: no Claude Code run
+        return done("left", scopes=heal_scopes(version, plugins, behind))
     if _run_claude(["plugin", "marketplace", "update", MARKETPLACE_NAME]) != 0:
         return done("marketplace-failed")
     if catalog_pin(marketplace_catalog()) != ("v" + version, commit):
         return done("pin-mismatch")  # the catalog does not name that reviewed tag's commit: leave it
-    if _run_claude(["plugin", "update", PLUGIN_ID]) != 0:
-        return done("update-failed")
-    return done("updated", updated_to=version)
+    if entries is None:  # the list can't be read: Claude Code's own choice of scope, as before
+        if _run_claude(["plugin", "update", PLUGIN_ID]) != 0:
+            return done("update-failed")
+        return done("updated", updated_to=version)
+    scopes = heal_scopes(version, plugins, behind)
+    ok = [r for r in scopes if r["result"] == "updated"]
+    if len(ok) == len(scopes):
+        return done("updated", updated_to=version, scopes=scopes)
+    if ok:
+        return done("partial", updated_to=version, scopes=scopes)
+    return done("update-failed" if any(r["result"] == "failed" for r in scopes) else "left", scopes=scopes)
 
 
 def updated_line():
@@ -15181,16 +15421,26 @@ def cmd_self_update(args):
             return 0
         except (OSError, ValueError, subprocess.SubprocessError):
             pass  # could not start it on its own: run it here
-    lock = None
+    self_update_locked()
+    return 0
+
+
+def self_update_locked(tidy=True):
+    """One self_update pass under the self-update lock (another session checking: "busy"); its result, or None after a
+    fault. XLI-475: doctor runs the same pass (the same hour, pin and off rules)."""
+    lock, res = None, None
     try:
         ensure_dirs()
         lock = os.open(os.path.join(STATE, "self-update.lock"), os.O_WRONLY | os.O_CREAT, 0o600)
         if fcntl is not None:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # another session is checking: leave it to that one
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # another session is checking: leave it to that one
+            except OSError:
+                return "busy"
         try:
-            self_update()  # its result is recorded in SELF_UPDATE_FILE
+            res = self_update()  # its result is recorded in SELF_UPDATE_FILE
         finally:
-            moved = tidy_old_versions()  # XLI-435 #4: under the same lock, so one session moves them
+            moved = tidy_old_versions() if tidy else []  # XLI-435 #4: under the same lock, so one session moves them
             if moved:
                 log("status", f"self-update: old plugin folders moved to {VERSIONS_TRASH}: {', '.join(moved)}")
     except Exception:  # noqa: BLE001  never a failed hook
@@ -15198,7 +15448,7 @@ def cmd_self_update(args):
     finally:
         if lock is not None:
             os.close(lock)
-    return 0
+    return res
 
 
 # XLI-435 #4: old version folders of the plugin in Claude Code's cache (<plugins>/cache/datastash/datastash/<version>)
@@ -23819,6 +24069,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.58": ("Self-update brings datastash to the newest release in every scope it is installed in (user and project); doctor names each copy and this folder's agent.",),
     "1.0.56": ("/datastash:install [email] takes only an email and signs in with it; the plugin always names the agent itself.",),
     "1.0.55": ("The sign-in line says to type **datastash sync you@email.com** on every machine you are using.",),
     "1.0.54": ("A guard refusal says to use the Edit tool to change one of your own files.",),
