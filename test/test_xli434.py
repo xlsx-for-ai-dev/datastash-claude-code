@@ -103,7 +103,7 @@ class SignInClearsTheMark(es.EmailSignIn):
         with open(CACHE) as f:
             self.assertEqual(json.load(f), {})
         line = self.stop()["systemMessage"]
-        self.assertEqual(line, "datastash: Done. " + ds.NEXT_SESSION_LINE)
+        self.assertEqual(line, "datastash: Done. " + ds.NEXT_SESSION_LINE + "\n" + ds._plain_typed(ds.SYNCED_LINE))  # XLI-492: the onboarding after Done
         self.assertNotIn("/mcp", line)
         self.assertNotIn("Authenticate", line)
 

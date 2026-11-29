@@ -14,8 +14,8 @@
 #      code"; the code signs the computer in and shows "datastash: Done."; no line sends the person to /mcp or
 #      Authenticate or asks for a name; the agent registered itself with the folder's name.
 #   O  the install onboarding (owner 11-25), right after C's Done line: the sync line while sync is off, question 1
-#      alone, question 2 only after the person answers. The email-code install does not show it yet (product card
-#      XLI-492): reported as "KNOWN GAP XLI-492", not a FAIL, until E2E_GAP_XLI_492=hard (flip it when XLI-492 ships).
+#      alone, question 2 only after the person answers. A hard check (XLI-492 shipped the email-code install's
+#      onboarding in 1.0.61): any of it missing FAILs.
 #   D  computer A, a FRESH session (the sign-in from C reused; no new code):
 #      no Authenticate / sign-in / /mcp line; the connector is loaded (its /mcp row is only looked at);
 #      D-tab: the agent writes one row to a new tab (per-run name) with the connector tools only and reads it back,
@@ -428,13 +428,12 @@ step_C() {
 flat_after() { pane | python3 -I -c 'import sys; print(sys.stdin.read().rsplit(sys.argv[1], 1)[-1])' "$1" | tr -s ' \t\n' ' ' | tr -d '"'; }
 step_O() {  # step_O <id>: the install onboarding (owner 11-25), in the install's own session right after its Done line:
   # the sync line while sync is off (else the Synced line, which is question 1), question 1 alone, question 2 only
-  # after the person answers. The email-code install does not show it yet: KNOWN GAP XLI-492 until it ships
-  # (E2E_GAP_XLI_492=hard makes it a FAIL).
+  # after the person answers. A hard check since XLI-492 (1.0.61): anything missing FAILs.
   STEP=O; say "===== O: the install onboarding after Done (owner 11-25; XLI-492)"
   local sl sy q2="Who's online" after
   sl="$(ds_py "$1" 'm._plain_typed(m.SYNC_TYPE_LINE)' 2>/dev/null | tail -n 1 | tr -d '"' | cut -c1-40)"  # bold shows as plain
   sy="$(ds_py "$1" 'm._plain_typed(m.SYNCED_LINE)' 2>/dev/null | tail -n 1 | tr -d '"' | cut -c1-40)"
-  [[ -n "$sl" && -n "$sy" ]] || { known_gap XLI-492 "O: this plugin has no onboarding lines to show"; return; }
+  [[ -n "$sl" && -n "$sy" ]] || { fail "O: this plugin has no onboarding lines to show"; return; }
   after="$(flat_after "datastash sync ")"
   if grep -qF "$sl" <<<"$after"; then
     pass "O: the sync line follows the Done line (sync is off)"
@@ -448,7 +447,7 @@ step_O() {  # step_O <id>: the install onboarding (owner 11-25), in the install'
     grep -qF "$q2" <<<"$(flat_after "status of all my agents")" && pass "O: question 2 comes after the person's answer" \
       || fail "O: question 2 is not shown after the answer"
   else
-    known_gap XLI-492 "O: after the email-code install's Done line, neither the sync line nor question 1 is shown"
+    fail "O: after the email-code install's Done line, neither the sync line nor question 1 is shown"
     say "O: what the person sees after the Done line:"; after_typed "datastash sync " | tail -n 8
   fi
 }

@@ -127,7 +127,7 @@ class EmailSignIn(Base):
         self.assertEqual(ds.read_key("web-app"), KEY)
         self.assertEqual(ds.read_agent_answer("web-app"), ANSWER)
         self.assertEqual(ds.read_json(ds.conf_path("web-app"), {}).get("workbook_id"), WB)
-        self.assertEqual(self.stop()["systemMessage"], "datastash: Done. " + ds.NEXT_SESSION_LINE)  # XLI-434
+        self.assertEqual(self.stop()["systemMessage"], "datastash: Done. " + ds.NEXT_SESSION_LINE + "\n" + ds._plain_typed(ds.SYNCED_LINE))  # XLI-434
         self.assertFalse(os.path.exists(ds._code_req_path("s1")))  # the code request is spent
 
     def test_a_name_taken_everywhere_is_one_plain_line(self):
@@ -167,7 +167,7 @@ class EmailSignIn(Base):
         self.assertIn("Setting up.", v["hookSpecificOutput"]["additionalContext"])
         self.check(pid)
         self.assertEqual(self.calls[-3][3]["name"], "web-app")  # the plugin's own name, never typed
-        self.assertEqual(self.stop()["systemMessage"], "datastash: Done.")
+        self.assertEqual(self.stop()["systemMessage"], "datastash: Done." + "\n" + ds._plain_typed(ds.SYNCED_LINE))  # XLI-492: the onboarding after Done
         self.assertEqual(ds.read_key("web-app"), KEY)
 
     def test_uninstall_on_the_login_is_signed_here_and_sent_to_the_login(self):

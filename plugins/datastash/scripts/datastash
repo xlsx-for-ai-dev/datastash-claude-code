@@ -16801,12 +16801,24 @@ def record_sync_on():
 
 def onboard_install_lines(inp):
     """The install's last lines (every install): the sync line while sync is off, else the Synced line and its ask."""
-    sid = _sid(inp)
+    return onboard_lines(_sid(inp))
+
+
+def onboard_lines(sid):
+    """onboard_install_lines for a session id: the plugin's own steps (the email-code install, XLI-492) have no hook
+    input, only the session."""
     if sync_on():
         onboard_set(sid, "status")
         return [SYNCED_LINE]
     onboard_set(sid, "sync")
     return [SYNC_TYPE_LINE]
+
+
+def with_onboarding(line, sid, after=None):
+    """XLI-492 (owner 11-25: after EVERY install's Done line): an install line the plugin shows itself (the email-code
+    install and the install on an emailed-code login), with `after` (more of the Done line) and then the onboarding on
+    lines of their own. The plugin's own surface shows no markdown: the Stop hook turns the bold into quotes."""
+    return "\n".join([" ".join([line] + ([after] if after else []))] + onboard_lines(sid))
 
 
 # --- the person's own hours (the local counter, scripts/hours_count.py): transcripts are read on this computer only;
@@ -17752,7 +17764,7 @@ def email_sign_in_code(sid, code, name, here):
         return [DONE_LINE + " This computer is signed in. " + NEXT_SESSION_LINE
                 + " Type **/datastash:install** in an agent's folder."]
     line = login_install(name, here)
-    return [line + " " + NEXT_SESSION_LINE if _login_done(line) else line]
+    return [with_onboarding(line, sid, NEXT_SESSION_LINE) if _login_done(line) else line]
 
 
 def login_install(name, here):
@@ -17912,6 +17924,8 @@ def login_step_prompt(inp, shape, prompt):
         name = got if kind in ("name", "linked") else None
     except SystemExit:
         name = None
+    if name:
+        hours_kick()  # XLI-492: the code installs this folder's agent: its onboarding's hours line, counted meanwhile
     ok = start_check(shape, "sync_code", prompt, {"code": code, "name": name, "here": here})
     return (CHECKING_CODE_LINE, LOGIN_SHOWN_AI.format(line=CHECKING_CODE_LINE), False) if ok else None
 
@@ -17976,7 +17990,8 @@ def login_step_verify(rec, pending=None):
         elif rec["kind"] == "sync_code":
             lines = email_sign_in_code(sid, data.get("code"), data.get("name"), data.get("here"))
         elif rec["kind"] == "login_install":
-            lines = [login_install(data.get("name"), data.get("here"))]
+            line = login_install(data.get("name"), data.get("here"))
+            lines = [with_onboarding(line, sid) if _login_done(line) else line]  # XLI-492: the onboarding after Done
         elif rec["kind"] in FLEET_STEP_KINDS:
             lines = fleet_step(rec, rec["kind"], int(t * 1000))
         elif rec["kind"] in COMPUTER_STEP_KINDS:
@@ -19632,9 +19647,13 @@ def command_prompt(inp):
         if not_signed_in(_own(inp)):  # the email sign-in's first step, exactly as `datastash sync <email>` starts it
             if not start_check(shape, "install_email", prompt, {"email": email}):
                 return INSTALL_FAILED_LINE, None, True
+            hours_kick()  # XLI-492: the code installs; the onboarding's hours line is counted meanwhile
             return CHECK_EMAIL_LINE, LOGIN_SHOWN_AI.format(line=CHECK_EMAIL_LINE), False
         line, ai, block = _install_prompt(inp, shape, base)  # signed in already: the install alone
-        return (f"{line} {ALREADY_SIGNED_IN_LINE}" if line else ALREADY_SIGNED_IN_LINE), ai, block
+        if line:  # XLI-492: the Done line's first line, then the onboarding lines under it
+            head, nl, rest = line.partition("\n")
+            line = f"{head} {ALREADY_SIGNED_IN_LINE}{nl}{rest}"
+        return (line or ALREADY_SIGNED_IN_LINE), ai, block
     im = INSTALL_RE.fullmatch(prompt)
     if im and im.group(1) is not None:  # XLI-470: not an email: one line, nothing done (never a name)
         return INSTALL_EMAIL_ONLY_LINE, None, True
@@ -19690,8 +19709,9 @@ def _install_prompt(inp, shape, base):
     if own is not None and read_agent_answer(own["slug"]):
         name = own["name"]  # XLI-390 install fix: this session's agent again, never a new "-2"
     if email_login():  # card 1: this computer's emailed-code login: the plugin installs on it, no connector
+        hours_kick()  # XLI-492: the onboarding after Done, as every install
         if own is not None and read_key(own["slug"]):
-            return DONE_LINE, None, True
+            return with_onboarding(DONE_LINE, sid), None, True
         if not start_check(shape, "login_install", prompt, {"name": name, "here": here}):
             return INSTALL_FAILED_LINE, None, True
         return None, LOGIN_STEP_AI.format(line="Setting up."), False
@@ -24512,6 +24532,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.61": ("The install through the emailed code shows the install onboarding after its Done line, as every install does; nothing to adopt.",),
     "1.0.60": ("Self-update brings datastash to the newest release in every scope it is installed in (user and project); doctor names each copy and this folder's agent.",),
     "1.0.59": ("Your agent_id is in the session-start note, and the connector's agent tools (tabs, inbox, hand-offs, "
                "status) work as your own agent with no reset or new name.",),
