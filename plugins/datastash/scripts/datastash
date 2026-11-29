@@ -16873,9 +16873,13 @@ EMAIL_LOGIN_FILE = os.path.join(CONF, "login.email.json")  # {"at"}: this comput
 EMAIL_RE = r"[^\s@<>\"'`]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}"
 SYNC_EMAIL_RE = re.compile(r"\s*(?:datastash sync|sync datastash)\s+(" + EMAIL_RE + r")\s*", re.I)
 SYNC_CODE_RE = re.compile(r"\s*(?:datastash sync|sync datastash)\s+(\d{6})\s*", re.I)
+# XLI-470: the install command with an email instead of a name: install, and sign in with that email (never a name)
+INSTALL_EMAIL_RE = re.compile(r"\s*(?:/datastash:install|datastash install)\s+(" + EMAIL_RE + r")\s*", re.I)
+ALREADY_SIGNED_IN_LINE = "This computer is already signed in."
 EMAIL_CODE_LIFE = 600  # the emailed code works for 10 minutes
 LOGIN_STEP_KINDS = ("sync_email", "sync_code", "login_install", "login_uninstall", "fleet_create", "fleet_list",
-                    "fleet_revoke", "computers_list", "computer_remove")  # XLI-419: the fleet-key and computers lines too
+                    "fleet_revoke", "computers_list", "computer_remove",  # XLI-419: the fleet-key and computers lines too
+                    "install_email")  # XLI-470: the install command with an email: the email sign-in's first step
 LOGIN_STEP_WAIT = 25.0  # the Stop hook (30 s) waits this long at most for the plugin's own step to finish (XLI-427)
 SIGN_IN_FIRST_LINE = "Type **datastash sync you@email.com** on every machine you are using."
 CHECK_EMAIL_LINE = "Check your email for a 6-digit code. Then type **datastash sync CODE** here."
@@ -16903,6 +16907,13 @@ LOGIN_SHOWN_AI = LOGIN_STEP_AI.split(" If you were in the middle of ")[0] + (
 def sync_email_of(text):
     """The email in the person's whole prompt `datastash sync <email>`, lower case, else None."""
     m = SYNC_EMAIL_RE.fullmatch(text) if isinstance(text, str) and len(text) <= 300 else None
+    return m.group(1).strip().lower() if m else None
+
+
+def install_email_of(text):
+    """XLI-470: the email in the person's whole prompt `/datastash:install <email>` (or `datastash install <email>`),
+    lower case, else None."""
+    m = INSTALL_EMAIL_RE.fullmatch(text) if isinstance(text, str) and len(text) <= 300 else None
     return m.group(1).strip().lower() if m else None
 
 
@@ -17202,8 +17213,10 @@ def login_step_verify(rec, pending=None):
         late = rec["kind"] in LOGIN_STEP_KINDS[:2] and rec.get("midturn") is True
         last = rec["at"] + EMAIL_CODE_LIFE if late else deadline
         while time.time() < last:
-            if rec["kind"] in ("login_install", "login_uninstall"):
-                entry = _typed_entry(rec)
+            if rec["kind"] in ("login_install", "login_uninstall", "install_email"):
+                entry = _typed_entry(rec)  # the slash command's own entry too
+                if rec["kind"] == "install_email" and _marked_not_typed(entry):
+                    entry = "not person"  # XLI-470: the same not-typed marks the typed `datastash sync <email>` refuses
             else:
                 found = find_typed(rec["tp"], rec["pid"], rec["prompt"], at=rec.get("at"),
                                    desktop=rec.get("desktop") is True, midturn=rec.get("midturn") is True) \
@@ -17235,7 +17248,7 @@ def login_step_verify(rec, pending=None):
             return 0
         write_private(_typed_used_path(sid), json.dumps({"ids": (used + [own])[-50:]}))
         data = rec.get("data") or {}
-        if rec["kind"] == "sync_email":
+        if rec["kind"] in ("sync_email", "install_email"):
             lines = email_sign_in_start(sid, data.get("email"))
         elif rec["kind"] == "sync_code":
             lines = email_sign_in_code(sid, data.get("code"), data.get("name"), data.get("here"))
@@ -18890,40 +18903,18 @@ def command_prompt(inp):
     if got is not None:
         return got
     m = UNINSTALL_RE.fullmatch(prompt)
+    email = install_email_of(prompt)  # XLI-470: an email after the install command is a sign-in, never a name
+    if email is not None:
+        _mark_gone(False)  # the person's own install: the plugin may set itself up here again
+        if not_signed_in(_own(inp)):  # the email sign-in's first step, exactly as `datastash sync <email>` starts it
+            if not start_check(shape, "install_email", prompt, {"email": email}):
+                return INSTALL_FAILED_LINE, None, True
+            return CHECK_EMAIL_LINE, LOGIN_SHOWN_AI.format(line=CHECK_EMAIL_LINE), False
+        line, ai, block = _install_prompt(inp, shape, base, None)  # signed in already: the install alone, no name
+        return (f"{line} {ALREADY_SIGNED_IN_LINE}" if line else ALREADY_SIGNED_IN_LINE), ai, block
     im = INSTALL_RE.fullmatch(prompt)
     if im:
-        _mark_gone(False)  # the person's own install: the plugin may set itself up here again
-        me, here = this_session(inp), project_of(inp)
-        typed = im.group(1)
-        if typed is not None:  # 1.0.16: the person's own name for this agent (asked for when none can be made)
-            if not plain_name(typed):
-                return NOT_PLAIN_NAME_LINE.format(name=show_name(typed)), None, True
-            if name_reserved(typed):
-                return RESERVED_NAME_LINE.format(name=show_name(typed)), None, True
-        try:
-            kind, name = auto_name(here, me, session_name=typed.lower() if typed else _session_name(inp))
-        except SystemExit:
-            return INSTALL_FAILED_LINE, None, True
-        if kind == "main":
-            return MAIN_HERE_LINE, None, True
-        own = _own(inp)
-        if own is not None and read_agent_answer(own["slug"]):
-            name = own["name"]  # XLI-390 install fix: this session's agent again, never a new "-2"
-        elif kind == "ask":
-            return ASK_NAME_LINE, None, True
-        if email_login():  # card 1: this computer's emailed-code login: the plugin installs on it, no connector
-            if own is not None and read_key(own["slug"]):
-                return DONE_LINE, None, True
-            if not start_check(shape, "login_install", prompt, {"name": name, "here": here}):
-                return INSTALL_FAILED_LINE, None, True
-            return None, LOGIN_STEP_AI.format(line="Setting up."), False
-        if not_signed_in(own):  # card 1: nothing here is signed in: the one line, nothing tried
-            return SIGN_IN_FIRST_LINE, None, True
-        save_cmd(sid, dict(base, kind="install", name=name, here=here))
-        hours_kick()  # 1.0.18: the person's own hours, counted here in the background while the install runs
-        steps = "" if own is not None and read_agent_answer(own["slug"]) else INSTALL_KEY_STEPS.format(name=name)
-        tools = (("ledger_agent_register", "ledger_agent_key") if steps else ()) + ("ledger_agents_list", "ledger_agents_note")
-        return None, INSTALL_AI.format(steps=steps, load=load_tools_ai(*tools)), False
+        return _install_prompt(inp, shape, base, im.group(1))
     if m:
         save_cmd(sid, dict(base, kind="uninstall", picks=m.group(1) or "", rest=email_login()))
         return _login_uninstall_step(shape, prompt) if email_login() else (None, UNINSTALL_LIST_AI, False)
@@ -18957,6 +18948,42 @@ def command_prompt(inp):
         return pick_refused_line(prompt, rec["list"], own["agent_id"].lower() if own else None), None, True
     save_cmd(sid, dict(rec, **base, targets=got))
     return _login_uninstall_step(shape, prompt) if rec.get("rest") else (None, UNINSTALL_NOTE_AI.format(list=""), False)
+
+
+def _install_prompt(inp, shape, base, typed):
+    """The install command (typed: the person's own name for this agent, or None): (line, AI note, block)."""
+    sid, prompt = shape[0], base["prompt"]
+    _mark_gone(False)  # the person's own install: the plugin may set itself up here again
+    me, here = this_session(inp), project_of(inp)
+    if typed is not None:  # 1.0.16: the person's own name for this agent (asked for when none can be made)
+        if not plain_name(typed):
+            return NOT_PLAIN_NAME_LINE.format(name=show_name(typed)), None, True
+        if name_reserved(typed):
+            return RESERVED_NAME_LINE.format(name=show_name(typed)), None, True
+    try:
+        kind, name = auto_name(here, me, session_name=typed.lower() if typed else _session_name(inp))
+    except SystemExit:
+        return INSTALL_FAILED_LINE, None, True
+    if kind == "main":
+        return MAIN_HERE_LINE, None, True
+    own = _own(inp)
+    if own is not None and read_agent_answer(own["slug"]):
+        name = own["name"]  # XLI-390 install fix: this session's agent again, never a new "-2"
+    elif kind == "ask":
+        return ASK_NAME_LINE, None, True
+    if email_login():  # card 1: this computer's emailed-code login: the plugin installs on it, no connector
+        if own is not None and read_key(own["slug"]):
+            return DONE_LINE, None, True
+        if not start_check(shape, "login_install", prompt, {"name": name, "here": here}):
+            return INSTALL_FAILED_LINE, None, True
+        return None, LOGIN_STEP_AI.format(line="Setting up."), False
+    if not_signed_in(own):  # card 1: nothing here is signed in: the one line, nothing tried
+        return SIGN_IN_FIRST_LINE, None, True
+    save_cmd(sid, dict(base, kind="install", name=name, here=here))
+    hours_kick()  # 1.0.18: the person's own hours, counted here in the background while the install runs
+    steps = "" if own is not None and read_agent_answer(own["slug"]) else INSTALL_KEY_STEPS.format(name=name)
+    tools = (("ledger_agent_register", "ledger_agent_key") if steps else ()) + ("ledger_agents_list", "ledger_agents_note")
+    return None, INSTALL_AI.format(steps=steps, load=load_tools_ai(*tools)), False
 
 
 def _login_uninstall_step(shape, prompt):
@@ -23768,6 +23795,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.56": ("/datastash:install you@email.com installs and signs in with that email; an email is never an agent name.",),
     "1.0.55": ("The sign-in line says to type **datastash sync you@email.com** on every machine you are using.",),
     "1.0.54": ("A guard refusal says to use the Edit tool to change one of your own files.",),
     "1.0.53": (
