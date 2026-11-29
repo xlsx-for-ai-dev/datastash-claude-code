@@ -127,7 +127,7 @@ signed=0
 for try in 1 2; do
   idle 60
   type_line "datastash sync $EMAIL"
-  if wait_until 'flat | grep -qF "says: Check your email for a 6-digit code"' 180; then
+  if wait_until 'flat | grep -qE "says: (datastash: )?Check your email for a 6-digit code"' 180; then
     code="$(selftest_code)"; [[ -n "$code" ]] || { fail "the selftest door gave no code"; break; }
     idle 60; type_line "datastash sync $code"; code=""
     wait_until '[[ -e $h/.config/datastash/login.email.json ]] && flat | grep -qF "says: datastash: Done."' 180 && { signed=1; break; }
