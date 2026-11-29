@@ -23165,6 +23165,13 @@ EST_ON_DONE = f"Estimates on your cards: on. Each card gets one \"{EST_COMMENT_T
 EST_OFF_DONE = "Estimates on your cards: off. Nothing more is written on your cards."
 EST_ONOFF_NO_LOGIN = "Not done: this computer is not signed in to datastash. Type **datastash sync you@email.com** first."
 EST_ONOFF_FAILED = "Not done: datastash could not save it just now. Type it again in a minute."
+# XLI-497 step 1: while datastash says estimates are off (its GET answers estimates: "off"), the plugin shows only this
+# line: no figures, no Estimates rows, no card comments, no C23 in the checklist. Its last answer is kept on this computer.
+EST_OFF_LINE = "Time estimates are off for now while we improve them."
+EST_STATE_PATH = os.path.join(STATE, "estimates-state.json")  # datastash's last answer: {"off": bool, "at": time}
+EST_OFF_ITEMS = ("C23",)  # the checklist items that are not shown, written or pinged while estimates are off
+EST_OFF_RULE = ("time estimates are off for now. Answer how-long questions without `datastash estimate` (do not run it); "
+                "if you give a time, say it is your own rough guess.")
 EST_TYPED_RE = re.compile(r"\s*(?:dds|datastash)\s+estimates?\s+((?:#?[A-Za-z][A-Za-z0-9]{1,9}-\d{1,7}|[\w.-]+/[\w.-]+#\d{1,9}|#\d{1,9})"
                           r"(?:[\s,]+(?:#?[A-Za-z][A-Za-z0-9]{1,9}-\d{1,7}|[\w.-]+/[\w.-]+#\d{1,9}|#\d{1,9}))*)\s*[.?!]*\s*", re.I)
 EST_HOW_LONG_RE = re.compile(r"\b(how long|how much (?:more |longer )?time|time estimate|estimate[sd]?\b|\beta\b|done by when|"
@@ -23979,12 +23986,38 @@ def est_record(client, tab, history, cards, now=None, done=None, actuals=None, p
 
 def est_choice(key):
     """True / False / None (not answered) from datastash, or "unknown" when it can't be reached (nothing is written)."""
-    try:
-        got = api_json("GET", EST_PATH, key, timeout=15)
-    except (ApiError, urllib.error.URLError, httpclient.HTTPException, OSError, ValueError):
+    got = est_fetch(key)
+    if got is None:
         return "unknown"
-    v = got.get("estimates_on_cards") if isinstance(got, dict) else "unknown"
+    v = got.get("estimates_on_cards")
     return v if v in (True, False, None) else "unknown"
+
+
+def est_fetch(key, timeout=15):
+    """datastash's GET of the estimates choice (a dict), or None when it can't be reached. XLI-497: keeps whether it
+    says estimates are off."""
+    try:
+        got = api_json("GET", EST_PATH, key, timeout=timeout)
+    except (ApiError, urllib.error.URLError, httpclient.HTTPException, OSError, ValueError):
+        return None
+    if not isinstance(got, dict):
+        return None
+    off = got.get("estimates") == "off"
+    if read_json(EST_STATE_PATH, {}).get("off") is not off or not os.path.exists(EST_STATE_PATH):
+        try:
+            ensure_dirs()
+            write_private(EST_STATE_PATH, json.dumps({"off": off, "at": int(time.time())}))
+        except OSError:
+            pass
+    return got
+
+
+def est_off():
+    """XLI-497: True when datastash's last answer on this computer said estimates are off."""
+    try:
+        return read_json(EST_STATE_PATH, {}).get("off") is True
+    except Exception:  # noqa: BLE001  can't tell: as before
+        return False
 
 
 def est_ask_once(sid):
@@ -24029,7 +24062,11 @@ def send_estimates_choice(rec, typed):
     try:
         status, _ct, text = http("POST", EST_PATH, key=token, timeout=20, body={"on": on, "typed_proof": proof})
         got = json.loads(text) if text.strip() else {}
-    except (ApiError, urllib.error.URLError, httpclient.HTTPException, OSError, ValueError):
+    except ApiError as e:
+        if e.status == 409 and isinstance(e.body, dict) and e.body.get("error") == "estimates_off":  # XLI-497: off
+            return [EST_OFF_LINE]
+        return [EST_ONOFF_FAILED]
+    except (urllib.error.URLError, httpclient.HTTPException, OSError, ValueError):
         return [EST_ONOFF_FAILED]
     if status != 200 or not isinstance(got, dict) or got.get("estimates_on_cards") is not on:
         return [EST_ONOFF_FAILED]
@@ -24268,6 +24305,9 @@ def est_after_send(client, cards, agent, now=None):
     if not ids:
         return
     try:
+        est_fetch(client.key)
+        if est_off():  # XLI-497: datastash says estimates are off: no Estimates rows, no card comments
+            return
         tab = est_tab(agent, client.key, now)
         if tab is None:
             return
@@ -24314,6 +24354,14 @@ def estimate_prompt_context(inp):
                 "datastash calls and run no command for it. Your whole reply is exactly this line: \""
                 + EST_RECALC_SAYING + "\"")
     kind = est_onoff_kind(prompt)
+    if est_off():  # XLI-497: datastash's last answer said estimates are off
+        if kind is not None or EST_TYPED_RE.fullmatch(prompt[:2000]):
+            return ("datastash estimates: time estimates are off for now. Make no datastash calls and run no command for "
+                    "it. Your whole reply is exactly this line: \"" + EST_OFF_LINE + "\"")
+        head = prompt[:2000]
+        if EST_LIST_RE.search(head) or EST_HOW_LONG_RE.search(head):
+            return "datastash estimates: " + EST_OFF_RULE
+        return None
     if kind is not None:
         agent = _own_agent(inp)
         shape = hook_shape(inp)
@@ -24398,6 +24446,20 @@ def est_total_line(rows, figs, now, done=None):
     return f"All {n} cards: about {est_hours(total)} left{some}; done around {est_when(now + left * 60)}"
 
 
+def _est_server_off():
+    """XLI-497: True when datastash says estimates are off (asked now with this folder's agent key; when it can't be
+    asked, its last answer on this computer)."""
+    try:
+        agent = _own_agent({})
+        key = read_key(agent["slug"]) if agent else None
+        if key:
+            est_fetch(key)
+        key = None
+    except Exception as e:  # noqa: BLE001  can't ask: the last answer
+        log("status", f"estimate state: {type(e).__name__}")
+    return est_off()
+
+
 def cmd_estimate(args):
     """`datastash estimate [CARD ...] [--lists] [--local]` and `datastash estimate done CARD ...`."""
     done_mode = bool(args) and args[0] == "done"
@@ -24429,6 +24491,9 @@ def cmd_estimate(args):
     cards = list(dict.fromkeys(cards))
     if done_mode and not cards:
         die(EST_USAGE)
+    if _est_server_off():  # XLI-497: datastash says estimates are off: this line only; nothing worked out or written
+        print(EST_OFF_LINE)
+        return 0
     now = time.time()
     if done_mode:
         marks = est_done_cards()
@@ -24692,6 +24757,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.65": ("Time estimates are off for now while we improve them: datastash estimate says so in one line; answer how-long questions without it until it says they are back; nothing to adopt.",),
     "1.0.64": ("The email sign-in says \"Check your email\" only once datastash took the request, and says plainly when the code limit was hit and when to try again; nothing to adopt.",),
     "1.0.63": ("Signing in or installing with your email never ends with a request to update your status; nothing to adopt.",),
     "1.0.62": ("A new folder on a signed-in computer gets its own agent and key from the plugin itself at session start; nothing to call or run.",),
@@ -25146,9 +25212,10 @@ def self_check_lines(checks):
 def checklist_text(agent, here, version=None):
     version = version or plugin_version()
     lines = [f"Full datastash (DDS) checklist, plugin {version}:"]
+    hide = EST_OFF_ITEMS if est_off() else ()  # XLI-497: no C23 while estimates are off
     for head, items in FULL_DDS:
         lines.append(head)
-        lines += [f"  - {iid}: {what}" for iid, what, _k, _s, _w in items]
+        lines += [f"  - {iid}: {what}" for iid, what, _k, _s, _w in items if iid not in hide]
     lines += self_check_lines(self_check(agent, here))
     new = WHATS_NEW.get(version)
     if new:
@@ -25535,7 +25602,8 @@ Setup items A1 to A4 are never declined. The status is datastash's own; nobody s
 
 def dds_items():
     """[(id, what, kind, step, who)] of FULL_DDS sections A, B and C (D, the per-role extras, has no rows)."""
-    return [it for head, items in FULL_DDS if head[:1] in DDS_SECTIONS for it in items]
+    hide = EST_OFF_ITEMS if est_off() else ()  # XLI-497: no C23 while estimates are off
+    return [it for head, items in FULL_DDS if head[:1] in DDS_SECTIONS for it in items if it[0] not in hide]
 
 
 def _dds_reported(kind, agent, here):
@@ -25663,7 +25731,10 @@ def dds_rows_kick(agent, here):
 def _dds_open(rows):
     """(undecided ids, [(id, status, why, fix)] the agent acts on): never a declined item, never a person's step."""
     undecided, act = [], []
+    hide = EST_OFF_ITEMS if est_off() else ()  # XLI-497: C23 is never pinged while estimates are off
     for iid in sorted(rows, key=lambda x: (x[:1], int(x[1:]) if x[1:].isdigit() else 0)):
+        if iid in hide:
+            continue
         c = rows[iid]
         if c.get("decision") == DDS_UNDECIDED:
             undecided.append(iid)
@@ -25778,7 +25849,9 @@ def cmd_dds(args):
         return 1
     lines = [f"DDS implementation, {agent['name']} (your own rows; the status is datastash's, never set by hand):"]
     order = [it[0] for it in dds_items()]
-    lines += [_dds_line(i, rows[i]) for i in order if i in rows] + [_dds_line(i, rows[i]) for i in rows if i not in order]
+    hide = EST_OFF_ITEMS if est_off() else ()  # XLI-497
+    lines += [_dds_line(i, rows[i]) for i in order if i in rows] + [_dds_line(i, rows[i]) for i in rows
+                                                                    if i not in order and i not in hide]
     undecided, _act = _dds_open(rows)
     if undecided:
         lines.append(f"Not decided yet: {', '.join(undecided)}. Decide: datastash dds adopt ID, or datastash dds decline ID "
@@ -26064,6 +26137,10 @@ def session_extras(agent, key, here, out):
     except Exception:  # noqa: BLE001
         pass
     out["lines"] = lines
+    try:  # XLI-497: datastash's word on whether estimates are off, kept for the checklist note (read after this thread)
+        est_fetch(key, timeout=3)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def skills_sync_kick(agent, here):

@@ -104,6 +104,11 @@ class SkillText(unittest.TestCase):
         self.assertIn(SYNC_LINE, body)
         self.assertNotIn("Sync being on does not change this", body)
 
+    def test_no_estimates_while_they_are_off(self):
+        # XLI-497 step 1: ledger_estimate is hidden on the app connector while estimates are off.
+        _, desc, body = skill()
+        self.assertNotRegex(desc + body, r"(?i)estimat|how long")
+
     def test_policy_lines(self):
         _, _, body = skill()
         self.assertNotRegex(body, r"(?i)do not tell the person|don't tell the person|do not read this")

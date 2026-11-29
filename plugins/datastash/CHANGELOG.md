@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.65**: Time estimates are off for now while we improve them: **datastash estimate** says so in one line and shows no figures, and nothing is written to your Estimates tab or your cards. Once they are back on, everything works as before.
 - **1.0.64**: Signing in with your email (**datastash sync you@email.com** or **/datastash:install you@email.com**) first says "Asking datastash for a code.", then "Check your email" only once datastash took the request; when you have asked for too many codes, one plain line says so and when to try again, instead of "Check your email". The stray "datastash did not answer" line after a normal code request is gone.
 - **1.0.63**: Includes 1.0.62's change (1.0.62 was never published). Signing in or installing with your email (**datastash sync you@email.com**, the emailed code, or **/datastash:install** on that sign-in) now always ends with the Done line and the next step, never with a request to update the agent's status.
 - **1.0.62**: On a signed-in computer, a session in a new folder now sets up that folder's agent completely by itself: the agent is registered and its key is saved on this computer, with no step for you or the agent.

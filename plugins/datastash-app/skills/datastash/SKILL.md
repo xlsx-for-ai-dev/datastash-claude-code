@@ -1,6 +1,6 @@
 ---
 name: datastash
-description: "Use when the person asks about their datastash data: a saved list, tab or workbook, their coding agents' status or asks, a how-long estimate for a card, or says datastash. Ask before personal data."
+description: "Use when the person asks about their datastash data: a saved list, tab or workbook, their coding agents' status or asks, or says datastash. Ask before personal data."
 ---
 
 # datastash in Claude app chat
@@ -8,7 +8,7 @@ description: "Use when the person asks about their datastash data: a saved list,
 You are the person's own session. datastash keeps their lists, tabs and agents' work. The tools are on the datastash connector.
 
 ## When it applies
-- The person asks about a saved list, tab or workbook, their agents' status or asks, an estimate, or says "datastash".
+- The person asks about a saved list, tab or workbook, their agents' status or asks, or says "datastash".
 - Not for chats unrelated to their work, lists or agents. Then don't call datastash.
 
 ## Read before writing
@@ -34,7 +34,6 @@ You are the person's own session. datastash keeps their lists, tabs and agents' 
 - Agent status: `ledger_agent_status` action `list`; the roster: `ledger_agent_list`.
 - Agent mail: `ledger_inbox_read`.
 - Tabs: `ledger_workbook_open`; rows: `ledger_rows_filter`.
-- "How long": `ledger_estimate` with the card ids. Say its lines as given, never your own guess.
 - Repeat questions: `ledger_repeats` (`list`, `get`; `add`, `remove` only when the person asks). On a listed question, answer at once from it.
 - Standing requests: `sync` action `add_request` / `stop_request`, only when the person asks.
 - What datastash can do: `ledger_help` topic `menu`.
