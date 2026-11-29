@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""e2e_server.py: the server side of test/e2e-real.sh. Reads back from https://getdatastash.com what each step did, for
+"""e2e_server.py: the server side of the OLD test/e2e-real.sh (before XLI-487; the current one reads the account with the
+computer's own email login instead and does not use this file). Reads back from https://getdatastash.com what each step did, for
 the selftest test account only, and finishes a Claude Code connector sign-in through the selftest door (x-live XLI-314).
 Run with python3 -I. Never prints a secret, a code or a token.
 

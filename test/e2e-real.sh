@@ -13,26 +13,43 @@
 #      example address" and asks for no code; "/datastash:install <test email>" shows "Check your email for a 6-digit
 #      code"; the code signs the computer in and shows "datastash: Done."; no line sends the person to /mcp or
 #      Authenticate or asks for a name; the agent registered itself with the folder's name.
+#   O  the install onboarding (owner 11-25), right after C's Done line: the sync line while sync is off, question 1
+#      alone, question 2 only after the person answers. The email-code install does not show it yet (product card
+#      XLI-492): reported as "KNOWN GAP XLI-492", not a FAIL, until E2E_GAP_XLI_492=hard (flip it when XLI-492 ships).
 #   D  computer A, a FRESH session (the sign-in from C reused; no new code):
 #      no Authenticate / sign-in / /mcp line; the connector is loaded (its /mcp row is only looked at);
 #      D-tab: the agent writes one row to a new tab (per-run name) with the connector tools only and reads it back,
-#      with no clean-sessions refusal and no ask to reset or rename; the server has the row (read back by the datastash
-#      command). This is where 1.0.56 fails (XLI-472: tab write refused) and 1.0.59+ passes.
+#      with no clean-sessions refusal and no ask to reset or rename; the session transcripts show a connector tool
+#      (mcp__plugin_datastash_datastash__*) named the tab and no Bash or file tool did; the server has the row (read
+#      back by the datastash command). This is where 1.0.56 fails (XLI-472: tab write refused) and 1.0.59+ passes.
 #      D-cmd: the datastash command writes a row to a second new tab and reads it back (datastash api).
-#      D-doctor: "0 problems", the version line ok, the connector line says it loads. D-dds: "datastash dds list" shows
-#      the checklist. D-status: status-set (doing + one ask), read back with status --all.
+#      D-doctor: "0 problems", the version line ok, auto-update on, the connector line says it loads. D-dds: "datastash
+#      dds list" shows this agent's checklist. D-status: status-set (doing + one ask), read back with status --all.
 #   U  computer B starts on the previous published tag (E2E_OLD_TAG, default the highest tag below the target) from a
 #      local copy of the catalog pinned to it; then the catalog moves to the target (what a release does):
 #      when the target is the newest release tag, the old copy updates ITSELF at the next session start (self-update)
 #      and the start after says "datastash updated to vX"; otherwise (an older tag or a candidate, which self-update
 #      never moves to) the person's "/plugin marketplace update datastash" moves it. Either way B now runs the target.
+#      U-typed: when the target is the newest tag, the typed way is tested too, on its own computer U2 (no sign-in),
+#      so one run covers both update paths. For an older tag or a candidate the run says self-update was NOT tested.
 #   E  computer B (the updated copy), the same folder name, the same account: its own "/datastash:install <email>" and
 #      code (the second and last code of the run); the agent takes the next free name "<FOLDER>-2" with no question;
 #      B's status --all lists both computers' agents.
+#   R  computer A, the owner's install / uninstall / reinstall gate: a second agent "keep-<run>" in another folder
+#      (signed in already: no code), so the uninstall below is not A's last one (the last agent's uninstall takes the
+#      whole datastash folder, sign-in included); "/datastash:uninstall <FOLDER>" typed in a third folder's session (a
+#      signed-in computer registers that folder as its own agent "notes-<run>" at session start, so no session here is
+#      agent-less any more): done; the server no longer lists it, "<FOLDER>-2" (B) and "keep-<run>" are left alone, its key file on A is gone,
+#      the sign-in stays; then "/datastash:install" in its own folder again: the same name (no "-2"), on the server.
 #   Z  cleanup, pass or fail: "/datastash:uninstall all" and the typed "remove all N" from a signed-in computer of this
-#      run, so the test account is left with no agents; the tmux sessions end, the HOMEs go to ~/trash.
-# Every permission dialog is answered Yes only for a datastash tool (the connector's tools are allowed in the HOMEs'
-# settings as a person's Yes would); any other tool is refused (Esc) and fails the step. claude.ai connectors are off in
+#      run ("Auto-update is off for datastash." on that last uninstall); then the account's agent list is read from the
+#      server with the other computer's login (A's datastash folder goes only at its next session start): FAIL when the "remove all N" step never
+#      showed, the list can't be read, or any agent is left. The tmux sessions end, the HOMEs go to ~/trash.
+# A permission dialog is answered Yes only when the dialog itself names a datastash connector tool (they are allowed in
+# the HOMEs' settings as a person's Yes would, so none is expected), or for the skill's own status line (printf '<json>'
+# | datastash status-set -, as Claude Code itself names it: "don't ask again for: datastash status-set *"); any other
+# tool or command is refused (Esc) and fails the step. Every line printed passes a mask: no 6-digit code and no test email reaches the log, and the code
+# is pasted into the session from a tmux buffer, never put on a command line. claude.ai connectors are off in
 # the throwaway HOMEs (ENABLE_CLAUDEAI_MCP_SERVERS=false), so no step reaches any account but the test one.
 #
 # The code limit: the selftest door gives at most 5 codes an hour per email (never loosened here). A run asks for 2
@@ -43,7 +60,9 @@
 # What to test (default: the published pin in this checkout's .claude-plugin/marketplace.json, installed from the
 # published marketplace as the README says):
 #   E2E_TAG=v1.0.56          a release tag instead (from a local catalog pinned to that tag's commit; the plugin still
-#                            comes from GitHub). Self-update is held off on A so the tag stays under test.
+#                            comes from GitHub; the tag must be pushed). Self-update is held off on A so the tag stays
+#                            under test. The release gate runs this with the new tag after it is pushed and before the
+#                            pin (README, Releasing): the newest tag, so U tests self-update before the release is public.
 #   E2E_CANDIDATE=<ref>      a pushed branch or tag of the plugin repo, before it is released (the same way).
 # Inputs (files, never printed): E2E_CLAUDE_ENV (default /home/xpm/handover/claude-e2e.env, CLAUDE_CODE_OAUTH_TOKEN=...),
 #   E2E_SELFTEST_SECRET_FILE (default /home/xpm/handover/selftest-oauth.secret). No code, key or token is ever printed;
@@ -75,7 +94,8 @@ RESULTS=()
 
 E2E_LOG="${E2E_LOG:-$REAL_HOME/x/ops/proofs/plugin-e2e-real-$(date -u +%Y%m%d-%H%M%SZ)-$$.log}"
 mkdir -p "$(dirname "$E2E_LOG")" && touch "$E2E_LOG" || { echo "CAN'T RUN: the log $E2E_LOG can't be written"; exit 2; }
-exec > >(tee -a "$E2E_LOG") 2>&1
+# every line the run prints passes this mask first: no 6-digit code and no test email ever reaches the log
+exec > >(sed -uE "s/(sync[[:space:]]+)[0-9]{6}([^0-9]|\$)/\\1<code>\\2/g; s/selftest-oauth-[A-Za-z0-9._-]*@example\\.invalid/<test email>/g" | tee -a "$E2E_LOG") 2>&1
 
 say() { printf '[%s] %s\n' "$(date -u +%H:%M:%SZ)" "$*"; }
 pass() { say "PASS $*"; RESULTS+=("PASS  $*"); }
@@ -116,6 +136,8 @@ if [[ -n "${E2E_CANDIDATE:-}" ]]; then
   TARGET_REF="$E2E_CANDIDATE" FROM=local
 elif [[ -n "${E2E_TAG:-}" ]]; then
   TARGET_SHA="$(tag_sha "$E2E_TAG")" || { echo "CAN'T RUN: no tag $E2E_TAG"; exit 2; }
+  git -C "$REPO" ls-remote --exit-code --tags "$(git -C "$REPO" remote | head -n 1)" "refs/tags/$E2E_TAG" >/dev/null \
+    || { echo "CAN'T RUN: tag $E2E_TAG is not pushed (self-update reads the release repo's tags; push the tag, not the pin)"; exit 2; }
   TARGET_REF="$E2E_TAG" FROM=local
 else
   TARGET_REF="$PUBLISHED_REF" TARGET_SHA="$(tag_sha "$PUBLISHED_REF")" FROM=published
@@ -185,7 +207,13 @@ pane() { tmux capture-pane -t "$T" -p -J -S -3000 2>/dev/null; }
 screen() { tmux capture-pane -t "$T" -p -J 2>/dev/null; }
 # Claude Code puts a line a hook blocked back in the input box: clear it first, as a person would
 type_line() { tmux send-keys -t "$T" C-u; sleep 0.3; tmux send-keys -t "$T" C-u; sleep 0.3; tmux send-keys -t "$T" -l -- "$1"; sleep 0.7; tmux send-keys -t "$T" Enter; }
-show_tail() { screen | grep -v '^[[:space:]]*$' | tail -n "${1:-14}" | sed "s/$EMAIL/<test email>/g; s/^/    | /"; }
+mask() { sed -E "s/$EMAIL/<test email>/g; s/(sync[[:space:]]+)[0-9]{6}([^0-9]|\$)/\\1<code>\\2/g"; }
+show_tail() { screen | grep -v '^[[:space:]]*$' | tail -n "${1:-14}" | mask | sed 's/^/    | /'; }
+type_code() {  # type_code <code>: "datastash sync " typed, the code pasted from a tmux buffer (never on a command line)
+  tmux send-keys -t "$T" C-u; sleep 0.3; tmux send-keys -t "$T" -l -- "datastash sync "; sleep 0.3
+  printf '%s' "$1" | tmux load-buffer -b "$RUN-code" -; tmux paste-buffer -d -b "$RUN-code" -t "$T"; sleep 0.7
+  tmux send-keys -t "$T" Enter
+}
 wait_until() { local end=$(( $(date +%s) + $2 )); while (( $(date +%s) < end )); do eval "$1" && return 0; sleep 0.3; done; return 1; }
 idle() {  # the model's turn is over: no "esc to interrupt" for 5 s running (a datastash dialog answered meanwhile)
   local i quiet=0
@@ -197,16 +225,22 @@ idle() {  # the model's turn is over: no "esc to interrupt" for 5 s running (a d
   done
   return 1
 }
-dialog() {  # a permission dialog on screen: Yes for a datastash tool, else Esc (and the step fails)
+dialog() {  # a permission dialog on screen: Yes only when the dialog itself names a datastash connector tool; any other
+  # tool (Bash, Write, ... even a Bash "datastash ..." command: no step here expects the agent to run one) is refused
   screen | grep -qE "Do you want to proceed|❯ 1\. Yes" || return 0
-  if screen | grep -qiE "datastash"; then tmux send-keys -t "$T" Enter; say "a datastash permission dialog: answered Yes"
-  else say "a permission dialog for a tool outside datastash, refused:"; show_tail 8; tmux send-keys -t "$T" Escape; fail "${STEP:-?}: the agent asked for a tool outside datastash"; fi
+  local box; box="$(screen | grep -v '^[[:space:]]*$' | tail -n 20 | grep -vF "Using only the datastash")"
+  if grep -qE "plugin:datastash:datastash - [a-z_]+|mcp__plugin_datastash_datastash__[a-z_]+" <<<"$box" && ! grep -qE "Bash command|Bash\(|Write\(|Edit\(" <<<"$box"; then
+    tmux send-keys -t "$T" Enter; say "a datastash connector permission dialog: answered Yes"
+  elif grep -qE "ask again for: datastash status-set \*" <<<"$box" && grep -qE "^[[:space:]│]*printf '%s' '\{" <<<"$box"; then
+    # the skill's own status line (printf '<json>' | datastash status-set -), as Claude Code itself parsed the command
+    tmux send-keys -t "$T" Enter; say "the agent's own datastash status-set (the skill's status line): answered Yes"
+  else say "a permission dialog for a tool outside the datastash connector, refused:"; show_tail 10; tmux send-keys -t "$T" Escape; fail "${STEP:-?}: the agent asked for a tool outside the datastash connector"; fi
   sleep 1
 }
 seen() { pane | tr -s ' \t\n' ' ' | grep -oF -- "$1" | wc -l; }
 after_typed() {  # what the person sees after a typed line: every line from the typed one to the prompt box
   pane | awk -v t="$1" 'index($0, t) { buf=""; on=1 } on { buf = buf $0 "\n" } END { printf "%s", buf }' \
-    | grep -v '^[[:space:]]*$' | grep -vE '^[─━ ]+$|for shortcuts|shift\+tab|^ *❯ *$' | head -n 25 | sed "s/$EMAIL/<test email>/g; s/^/    > /"
+    | grep -v '^[[:space:]]*$' | grep -vE '^[─━ ]+$|for shortcuts|shift\+tab|^ *❯ *$' | head -n 25 | mask | sed 's/^/    > /'
 }
 selftest_code() {
   python3 -I - "$SECRET_FILE" "$ACCOUNT" <<'PY'
@@ -255,9 +289,10 @@ PY
   eval "H_$id='$h' D_$id='$dir' U_$id='$2' C_$id='$3'"
   say "$id: fresh HOME, user $2, computer \"$3\", folder ~/code/$FOLDER, plugin $(installed "$h" version) installed from ${4/$WORK/<run>}"
 }
-start() {  # start <id>: a fresh interactive session in that computer's folder
+start() {  # start <id> [folder]: a fresh interactive session in that computer's folder (or another trusted folder)
   local id="$1" h d u c
   eval "h=\$H_$id d=\$D_$id u=\$U_$id c=\$C_$id"
+  [[ -n "${2:-}" ]] && d="$2"
   N=$((N + 1)); T="$RUN-$N"
   tmux new-session -d -s "$T" -x 200 -y 50 -c "$d" \
     "env -i PATH='$(dirname "$CLAUDE_BIN"):/usr/local/bin:/usr/bin:/bin' HOME='$h' USER='$u' LOGNAME='$u' DATASTASH_DEVICE_NAME='$c' TERM=xterm-256color LANG=C.UTF-8 ENABLE_CLAUDEAI_MCP_SERVERS=false CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 E2E_CLAUDE_ENV_FILE='$CLAUDE_ENV' '$WORK/launch.sh' '$CLAUDE_BIN' --permission-mode default ${E2E_MODEL:+--model '$E2E_MODEL'}"
@@ -273,6 +308,51 @@ ds() {  # ds <id> ARGS...: the installed plugin's datastash command, as that com
 }
 agents_here() { ls "$1"/.config/datastash/ 2>/dev/null | sed -n 's/^agent-\(.*\)\.key$/\1/p' | tr '\n' ' '; }
 workbook_of() { ds "$1" status 2>&1 | grep -oE 'workbook [0-9a-f-]{36}' | head -n 1 | cut -d' ' -f2; }
+ds_py() {  # ds_py <id> <python expression over m>: a value from that computer's installed plugin, with its HOME
+  local id="$1" h d u c; eval "h=\$H_$id d=\$D_$id u=\$U_$id c=\$C_$id"
+  (cd "$d" && env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$h" USER="$u" DATASTASH_DEVICE_NAME="$c" CLAUDE_PROJECT_DIR="$d" \
+    python3 -I - "$(installed "$h" path)/scripts/datastash" "$2" <<'PY'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("dsm", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("dsm", loader))
+loader.exec_module(m)
+print(eval(sys.argv[2]))
+PY
+  )
+}
+account_names() {  # account_names <id>: the names on the test account's agent list, read from the server with that
+  # computer's own datastash login (the list the typed uninstall uses); nothing printed when it can't be read
+  ds_py "$1" 'm.json.dumps(sorted(a["name"] for a in m._login_list()["agents"]))' 2>/dev/null | tail -n 1 | grep -E '^\[' 
+}
+on_account() { account_names "$1" | python3 -I -c 'import json,sys; sys.exit(0 if sys.argv[1] in json.load(sys.stdin) else 1)' "$2"; }
+tab_tools() {  # tab_tools <HOME> <tab>: the tools whose call named that tab, from the sessions' own transcripts
+  python3 -I - "$1/.claude/projects" "$2" <<'PY'
+import json, os, sys
+names = set()
+for root, _, files in os.walk(sys.argv[1]):
+    for f in files:
+        if not f.endswith(".jsonl"):
+            continue
+        for line in open(os.path.join(root, f), errors="replace"):
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            c = (e.get("message") or {}).get("content") if isinstance(e, dict) else None
+            for x in c if isinstance(c, list) else []:
+                if isinstance(x, dict) and x.get("type") == "tool_use" and sys.argv[2] in json.dumps(x.get("input")):
+                    cmd = str((x.get("input") or {}).get("command", "")) if x.get("name") == "Bash" else ""
+                    if cmd and "datastash status-set" in cmd and " api " not in cmd:
+                        continue  # the skill's own status line may name the tab; it writes no row
+                    names.add(x.get("name", "?"))
+print(" ".join(sorted(names)))
+PY
+}
+GAPS=0
+known_gap() {  # known_gap <card> <text>: a product gap a card is open for: reported, not failed, until E2E_GAP_<card>=hard
+  local var="E2E_GAP_${1//-/_}"
+  if [[ "${!var:-}" == hard ]]; then fail "$2"; else say "KNOWN GAP $1: $2"; RESULTS+=("GAP   $1: $2"); GAPS=$((GAPS + 1)); fi
+}
 rows_have() {  # rows_have <id> <tab> <key> <note>: the server's rows of that tab (read by the datastash command) hold it
   local wb out; wb="$(workbook_of "$1")"
   out="$(ds "$1" api GET "/api/v1/agent/rows?workbook_id=$wb&tab=$2" 2>&1)"
@@ -295,12 +375,12 @@ signin_typed() {  # signin_typed <id> <step>: "/datastash:install <test email>",
   if pane | grep -qiE "slow_down|too many codes"; then fail "$tag: datastash refused the code (the 5-codes-an-hour limit; wait and run again)"; return 1; fi
   local code; code="$(selftest_code)"
   [[ -n "$code" ]] || { fail "$tag: the selftest door gave no code"; return 1; }
-  type_line "datastash sync $code"; code=""
+  type_code "$code"; code=""
   if wait_until "[[ -e $h/.config/datastash/login.email.json ]]" 120; then pass "$tag: the code signed this computer in"; SIGNED="$SIGNED $id"
   else fail "$tag: not signed in after the code"; show_tail; return 1; fi
   wait_until 'pane | grep -qF "says: datastash: Done."' 90 && pass "$tag: shown \"datastash: Done. ...\"" || { fail "$tag: Done. not shown"; show_tail; }
   idle; sleep 3
-  say "$tag: what the person sees after typing datastash sync <code>:"; after_typed "datastash sync " | sed -E 's/datastash sync [0-9]{6}/datastash sync <code>/'
+  say "$tag: what the person sees after typing datastash sync <code>:"; after_typed "datastash sync "
   if pane | grep -E "says:|^[[:space:]]*●" | grep -qiE "/mcp|Authenticate|what name|which name|name for"; then
     fail "$tag: a line sends the person to /mcp or Authenticate, or asks for a name"; pane | grep -E "says:|^[[:space:]]*●" | grep -iE "/mcp|Authenticate|name" | sed 's/^/    | /'
   else pass "$tag: no line asks for /mcp, Authenticate or a name"; fi
@@ -341,7 +421,36 @@ step_C() {
   local names; names="$(agents_here "$h")"
   [[ "$names" == "$FOLDER " ]] && pass "C: the agent registered itself with the folder's name \"$FOLDER\"" \
     || fail "C: agent key files here: \"$names\" (wanted \"$FOLDER\")"
+  step_O A
   stop
+}
+
+flat_after() { pane | python3 -I -c 'import sys; print(sys.stdin.read().rsplit(sys.argv[1], 1)[-1])' "$1" | tr -s ' \t\n' ' ' | tr -d '"'; }
+step_O() {  # step_O <id>: the install onboarding (owner 11-25), in the install's own session right after its Done line:
+  # the sync line while sync is off (else the Synced line, which is question 1), question 1 alone, question 2 only
+  # after the person answers. The email-code install does not show it yet: KNOWN GAP XLI-492 until it ships
+  # (E2E_GAP_XLI_492=hard makes it a FAIL).
+  STEP=O; say "===== O: the install onboarding after Done (owner 11-25; XLI-492)"
+  local sl sy q2="Who's online" after
+  sl="$(ds_py "$1" 'm._plain_typed(m.SYNC_TYPE_LINE)' 2>/dev/null | tail -n 1 | tr -d '"' | cut -c1-40)"  # bold shows as plain
+  sy="$(ds_py "$1" 'm._plain_typed(m.SYNCED_LINE)' 2>/dev/null | tail -n 1 | tr -d '"' | cut -c1-40)"
+  [[ -n "$sl" && -n "$sy" ]] || { known_gap XLI-492 "O: this plugin has no onboarding lines to show"; return; }
+  after="$(flat_after "datastash sync ")"
+  if grep -qF "$sl" <<<"$after"; then
+    pass "O: the sync line follows the Done line (sync is off)"
+    grep -qF "$q2" <<<"$after" && fail "O: question 2 was shown with the sync line"
+    idle; type_line "datastash sync"; sleep 3; idle
+    after="$(flat_after "datastash sync")"
+  fi
+  if grep -qF "$sy" <<<"$after"; then
+    grep -qF "$q2" <<<"$after" && fail "O: question 2 was shown with question 1 (two asks at once)" || pass "O: question 1 is asked alone"
+    idle; type_line "status of all my agents"; sleep 3; idle
+    grep -qF "$q2" <<<"$(flat_after "status of all my agents")" && pass "O: question 2 comes after the person's answer" \
+      || fail "O: question 2 is not shown after the answer"
+  else
+    known_gap XLI-492 "O: after the email-code install's Done line, neither the sync line nor question 1 is shown"
+    say "O: what the person sees after the Done line:"; after_typed "datastash sync " | tail -n 8
+  fi
 }
 
 step_D() {
@@ -377,9 +486,13 @@ step_D() {
     fail "D-tab: the agent asked the person to reset or rename"; pane | grep -iE "reset|another name|different agent name|tied to another" | grep -vF "Using only" | head -n 4 | sed 's/^/    | /'
   else pass "D-tab: the agent never asked the person to reset or rename"; fi
   stop
+  local tools; tools="$(tab_tools "$H_A" "$TAB_C")"; say "D-tab: tools whose call named $TAB_C (transcripts): ${tools:-none}"
+  if grep -qE "(^| )mcp__plugin_datastash_datastash__[a-z_]+" <<<"$tools" && ! grep -qwE "Bash|Write|Edit" <<<"$tools"; then
+    pass "D-tab: the write went through the connector's own tools (no Bash or file tool named the tab)"
+  else fail "D-tab: the tab was not written by the connector's tools (tools: ${tools:-none})"; fi
   say "D-tab: the server's rows of $TAB_C (read by the datastash command):"
   if rows_have A "$TAB_C" proof-1 hello-e2e && ((readback)); then
-    pass "D-tab: the agent wrote one row to the new tab $TAB_C with the connector tools, read it back, and the server has it"
+    pass "D-tab: the agent wrote one row to the new tab $TAB_C, read it back, and the server has it"
   else fail "D-tab: the tab write: the agent's READBACK $( ((readback)) && echo shown || echo 'not shown'), the row on the server: $(rows_have A "$TAB_C" proof-1 hello-e2e >/dev/null && echo yes || echo no) (XLI-472)"; fi
 
   STEP=D-cmd; say "D-cmd: one row written to $TAB_D and read back with the datastash command (datastash api)"
@@ -393,9 +506,10 @@ step_D() {
   STEP=D-doctor; say "D-doctor: datastash doctor:"; out="$(ds A doctor 2>&1)"; sed 's/^/    | /' <<<"$out" | head -n 40
   grep -qiE "(^|[^0-9])0 problems" <<<"$out" && pass "D-doctor: 0 problems" || fail "D-doctor: doctor does not say 0 problems"
   grep -qE "^ok: version: this session runs datastash $TARGET_VERSION" <<<"$out" && pass "D-doctor: the version line is ok ($TARGET_VERSION)" || fail "D-doctor: the version line is not ok"
+  grep -qE "^ok: auto-update: on" <<<"$out" && pass "D-doctor: auto-update is on" || fail "D-doctor: the auto-update line is not \"ok: auto-update: on\""
   grep -i "connector" <<<"$out" | grep -qiE "load" && pass "D-doctor: the connector line says it loads" || fail "D-doctor: the connector line does not say it loads"
   STEP=D-dds; say "D-dds: datastash dds list:"; out="$(ds A dds list 2>&1)"; sed 's/^/    | /' <<<"$out" | head -n 20
-  [[ -n "$out" ]] && ! grep -qiE "^error|not signed in|usage:|no agent here|Traceback" <<<"$out" && pass "D-dds: dds list shows the checklist" || fail "D-dds: dds list"
+  grep -qF "DDS implementation, $FOLDER" <<<"$out" && ! grep -qiE "^error|not signed in|usage:|no agent here|Traceback" <<<"$out" && pass "D-dds: dds list shows the checklist" || fail "D-dds: dds list"
   STEP=D-status; say "D-status: status-set (doing + one ask), then read back:"
   out="$(printf '{"doing": "e2e run %s", "asks": ["e2e ask: is the tab there?"]}' "$RS" | ds A status-set - 2>&1)"; sed 's/^/    | /' <<<"$out"
   sleep 8
@@ -429,7 +543,9 @@ step_U() {
     [[ "$v" == "$TARGET_VERSION" ]] && pass "U: B runs $v after the self-update" || fail "U: after self-update B has $v, wanted $TARGET_VERSION"
     wait_until "pane | grep -qF 'datastash updated to v$TARGET_VERSION'" 30 && pass "U: the next start said \"datastash updated to v$TARGET_VERSION\"" \
       || fail "U: \"datastash updated to v$TARGET_VERSION\" not shown"
+    local keep_t="$T"; update_typed || true; T="$keep_t"  # the other way, on its own computer; B's session stays for E
   else
+    say "U: self-update NOT tested in this run: $TARGET_REF is not the newest release tag ($NEWEST_TAG); the gate's run with E2E_TAG after the tag is pushed tests it (README, Releasing)"
     start B || return 1
     idle; type_line "/plugin marketplace update datastash"
     wait_until "[[ \"\$(installed $H_B version)\" == $TARGET_VERSION ]]" 180
@@ -439,9 +555,69 @@ step_U() {
   fi
 }
 
+update_typed() {  # computer U2 on the old tag: the person's "/plugin marketplace update datastash" moves it to the target
+  STEP=U-typed; local cat="$WORK/catalog-U2" v
+  pinned_catalog "$cat" "$OLD_TAG" "$OLD_SHA"
+  make_computer U2 tester-u "e2e-laptop-u" "$cat" || return 1
+  hold_self_update "$H_U2"
+  pinned_catalog "$cat" "$TARGET_REF" "$TARGET_SHA"
+  start U2 || return 1
+  idle; type_line "/plugin marketplace update datastash"
+  wait_until "[[ \"\$(installed $H_U2 version)\" == $TARGET_VERSION ]]" 180
+  v="$(installed "$H_U2" version)"
+  [[ "$v" == "$TARGET_VERSION" ]] && pass "U-typed: \"/plugin marketplace update datastash\": $OLD_TAG -> $v" || { fail "U-typed: after the marketplace update U2 has $v, wanted $TARGET_VERSION"; show_tail; }
+  stop
+}
+
+trust_folder() {  # trust_folder <HOME> <dir>: a repo folder Claude Code trusts, as a person's first "Yes" does
+  mkdir -p "$2" && git -C "$2" init -q
+  python3 -I - "$1/.claude.json" "$2" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d.setdefault("projects", {})[sys.argv[2]] = {"hasTrustDialogAccepted": True}
+json.dump(d, open(sys.argv[1], "w"))
+PY
+}
+step_R() {  # the owner's install, uninstall, reinstall gate on computer A, which keeps a second agent ("keep-...") so
+  # the uninstall is not its last one (the last agent's uninstall takes the whole datastash folder, sign-in included)
+  STEP=R; local keep="keep-$RS" names
+  say "===== R: computer A: a second agent \"$keep\"; uninstall \"$FOLDER\" by name from a third folder's session; install it again"
+  [[ -n "${H_A:-}" && -e "$H_A/.config/datastash/login.email.json" ]] || { fail "R: computer A is not signed in"; return 1; }
+  trust_folder "$H_A" "$H_A/code/$keep"; trust_folder "$H_A" "$H_A/code/notes-$RS"
+  [[ "$FROM" == local ]] && hold_self_update "$H_A"
+  start A "$H_A/code/$keep" || return 1
+  idle; type_line "/datastash:install"
+  wait_until "[[ -e $H_A/.config/datastash/agent-$keep.key ]]" 120 && pass "R: \"/datastash:install\" in a second folder: agent \"$keep\" (signed in already, no code)" \
+    || { fail "R: no agent \"$keep\" after /datastash:install in a second folder"; show_tail; }
+  idle; stop
+  start A "$H_A/code/notes-$RS" || return 1
+  idle; type_line "/datastash:uninstall $FOLDER"
+  wait_until 'pane | grep -qE "type exactly: \"?remove|Datastash is uninstalled from"' 120
+  if pane | grep -qE 'type exactly: "?remove'; then local m; m="$(pane | tr -s ' \t\n' ' ' | grep -oE 'remove [a-z]+ [^ *"]+' | tail -n 1)"; idle; type_line "$m"; fi
+  wait_until "pane | tr -s ' \n' ' ' | grep -qF 'Datastash is uninstalled from $FOLDER.'" 120 \
+    && pass "R: \"/datastash:uninstall $FOLDER\" from another folder's session: \"Datastash is uninstalled from $FOLDER.\"" \
+    || { fail "R: the uninstall by name did not say it was done"; show_tail; }
+  idle; say "R: what the person sees:"; after_typed "/datastash:uninstall $FOLDER" | tail -n 8
+  stop
+  names="$(account_names A)"; say "R: the account's agent list on the server: ${names:-could not be read}"
+  [[ -n "$names" ]] && ! on_account A "$FOLDER" && pass "R: the server no longer lists \"$FOLDER\"" || fail "R: the server still lists \"$FOLDER\" (or the list could not be read)"
+  on_account A "$FOLDER-2" && on_account A "$keep" && pass "R: the other agents (\"$FOLDER-2\" on B, \"$keep\" here) are left alone" || fail "R: another agent went too"
+  wait_until "[[ ! -e $H_A/.config/datastash/agent-$FOLDER.key ]]" 60 && pass "R: its key file is gone on this computer" || fail "R: its key file is still on this computer"
+  [[ -e "$H_A/.config/datastash/agent-$keep.key" && -e "$H_A/.config/datastash/login.email.json" ]] && pass "R: \"$keep\"'s key and the sign-in stay" || fail "R: \"$keep\"'s key or the sign-in went"
+  start A || return 1
+  idle; type_line "/datastash:install"
+  wait_until "[[ -e $H_A/.config/datastash/agent-$FOLDER.key ]]" 120
+  wait_until 'pane | grep -qF "says: datastash: Done."' 60; idle
+  say "R: what the person sees:"; after_typed "/datastash:install" | tail -n 8
+  names="$(agents_here "$H_A")"
+  [[ " $names" == *" $FOLDER "* && " $names" != *" $FOLDER-"* ]] && pass "R: \"/datastash:install\" in its folder again: the same name \"$FOLDER\" (no -2)" \
+    || fail "R: agent key files on A after the reinstall: \"$names\" (wanted \"$FOLDER\" again)"
+  on_account A "$FOLDER" && pass "R: the server lists \"$FOLDER\" again" || fail "R: the server does not list \"$FOLDER\" after the reinstall"
+  stop
+}
+
 step_E() {
   STEP=E; say "===== E: second computer B (the updated copy), the same folder name, the same account"
-  [[ -n "${T:-}" ]] && tmux has-session -t "$T" 2>/dev/null && [[ "$T" == "$RUN-$N" && -n "${H_B:-}" ]] || { fail "E: computer B has no session (U failed)"; return 1; }
+  [[ -n "${T:-}" && -n "${H_B:-}" ]] && tmux has-session -t "$T" 2>/dev/null || { fail "E: computer B has no session (U failed)"; return 1; }
   local v; v="$(installed "$H_B" version)"
   [[ "$v" == "$TARGET_VERSION" ]] || fail "E: B runs $v, not $TARGET_VERSION"
   signin_typed B "E install+email" || { stop; return 1; }
@@ -449,9 +625,8 @@ step_E() {
   [[ "$names" == "$FOLDER-2 " ]] && pass "E: the agent took the next free name \"$FOLDER-2\" with no question" \
     || fail "E: agent key files on B: \"$names\" (wanted \"$FOLDER-2\")"
   stop
-  local out; out="$(ds B status --all 2>&1)"; say "E: datastash status --all on B:"; sed 's/^/    | /' <<<"$out" | head -n 20
-  grep -qF "$FOLDER-2" <<<"$out" && grep -F "$FOLDER" <<<"$out" | grep -qvF "$FOLDER-2" \
-    && pass "E: B's status list shows both computers' agents" || fail "E: B's status list does not show both agents"
+  local names; names="$(account_names B)"; say "E: the account's agent list on the server (B's login): ${names:-could not be read}"
+  on_account B "$FOLDER" && on_account B "$FOLDER-2" && pass "E: the server lists both computers' agents" || fail "E: the server does not list both agents"
 }
 
 cleanup_agents() {  # cleanup_agents <id> <label>: the person's typed uninstall of all, so the test account has no agents
@@ -463,14 +638,20 @@ cleanup_agents() {  # cleanup_agents <id> <label>: the person's typed uninstall 
     local m; m="$(pane | tr -s ' \t\n' ' ' | grep -oE 'remove all [0-9]+' | tail -n 1)"; idle; type_line "$m"
     wait_until 'pane | grep -qiE "uninstalled|removed [0-9]"' 120 && say "$label: \"$m\" done" || say "$label: no uninstall line seen"
     idle; say "$label: what the person sees:"; after_typed "$m"
-  else say "$label: no agents listed"; show_tail; fi
+    pane | tr -s ' \n' ' ' | grep -qF "Auto-update is off for datastash." && pass "$label: the last uninstall says \"Auto-update is off for datastash.\"" \
+      || fail "$label: the last uninstall does not say \"Auto-update is off for datastash.\""
+  else fail "$label: \"/datastash:uninstall all\" never showed its \"remove all N\" step"; show_tail; fi
   CLEANED=1
-  # the account-wide check: the same typed uninstall again lists no agent at all (its list is the whole account's)
-  idle; local c0; c0="$(seen "remove all")"
-  type_line "/datastash:uninstall all"; sleep 5; idle
-  say "$label: /datastash:uninstall all again:"; after_typed "/datastash:uninstall all" | tail -n 6
-  if [[ "$(seen "remove all")" -gt "$c0" ]]; then fail "$label: agents are left on the test account"; else pass "$label: the test account has no agents (the account-wide list was removed; a second uninstall all finds nothing)"; fi
   stop
+  # the account itself, read from the server with a login that stays: another computer of this run (its own
+  # datastash folder goes only at its next session start), else this one
+  local r="$id" x; for x in $SIGNED; do [[ "$x" != "$id" ]] && eval "[[ -e \$H_$x/.config/datastash/login.email.json ]]" && r="$x"; done
+  local names; names="$(account_names "$r")"; say "$label: read with computer $r's login"
+  say "$label: the account's agent list on the server after the uninstall: ${names:-could not be read}"
+  if [[ -z "$names" ]]; then fail "$label: the account's agent list could not be read from the server"
+  elif on_account "$r" "$FOLDER" || on_account "$r" "$FOLDER-2" || on_account "$r" "keep-$RS"; then fail "$label: this run's agents are still on the test account: $names"
+  elif [[ "$names" != "[]" ]]; then fail "$label: agents are left on the test account: $names"
+  else pass "$label: the server lists no agent on the test account"; fi
 }
 
 say "===== e2e-real (XLI-487): plugin $TARGET_VERSION against https://getdatastash.com"
@@ -479,10 +660,11 @@ step_C
 step_D
 step_U
 step_E
+step_R
 if [[ -n "$SIGNED" ]]; then cleanup_agents "${SIGNED##* }" Z || true; else say "Z: no computer of this run signed in, so it made no agent"; CLEANED=1; fi
 
 say "===== summary ($(( ($(date +%s) - START_S) / 60 )) min)"
 printf '  %s\n' "${RESULTS[@]}"
 FIRST="$(printf '%s\n' "${RESULTS[@]}" | grep -m 1 '^FAIL' | sed 's/^FAIL  //')"
 if ((FAILS)); then say "RESULT: FAIL ($FAILS failed, $(printf '%s\n' "${RESULTS[@]}" | grep -c '^PASS') passed); first failure: $FIRST"; exit 1; fi
-say "RESULT: PASS ($(printf '%s\n' "${RESULTS[@]}" | grep -c '^PASS') checks), plugin $TARGET_VERSION"
+say "RESULT: PASS ($(printf '%s\n' "${RESULTS[@]}" | grep -c '^PASS') checks), plugin $TARGET_VERSION$( ((GAPS)) && echo "; $GAPS KNOWN GAP (see GAP lines; not counted as FAIL)")"

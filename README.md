@@ -1129,17 +1129,22 @@ An agent can send datastash a capability request, an error report or anything el
   `/mcp` datastash must offer Authenticate and its link must open datastash's sign-in page, and `/datastash:install`
   must reach the plugin with the right agent name. `E2E_TAG=v1.0.1 test/e2e-install.sh` runs it on an older release
   (1.0.1 fails it). Finishing the sign-in and the steps after it are not run there (see the script header).
-- `test/e2e-real.sh` (live, needs tmux, claude, a Claude login file and the selftest secret; about 12 minutes) is the
-  real signed-in matrix that gates every release (XLI-487 brought it to the current tester path): on throwaway HOMEs
-  against prod, the published plugin installs, the install and sign-in lines show as a tester sees them,
-  `/datastash:install <email>` and the emailed code (from the selftest door, for the one test account) sign in, the
-  agent registers itself with the folder's name; a fresh session has the connector with no `/mcp` step, the agent
-  writes a row to a new tab with the connector and reads it back, the datastash command does the same, doctor, `dds
-  list`, status and an ask read back; a second computer starts on the previous tag, updates itself to the release and
-  signs in under the next free name; then `/datastash:uninstall all` leaves the test account with no agents. It asks
-  for 2 codes a run (the door allows 5 an hour per email; the script waits rather than go over). `E2E_TAG=v1.0.56
+- `test/e2e-real.sh` (live, needs tmux, claude, a Claude login file and the selftest secret; about 8 minutes, plus any
+  wait for the code limit) is the real signed-in matrix that gates every release (XLI-487 brought it to the current
+  tester path): on throwaway HOMEs against prod, the plugin installs, the install and sign-in lines show as a tester
+  sees them, `/datastash:install <email>` and the emailed code (from the selftest door, for the one test account) sign
+  in, the agent registers itself with the folder's name; a fresh session has the connector with no `/mcp` step, the
+  agent writes a row to a new tab with the connector's own tools (checked in the session transcript) and reads it
+  back, the datastash command does the same, doctor, `dds list`, status and an ask read back; a second computer starts
+  on the previous tag, updates itself to the release (and a third takes the typed `/plugin marketplace update` way),
+  and signs in under the next free name; one agent is uninstalled by name from another folder and installed again
+  under the same name; then `/datastash:uninstall all`, and the account's agent list, read from the server, must be
+  empty. The install onboarding (owner 11-25: the sync line, then question 1 alone, question 2 after an answer) is
+  checked after the email-code install's Done line; it is not shown there yet, so the run reports "KNOWN GAP XLI-492"
+  instead of failing until that card ships (then set `E2E_GAP_XLI_492=hard`, and make it the default). It asks for 2
+  codes a run (the door allows 5 an hour per email; the script waits rather than go over). `E2E_TAG=v1.0.56
   test/e2e-real.sh` runs it on an older release (1.0.56 fails at the tab write, XLI-472); `E2E_CANDIDATE=<branch>`
-  tests a pushed candidate before it is tagged. See the script header.
+  tests a pushed candidate before it is tagged (self-update can't be tested on a candidate). See the script header.
 - `test/wake-test.sh` proves the idle wake on this box with the test account (needs tmux; see the script header).
   `BURST=5 test/wake-test.sh` sends 5 messages within seconds instead and passes when the session wakes once or
   twice and handles all 5.
@@ -1150,13 +1155,17 @@ A plugin release goes through these gates, in order; each leaves its record in t
 (`~/x/ops/proofs` on the release box), named for the version:
 
 1. Unit suite (`python3 -m pytest test`) and the fingerprint line for the new version in `test/plugin-release.json`.
-2. The real signed-in e2e matrix, `test/e2e-real.sh` (with `E2E_CANDIDATE=<the release branch>` before the tag, or on
-   the published pin after it). Record: `plugin-<version>-e2e-real.md` (its log, the RESULT line, the triage of each
-   FAIL: does it break a normal first install or daily use?).
-3. An independent review of the release commit (`opus review: PASS at <sha>`), then `tools/release-gate tag`.
-4. `tools/release-gate pin vX.Y.Z`, an independent pin review (`opus pin review: PASS at <sha>`), then
+2. The real signed-in e2e matrix on the candidate: `E2E_CANDIDATE=<the release branch> test/e2e-real.sh` (everything
+   but self-update, which moves only to a release tag).
+3. An independent review of the release commit (`opus review: PASS at <sha>`), then `tools/release-gate tag` and the
+   tag's push (the tag alone; main's catalog still pins the previous release, so no user gets it yet).
+4. The real e2e matrix again on the tag, BEFORE the pin: `E2E_TAG=vX.Y.Z test/e2e-real.sh`. The new tag is the newest,
+   so step U proves the previous release updates itself to it (and the typed update) before the release is public.
+   Record for steps 2 and 4: `plugin-<version>-e2e-real.md` (each run's log, its RESULT line, any KNOWN GAP line, and
+   the triage of each FAIL: does it break a normal first install or daily use?).
+5. `tools/release-gate pin vX.Y.Z`, an independent pin review (`opus pin review: PASS at <sha>`), then
    `tools/release-gate main` and the fast-forward of main.
-5. The published install, `test/e2e-install.sh`, on the new pin. Record: `plugin-<version>-e2e-install.log`.
+6. The published install, `test/e2e-install.sh`, on the new pin. Record: `plugin-<version>-e2e-install.log`.
 
 ## License
 
