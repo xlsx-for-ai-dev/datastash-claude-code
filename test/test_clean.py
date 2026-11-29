@@ -240,9 +240,8 @@ class Enforce(OnBase):
             self.assertFalse(denied(self.hook(ds.cmd_agent_tool, bash(cmd=cmd, cwd=self.folder))), cmd)
 
     def test_turn_off_clean_sessions_turns_it_all_off(self):
-        self.hook(ds.cmd_prompt, {"session_id": "sess1", "hook_event_name": "UserPromptSubmit",
-                                  "prompt": "turn off clean sessions", "cwd": self.folder,
-                                  "prompt_id": str(uuid.uuid4()), "transcript_path": self.transcript("sess1")})
+        self.prompt("turn off clean sessions")  # XLI-477 review H2: the person's typed line, checked
+        self.outcomes()
         for cmd in WRITING:
             self.assertFalse(denied(self.hook(ds.cmd_agent_tool, bash(cmd=cmd, cwd=self.folder))), repr(cmd))
         for tool, ti in WRITE_TOOLS.items():
@@ -628,6 +627,9 @@ COORD_TRICKS = (  # XLI-477: still refused: something besides the datastash comm
     "./datastash api POST /api/v1/agent/inbox '{}'",
     "datastash --agent= heartbeat off", "datastash --agent '-x' heartbeat off", "datastash --agentx heartbeat off",
 )
+# XLI-477 review H1: only a by-hand subcommand runs: a background entry point, or a word datastash would not run as one
+COORD_HOOK_FORMS = ("datastash heartbeat run x /tmp/y", "datastash --agent api POST /api/v1/agent/inbox '{}'",
+                    "datastash listen")
 
 
 class Coordination(OnBase):
@@ -651,7 +653,7 @@ class Coordination(OnBase):
         for cmd in COORD_BASH_REFUSED:
             self.assertFalse(ds.clean_coord_ok(cmd), repr(cmd))
             # XLI-477: a plain run of the datastash command runs (it checks its own input); a shell trick does not
-            self.assertEqual(denied(self.call("Bash", {"command": cmd})), cmd in COORD_TRICKS, repr(cmd))
+            self.assertEqual(denied(self.call("Bash", {"command": cmd})), cmd in COORD_TRICKS + COORD_HOOK_FORMS, repr(cmd))
 
     def test_a_datastash_command_in_the_background_or_in_a_monitor_runs(self):
         for cmd in COORD_BASH[:3]:  # XLI-477: the datastash command is never refused
@@ -755,20 +757,24 @@ class Phrases(Base):
         ctx = self.prompt("no code in sessions")
         self.assertEqual(ds.clean_settings(), {"commands": False, "no_code": True})  # XLI-477: never commands too
         self.assertIn(ds.CLEAN_NOTE, ctx)
-        self.assertIn("one line", ctx)
-        self.assertIn("code blocks", ctx)  # the rule applies in this session at once
+        self.assertIn(ds.CLEAN_CHECKING, ctx)  # XLI-477 review L3: the agent never confirms it; the plugin does
+        self.assertIn("code blocks", ctx)  # the rule applies in this session once checked
+        self.assertIn("code stays out of your sessions too", self.outcomes()[0])
 
     def test_turn_off_turns_both_off(self):
         ds.set_clean(commands=True, no_code=True)
         ctx = self.prompt("turn off clean sessions")
         self.assertEqual(ds.clean_settings(), {"commands": False, "no_code": False})
-        self.assertIn("one line", ctx)
-        self.assertIn("off", ctx)
+        self.assertIn(ds.CLEAN_CHECKING, ctx)
+        self.assertIn("no longer apply", ctx)
+        self.assertEqual(self.outcomes(), ['Clean sessions is off for all your agents. To turn it back on, type '
+                                           '"turn on clean sessions".'])
 
     def test_turn_on_is_saved_only_from_the_persons_typed_line(self):
         ctx = self.prompt("turn on clean sessions")
         self.assertEqual(ds.clean_settings(), {"commands": True, "no_code": False})
-        self.assertIn("turn off clean sessions", ctx)
+        self.assertIn(ds.CLEAN_CHECKING, ctx)
+        self.assertIn("turn off clean sessions", self.outcomes()[0])
         with open(ds.CONSENT_PATH) as f:
             c = json.load(f)[ds.CLEAN_KEY]
         self.assertEqual((c["commands"]["phrase"], c["commands"]["version"]), ("on", ds.PLUGIN_VERSION))

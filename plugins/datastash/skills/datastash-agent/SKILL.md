@@ -148,7 +148,7 @@ Off unless the person turned it on. With no `datastash note (clean sessions; ...
 - When the note says it is on, follow only the rules it gives: hand shell commands and file edits to a subagent (Agent tool) and ask it to report in plain words. Subagents are never refused, nor is the `datastash` command, status-set or a short read-only lookup.
 - A refusal reads "datastash clean sessions (the person's own setting) refused this in the main session. ..." Do what it says; never try another way around it. If the person asks why something stopped, say it is datastash clean sessions and they can type "turn off clean sessions".
 - The person's own wake watcher: when the person has typed **datastash allow watcher PATH**, the main session may run exactly that command in the background only (a Monitor, or Bash with run_in_background). Only the person adds or removes one (**datastash disallow watcher PATH**); never type it for them. `datastash allow watcher --list` shows them.
-- The person may type "turn on clean sessions", "turn off clean sessions", "no code in sessions" or "code in sessions". The plugin saves it and a note gives you the one line to confirm: say it as it is.
+- The person may type "turn on clean sessions", "turn off clean sessions", "no code in sessions" or "code in sessions". The plugin checks that they typed it, changes it and confirms it with its own line; the note gives you the one line to say meanwhile: say it as it is, and never confirm the change yourself.
 
 ## REST door (with your key)
 

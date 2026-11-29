@@ -30,6 +30,7 @@ TMP = harness.CONF
 os.environ["DATASTASH_MAIN_DIR"] = os.path.join(harness.FAKE_HOME, "datastash main")
 os.environ["DATASTASH_STATUS_RETRIES"] = "0.01,0.01"
 os.environ["DATASTASH_VERIFY_WAIT"] = "0.3"
+os.environ["DATASTASH_CLEAN_LATE_WAIT"] = "0.6"  # XLI-477: the late look for a line typed during a tool call
 for k in ("DATASTASH_AGENT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PROJECT_DIR"):
     os.environ.pop(k, None)
 

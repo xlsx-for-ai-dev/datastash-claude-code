@@ -160,14 +160,17 @@ Clean sessions is off unless you turn it on: type **turn on clean sessions**. It
 
 - Off (the default): nothing is refused and no agent is told to use subagents.
 - On: the main session does not run shell commands or edit files; a subagent does. Subagents are never refused, and
-  neither are the `datastash` command, short read-only lookups or a watcher you allowed (**datastash allow watcher PATH**).
+  neither are the `datastash` commands you or an agent run by hand (help, doctor, where, status-set and the like; never
+  the plugin's hook entry points), short read-only lookups or a watcher you allowed (**datastash allow watcher PATH**).
 - **no code in sessions** also keeps code out of the main session.
 - To turn it off: type **turn off clean sessions**.
-- Only your own typed line turns it on. A choice saved before 1.0.57 counts as off; datastash says so once.
+- Only your own typed line turns it on or off: datastash checks that Claude Code marked the line as typed by you (a
+  line typed while a tool call runs counts too), then confirms the change with its own line. A line sent any other way
+  (`claude -p`, an agent) changes nothing. A choice saved before 1.0.57 counts as off; datastash says so once.
 - The first refusal in a session shows you one line saying clean sessions stopped it and how to turn it off.
 - Each refusal is logged on this computer only, in the plugin's state folder (`clean-refusals.jsonl`): the time, the
-  folder name, main or subagent, the tool, the kind of action, the program name and which choice was on. Never the
-  command text, a path or file contents. `datastash doctor` shows the last 24 hours.
+  folder name, main or subagent, the tool, the kind of action, the program name (or "other" when the first word does
+  not read as a plain program name) and which choice was on. Never the command text, a path or file contents. `datastash doctor` shows the last 24 hours.
 
 ## Project map (plugin 0.7.0)
 
