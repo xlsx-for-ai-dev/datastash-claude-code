@@ -469,7 +469,7 @@ cleanup_agents() {  # cleanup_agents <id> <label>: the person's typed uninstall 
   idle; local c0; c0="$(seen "remove all")"
   type_line "/datastash:uninstall all"; sleep 5; idle
   say "$label: /datastash:uninstall all again:"; after_typed "/datastash:uninstall all" | tail -n 6
-  if [[ "$(seen "remove all")" -gt "$c0" ]]; then fail "$label: agents are left on the test account"; else pass "$label: the test account has no agents (a second uninstall all lists none)"; fi
+  if [[ "$(seen "remove all")" -gt "$c0" ]]; then fail "$label: agents are left on the test account"; else pass "$label: the test account has no agents (the account-wide list was removed; a second uninstall all finds nothing)"; fi
   stop
 }
 
