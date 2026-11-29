@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "datastash": { "type": "http", "url": "https://getdatastash.com/claude/mcp" }
+  }
+}

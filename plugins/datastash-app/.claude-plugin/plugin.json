@@ -1,0 +1,19 @@
+{
+  "name": "datastash",
+  "displayName": "datastash",
+  "version": "1.0.0",
+  "description": "Keeps your lists, tables and coding agents' status in workbooks Claude can read, update, total and export. Saves only when you ask. Does not save or read chats.",
+  "author": {
+    "name": "datastash",
+    "url": "https://getdatastash.com"
+  },
+  "homepage": "https://getdatastash.com",
+  "privacyPolicyUrl": "https://getdatastash.com/privacy",
+  "license": "MIT",
+  "keywords": [
+    "datastash",
+    "workbooks",
+    "lists",
+    "agents"
+  ]
+}
