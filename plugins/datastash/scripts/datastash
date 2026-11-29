@@ -17776,17 +17776,31 @@ class _FolderSetupLock:
         self.path = os.path.join(STATE, f"setup-{h}.lock")
 
     def __enter__(self):
+        """True when this setup holds the folder; False after FOLDER_SETUP_WAIT seconds of another setup holding it."""
         ensure_dirs()
         self.fd = None
-        if fcntl is not None:
-            self.fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-            fcntl.flock(self.fd, fcntl.LOCK_EX)
-        return self
+        if fcntl is None:
+            return True
+        self.fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        end = time.time() + FOLDER_SETUP_WAIT
+        while True:
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except OSError:
+                if time.time() >= end:
+                    os.close(self.fd)
+                    self.fd = None
+                    return False
+                time.sleep(0.25)
 
     def __exit__(self, *a):
         if self.fd is not None:
             fcntl.flock(self.fd, fcntl.LOCK_UN)
             os.close(self.fd)
+
+
+FOLDER_SETUP_WAIT = 60  # XLI-493 review L1: the longest a setup waits for another setup of the same folder
 
 
 def _keyed_here(here):
@@ -17795,20 +17809,29 @@ def _keyed_here(here):
     return a if a is not None and read_key(a["slug"]) else None
 
 
-def login_install(name, here):
+def login_install(name, here, auto=False):
     """This folder's agent on this computer's login, one setup of a folder at a time (XLI-493): when this folder's agent
-    got its key while this one waited (the other setup), that is the result; else _login_install. The person's line."""
+    got its key while this one waited (the other setup), that is the result; else _login_install. auto: the session
+    start's background setup (no typed install), which never takes an uninstalled name and stops when the folder turns
+    off, private or uninstalled meanwhile. The person's line."""
     if not (isinstance(name, str) and name and isinstance(here, str) and here):
         return INSTALL_FAILED_LINE
     before = _keyed_here(here)
-    with _FolderSetupLock(here):
+    with _FolderSetupLock(here) as held:
+        if not held:
+            return INSTALL_FAILED_LINE  # another setup of this folder still runs: "type /datastash:install again"
         a = None if before is not None else _keyed_here(here)
         if a is not None:
             return DONE_LINE if a["slug"] == slug(name) else INSTALL_DONE_LINE.format(name=a["name"])
-        return _login_install(name, here)
+        return _login_install(name, here, auto)
 
 
-def _login_install(name, here):
+def _auto_setup_stopped(here):
+    """XLI-493 review L2: the background setup's folder was left off, made private or uninstalled meanwhile."""
+    return is_off(here) or is_private(here) or _folder_uninstalled(here)
+
+
+def _login_install(name, here, auto=False):
     """This folder's agent on this computer's login: register, its first key (bound, only_if_no_key), the pickup with its
     answer key, saved here (mode 600) and linked. The person's one line."""
     tok = login_token() if isinstance(name, str) and name and isinstance(here, str) and here else None
@@ -17831,7 +17854,7 @@ def _login_install(name, here):
             if _body_code(e) != "agent_name_taken" and not other:
                 return server_refused(e.body, INSTALL_FAILED_LINE)
             name = _next_name(name)
-            while name_reserved(name) or slug(name) in mine:
+            while name_reserved(name) or slug(name) in mine or (auto and _name_gone_elsewhere(name, here)):
                 name = _next_name(name)
         except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
             return INSTALL_FAILED_LINE
@@ -17849,6 +17872,8 @@ def _login_install(name, here):
         return server_refused(err or {"code": "no_agent_workbook"}, INSTALL_FAILED_LINE)
     srv = reg.get("name").strip() if isinstance(reg.get("name"), str) else ""
     name = srv if srv and slug(srv) == slug(name) else name
+    if auto and _auto_setup_stopped(here):
+        return INSTALL_FAILED_LINE  # no key asked for a folder the person turned off meanwhile
     v = secrets.token_urlsafe(48)
     try:
         k = api_json("POST", AGENT_KEY_PATH, tok, body={"name": name, "agent_id": agent_id, "code_challenge": challenge_of(v),
@@ -17868,6 +17893,9 @@ def _login_install(name, here):
     answer = got.get("answer_key") if isinstance(got, dict) else None
     if not (isinstance(key, str) and re.fullmatch(r"ldgr_ag_[A-Za-z0-9_\-]+", key)):
         return INSTALL_FAILED_LINE
+    if auto and _auto_setup_stopped(here):
+        key = answer = None
+        return INSTALL_FAILED_LINE  # never saved for a folder turned off, private or uninstalled meanwhile
     try:
         new = save_agent(name, agent_id, key, wbs[0], here, proof=proof)
         if isinstance(answer, str) and answer:
@@ -18254,25 +18282,58 @@ def login_setup_kick(inp):
     if name is None or not auto_setup_due(project):
         return
     write_private(_auto_mark_path(project), json.dumps({"at": int(time.time()), "name": name, "state": "fleet"}))
+    run = secrets.token_hex(16)
     try:
-        spawn_detached([sys.executable, os.path.realpath(__file__), "fleet-setup", "--name", name, "--folder", project],
+        write_private(_setup_run_path(run), json.dumps({"name": name, "folder": project, "at": time.time()}))
+        spawn_detached([sys.executable, os.path.realpath(__file__), "fleet-setup", "--run", run],
                        project if os.path.isdir(project) else HOME)
     except OSError:
-        pass
+        _drop(_setup_run_path(run))
+
+
+SETUP_RUN_MAX_AGE = 120  # a run mark is good this long after the session start wrote it, once
+SETUP_REFUSED_LINE = ("datastash: fleet-setup runs only from the plugin's own session start; nothing was done. To set "
+                      "up this folder, the person types /datastash:install.")
+
+
+def _setup_run_path(run):
+    return os.path.join(STATE, f"setup-run-{run}.json")
+
+
+def take_setup_run(run):
+    """XLI-493 review M1: the session start's one-time run mark (mode 600 in the plugin's guarded folder, which no tool
+    call can name): (name, folder), taken once (the mark goes first), or None (no mark, an old one, or a bad shape)."""
+    if not isinstance(run, str) or not re.fullmatch(r"[0-9a-f]{32}", run):
+        return None
+    p = _setup_run_path(run)
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return None
+    rec = read_json(p, None) if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() \
+        and stat.S_IMODE(st.st_mode) & 0o077 == 0 else None
+    _drop(p)
+    if not isinstance(rec, dict) or not _num_ok(rec.get("at")) or not (0 <= time.time() - rec["at"] <= SETUP_RUN_MAX_AGE):
+        return None
+    name, folder = rec.get("name"), rec.get("folder")
+    if not (isinstance(name, str) and name and isinstance(folder, str) and os.path.isabs(folder)):
+        return None
+    return name, folder
 
 
 def cmd_fleet_setup(args):
     """Background only (the session start on a signed-in computer): this folder's agent on this computer's login. The
     command keeps its 1.0.24 name; XLI-493 runs it on every login of this computer, not only a fleet one."""
-    def val(flag):
-        i = args.index(flag) if flag in args else -1
-        return args[i + 1] if 0 <= i < len(args) - 1 else None
-    name, here = val("--name"), val("--folder")
-    if not email_login() or not name or not here:
+    got = take_setup_run(args[1]) if len(args) == 2 and args[0] == "--run" else None
+    if got is None:  # XLI-493 review M1: never by hand (a model's command line): nothing is sent
+        print(SETUP_REFUSED_LINE, file=sys.stderr)
+        return 2
+    name, here = got[0], os.path.realpath(got[1])
+    if not email_login():
         return 1
-    if auto_setup_name(os.path.realpath(here), None) is None:
+    if auto_setup_name(here, None) != name:
         return 0  # set up meanwhile (the person's typed install), or no longer a folder to set up
-    line = login_install(name, os.path.realpath(here))
+    line = login_install(name, here, auto=True)
     log("enroll", "login setup: " + ("done" if _login_done(line) else "not done"))
     return 0 if _login_done(line) else 1
 
@@ -24845,6 +24906,21 @@ def _folder_uninstalled(here):
                for r in (rows.get("names") if isinstance(rows, dict) else None) or [])
 
 
+def _name_gone_elsewhere(name, here):
+    """XLI-493 review M2: the person uninstalled an agent of this name, and this folder is not one of its folders."""
+    rows = read_json(_last_names_path(), {})
+    rp = os.path.realpath(here)
+    try:
+        s = slug(name)
+    except SystemExit:
+        return False
+    for r in (rows.get("names") if isinstance(rows, dict) else None) or []:
+        n = plain_agent_name(r.get("name"), 64) if isinstance(r, dict) else ""
+        if n and slug(n) == s and rp not in (r.get("folders") or []):
+            return True
+    return False
+
+
 def _auto_mark_path(here):
     return os.path.join(STATE, f"auto-setup-{hashlib.sha256(os.path.realpath(here).encode()).hexdigest()[:16]}.json")
 
@@ -24909,7 +24985,18 @@ def auto_setup_name(project, me, inp=None):
         kind, name = auto_name(project, me)
     except SystemExit:
         return None
-    return name if kind == "name" else None
+    if kind != "name":
+        return None
+    # XLI-493 review M2: never an uninstalled agent's name from another folder (datastash would bring that agent back):
+    # the next free name, as /datastash:install picks one for a taken name; only the person's typed install revives it
+    mine = {a["slug"] for a in all_agents()}
+    for _ in range(100):
+        if not _name_gone_elsewhere(name, project):
+            return name
+        name = _next_name(name)
+        while name_reserved(name) or slug(name) in mine:
+            name = _next_name(name)
+    return None
 
 
 def auto_setup_due(project):

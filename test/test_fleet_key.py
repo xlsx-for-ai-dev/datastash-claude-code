@@ -184,8 +184,8 @@ class FleetKey(Base):
         ds.fleet_setup_kick({"session_id": "s1", "cwd": self.folder, "hook_event_name": "SessionStart"})
         bg = [a for a, _cwd in self.spawned if "fleet-setup" in a]
         self.assertEqual(len(bg), 1)
-        name = bg[0][bg[0].index("--name") + 1]
-        self.assertEqual(ds.cmd_fleet_setup(["--name", name, "--folder", self.folder]), 0)
+        run = bg[0][bg[0].index("--run") + 1]  # XLI-493 review M1: the session start's one-time run mark, never a name
+        self.assertEqual(ds.cmd_fleet_setup(["--run", run]), 0)
         self.assertEqual([p for p in self.paths() if p != ds.FLEET_JOIN_PATH][:3],
                          [ds.AGENT_REGISTER_PATH, ds.AGENT_KEY_PATH, ds.PICKUP_PATH])
         self.assertEqual(ds.read_key("web-app"), KEY)
