@@ -511,7 +511,9 @@ Uninstall keeps a small record of the names it removed, next to the plugin's fol
 `/datastash:install` again in that session, or later in that folder, brings the same name back. If there is no record,
 the agent takes the folder's name, or the computer's user name in the home folder or `/`. If no name can be made at all,
 it takes the computer's name with a short tag of the folder (XLI-470). The plugin never asks for a name and never falls
-back to "agent"; a name datastash says is taken becomes the next free one (-2, -3). The command takes only an email:
+back to "agent"; a name datastash says is taken becomes the next free one (-2, -3), also when the same folder name
+is already an agent on another of the person's computers: the second computer gets name-2, the third name-3, and the
+install says "Done. Datastash is on for name-2." A reinstall on the same computer reuses its agent. The command takes only an email:
 `/datastash:install [email]`; any other argument gets one line and nothing is done.
 
 **First session, reinstall, local cleanup (1.0.14).** `/datastash:install` and `/datastash:uninstall` work in the
@@ -544,7 +546,7 @@ name, so no name can pass for another one or for "all", "this" or "and". Every n
 1. every character that is not an ASCII letter, digit, "-", "_" or "." becomes "-" (a space, an accent, a look-alike);
 2. the name is lowercased;
 3. runs of "-" become one "-", and "-" is trimmed from both ends; at most 40 characters, as before;
-4. if nothing is left the name is the computer's user name (1.0.16; never "agent"), else the plugin asks; if the result is a reserved word ("person", "datastash", or a
+4. if nothing is left the name is the computer's user name (1.0.16; never "agent"), else the computer's name with a short tag of the folder (XLI-470; never asked); if the result is a reserved word ("person", "datastash", or a
    word below) or another agent here has it, the install suffix rule adds -2, -3 ...
 So "Ꭺll" (a Cherokee A) is agent "ll", "My Project" is "my-project", "ᴀʟʟ" is the computer's user name and a folder named "all" is
 "all-2". A name sent for a new agent (the AI's `ledger_agent_register` call, `datastash api POST

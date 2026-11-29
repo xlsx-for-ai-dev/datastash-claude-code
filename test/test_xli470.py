@@ -167,9 +167,82 @@ class NeverAsksForAName(signin.EmailSignIn):
         self.assertEqual(names, ["web-app-2", "web-app-3", "web-app-4"])  # taken by datastash twice: the next free one
         print(f"\n  picked: taken here and twice on datastash -> {names[-1]}", file=sys.stderr)
 
+
+class SameFolderOnAnotherComputer(signin.EmailSignIn):
+    """Review MEDIUM (1.0.56): the same folder name already an agent on another of the person's computers. The server
+    answers XLI-419's line ("web-app is on laptop ... datastash computer remove laptop ... Or pick another name"), only for
+    another computer's login; the plugin takes the next free name by itself, never that line, never a question."""
+    def server(self, elsewhere):
+        """A register that answers names in elsewhere ({name: (code, computer)}) as on another computer, else made."""
+        inner = ds.http
+
+        def http(method, path, key=None, body=None, **kw):
+            if path == ds.AGENT_REGISTER_PATH:
+                name = body["name"]
+                if name in elsewhere:
+                    self.calls.append((method, path, key, body))
+                    code, pc = elsewhere[name]
+                    raise ds.ApiError(409, {"code": code, "message": f"{name} is on {pc} (last seen 3 days ago). Type "
+                                            f"**datastash computer remove {pc}** to free it. Or pick another name. Nothing was saved."})
+                self.answers[path] = (200, {"agent_id": signin.OWN, "name": name, "notes_tabs": [{"workbook_id": signin.WB}]})
+            return inner(method, path, key=key, body=body, **kw)
+        ds.http = http
+
+    def names(self):
+        return [c[3]["name"] for c in self.calls if c[1] == ds.AGENT_REGISTER_PATH]
+
+    def no_pick_line(self, msg):
+        self.assertNotIn("pick another", msg.lower())
+        self.assertNotIn("computer remove", msg)
+
+    def test_a_second_computer_gets_name_2_and_installs(self):
+        self.server({"web-app": ("agent_name_taken", "laptop")})
+        self.signed_in_by_code()
+        msg = self.stop()["systemMessage"]
+        self.assertEqual(msg, "datastash: Done. Datastash is on for web-app-2. " + ds.NEXT_SESSION_LINE)
+        self.no_pick_line(msg)
+        self.assertEqual(self.names(), ["web-app", "web-app-2"])
+        self.assertEqual(ds.read_key("web-app-2"), signin.KEY)
+        print(f"\n  second computer shows: {msg}", file=sys.stderr)
+        n = len(self.calls)
+        v, _pid = self.slash("/datastash:install")  # a reinstall on this computer: the same agent, never -3
+        self.assertEqual(v["reason"], ds.DONE_LINE)
+        self.assertEqual(len(self.calls), n)  # nothing registered again
+        self.assertNotIn("web-app-3", self.names())
+
+    def test_a_third_computer_gets_name_3(self):
+        self.server({"web-app": ("agent_name_taken", "laptop"), "web-app-2": ("agent_bound", "desktop")})
+        self.signed_in_by_code()
+        msg = self.stop()["systemMessage"]
+        self.assertEqual(msg, "datastash: Done. Datastash is on for web-app-3. " + ds.NEXT_SESSION_LINE)
+        self.no_pick_line(msg)
+        self.assertEqual(self.names(), ["web-app", "web-app-2", "web-app-3"])
+
+    def test_a_reinstall_on_the_same_computer_reuses_its_name(self):
+        self.server({})  # this computer's own agent: the server answers it as existing, never the other-computer line
+        self.signed_in_by_code()
+        self.assertEqual(self.stop()["systemMessage"], "datastash: Done. " + ds.NEXT_SESSION_LINE)
+        self.assertEqual(ds.login_install("web-app", self.folder), ds.DONE_LINE)  # again here, local key or not
+        self.assertEqual(self.names(), ["web-app", "web-app"])
+
+    def test_no_pick_another_name_line_is_reachable(self):
+        with open(os.path.join(HERE, "..", "plugins", "datastash", "scripts", "datastash"), encoding="utf-8") as f:
+            src = f.read()
+        self.assertNotIn("Or pick another name", src)
+        self.assertNotIn("_plain_line(msg)  # XLI-419", src)
+        self.signed_in_by_code()
+        self.stop()
+        for code in ("agent_name_taken", "agent_bound"):  # every name on another computer, both codes: never relayed
+            self.server({"web-app": (code, "laptop"), **{f"web-app-{i}": (code, "laptop") for i in range(2, 30)}})
+            line = ds.login_install("web-app", self.folder)
+            self.no_pick_line(line)
+            self.assertEqual(line, ds.INSTALL_FAILED_LINE)  # 20 tries all taken: the plain retry line, no name asked
+
+
 for _n in [n for n in vars(signin.EmailSignIn) if n.startswith("test_")]:  # run only this card's tests here
     setattr(InstallWithEmail, _n, None)
     setattr(NeverAsksForAName, _n, None)
+    setattr(SameFolderOnAnotherComputer, _n, None)
 
 if __name__ == "__main__":
     unittest.main()

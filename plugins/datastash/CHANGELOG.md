@@ -2,7 +2,7 @@
 
 One line per release, newest first.
 
-- **1.0.56**: **/datastash:install [email]** takes only your email: it installs and signs you in (the emailed code comes next); datastash names each agent itself and never asks for a name; the example address is refused with one line.
+- **1.0.56**: **/datastash:install [email]** takes only your email: it installs and signs you in (the emailed code comes next); datastash names each agent itself and never asks for a name (the same folder on a second computer becomes name-2); the example address is refused with one line.
 - **1.0.55**: The sign-in step now says to type **datastash sync you@email.com** on every machine you are using.
 - **1.0.54**: When the guard refuses a call, the refusal now also says: to change one of your own files, use the Edit tool instead of sed, perl or awk. What is refused does not change.
 - **1.0.53**: Your agents use datastash first: before building a list, tracker, export or spreadsheet by hand, or answering about a plan or status from memory, they read or make the datastash tab, and a spreadsheet comes from datastash export (xlsx or csv). Nothing new is shown to you.

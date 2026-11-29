@@ -17058,7 +17058,7 @@ def email_sign_in_code(sid, code, name, here):
         return [DONE_LINE + " This computer is signed in. " + NEXT_SESSION_LINE
                 + " Type **/datastash:install** in an agent's folder."]
     line = login_install(name, here)
-    return [line + " " + NEXT_SESSION_LINE if line == DONE_LINE else line]
+    return [line + " " + NEXT_SESSION_LINE if _login_done(line) else line]
 
 
 def login_install(name, here):
@@ -17069,15 +17069,19 @@ def login_install(name, here):
         return INSTALL_FAILED_LINE
     proof = secrets.token_urlsafe(32)
     mine = {a["slug"] for a in all_agents()}
+    asked = name
     for _ in range(20):  # XLI-470 (owner): a name datastash says is taken: the next free one (-2, -3 ...), never asked
         try:
             reg = api_json("POST", AGENT_REGISTER_PATH, tok, body={"name": name, "agent_proof": proof}, timeout=30)
             break
         except ApiError as e:
             msg = e.body.get("message") if isinstance(e.body.get("message"), str) else ""
-            if _body_code(e) in ("agent_name_taken", "agent_bound") and "datastash computer remove" in msg:
-                return _plain_line(msg)  # XLI-419: "X is on old-laptop (last seen ...). Type datastash computer remove ..."
-            if _body_code(e) != "agent_name_taken":
+            # XLI-419's "X is on laptop (last seen ...). Type datastash computer remove laptop ..." comes only for an
+            # agent on ANOTHER of the person's computers (the server leaves this computer's own login out): the same
+            # folder name on a second computer takes the next free name too, never a dead end. This computer's own
+            # agent answers as "existing" and is reused.
+            other = _body_code(e) in ("agent_name_taken", "agent_bound") and "datastash computer remove" in msg
+            if _body_code(e) != "agent_name_taken" and not other:
                 return server_refused(e.body, INSTALL_FAILED_LINE)
             name = _next_name(name)
             while name_reserved(name) or slug(name) in mine:
@@ -17129,7 +17133,12 @@ def login_install(name, here):
         setup_row_kick(new, here)
     except Exception:  # noqa: BLE001  the Setup row is a background extra, never the install's result
         pass
-    return DONE_LINE
+    return DONE_LINE if slug(name) == slug(asked) else INSTALL_DONE_LINE.format(name=name)  # a taken name: the one picked
+
+
+def _login_done(line):
+    """login_install's line means installed: "Done." or, under another name than asked, "Done. Datastash is on for X."."""
+    return line == DONE_LINE or (isinstance(line, str) and line.startswith(INSTALL_DONE_LINE.split("{")[0]))
 
 
 def _login_list():
@@ -17510,8 +17519,8 @@ def cmd_fleet_setup(args):
     if fleet_login() is None or not name or not here:
         return 1
     line = login_install(name, os.path.realpath(here))
-    log("enroll", "fleet setup: " + ("done" if line == DONE_LINE else "not done"))
-    return 0 if line == DONE_LINE else 1
+    log("enroll", "fleet setup: " + ("done" if _login_done(line) else "not done"))
+    return 0 if _login_done(line) else 1
 
 
 def cmd_computers(_args):

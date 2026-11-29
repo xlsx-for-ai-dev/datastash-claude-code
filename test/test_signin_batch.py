@@ -108,14 +108,18 @@ class Computers(FleetKey):
         self.assertIn("not signed in", v["reason"])
         self.assertEqual(self.calls, [])
 
-    def test_the_name_taken_line_names_the_computer(self):
+    def test_a_name_on_another_computer_takes_the_next_free_name(self):
+        """1.0.56 review MEDIUM: the server's "is on old-laptop" line (another computer's agent) is never shown; the
+        install takes the next free name by itself (test_xli470 SameFolderOnAnotherComputer installs it)."""
         self.signed_in_person()
         line = ("web-app is on old-laptop (last seen 12 days ago). Type **datastash computer remove old-laptop** to free "
                 "it. Or pick another name. Nothing was saved.")
         self.answers[ds.AGENT_REGISTER_PATH] = (409, {"code": "agent_name_taken", "message": line})
+        n = len(self.calls)
         got = ds.login_install("web-app", self.folder)
-        self.assertIn("is on old-laptop", got)
-        self.assertIn("**datastash computer remove old-laptop**", got)
+        self.assertEqual(got, ds.INSTALL_FAILED_LINE)  # every name answered taken here: the plain retry line
+        names = [c[3]["name"] for c in self.calls[n:] if c[1] == ds.AGENT_REGISTER_PATH]
+        self.assertEqual(names[:3], ["web-app", "web-app-2", "web-app-3"])
         self.answers[ds.AGENT_REGISTER_PATH] = (409, {"code": "agent_name_taken", "message": "Pick another name."})
         self.assertEqual(ds.login_install("web-app", self.folder), ds.INSTALL_FAILED_LINE)  # XLI-470: 20 names tried
 
