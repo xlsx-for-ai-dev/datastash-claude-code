@@ -8319,7 +8319,7 @@ def cmd_agent_tool(_args):
     if said:
         shown = _plain_typed("\n".join(said)) if any("\n" in x for x in said) else " ".join(said)  # as the Stop hook
         person = "datastash: " + shown + (f"\n{person}" if person else "")
-        ai = " ".join(x for x in (ai, shown_ai("\n".join(said))) if x)  # XLI-509 D7: the model sees it too
+    said_ai = shown_ai("\n".join(said)) if said else None  # XLI-509 D7: the model sees it too (added last)
     try:
         ctx = login_approval_note(inp)
     except Exception:
@@ -8349,6 +8349,10 @@ def cmd_agent_tool(_args):
         out = out or {"hookSpecificOutput": {"hookEventName": inp["hook_event_name"]}}
         hs = out["hookSpecificOutput"]
         hs["additionalContext"] = (hs.get("additionalContext", "") + " " + first).strip()
+    if said_ai and inp.get("hook_event_name") in ("PreToolUse", "PostToolUse"):
+        out = out or {"hookSpecificOutput": {"hookEventName": inp["hook_event_name"]}}
+        hs = out["hookSpecificOutput"]
+        hs["additionalContext"] = (hs.get("additionalContext", "") + " " + said_ai).strip()
     if proofed is not None:  # XLI-351: the proof rewrite goes out with any sign-in line (PreToolUse only)
         out = out or {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
         out["hookSpecificOutput"]["updatedInput"] = proofed
