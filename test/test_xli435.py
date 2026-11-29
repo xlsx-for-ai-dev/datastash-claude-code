@@ -5,7 +5,8 @@
 - #7 `datastash --help` lists every real command, each with a line.
 - #5 status, doctor and the self-check share one listener check, which also knows an older plugin copy's listener.
 - #4 the PATH line keeps one datastash (old version folders taken off, this one first, other entries kept, sh / bash /
-  zsh alike); unused old version folders go to the datastash trash (newest two, this copy and folders in use kept).
+  zsh alike); unused old version folders go to the datastash trash (newest one since XLI-500, this copy and
+  folders in use kept).
 - #8 release notes: a CHANGELOG line for each release 1.0.26 to 1.0.36, README links it, and the what's-new table has
   every release from 1.0.21 on.
 - #15 the sign-in guard reads a file tool's paths, not the text it writes; the real guard stays.
@@ -271,8 +272,8 @@ class OldFolders(Base):
              "installPath": os.path.join(base, "1.0.26")},
             {"scope": "local", "projectPath": "/srv/other", "version": "1.0.20",
              "installPath": os.path.join(base, "1.0.20")}])
-        self.assertEqual(ds.tidy_old_versions(base), ["1.0.30"])
-        self.assertEqual(sorted(os.listdir(base)), ["1.0.20", "1.0.26", "1.0.35", "1.0.36"])
+        self.assertEqual(ds.tidy_old_versions(base), ["1.0.30", "1.0.35"])  # XLI-500: only the newest is kept
+        self.assertEqual(sorted(os.listdir(base)), ["1.0.20", "1.0.26", "1.0.36"])
 
     def test_an_unreadable_or_unknown_installed_list_moves_nothing(self):
         plugins, base = self.cache(("0.1.0", "1.0.18", "1.0.35", "1.0.36"))
@@ -308,10 +309,10 @@ class OldFolders(Base):
         self.addCleanup(setattr, ds, "VERSIONS_TRASH", ds.VERSIONS_TRASH)
         ds.VERSIONS_TRASH = os.path.join(harness.tmpdir(self, dir=TMP), "trash", "plugin-versions")
         moved = ds.tidy_old_versions(base)
-        self.assertEqual(sorted(moved), ["0.1.0", "1.0.26", "1.0.34"])
-        self.assertEqual(sorted(os.listdir(base)), ["1.0.18", "1.0.35", "1.0.36", "not-a-version"])
+        self.assertEqual(sorted(moved), ["0.1.0", "1.0.26", "1.0.34", "1.0.35"])  # XLI-500: only the newest is kept
+        self.assertEqual(sorted(os.listdir(base)), ["1.0.18", "1.0.36", "not-a-version"])
         trashed = sorted(os.listdir(ds.VERSIONS_TRASH))
-        self.assertEqual([t.split("-")[0] for t in trashed], ["0.1.0", "1.0.26", "1.0.34"])
+        self.assertEqual([t.split("-")[0] for t in trashed], ["0.1.0", "1.0.26", "1.0.34", "1.0.35"])
         for t in trashed:
             with open(os.path.join(ds.VERSIONS_TRASH, t, "scripts", "datastash")) as f:
                 self.assertEqual(f.read(), t.split("-")[0])  # moved whole, nothing deleted

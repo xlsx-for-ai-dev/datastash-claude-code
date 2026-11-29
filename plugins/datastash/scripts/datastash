@@ -2875,6 +2875,10 @@ def cmd_check(_args):
         upd = " ".join(x for x in (upd, clean_legacy_line()) if x) or None
     except Exception:  # noqa: BLE001
         pass
+    try:  # XLI-500: once, which project folder's settings file changed when its extra datastash copy was removed
+        upd = " ".join(x for x in (upd, removed_copies_line()) if x) or None
+    except Exception:  # noqa: BLE001
+        pass
     if off_here(inp):
         # XLI-328: a folder the person left off: no sign-in, no count, no enroll; nothing is sent from here
         out = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": OFF_CHECK_LINE}}
@@ -4982,8 +4986,15 @@ def installed_version(root=None):
 # the entry the folder it runs in picks (in the folder of a project entry, that project entry), and says "already at the
 # latest version" while another scope stays old; `--scope S` (run in the project's folder for project/local) updates
 # exactly that entry and writes only Claude Code's own plugins folder (installed_plugins.json and its cache), never a
-# settings file. So self-update brings EVERY entry to the reviewed release, one --scope run each. A duplicate is never
-# uninstalled: the person (or a team's project settings) chose each scope, and an uninstall would change their settings.
+# settings file. So self-update brings EVERY entry to the reviewed release, one --scope run each.
+# XLI-500 (owner 11-29: "your installs aren't uninstalling prior versions" ... "there is no reason to leave the old ones in
+# place"): datastash keeps exactly ONE copy, the user-scope one, at the newest reviewed release. Every other copy (local
+# scope, and project scope wherever the list names one) is removed with Claude Code's own `claude plugin uninstall
+# datastash@datastash --scope S --keep-data`, run in that project's folder (real Claude Code 2.1.332: it takes out that
+# entry and the datastash line of that folder's .claude/settings.json or settings.local.json, nothing else; --keep-data
+# keeps the data folder the user copy shares). A project-scope removal changes a settings file that may be shared in a
+# repo, so the person is told once which folder's file changed. No user copy: it is installed first (same pin check).
+# A copy is removed only while the user copy is in the list at the release, so the last copy is never removed.
 def installed_entries(root=None):
     """(plugins folder, [entry dicts in the file's order]) for datastash@datastash in installed_plugins.json; the list is
     None when the file is missing, can't be read or has a shape not known here."""
@@ -5077,11 +5088,128 @@ def heal_scopes(version, plugins, entries):
     return out
 
 
+def extra_copies(entries):
+    """XLI-500: the copies that should not be there: every entry but the first user one and managed ones (an admin's)."""
+    user = next((e for e in entries or [] if e.get("scope") == "user"), None)
+    return [e for e in entries or [] if e is not user and e.get("scope") != "managed"]
+
+
+def _user_entry(plugins):
+    return next((x for x in (installed_entries_at(plugins) or []) if x.get("scope") == "user"), None)
+
+
+def settings_file_of(e):
+    """The settings file Claude Code's uninstall changes for a project or local entry, else None."""
+    p = e.get("projectPath")
+    if e.get("scope") not in ("project", "local") or not isinstance(p, str) or not p:
+        return None
+    return os.path.join(p, ".claude", "settings.json" if e["scope"] == "project" else "settings.local.json")
+
+
+def remove_copies(version, plugins, extras):
+    """XLI-500: removes each extra copy with Claude Code's own uninstall (in its project's folder), only while the user
+    copy is listed at `version` or newer (checked again before each one, so the last copy is never removed). [record
+    dicts]: scope, from, result ("removed", "left", "failed"), why, and for a removal the settings file it changed."""
+    out, done = [], set()
+    for e in extras:
+        key = (e.get("scope"), e.get("projectPath"))
+        if key in done:
+            continue
+        done.add(key)
+        rec = {"scope": scope_name(e), "from": e["version"]}
+        user = _user_entry(plugins)
+        if user is None or version_tuple(user.get("version")) is None \
+                or version_tuple(user["version"]) < version_tuple(version):
+            out.append(dict(rec, result="left", why=f"the user copy is not at datastash {version} yet, so this copy "
+                                                    "stays for now (the plugin never removes the last copy)"))
+            continue
+        why = scope_blocked(e, plugins)
+        if why and why.endswith("is gone; it is only used there, so it is left as it is"):
+            why = (f"its project folder ({_tilde(str(e.get('projectPath')))}) is gone, and Claude Code's uninstall runs "
+                   "only in that folder; the fix below makes it again, empty, and removes the copy")
+        if why:
+            out.append(dict(rec, result="left", why=why.replace("can update it", "can remove it")))
+            continue
+        shared = _is_user_settings(settings_file_of(e))  # a project copy for the home folder: ~/.claude/settings.json
+        was_on = shared and _user_enabled() is True
+        rc = _run_claude(["plugin", "uninstall", PLUGIN_ID, "--scope", e["scope"], "--keep-data"], cwd=e["projectPath"])
+        now = installed_entries_at(plugins)
+        still = now is None or any((x.get("scope"), x.get("projectPath")) == key for x in now)
+        if rc != 0 or still:
+            out.append(dict(rec, result="failed", why=f"Claude Code's uninstall did not finish (exit {rc})"))
+            continue
+        rec = dict(rec, result="removed", settings=settings_file_of(e))
+        # real Claude Code 2.1.332: that uninstall takes datastash out of the one file both scopes share, which turns the
+        # user copy off too; it is turned on again with Claude Code's own enable (only when it was on before)
+        if was_on and _user_enabled() is not True:
+            ensure_dirs()
+            rc = _run_claude(["plugin", "enable", PLUGIN_ID, "--scope", "user"], cwd=STATE)
+            if _user_enabled() is not True:
+                rec["enable_failed"] = (f"Claude Code's uninstall also turned the user copy off (both use "
+                                        f"{_tilde(settings_file_of(e))}), and turning it on again did not finish "
+                                        f"(exit {rc})")
+        out.append(rec)
+    return out
+
+
+def _is_user_settings(f):
+    """True when this settings file is the user settings file (~/.claude/settings.json), also through a link."""
+    try:
+        return isinstance(f, str) and os.path.realpath(f) == os.path.realpath(os.path.join(CLAUDE_DIR, "settings.json"))
+    except (OSError, ValueError):
+        return False
+
+
+def _user_enabled():
+    """datastash's enabledPlugins value in the user settings file (read only): True, False, or None when not set."""
+    v = read_json(os.path.join(CLAUDE_DIR, "settings.json"), {})
+    v = v.get("enabledPlugins") if isinstance(v, dict) else None
+    v = v.get(PLUGIN_ID) if isinstance(v, dict) else None
+    return v if isinstance(v, bool) else None
+
+
+# XLI-500: the person's one line for each project-scope copy removed (its settings file may be shared in a repo); kept
+# here until a session start (or the install's answer) shows it, once.
+COPIES_TOLD_FILE = os.path.join(STATE, "copies-removed.json")
+PROJECT_REMOVED_LINE = "Removed an older datastash copy in {folder}; this changed {file}."
+
+
+def note_removed(scopes):
+    """Saves the person's lines for the project-scope copies just removed (added to any not shown yet)."""
+    lines = [PROJECT_REMOVED_LINE.format(folder=_tilde(os.path.dirname(os.path.dirname(r["settings"]))),
+                                         file=_tilde(r["settings"]))
+             for r in scopes if r.get("result") == "removed" and r["scope"].startswith("project")
+             and isinstance(r.get("settings"), str)]
+    if not lines:
+        return
+    rec = read_json(COPIES_TOLD_FILE, {})
+    have = [x for x in (rec.get("lines") or []) if isinstance(x, str)] if not rec.get("told") else []
+    try:
+        ensure_dirs()
+        write_private(COPIES_TOLD_FILE, json.dumps({"lines": have + [x for x in lines if x not in have],
+                                                    "at": int(time.time())}))
+    except OSError:
+        pass
+
+
+def removed_copies_line():
+    """The lines not shown yet (one per project folder whose settings file changed), marked shown; else None."""
+    rec = read_json(COPIES_TOLD_FILE, {})
+    lines = [x for x in (rec.get("lines") or []) if isinstance(x, str)] if isinstance(rec, dict) else []
+    if not lines or rec.get("told"):
+        return None
+    try:
+        write_private(COPIES_TOLD_FILE, json.dumps(dict(rec, told=int(time.time()))))
+    except OSError:
+        return None  # not recorded: say nothing rather than say it at every start
+    return " ".join(lines)
+
+
 def scopes_signature():
-    """The installed copies as [[scope, projectPath, version], ...] when they are at different versions, else None (one
-    copy, all at one version, or a list that can't be read)."""
+    """The installed copies as [[scope, projectPath, version], ...] when there is more than one copy (XLI-500: also at one
+    version) or no user copy, else None (one user copy, an admin's managed copies, or a list that can't be read)."""
     entries = installed_entries()[1]
-    if not entries or len({e["version"] for e in entries}) < 2:
+    if not entries or not (extra_copies(entries) or len({e["version"] for e in entries}) > 1):
         return None
     return [[str(e.get("scope")), str(e.get("projectPath") or ""), str(e["version"])] for e in entries]
 
@@ -5094,16 +5222,29 @@ def installed_entries_at(plugins):
 
 
 def _scope_fix_cmd(e):
-    base = f"claude plugin update {PLUGIN_ID} --scope {e.get('scope')}"
+    base = f"claude plugin update {PLUGIN_ID} --scope {shlex.quote(str(e.get('scope')))}"
     p = e.get("projectPath")
     return f"cd {shlex.quote(p)} && {base}" if e.get("scope") in ("project", "local") and isinstance(p, str) else base
 
 
+def _remove_fix_cmd(e):
+    """XLI-500: the one command that removes an extra copy (Claude Code's own uninstall, in its project's folder; a folder
+    that is gone is made again first, empty, as Claude Code's uninstall needs it), or None when this user can't."""
+    if e.get("scope") not in ("project", "local") or not isinstance(e.get("projectPath"), str):
+        return None
+    p = shlex.quote(e["projectPath"])
+    base = f"claude plugin uninstall {PLUGIN_ID} --scope {e['scope']} --keep-data"
+    if _is_user_settings(settings_file_of(e)):  # the home folder's project copy: that uninstall turns the user copy off
+        base += f" && claude plugin enable {PLUGIN_ID} --scope user"
+    return f"mkdir -p {p} && cd {p} && {base}" if not os.path.isdir(e["projectPath"]) else f"cd {p} && {base}"
+
+
 def version_lines(newest, loaded, project, heal=None):
     """doctor's version lines with every scope (XLI-475): [(kind, text)]. When a copy is older than the newest reviewed
-    release, or the scopes disagree, the self-update pass runs first (its own hour, pin and off rules; heal() for tests),
-    and a problem is named only when that fix could not be done: the scopes, their versions, which copy this session
-    loaded, and who can fix it. A list that can't be read, or one current copy: version_report as before."""
+    release, the scopes disagree, or (XLI-500) there is more than one copy or no user copy, the self-update pass runs
+    first (its own hour, pin and off rules; heal() for tests), and a problem is named only when that fix could not be
+    done: the scopes, their versions, which copy this session loaded, and who can fix it, with the exact fix. A list that
+    can't be read, or one current copy: version_report as before."""
     plugins, entries = installed_entries()
     running = loaded or PLUGIN_VERSION or "unknown"
     if entries is None:
@@ -5111,9 +5252,8 @@ def version_lines(newest, loaded, project, heal=None):
     # the newest reviewed release; only when it can't be read, the newest installed copy (a copy newer than the
     # release, a local build, is never a reason to call the others old)
     target = newest if version_tuple(newest) else max((e["version"] for e in entries), key=version_tuple)
-    split = len({e["version"] for e in entries}) > 1
     healed = None
-    if split or any(version_tuple(e["version"]) < version_tuple(target) for e in entries):
+    if scopes_signature() or any(version_tuple(e["version"]) < version_tuple(target) for e in entries):
         healed = (heal or (lambda: self_update_locked(tidy=False)))()
         plugins, entries = installed_entries()
         if entries is None:
@@ -5122,37 +5262,56 @@ def version_lines(newest, loaded, project, heal=None):
     scopes = ", ".join(f"{scope_name(e)} {e['version']}" for e in entries)
     first = (f"version: this session runs datastash {running}; installed: {scopes}; a new session here loads "
              f"{nxt or 'no copy (no scope applies to this folder)'}; newest: {newest or 'could not be read right now'}.")
-    old = [e for e in entries if version_tuple(e["version"]) < version_tuple(target)]
-    if not old:
+    extras = extra_copies(entries)
+    no_user = bool(extras) and not any(e.get("scope") == "user" for e in entries)  # beside only an admin's copy: fine
+    old = [e for e in entries if e not in extras and version_tuple(e["version"]) < version_tuple(target)]
+    rec = read_json(SELF_UPDATE_FILE, {})
+    off = next((r["enable_failed"] for r in rec.get("scopes") or [] if isinstance(r.get("enable_failed"), str)), None)
+    if off and _user_enabled() is not True:
+        return [("note", first), ("problem", f"version: {off}; a new session loads no datastash. Not fixed: run the "
+                                             "fix below."),
+                ("fix", f"claude plugin enable {PLUGIN_ID} --scope user")]
+    if not old and not extras and not no_user:
         lines = [("ok" if version_tuple(running) == version_tuple(nxt) or nxt is None else "note", first)]
-        rec = read_json(SELF_UPDATE_FILE, {})
-        if healed in ("updated", "partial") and rec.get("scopes"):
-            lines.append(("fixed", "version: brought " + ", ".join(r["scope"] for r in rec["scopes"]
-                                                                if r.get("result") == "updated")
+        done = rec.get("scopes") or [] if healed in ("updated", "partial") else []
+        up = [r["scope"] for r in done if r.get("result") in ("updated", "installed")]
+        gone = [f"{r['scope']} {r.get('from')}" for r in done if r.get("result") == "removed"]
+        if up:
+            lines.append(("fixed", "version: brought " + ", ".join(up)
                           + f" to datastash {target} (every scope datastash is installed in now has it)."))
+        if gone:
+            lines.append(("fixed", f"version: removed the other datastash copies ({', '.join(gone)}); one copy is left: "
+                                   f"{scopes}."))
         if version_tuple(nxt) and version_tuple(running) and version_tuple(nxt) > version_tuple(running) \
                 and not any(version_tuple(e["version"]) > version_tuple(nxt) for e in entries):
             lines[0] = ("note", first + " " + NEW_SESSION_LINE.format(version=nxt))
         return lines
-    # some copy is still older: say why the plugin could not fix it, and who can
+    # some copy is still older, or still there: say why the plugin could not fix it, and who can
     which = next((e for e in entries if _entry_applies(e, project) and e["version"] == running), None)
     loaded_txt = (f"this session loaded {running}" + (f" (the {scope_name(which)} copy)" if which else "")
                   + f", and a new session here loads {nxt or 'no copy'}")
-    rec = read_json(SELF_UPDATE_FILE, {})
     res = rec.get("result") if healed in (None, "recent", "busy") else healed  # within the hour: the last pass's own result
     whys = {r.get("scope"): r.get("why") for r in rec.get("scopes") or [] if r.get("why")}
+    what = []
+    if old:
+        what.append(f"{', '.join(scope_name(e) + ' ' + e['version'] for e in old)} is older than {target}")
+    if no_user:
+        what.append("there is no user-scope copy (the one copy datastash keeps)")
+    if extras:
+        what.append(f"{', '.join(scope_name(e) + ' ' + e['version'] for e in extras)} should be removed (datastash "
+                    "keeps only the user copy)")
+    what = "; ".join(what)
     if res == "off":
-        who = ("self-update is off on this computer (the person's own choice), so the plugin does not update it; the "
+        who = ("self-update is off on this computer (the person's own choice), so the plugin does not change it; the "
                "person can type \"turn on self-update\", or run the fix below")
     elif res in ("recent", "busy", "checking", "current") and not whys:
         return [("note", first),
-                ("note", f"version: {', '.join(scope_name(e) + ' ' + e['version'] for e in old)} is older than "
-                         f"{target}; {loaded_txt}. The plugin brings every copy to {target} by itself at its next check "
-                         "(within the hour). Nothing to do.")]
+                ("note", f"version: {what}; {loaded_txt}. The plugin fixes it by itself at its next check (within the "
+                         "hour). Nothing to do.")]
     elif res == "pin-mismatch":
         return [("note", first),
                 ("note", f"version: datastash {target} is tagged but the catalog does not pin it yet, so nothing is "
-                         "updated until it does (a release in progress). Nothing to do.")]
+                         "changed until it does (a release in progress). Nothing to do.")]
     elif whys:
         who = "; ".join(f"{s}: {w}" for s, w in whys.items())
     else:
@@ -5163,11 +5322,21 @@ def version_lines(newest, loaded, project, heal=None):
         who = f"{why}; the plugin tries again within the hour, or run the fix below"
     out = [("note", first),
            ("problem", f"version: datastash is installed in {len(entries)} scope{'s' if len(entries) != 1 else ''} and "
-                       f"{', '.join(scope_name(e) + ' ' + e['version'] for e in old)} is older than {target}; "
-                       f"{loaded_txt}. Not fixed: {who}.")]
+                       f"{what}; {loaded_txt}. Not fixed: {who}.")]
     for e in old:
-        if e.get("scope") != "managed" and not (whys.get(scope_name(e)) or "").endswith("is left as it is"):
+        w = whys.get(scope_name(e)) or ""
+        if e.get("scope") == "user" and not w.startswith("Claude Code's plugins file"):
             out.append(("fix", f"claude plugin marketplace update {MARKETPLACE_NAME} && {_scope_fix_cmd(e)}"))
+    if no_user and not any(w.startswith("Claude Code's plugins file") for w in whys.values()):
+        out.append(("fix", f"claude plugin marketplace update {MARKETPLACE_NAME} && claude plugin install {PLUGIN_ID} "
+                           "--scope user"))
+    for e in extras:
+        w = whys.get(scope_name(e)) or ""
+        if "another user" in w or w.startswith("Claude Code's plugins file") or w.startswith("Claude Code's scope"):
+            continue  # not this user's to change: the problem line says who can
+        cmd = _remove_fix_cmd(e)
+        if cmd:
+            out.append(("fix", cmd))
     return out
 
 
@@ -15828,30 +15997,58 @@ def self_update(now=None):
     if rel is None:
         return done("no-release")
     version, commit = rel
-    # XLI-475: every scope datastash is installed in (Claude Code's own list), not only the one this folder picks
+    # XLI-475: every scope datastash is installed in (Claude Code's own list), not only the one this folder picks.
+    # XLI-500: one copy only: the user copy is brought to (or installed at) the release, then every other copy is removed.
     plugins, entries = installed_entries()
-    behind = [e for e in entries or [] if version_tuple(e["version"]) < version_tuple(version)]
-    if entries is None and version_tuple(version) <= cur:
-        return done("current")
-    if entries is not None and not behind:
-        return done("current", scopes=[])
-    if behind and all(scope_blocked(e, plugins) for e in behind):  # nothing this user may update: no Claude Code run
-        return done("left", scopes=heal_scopes(version, plugins, behind))
-    if _run_claude(["plugin", "marketplace", "update", MARKETPLACE_NAME]) != 0:
-        return done("marketplace-failed")
-    if catalog_pin(marketplace_catalog()) != ("v" + version, commit):
-        return done("pin-mismatch")  # the catalog does not name that reviewed tag's commit: leave it
-    if entries is None:  # the list can't be read: Claude Code's own choice of scope, as before
+    if entries is None:  # the list can't be read: Claude Code's own choice of scope, as before; nothing is removed
+        if version_tuple(version) <= cur:
+            return done("current")
+        if _run_claude(["plugin", "marketplace", "update", MARKETPLACE_NAME]) != 0:
+            return done("marketplace-failed")
+        if catalog_pin(marketplace_catalog()) != ("v" + version, commit):
+            return done("pin-mismatch")
         if _run_claude(["plugin", "update", PLUGIN_ID]) != 0:
             return done("update-failed")
         return done("updated", updated_to=version)
-    scopes = heal_scopes(version, plugins, behind)
-    ok = [r for r in scopes if r["result"] == "updated"]
+    user = next((e for e in entries if e.get("scope") == "user"), None)
+    extras = extra_copies(entries)
+    managed = [e for e in entries if e.get("scope") == "managed" and version_tuple(e["version"]) < version_tuple(version)]
+    # no user copy: installed only when a project or local copy is there to be replaced (never beside an admin's copy)
+    need_user = bool(extras) if user is None else version_tuple(user["version"]) < version_tuple(version)
+    if not need_user and not extras and not managed:
+        return done("current", scopes=[])
+    scopes = heal_scopes(version, plugins, managed)  # an admin's copy: left, with who can update it
+    if need_user:
+        why = scope_blocked(user or {"scope": "user"}, plugins)
+        if why:  # nothing this user may change: no Claude Code run, nothing removed
+            scopes.append({"scope": "user", "from": (user or {}).get("version"), "result": "left", "why": why})
+            scopes += remove_copies(version, plugins, extras)
+            return done("left", scopes=scopes)
+        if _run_claude(["plugin", "marketplace", "update", MARKETPLACE_NAME]) != 0:
+            return done("marketplace-failed")
+        if catalog_pin(marketplace_catalog()) != ("v" + version, commit):
+            return done("pin-mismatch")  # the catalog does not name that reviewed tag's commit: leave it
+        if user is not None:
+            scopes += heal_scopes(version, plugins, [user])
+        else:  # no user copy (only project or local ones): install it first, in a folder that is no project's
+            ensure_dirs()
+            rc = _run_claude(["plugin", "install", PLUGIN_ID, "--scope", "user"], cwd=STATE)
+            now = _user_entry(plugins)
+            ok_now = rc == 0 and now is not None and version_tuple(now.get("version")) is not None \
+                and version_tuple(now["version"]) >= version_tuple(version)
+            scopes.append({"scope": "user", "from": None, "result": "installed" if ok_now else "failed",
+                           **({"to": now["version"]} if ok_now else
+                              {"why": f"Claude Code's install did not finish (exit {rc})"})})
+    removed = remove_copies(version, plugins, extras)
+    note_removed(removed)
+    scopes += removed
+    ok = [r for r in scopes if r["result"] in ("updated", "installed", "removed") and not r.get("enable_failed")]
     if len(ok) == len(scopes):
         return done("updated", updated_to=version, scopes=scopes)
     if ok:
         return done("partial", updated_to=version, scopes=scopes)
-    return done("update-failed" if any(r["result"] == "failed" for r in scopes) else "left", scopes=scopes)
+    return done("update-failed" if any(r["result"] == "failed" or r.get("enable_failed") for r in scopes) else "left",
+                scopes=scopes)
 
 
 def updated_line():
@@ -15887,6 +16084,17 @@ def cmd_self_update(args):
     return 0
 
 
+def one_copy_kick():
+    """XLI-500: after /datastash:install, the self-update pass in the background (the same lock, hour, split, pin and off
+    rules as at session start), so the install leaves one datastash copy. Only when there is more than one copy or no
+    user copy; never fails or slows the install."""
+    try:
+        if self_update_on() and scopes_signature() and installed_from_marketplace():
+            spawn_detached([sys.executable, os.path.realpath(__file__), "self-update", "--here"], HOME)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def self_update_locked(tidy=True):
     """One self_update pass under the self-update lock (another session checking: "busy"); its result, or None after a
     fault. XLI-475: doctor runs the same pass (the same hour, pin and off rules)."""
@@ -15915,11 +16123,12 @@ def self_update_locked(tidy=True):
 
 # XLI-435 #4: old version folders of the plugin in Claude Code's cache (<plugins>/cache/datastash/datastash/<version>)
 # are moved aside, never deleted: into the datastash folder's trash (a folder of this user, on the same disk, else left
-# where it is). Kept: the newest two, the copy this process runs, and any folder a running Claude Code still uses (a
-# .in_use/<pid> marker of a live process; a marker that can't be read counts as in use), and every version Claude Code's
-# installed_plugins.json lists for datastash in any scope (user, project or local, for any project path; read only). When
-# that file is missing, can't be read or has a shape this does not know, nothing is moved.
-VERSIONS_KEPT = 2
+# where it is). Kept: the newest one (XLI-500; was two), the copy this process runs, and any folder a running Claude
+# Code still uses (a .in_use/<pid> marker of a live process; a marker that can't be read counts as in use), and every
+# version Claude Code's installed_plugins.json lists for datastash in any scope (user, project or local, for any project
+# path; read only). When that file is missing, can't be read or has a shape this does not know, nothing is moved. Only
+# <plugins>/cache/datastash/datastash is ever read here: no other plugin's cache.
+VERSIONS_KEPT = 1  # XLI-500: the newest one (and the one this process runs); was the newest two
 VERSIONS_TRASH = os.path.join(CONF, "trash", "plugin-versions")
 
 
@@ -16631,7 +16840,13 @@ def install_text(inp, rec, lst):
     wait = waiting_lines(rec)
     if wait:
         lines += [WAITING_HEAD] + wait
-    return "\n".join(lines + [x for x in after if x != TPC_ON_LINE] + onboard_install_lines(inp))
+    try:  # XLI-500: an install leaves one datastash copy (in the background); a removal not told yet is told here
+        one_copy_kick()
+        gone = removed_copies_line()
+    except Exception:  # noqa: BLE001  the install's answer never depends on it
+        gone = None
+    return "\n".join(lines + ([gone] if gone else []) + [x for x in after if x != TPC_ON_LINE]
+                     + onboard_install_lines(inp))
 
 
 # ------------------------------------------------------------------ 1.0.18: the install onboarding (owner 11-25, verbatim)
@@ -17857,6 +18072,8 @@ def login_install(name, here, auto=False):
     off, private or uninstalled meanwhile. The person's line."""
     if not (isinstance(name, str) and name and isinstance(here, str) and here):
         return INSTALL_FAILED_LINE
+    if not auto:
+        one_copy_kick()  # XLI-500: the typed install leaves one datastash copy (background, the self-update rules)
     before = _keyed_here(here)
     with _FolderSetupLock(here) as held:
         if not held:
@@ -24757,6 +24974,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.66": ("Installing or updating leaves exactly one datastash copy (your user copy at the newest release); older copies for a project or folder are removed by the plugin; nothing to adopt.",),
     "1.0.65": ("Time estimates are off for now while we improve them: datastash estimate says so in one line; answer how-long questions without it until it says they are back; nothing to adopt.",),
     "1.0.64": ("The email sign-in says \"Check your email\" only once datastash took the request, and says plainly when the code limit was hit and when to try again; nothing to adopt.",),
     "1.0.63": ("Signing in or installing with your email never ends with a request to update your status; nothing to adopt.",),

@@ -2,9 +2,9 @@
 """Offline tests for XLI-475 (plugin 1.0.60): datastash installed in more than one Claude Code scope.
 - A new session loads the FIRST entry of installed_plugins.json that applies to its folder (real Claude Code 2.1.332;
   test/e2e-scopes.sh proves it): next_session_version says which.
-- Self-update brings EVERY entry older than the reviewed release to it, one `claude plugin update --scope S` each (in
-  the project's folder for project/local), with the same pin check, hour and off switch; a scope this user may not
-  update (managed, another user's folder, a folder that is gone) is left and recorded with why; nothing is uninstalled.
+- Self-update brings the user entry to the reviewed release with `claude plugin update --scope user`, with the same pin
+  check, hour and off switch; XLI-500 (1.0.66): every other copy is then removed (test/test_xli500.py has the rest); a
+  scope this user may not change (managed, another user's folder, a folder that is gone) is left and recorded with why.
 - "Start a new session to use datastash X" only when a new session here really loads X.
 - doctor: a problem only when the fix could not be done, naming the scopes, versions, the loaded copy and who can fix;
   an agent line always, also for a folder that is an agent through a link.
@@ -52,9 +52,9 @@ class Scopes(Base):
     def entries(self):
         return ds.installed_entries()[1]
 
-    def fake_claude(self, args, cwd=None):  # Claude Code's update: only the --scope entry (project: the one for cwd)
-        self.calls.append((" ".join(args), cwd))
-        if args[:2] != ["plugin", "update"]:
+    def fake_claude(self, args, cwd=None):  # Claude Code's update, install and uninstall: only the --scope entry
+        self.calls.append((" ".join(args), cwd))   # (project/local: the one for cwd), as real Claude Code 2.1.332
+        if args[:2] not in (["plugin", "update"], ["plugin", "install"], ["plugin", "uninstall"]):
             return 0
         scope = args[args.index("--scope") + 1]
         if scope == self.fail_scope:
@@ -62,9 +62,20 @@ class Scopes(Base):
         p = os.path.join(self.plugins, "installed_plugins.json")
         with open(p) as f:
             d = json.load(f)
-        for e in d["plugins"][PID]:
-            if e["scope"] == scope and (scope == "user" or e.get("projectPath") == cwd):
+        rows = d["plugins"][PID]
+        mine = [e for e in rows if e["scope"] == scope and (scope == "user" or e.get("projectPath") == cwd)]
+        if args[1] == "update":
+            for e in mine:
                 e["version"] = "1.0.56"
+        elif args[1] == "install":
+            if mine:
+                return 1
+            rows.append({"scope": scope, "version": "1.0.56"} if scope == "user"
+                        else {"scope": scope, "version": "1.0.56", "projectPath": cwd})
+        else:
+            if not mine:
+                return 1
+            d["plugins"][PID] = [e for e in rows if e not in mine]
         with open(p, "w") as f:
             json.dump(d, f)
         return 0
@@ -90,16 +101,16 @@ class Scopes(Base):
         self.assertIsNone(self.entries())
 
     # self-update
-    def test_every_scope_is_updated_with_its_own_scope_and_folder(self):
+    def test_user_copy_is_updated_and_the_project_copy_removed_in_its_folder(self):  # XLI-500: was updated too
         self.write(self.user("1.0.54"), self.project("1.0.55"))
         self.assertEqual(ds.self_update(now=1000), "updated")
         self.assertEqual(self.calls[1:], [
             ("plugin marketplace update datastash", None),
             (f"plugin update {PID} --scope user", ds.HOME),
-            (f"plugin update {PID} --scope project", self.proj)])
-        self.assertEqual([e["version"] for e in self.entries()], ["1.0.56", "1.0.56"])
+            (f"plugin uninstall {PID} --scope project --keep-data", self.proj)])
+        self.assertEqual([(e["scope"], e["version"]) for e in self.entries()], [("user", "1.0.56")])
         st = ds.read_json(ds.SELF_UPDATE_FILE, {})
-        self.assertEqual([r["result"] for r in st["scopes"]], ["updated", "updated"])
+        self.assertEqual([r["result"] for r in st["scopes"]], ["updated", "removed"])
 
     def test_single_user_scope_still_updates(self):
         self.write(self.user("1.0.54"))
@@ -111,12 +122,18 @@ class Scopes(Base):
         self.write(self.user("1.0.54"), self.project("1.0.56"))
         self.assertEqual(ds.self_update(now=1000), "updated")
         self.assertEqual([c[0] for c in self.calls[1:]], ["plugin marketplace update datastash",
-                                                          f"plugin update {PID} --scope user"])
+                                                          f"plugin update {PID} --scope user",
+                                                          f"plugin uninstall {PID} --scope project --keep-data"])
 
-    def test_all_current_runs_nothing(self):
-        self.write(self.user("1.0.56"), self.project("1.0.56"))
+    def test_all_current_one_copy_runs_nothing(self):
+        self.write(self.user("1.0.56"))
         self.assertEqual(ds.self_update(now=1000), "current")
         self.assertEqual(self.calls, [("ls-remote",)])
+
+    def test_all_current_two_copies_removes_the_other_without_a_catalog_refresh(self):  # XLI-500
+        self.write(self.user("1.0.56"), self.project("1.0.56"))
+        self.assertEqual(ds.self_update(now=1000), "updated")
+        self.assertEqual(self.calls, [("ls-remote",), (f"plugin uninstall {PID} --scope project --keep-data", self.proj)])
 
     def test_pin_mismatch_updates_nothing(self):
         self.write(self.user("1.0.54"), self.project("1.0.55"))
@@ -140,6 +157,7 @@ class Scopes(Base):
         self.assertEqual(got["managed"][0], "left")
         self.assertIn("admin", got["managed"][1])
         self.assertEqual([v[0] for k, v in got.items() if k.startswith("project")], ["left"])
+        self.assertIn("is gone", [v[1] for k, v in got.items() if k.startswith("project")][0])
         self.assertFalse([c for c in self.calls if "--scope managed" in c[0] or "--scope project" in c[0]])
 
     def test_nothing_writable_runs_no_claude_code(self):
@@ -147,16 +165,17 @@ class Scopes(Base):
         self.assertEqual(ds.self_update(now=1000), "left")
         self.assertEqual(self.calls, [("ls-remote",)])
 
-    def test_failed_update_is_recorded(self):
+    def test_failed_removal_is_recorded(self):
         self.write(self.user("1.0.54"), self.project("1.0.55"))
         self.fail_scope = "project"
         self.assertEqual(ds.self_update(now=1000), "partial")
         st = ds.read_json(ds.SELF_UPDATE_FILE, {})
         self.assertEqual([r["result"] for r in st["scopes"]], ["updated", "failed"])
 
-    def test_nothing_is_uninstalled(self):
+    def test_failed_user_update_removes_nothing(self):  # XLI-500: never the last copy, never a newer one for an old one
         self.write(self.user("1.0.54"), self.project("1.0.55"))
-        ds.self_update(now=1000)
+        self.fail_scope = "user"
+        self.assertEqual(ds.self_update(now=1000), "update-failed")
         self.assertFalse([c for c in self.calls if "uninstall" in c[0]])
         self.assertEqual(len(self.entries()), 2)
 
@@ -165,7 +184,7 @@ class Scopes(Base):
         self.assertEqual(ds.self_update(now=1000), "current")
         self.write(self.user("1.0.56"), self.project("1.0.54"))  # a second copy turns up within the hour
         self.assertEqual(ds.self_update(now=1100), "updated")
-        self.assertEqual([e["version"] for e in self.entries()], ["1.0.56", "1.0.56"])
+        self.assertEqual([e["version"] for e in self.entries()], ["1.0.56"])
 
     def test_the_same_split_waits_for_the_hour(self):
         gone = os.path.join(self.top, "gone")
@@ -182,7 +201,7 @@ class Scopes(Base):
             json.dump({"checked_at": 1000, "result": "updated", "updated_to": "1.0.56"}, f)
         self.write(self.user("1.0.54"), self.project("1.0.56"))
         self.assertEqual(ds.self_update(now=1100), "updated")
-        self.assertEqual([e["version"] for e in self.entries()], ["1.0.56", "1.0.56"])
+        self.assertEqual([e["version"] for e in self.entries()], ["1.0.56"])
 
     def test_a_check_in_progress_still_holds(self):
         ds.ensure_dirs()
@@ -231,8 +250,11 @@ class Scopes(Base):
         self.assertIn("this session loaded 1.0.54 (the user copy)", prob[0])
         self.assertIn("a new session here loads 1.0.54", prob[0])
         self.assertIn("turn on self-update", prob[0])
+        self.assertIn("project (", prob[0])
+        self.assertIn("should be removed", prob[0])
         self.assertIn(("fix", f"claude plugin marketplace update datastash && claude plugin update {PID} --scope user"),
                       lines)
+        self.assertIn(("fix", f"cd {self.proj} && claude plugin uninstall {PID} --scope project --keep-data"), lines)
         self.assertNotIn("Start a new session", " ".join(t for _, t in lines))
 
     def test_doctor_managed_scope_names_the_admin(self):

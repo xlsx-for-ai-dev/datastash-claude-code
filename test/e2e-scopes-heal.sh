@@ -6,7 +6,8 @@
 #   1. user scope at vA, then project scope for the home folder at vB (the MS shape: the older copy is listed first).
 #   2. A real session in the home folder loads the user copy vA. With self-update off (the person's choice), doctor
 #      names the split as a problem: the scopes, the loaded copy, why and who can fix; no "start a new session".
-#   3. Self-update back on: ONE real session start (no doctor, no person step) brings the user copy to vB by itself.
+#   3. Self-update back on: ONE real session start (no doctor, no person step) brings the user copy to vB by itself and
+#      (XLI-500, 1.0.66) removes the project copy; the user copy stays on although both share ~/.claude/settings.json.
 #   4. A fresh real session in the home folder loads vB; doctor names no version problem.
 #   5. The agent line: a folder that is an agent through a link (~/dev, a link to ~/real) gets its agent line.
 # Exit 0 PASS, 1 FAIL, 2 can't run here (no tmux or claude). The throwaway folder goes to ~/trash at the end.
@@ -104,7 +105,7 @@ v="$(session)"; endsession
   || fail "2: the session loaded $v (want $VA)"
 [[ "$(entries)" == "user=$VA project=$VB" ]] && pass "2: with self-update off, nothing is changed" || fail "2: $(entries)"
 d="$(ds "$VA" doctor | grep -E '^[a-z]+: version')"; echo "$d" | sed 's/^/    | /'
-grep -q "^problem: version: datastash is installed in 2 scopes and user $VA is older than $VB; this session loaded" <<<"$d" \
+grep -q "^problem: version: datastash is installed in 2 scopes and user $VA is older than $VB; project (~) $VB should be removed" <<<"$d" \
   && grep -q "a new session here loads $VA. Not fixed: self-update is off on this computer" <<<"$d" \
   && grep -q 'turn on self-update' <<<"$d" \
   && pass "2: doctor names the split, the copy a new session loads, why and who can fix it" || fail "2: doctor's problem line"
@@ -115,13 +116,16 @@ grep -q "Start a new session" <<<"$d" && fail "2: doctor says to start a new ses
 selfupdate on
 mv "$H/.config/datastash/state/self-update.json" "$WORK/" 2>/dev/null
 v="$(session)"
-for ((i = 0; i < 90; i++)); do [[ "$(entries)" == "user=$VB project=$VB" ]] && break; sleep 1; done
+for ((i = 0; i < 90; i++)); do [[ "$(entries)" == "user=$VB" ]] && break; sleep 1; done
 endsession
 got="$(entries)"
 rec="$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("result"), [(r["scope"], r["result"]) for r in d.get("scopes") or []])' "$H/.config/datastash/state/self-update.json" 2>/dev/null)"
 say "self-update record: $rec"
-[[ "$v" == "$VA" && "$got" == "user=$VB project=$VB" ]] \
-  && pass "3: one session start (copy $v) brought every scope to $VB by itself ($got)" || fail "3: after the session start: $v / $got"
+[[ "$v" == "$VA" && "$got" == "user=$VB" ]] \
+  && pass "3: one session start (copy $v) brought the user copy to $VB and removed the project copy ($got)" \
+  || fail "3: after the session start: $v / $got"
+python3 -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))["enabledPlugins"].get("datastash@datastash") is True else 1)' \
+  "$H/.claude/settings.json" && pass "3: the user copy is still on in ~/.claude/settings.json" || fail "3: the user copy is off"
 
 # 4
 v="$(session)"; endsession
