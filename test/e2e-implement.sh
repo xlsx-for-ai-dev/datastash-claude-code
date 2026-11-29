@@ -140,16 +140,18 @@ done
 pass "signed in as the selftest account; agent folder $NAME"
 idle 120
 wait_until 'ds dds list 2>/dev/null | grep -q "^  - A1:"' 120 || { fail "the agent's DDS rows were not written"; ds dds list | sed 's/^/    | /'; }
-before="$(ds dds list 2>/dev/null | grep -c 'not decided yet;')"
-say "rows not decided yet before: $before"
+# decided rows, not undecided ones: C23 is hidden once the estimates-off answer is cached, so the undecided count can
+# drop with no decision written (XLI-503 e2e triage, point 4)
+before="$(ds dds list 2>/dev/null | grep -E '^  - [ABC][0-9]+:' | grep -vc 'not decided yet;')"
+say "decided rows before: $before"
 
 # 2. refused: a piped (headless) "datastash implement" in the same HOME and folder
 p_out="$(cd "$dir" && env -i "${BASE_ENV[@]}" E2E_CLAUDE_ENV_FILE="$CLAUDE_ENV" timeout 300 "$WORK/launch.sh" "$CLAUDE_BIN" -p "datastash implement" ${MODEL_ARGS[*]} 2>&1)"
 printf '%s\n' "$p_out" | sed 's/^/    -p | /' | head -n 8
 if printf '%s' "$p_out" | grep -qF "Not done: DDS implementation starts only when you type"; then pass "claude -p: the Not done line"
 else fail "claude -p: no Not done line"; fi
-after_p="$(ds dds list 2>/dev/null | grep -c 'not decided yet;')"
-[[ "$after_p" == "$before" ]] && pass "claude -p: no decision written ($after_p still not decided)" || fail "claude -p changed decisions ($before -> $after_p)"
+after_p="$(ds dds list 2>/dev/null | grep -E '^  - [ABC][0-9]+:' | grep -vc 'not decided yet;')"
+[[ "$after_p" == "$before" ]] && pass "claude -p: no decision written ($after_p decided, as before)" || fail "claude -p changed decisions ($before -> $after_p decided)"
 
 # 3. the person types it
 idle 60

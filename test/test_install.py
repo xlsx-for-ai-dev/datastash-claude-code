@@ -50,7 +50,7 @@ LIST = {"list_id": LIST_ID, "expires_in_seconds": 600,
 TOOL = "mcp__claude_ai_datastash__"
 OWN_TOOL = "mcp__plugin_datastash_datastash__"  # the plugin's own connector (https://getdatastash.com/mcp): trusted by URL
 PATCHED = ("CONF", "STATE", "PENDING", "OFF", "MAIN_DIR", "http", "_claude_chain", "_kc", "_stop_listener", "_gone_path", "hook_input",
-           "spawn_detached", "_temp_roots")
+           "spawn_detached", "_temp_roots", "here_list")
 
 
 def real_entries(name):
@@ -69,6 +69,9 @@ class Base(unittest.TestCase):
         self.saved = {k: getattr(ds, k) for k in PATCHED}
         root = os.path.realpath(harness.tmpdir(self, prefix="install-", dir=harness.ROOT))
         ds._temp_roots = lambda: []  # the throwaway folders live in a temp folder; test_setup.py's TempAndSystem checks the real list
+        # XLI-509 D1: these lists name agents set up on other computers too; the this-computer-only list is
+        # tested in test_xli509.py (which keeps the real here_list)
+        ds.here_list = lambda lst: lst
         ds.CONF, ds.MAIN_DIR = os.path.join(root, "datastash"), os.path.join(root, "datastash main")
         ds.STATE, ds.PENDING, ds.OFF = (os.path.join(ds.CONF, d) for d in ("state", "pending", "off"))
         self.env = os.environ.get("DATASTASH_CONFIG_DIR")
@@ -412,7 +415,10 @@ class Uninstall(Base):
                         v["reason"])
         self.assertIn("Nothing was removed.", v["reason"])
         self.assertEqual(ds.fold_name("A1pha"), ds.fold_name("alpha"))
-        self.assertIsNone(self.prompt("what was that about?")[0])  # not a pick: an ordinary prompt
+        v = self.prompt("what was that about?")[0]  # not a pick: an ordinary prompt (XLI-509 D2: the pick closes)
+        self.assertNotIn("decision", v)
+        self.assertEqual(v["systemMessage"], ds.PICK_CLOSED_LINE)
+        self.assertIn("Be ta", v["hookSpecificOutput"]["additionalContext"])  # XLI-509 D7: the refusal reaches the model
 
     def test_this_agent_alone_ends_itself_on_its_own_key(self):
         self.answers[ds.UNINSTALL_SELF_PATH] = (200, {"ok": True})
@@ -903,7 +909,9 @@ class ReservedWords(Base):
     def test_low2_a_long_ordinary_prompt_after_the_list_passes_through(self):
         self.prompt("/datastash:uninstall")
         self.tool("PostToolUse", "ledger_agents_list", {}, AX_LIST)
-        self.assertIsNone(self.prompt(" ".join(["word"] * 150))[0])
+        v = self.prompt(" ".join(["word"] * 150))[0]  # XLI-509 D2: it closes the pick and goes on to the model
+        self.assertNotIn("decision", v)
+        self.assertEqual(v["systemMessage"], ds.PICK_CLOSED_LINE)
         self.assertTrue(self.denied())
 
     def test_low2_more_than_100_names_is_still_refused(self):
@@ -1349,11 +1357,16 @@ class AllConfirm(Base):
                       "remove all 03", "alpha", "remove all 3.", "\"remove all 3\"", "remove all ３", "this"):
             self.open_step()
             v, _ = self.prompt(reply)
-            self.assertEqual(v["decision"], "block", reply)
-            self.assertEqual(v["reason"], ds.ALL_NOT_CONFIRMED_LINE, reply)
-            self.assertIn("Nothing was removed.", v["reason"])
+            if reply.startswith("remove all"):  # a confirm typed wrong: refused, as before
+                self.assertEqual(v["decision"], "block", reply)
+                self.assertEqual(v["reason"], ds.ALL_NOT_CONFIRMED_LINE, reply)
+                self.assertIn("Nothing was removed.", v["reason"])
+            else:  # XLI-509 D2: any other prompt closes the step and goes on to the model
+                self.assertNotIn("decision", v, reply)
+                self.assertEqual(v["systemMessage"], ds.PICK_CLOSED_LINE, reply)
             self.assertEqual(self.note()["permissionDecision"], "deny", reply)
-            self.assertIsNone(self.prompt("remove all 3")[0], reply)  # the step is closed: an ordinary prompt now
+            after = self.prompt("remove all 3")[0]  # the step is closed: an ordinary prompt now
+            self.assertTrue(after is None or "decision" not in after, reply)
             self.assertEqual(self.note()["permissionDecision"], "deny", reply)
         self.assertTrue(os.path.exists(ds.key_path("web-app")))
 
@@ -1431,6 +1444,10 @@ class AllConfirm(Base):
                         self.prompt("/datastash:uninstall")
                         self.tool("PostToolUse", "ledger_agents_list", {}, lst)
                         v, _ = self.prompt(text)
+                        if "decision" not in v:  # XLI-509 D2: a plain word that is no name ("alpha" here) closes the
+                            self.assertEqual(v["systemMessage"], ds.PICK_CLOSED_LINE, text)  # pick: nothing removed
+                            self.assertFalse(ds.names_line(text, ds.norm_list(lst)), text)
+                            continue
                         self.assertEqual(v["decision"], "block", text)
                         shown = v["reason"]
                     self.assertIn("Nothing was removed.", shown, (text, slash))

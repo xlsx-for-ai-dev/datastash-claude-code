@@ -40,6 +40,8 @@ class Server:
             return {"ok": True}
         if method == "GET" and path.startswith(ds.ROWS_PATH + "?"):
             return {"rows": [{"cells": c} for c in self.rows.values()], "more": False}
+        if method == "GET" and path == ds.EST_PATH:  # the first DDS write asks for the estimates choice (XLI-503 follow-up)
+            return {"estimates_on_cards": None}
         raise AssertionError((method, path))
 
     def mcp_tool(self, key, name, args, timeout=60, path=None):
