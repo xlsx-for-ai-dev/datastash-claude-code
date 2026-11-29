@@ -1299,7 +1299,9 @@ class OldStyleNames(Base):
                 self.assertEqual(ds._free_name(d), "pat", raw)  # the computer's user instead
                 self.assertEqual(ds.auto_name(d, None), ("name", "pat"))
             with mock.patch("getpass.getuser", return_value="..."), mock.patch.object(ds, "HOME", "/"):
-                self.assertEqual(ds.auto_name(d, None), ("ask", None))  # nothing at all: the person is asked
+                kind, name = ds.auto_name(d, None)  # XLI-470: nothing at all: the computer's name, never asked
+                self.assertEqual(kind, "name")
+                self.assertEqual(name, ds.fallback_name(d))
 
 
 class AllConfirm(Base):
@@ -2459,7 +2461,7 @@ class ReinstallKeepsTheName(Base):
         v, _ = self.prompt("/datastash:install", sid="s9")
         self.assertIn('ledger_agent_register with name "robin"', v["hookSpecificOutput"]["additionalContext"])
 
-    def test_no_name_at_all_asks_and_a_typed_name_is_used(self):
+    def test_no_name_at_all_never_asks_and_a_typed_name_is_not_a_name(self):
         for f in (ds.conf_path("robin"),):
             ds._drop(f)
         ds._drop(ds.key_path("robin"))
@@ -2467,12 +2469,12 @@ class ReinstallKeepsTheName(Base):
         self.addCleanup(setattr, ds, "HOME", home_saved)
         ds.HOME = self.folder  # the home folder: its own name is never the agent's
         with mock.patch.object(ds, "user_name", return_value=""), mock.patch.object(ds, "_folder_name", return_value=""):
-            v, _ = self.prompt("/datastash:install", sid="s7")
-            self.assertEqual((v["decision"], v["reason"]), ("block", ds._plain_typed(ds.ASK_NAME_LINE)))
-            v, _ = self.prompt("/datastash:install my-agent", sid="s7")
-            self.assertIn('ledger_agent_register with name "my-agent"', v["hookSpecificOutput"]["additionalContext"])
-            v, _ = self.prompt("/datastash:install all", sid="s7")
-            self.assertEqual(v["decision"], "block")  # a reserved word is never a name
+            v, _ = self.prompt("/datastash:install", sid="s7")  # XLI-470: never asked: the computer's name
+            self.assertIn(f'ledger_agent_register with name "{ds.fallback_name(self.folder)}"',
+                          v["hookSpecificOutput"]["additionalContext"])
+            for arg in ("my-agent", "all"):  # never a name: the one line, nothing done
+                v, _ = self.prompt("/datastash:install " + arg, sid="s7")
+                self.assertEqual((v["decision"], v["reason"]), ("block", ds._plain_typed(ds.INSTALL_EMAIL_ONLY_LINE)))
 
     def test_the_install_result_is_plain_lines_relayed_word_for_word(self):
         self.prompt("/datastash:install")

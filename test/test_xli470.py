@@ -4,7 +4,8 @@ you@email.com`, or `datastash install you@email.com`) installs and signs in with
 - Not signed in: the email sign-in's first step, exactly as `datastash sync you@email.com` starts it (the same typed
   check), and the emailed-code line.
 - Signed in: the install alone (no name), and one line: this computer is already signed in.
-- An argument that is neither a plain name nor an email keeps today's refusal; a plain name is still a name.
+- Any other argument (a name too) gets one line and nothing is done: the plugin names the agent itself, never asks.
+- The example address (you@email.com) is never signed in, in the install command or in datastash sync.
 No network; a throwaway HOME and config folder, enforced by test/harness.py.
 Run: python3 -I test/test_xli470.py"""
 import os
@@ -88,24 +89,87 @@ class InstallWithEmail(signin.EmailSignIn):
         self.assertEqual(ds.load_cmd("s1")["name"], "web-app")
         self.assertEqual(self.spawned, [])  # no sign-in step
 
-    def test_a_bad_non_email_argument_still_refuses(self):
-        for bad in ("bad!name", "a@b", "x@y.z"):
-            v, _pid = self.slash("/datastash:install " + bad)
-            self.assertEqual(v["decision"], "block")
-            self.assertIn("is not a plain agent name", v["reason"])
+    def test_a_non_email_argument_gets_the_one_line_and_nothing_is_done(self):
+        self.assertEqual(ds.INSTALL_EMAIL_ONLY_LINE, "Type **/datastash:install you@email.com** to install and sign in.")
+        for arg in ("bad!name", "a@b", "x@y.z", "my-agent", "web-app", "two words"):
+            for line in ("/datastash:install " + arg, "datastash install " + arg):
+                v, _pid = (self.slash if line.startswith("/") else self.prompt)(line)
+                self.assertEqual(v["decision"], "block", line)
+                self.assertEqual(v["reason"], ds._plain_typed(ds.INSTALL_EMAIL_ONLY_LINE), line)
+                self.assertNotIn("plain agent name", v["reason"])
         self.assertEqual((self.calls, self.spawned), ([], []))
+        self.assertIsNone(ds.load_cmd("s1"))
+        self.no_email_name()
 
-    def test_a_plain_name_is_still_a_name(self):
+    def test_a_name_argument_no_longer_sets_a_name(self):
         ds.computer_signed_in = lambda deep=False: True
         v, _pid = self.slash("/datastash:install my-agent")
-        self.assertIn('ledger_agent_register with name "my-agent"', v["hookSpecificOutput"]["additionalContext"])
-        self.assertNotIn("systemMessage", v)
+        self.assertEqual(v["decision"], "block")
+        self.assertIsNone(ds.load_cmd("s1"))
+        v, _pid = self.slash("/datastash:install")  # with no argument the plugin names the agent itself
+        self.assertIn('ledger_agent_register with name "web-app"', v["hookSpecificOutput"]["additionalContext"])
         self.assertIsNone(ds.install_email_of("/datastash:install my-agent"))
         self.assertEqual(ds.install_email_of("  /DATASTASH:install " + EMAIL + " "), EMAIL)
 
+    def test_the_example_address_is_never_signed_in(self):
+        self.assertEqual(ds.EXAMPLE_EMAIL_LINE, "That's the example address. Type **datastash sync** with your own email.")
+        for line in ("datastash sync you@email.com", "sync datastash  YOU@Email.COM ", "/datastash:install you@email.com",
+                     "datastash install You@email.com"):
+            v, _pid = (self.slash if line.startswith("/") else self.prompt)(line)
+            self.assertEqual(v["decision"], "block", line)
+            self.assertEqual(v["reason"], ds._plain_typed(ds.EXAMPLE_EMAIL_LINE), line)
+        self.assertEqual((self.calls, self.spawned), ([], []))
+
+    def test_an_address_like_the_example_is_a_real_one(self):
+        for i, line in enumerate(("datastash sync someone@email.com", "/datastash:install someone@email.com")):
+            v, pid = (self.slash if line.startswith("/") else self.prompt)(line, sid=f"r{i}")
+            self.assertEqual(v["systemMessage"], ds._plain_typed(ds.CHECK_EMAIL_LINE), line)
+            self.check(pid)
+            self.assertEqual(self.calls[-1][3]["email"], "someone@email.com")
+
+
+class NeverAsksForAName(signin.EmailSignIn):
+    """Owner (XLI-470): the plugin names the agent itself; the cases that used to ask the person."""
+    def test_the_names_it_picks(self):
+        from unittest import mock
+        home = "/"  # the home folder or "/" with no usable user name: the case that used to ask
+        odd = os.path.join(os.path.dirname(self.folder), "odd", "...")
+        os.makedirs(odd)
+        with mock.patch("getpass.getuser", return_value="..."), mock.patch.object(ds, "HOME", "/"), \
+                mock.patch.dict(os.environ, {"DATASTASH_DEVICE_NAME": "Sams MacBook Pro"}):
+            k, home_name = ds.auto_name(home, None)
+            self.assertEqual(k, "name")
+            self.assertRegex(home_name, r"^sams-macbook-pro-[0-9a-f]{4}$")
+            k, odd_name = ds.auto_name(odd, None)
+            self.assertRegex(odd_name, r"^sams-macbook-pro-[0-9a-f]{4}$")
+            self.assertNotEqual(home_name, odd_name)  # two such folders differ
+            self.assertEqual(ds._free_name(odd), odd_name)  # self-registration picks the same
+            with mock.patch.dict(os.environ, {"DATASTASH_DEVICE_NAME": "..."}):
+                self.assertRegex(ds.auto_name(odd, None)[1], r"^computer-[0-9a-f]{4}$")
+        print(f"\n  picked: home folder or / (no user name) -> {home_name}; odd folder '...' -> {odd_name}", file=sys.stderr)
+
+    def test_a_taken_name_becomes_the_next_free_one(self):
+        ds.save_agent("web-app", signin.OWN, signin.KEY, signin.WB, os.path.join(os.path.dirname(self.folder), "other"))
+        self.assertEqual(ds.auto_name(self.folder, None), ("name", "web-app-2"))  # taken here: -2
+        seq = iter([(409, {"code": "agent_name_taken"}), (409, {"code": "agent_name_taken"})])
+        inner = ds.http
+
+        def http(method, path, key=None, body=None, **kw):
+            if path == ds.AGENT_REGISTER_PATH:
+                got = next(seq, None)
+                if got:
+                    self.calls.append((method, path, key, body))
+                    raise ds.ApiError(*got)
+            return inner(method, path, key=key, body=body, **kw)
+        ds.http = http
+        self.signed_in_by_code()
+        names = [c[3]["name"] for c in self.calls if c[1] == ds.AGENT_REGISTER_PATH]
+        self.assertEqual(names, ["web-app-2", "web-app-3", "web-app-4"])  # taken by datastash twice: the next free one
+        print(f"\n  picked: taken here and twice on datastash -> {names[-1]}", file=sys.stderr)
 
 for _n in [n for n in vars(signin.EmailSignIn) if n.startswith("test_")]:  # run only this card's tests here
     setattr(InstallWithEmail, _n, None)
+    setattr(NeverAsksForAName, _n, None)
 
 if __name__ == "__main__":
     unittest.main()

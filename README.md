@@ -91,7 +91,7 @@ Inside a Claude Code session:
 - **Add the marketplace:** type **/plugin marketplace add xlsx-for-ai-dev/datastash-claude-code**
 - **Install the plugin:** type **/plugin install datastash@datastash** and pick "for you"
 - **Restart:** quit Claude Code and start it again
-- **Turn it on:** type **/datastash:install**
+- **Turn it on:** type **/datastash:install [email]**: with your own email it also signs you in (the code step below); with no email, sign in next
 - **Sign in:** type **datastash sync you@email.com** (your own email) on every machine you are using
 - **Code:** type **datastash sync CODE**, with the 6-digit code from the email; the plugin shows "Done."
 
@@ -510,7 +510,9 @@ Uninstall keeps a small record of the names it removed, next to the plugin's fol
 `~/.config/datastash-last-names.json` (mode 600; names, folders and session ids only, never a key). Running
 `/datastash:install` again in that session, or later in that folder, brings the same name back. If there is no record,
 the agent takes the folder's name, or the computer's user name in the home folder or `/`. If no name can be made at all,
-the plugin asks for one: `/datastash:install <name>`. It never falls back to "agent".
+it takes the computer's name with a short tag of the folder (XLI-470). The plugin never asks for a name and never falls
+back to "agent"; a name datastash says is taken becomes the next free one (-2, -3). The command takes only an email:
+`/datastash:install [email]`; any other argument gets one line and nothing is done.
 
 **First session, reinstall, local cleanup (1.0.14).** `/datastash:install` and `/datastash:uninstall` work in the
 first session of a folder Claude Code never ran in (before, that session said "datastash did not answer"). Installing

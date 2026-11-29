@@ -6,7 +6,7 @@
 - `datastash sync 482913`: the code with this session's request, this computer's own login picked up and saved, then
   this folder's agent registered on it, its key and answer key picked up (bound pickup, JSON), saved, and "Done."
 - A name datastash says is taken: one plain line. A line not typed by the person: nothing is sent.
-- On that login, /datastash:install NAME and /datastash:uninstall NAME run on the login's REST routes, signed by an
+- On that login, /datastash:install and /datastash:uninstall NAME run on the login's REST routes, signed by an
   answer key here, with no connector.
 No network; a throwaway HOME and config folder, enforced by test/harness.py.
 Run: python3 -I test/test_email_signin.py"""
@@ -130,11 +130,12 @@ class EmailSignIn(Base):
         self.assertEqual(self.stop()["systemMessage"], "datastash: Done. " + ds.NEXT_SESSION_LINE)  # XLI-434
         self.assertFalse(os.path.exists(ds._code_req_path("s1")))  # the code request is spent
 
-    def test_name_taken_is_one_plain_line(self):
+    def test_a_name_taken_everywhere_is_one_plain_line(self):
         self.answers[ds.AGENT_REGISTER_PATH] = (409, {"code": "agent_name_taken"})
         self.signed_in_by_code()
-        self.assertEqual(self.stop()["systemMessage"], "datastash: " + ds.NAME_TAKEN_LINE)
-        self.assertEqual(ds.NAME_TAKEN_LINE, "That name is taken. Type /datastash:install NEWNAME.")
+        self.assertEqual(self.stop()["systemMessage"], "datastash: " + ds.INSTALL_FAILED_LINE)  # XLI-470: never "NEWNAME"
+        names = [c[3]["name"] for c in self.calls if c[1] == ds.AGENT_REGISTER_PATH]
+        self.assertEqual(names[:3], ["web-app", "web-app-2", "web-app-3"])  # the next free names, never asked
         self.assertIsNone(ds.read_key("web-app"))
         self.assertTrue(ds.email_login())  # the computer is signed in; only the name needs a retry
 
@@ -156,18 +157,18 @@ class EmailSignIn(Base):
         self.check(pid)
         self.assertEqual(self.calls, [])
 
-    def test_install_again_with_a_new_name_on_the_login(self):
+    def test_install_again_on_the_login(self):
         self.answers[ds.AGENT_REGISTER_PATH] = (409, {"code": "agent_name_taken"})
         self.signed_in_by_code()
         self.stop()
-        self.answers[ds.AGENT_REGISTER_PATH] = (200, {"agent_id": OWN, "name": "web-app-b", "notes_tabs": [{"workbook_id": WB}]})
-        self.answers[ds.PICKUP_PATH] = (200, {"agent_id": OWN, "name": "web-app-b", "key": KEY, "answer_key": ANSWER})
-        v, pid = self.slash("/datastash:install web-app-b")
+        self.answers[ds.AGENT_REGISTER_PATH] = (200, {"agent_id": OWN, "name": "web-app", "notes_tabs": [{"workbook_id": WB}]})
+        self.answers[ds.PICKUP_PATH] = (200, {"agent_id": OWN, "name": "web-app", "key": KEY, "answer_key": ANSWER})
+        v, pid = self.slash("/datastash:install")
         self.assertIn("Setting up.", v["hookSpecificOutput"]["additionalContext"])
         self.check(pid)
-        self.assertEqual(self.calls[-3][3]["name"], "web-app-b")
+        self.assertEqual(self.calls[-3][3]["name"], "web-app")  # the plugin's own name, never typed
         self.assertEqual(self.stop()["systemMessage"], "datastash: Done.")
-        self.assertEqual(ds.read_key("web-app-b"), KEY)
+        self.assertEqual(ds.read_key("web-app"), KEY)
 
     def test_uninstall_on_the_login_is_signed_here_and_sent_to_the_login(self):
         self.signed_in_by_code()

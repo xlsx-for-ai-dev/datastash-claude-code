@@ -2236,9 +2236,8 @@ def _free_name(folder, taken=None, prefer=None):
     """The name for folder's new agent: the folder's name (or prefer: the name the person used), -2, -3 ... past any
     agent on this computer (or a name datastash refused as taken)."""
     mine = {a["slug"] for a in all_agents()} | {slug(r["name"]) for r in _enrolled().values()}
-    name = _next_name(taken) if taken else ((_folder_name(prefer) if prefer else _folder_name(folder)) or user_name())
-    if not name:
-        return None
+    name = _next_name(taken) if taken else ((_folder_name(prefer) if prefer else _folder_name(folder)) or user_name()
+                                            or fallback_name(folder))  # XLI-470: never no name
     for _ in range(1000):
         if not name_reserved(name) and slug(name) not in mine:
             return name
@@ -6701,6 +6700,15 @@ def _folder_name(here):
     return plain_agent_name(os.path.basename(here.rstrip("/")) or "")
 
 
+def fallback_name(here):
+    """XLI-470: the name when neither the session, an earlier install, the folder nor the computer's user gives one:
+    the computer's name made plain, with a short tag of this folder (so two such folders differ), else "computer-<tag>".
+    Always a plain name; -2, -3 ... where it is taken."""
+    tag = hashlib.sha256(os.path.realpath(here or "/").encode("utf-8", "surrogatepass")).hexdigest()[:4]
+    host = without_reserved_words(plain_agent_name(_device_name(), 30))
+    return f"{host}-{tag}" if host else f"computer-{tag}"
+
+
 def _next_name(name):
     """name -> name-2, name-2 -> name-3."""
     m = re.fullmatch(r"(.*)-(\d{1,4})", name)
@@ -6718,7 +6726,8 @@ def auto_name(here, me, after=None, session_name=None):
     """("linked", name) when this folder already has its agent (reuse it), ("main", None) for the person's session (never
     registers), else ("name", the name to register): the session's own agent name (`claude --agent`), else the folder's
     name (the computer's user name for the home folder or "/"), with -2, -3 when another agent on this machine has it
-    (or datastash refused `after` as taken); ("ask", None) when no name can be made (1.0.16: never "agent")."""
+    (or datastash refused `after` as taken). XLI-470: never asks the person: when nothing gives a name, the computer's
+    name and this folder's (fallback_name); never "agent"."""
     if is_main_session(me) or main_root(here) is not None:
         return "main", None
     sess = session_for(here, me=me)
@@ -6726,7 +6735,7 @@ def auto_name(here, me, after=None, session_name=None):
         return ("main", None) if is_person(sess) else ("linked", sess["name"])
     mine = {a["slug"]: a for a in all_agents()}
     # 1.0.16: never "agent": the session's own name, else the name this session or folder had before an uninstall,
-    # else the folder's name (the computer's user name for the home folder or "/"); none of them: ask the person.
+    # else the folder's name (the computer's user name for the home folder or "/"); none of them: fallback_name.
     if after:
         name = plain_agent_name(after, 44)
         name = _next_name(name) if name else None
@@ -6734,8 +6743,7 @@ def auto_name(here, me, after=None, session_name=None):
         name = session_name or last_name(here, me) or (user_name() if _home_or_root(here) else _folder_name(here)) \
             or user_name()
         name = (without_reserved_words(name) or without_reserved_words(user_name())) if name else name  # XLI-419
-    if not name:
-        return "ask", None
+    name = name or fallback_name(here)  # XLI-470 (owner): an install never asks for a name
     for _ in range(1000):
         other = mine.get(slug(name))
         here_linked = other is not None and any(os.path.realpath(p) == here for p in other.get("projects") or [])
@@ -6804,8 +6812,6 @@ def cmd_auto_name(args):
             die(PRIVATE_REFUSAL.format(folder=here, url=AGENTS_URL))  # a private agent is never reused in another folder
     if kind != "main":
         mark_agent_use(me, "auto-name")  # self-registration has begun: this session is an agent, never main
-    if kind == "ask":
-        die("no agent name can be made here: ask the person for one")
     if kind == "main":
         print("main: this is the person's own session; it never registers an agent")
     elif kind == "linked":
@@ -15858,7 +15864,8 @@ def autoupdate_doctor_line():
 # person's connector: the call carries only the S256 challenge; the plugin collects the key with the verifier. Notes carry
 # a typed proof over agent ids from the list id (EPM MUST 2); install notes come only from one dedicated answer field
 # (MUST 3); an uninstall reaches an agent only as 410 agent_removed, and cleanup touches only the fixed paths (note b).
-INSTALL_RE = re.compile(r"\s*(?:/datastash:install|datastash install)(?:\s+(\S{1,64}))?\s*", re.I)  # 1.0.16: [name]
+# XLI-470 (owner): the install command takes only an email (INSTALL_EMAIL_RE); any other argument is never a name
+INSTALL_RE = re.compile(r"\s*(?:/datastash:install|datastash install)(?:\s+(\S.{0,299}?))?\s*", re.I | re.S)
 UNINSTALL_RE = re.compile(r"\s*(?:/datastash:uninstall|datastash uninstall)(?:\s+(\S.*?))?\s*", re.I | re.S)
 # X6: the person's whole typed prompt "make <name> private" / "make <name> public" (names as the list shows them; "all"
 # and "this" are not names here, so "make this private" stays an ordinary prompt).
@@ -16876,6 +16883,9 @@ SYNC_CODE_RE = re.compile(r"\s*(?:datastash sync|sync datastash)\s+(\d{6})\s*", 
 # XLI-470: the install command with an email instead of a name: install, and sign in with that email (never a name)
 INSTALL_EMAIL_RE = re.compile(r"\s*(?:/datastash:install|datastash install)\s+(" + EMAIL_RE + r")\s*", re.I)
 ALREADY_SIGNED_IN_LINE = "This computer is already signed in."
+EXAMPLE_EMAILS = ("you@email.com",)  # XLI-470 (owner): the example address the plugin's own lines show: never signed in
+EXAMPLE_EMAIL_LINE = "That's the example address. Type **datastash sync** with your own email."
+INSTALL_EMAIL_ONLY_LINE = "Type **/datastash:install you@email.com** to install and sign in."  # any other argument
 EMAIL_CODE_LIFE = 600  # the emailed code works for 10 minutes
 LOGIN_STEP_KINDS = ("sync_email", "sync_code", "login_install", "login_uninstall", "fleet_create", "fleet_list",
                     "fleet_revoke", "computers_list", "computer_remove",  # XLI-419: the fleet-key and computers lines too
@@ -16884,7 +16894,6 @@ LOGIN_STEP_WAIT = 25.0  # the Stop hook (30 s) waits this long at most for the p
 SIGN_IN_FIRST_LINE = "Type **datastash sync you@email.com** on every machine you are using."
 CHECK_EMAIL_LINE = "Check your email for a 6-digit code. Then type **datastash sync CODE** here."
 DONE_LINE = "Done."
-NAME_TAKEN_LINE = "That name is taken. Type /datastash:install NEWNAME."
 NO_CODE_ASKED_LINE = "Not done: no code was asked for in this session. Type **datastash sync you@email.com** first."
 BAD_CODE_LINE = "Not done: that code is wrong or expired. Type **datastash sync you@email.com** for a new one."
 SIGN_IN_FAILED_LINE = "Not done: datastash could not be reached. Type **datastash sync you@email.com** again in a minute."
@@ -17059,14 +17068,23 @@ def login_install(name, here):
     if not tok:
         return INSTALL_FAILED_LINE
     proof = secrets.token_urlsafe(32)
-    try:
-        reg = api_json("POST", AGENT_REGISTER_PATH, tok, body={"name": name, "agent_proof": proof}, timeout=30)
-    except ApiError as e:
-        msg = e.body.get("message") if isinstance(e.body.get("message"), str) else ""
-        if _body_code(e) in ("agent_name_taken", "agent_bound") and "datastash computer remove" in msg:
-            return _plain_line(msg)  # XLI-419: "X is on old-laptop (last seen ...). Type datastash computer remove ..."
-        return NAME_TAKEN_LINE if _body_code(e) == "agent_name_taken" else server_refused(e.body, INSTALL_FAILED_LINE)
-    except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
+    mine = {a["slug"] for a in all_agents()}
+    for _ in range(20):  # XLI-470 (owner): a name datastash says is taken: the next free one (-2, -3 ...), never asked
+        try:
+            reg = api_json("POST", AGENT_REGISTER_PATH, tok, body={"name": name, "agent_proof": proof}, timeout=30)
+            break
+        except ApiError as e:
+            msg = e.body.get("message") if isinstance(e.body.get("message"), str) else ""
+            if _body_code(e) in ("agent_name_taken", "agent_bound") and "datastash computer remove" in msg:
+                return _plain_line(msg)  # XLI-419: "X is on old-laptop (last seen ...). Type datastash computer remove ..."
+            if _body_code(e) != "agent_name_taken":
+                return server_refused(e.body, INSTALL_FAILED_LINE)
+            name = _next_name(name)
+            while name_reserved(name) or slug(name) in mine:
+                name = _next_name(name)
+        except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
+            return INSTALL_FAILED_LINE
+    else:
         return INSTALL_FAILED_LINE
     reg = reg if isinstance(reg, dict) else {}
     agent_id = reg.get("agent_id")
@@ -17179,6 +17197,8 @@ def login_step_prompt(inp, shape, prompt):
     email, code = sync_email_of(prompt), sync_code_of(prompt)
     if not email and not code:
         return None
+    if email in EXAMPLE_EMAILS:  # XLI-470: one line, nothing started or sent
+        return EXAMPLE_EMAIL_LINE, None, True
     if email:
         ok = start_check(shape, "sync_email", prompt, {"email": email})
         # XLI-427: the person's line comes from the hook itself (systemMessage), never only from the model
@@ -18086,8 +18106,6 @@ LOCAL_LEFT_LINE = ("Not cleaned up on this computer: {names} (removed from datas
 # 1.0.16: nothing of datastash on this computer (owner's wording): never "did not answer".
 NOT_INSTALLED_LINE = "Datastash isn't installed on this agent. Nothing was removed."
 INSTALL_DONE_LINE = "Done. Datastash is on for {name}."
-ASK_NAME_LINE = ("Datastash needs a name for this agent. Type /datastash:install and a name, like: "
-                 "**/datastash:install my-agent**")
 WAITING_HEAD = "Waiting for you:"
 WAITING_ASK_LINE = "- {text} To answer, type **status**, then the number it shows."
 PICK_UNKNOWN_LINE = ("Not done: a name you typed is not on the list, or matches two agents. Nothing was removed. Type the "
@@ -18904,17 +18922,21 @@ def command_prompt(inp):
         return got
     m = UNINSTALL_RE.fullmatch(prompt)
     email = install_email_of(prompt)  # XLI-470: an email after the install command is a sign-in, never a name
+    if email in EXAMPLE_EMAILS:  # XLI-470: the example address: one line, nothing installed, started or sent
+        return EXAMPLE_EMAIL_LINE, None, True
     if email is not None:
         _mark_gone(False)  # the person's own install: the plugin may set itself up here again
         if not_signed_in(_own(inp)):  # the email sign-in's first step, exactly as `datastash sync <email>` starts it
             if not start_check(shape, "install_email", prompt, {"email": email}):
                 return INSTALL_FAILED_LINE, None, True
             return CHECK_EMAIL_LINE, LOGIN_SHOWN_AI.format(line=CHECK_EMAIL_LINE), False
-        line, ai, block = _install_prompt(inp, shape, base, None)  # signed in already: the install alone, no name
+        line, ai, block = _install_prompt(inp, shape, base)  # signed in already: the install alone
         return (f"{line} {ALREADY_SIGNED_IN_LINE}" if line else ALREADY_SIGNED_IN_LINE), ai, block
     im = INSTALL_RE.fullmatch(prompt)
+    if im and im.group(1) is not None:  # XLI-470: not an email: one line, nothing done (never a name)
+        return INSTALL_EMAIL_ONLY_LINE, None, True
     if im:
-        return _install_prompt(inp, shape, base, im.group(1))
+        return _install_prompt(inp, shape, base)
     if m:
         save_cmd(sid, dict(base, kind="uninstall", picks=m.group(1) or "", rest=email_login()))
         return _login_uninstall_step(shape, prompt) if email_login() else (None, UNINSTALL_LIST_AI, False)
@@ -18950,18 +18972,13 @@ def command_prompt(inp):
     return _login_uninstall_step(shape, prompt) if rec.get("rest") else (None, UNINSTALL_NOTE_AI.format(list=""), False)
 
 
-def _install_prompt(inp, shape, base, typed):
-    """The install command (typed: the person's own name for this agent, or None): (line, AI note, block)."""
+def _install_prompt(inp, shape, base):
+    """The install command: (line, AI note, block). The plugin names the agent itself (auto_name); never asks."""
     sid, prompt = shape[0], base["prompt"]
     _mark_gone(False)  # the person's own install: the plugin may set itself up here again
     me, here = this_session(inp), project_of(inp)
-    if typed is not None:  # 1.0.16: the person's own name for this agent (asked for when none can be made)
-        if not plain_name(typed):
-            return NOT_PLAIN_NAME_LINE.format(name=show_name(typed)), None, True
-        if name_reserved(typed):
-            return RESERVED_NAME_LINE.format(name=show_name(typed)), None, True
     try:
-        kind, name = auto_name(here, me, session_name=typed.lower() if typed else _session_name(inp))
+        kind, name = auto_name(here, me, session_name=_session_name(inp))
     except SystemExit:
         return INSTALL_FAILED_LINE, None, True
     if kind == "main":
@@ -18969,8 +18986,6 @@ def _install_prompt(inp, shape, base, typed):
     own = _own(inp)
     if own is not None and read_agent_answer(own["slug"]):
         name = own["name"]  # XLI-390 install fix: this session's agent again, never a new "-2"
-    elif kind == "ask":
-        return ASK_NAME_LINE, None, True
     if email_login():  # card 1: this computer's emailed-code login: the plugin installs on it, no connector
         if own is not None and read_key(own["slug"]):
             return DONE_LINE, None, True
@@ -23795,7 +23810,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
-    "1.0.56": ("/datastash:install you@email.com installs and signs in with that email; an email is never an agent name.",),
+    "1.0.56": ("/datastash:install [email] takes only an email and signs in with it; the plugin always names the agent itself.",),
     "1.0.55": ("The sign-in line says to type **datastash sync you@email.com** on every machine you are using.",),
     "1.0.54": ("A guard refusal says to use the Edit tool to change one of your own files.",),
     "1.0.53": (

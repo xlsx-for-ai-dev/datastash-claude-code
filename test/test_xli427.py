@@ -141,7 +141,7 @@ class NoMcpForThePerson(test_email_signin.EmailSignIn):
             self.assertIsNone(NO_MCP.search(line), line)
         for line in (ds.SIGN_IN_FIRST_LINE, ds.CHECK_EMAIL_LINE, ds.CHECKING_CODE_LINE, ds.DONE_LINE, ds.NO_CODE_ASKED_LINE,
                      ds.BAD_CODE_LINE, ds.SIGN_IN_FAILED_LINE, ds.NO_CONNECTOR_LINE, ds.CONNECT_LINE, ds.RESTART_LINE,
-                     ds.INSTALL_FAILED_LINE, ds.NAME_TAKEN_LINE, ds.IMPORTED_HINT):
+                     ds.INSTALL_FAILED_LINE, ds.EXAMPLE_EMAIL_LINE, ds.INSTALL_EMAIL_ONLY_LINE, ds.IMPORTED_HINT):
             self.assertIsNone(NO_MCP.search(line), line)
 
     def test_the_sign_in_lines_come_from_the_hook_itself(self):

@@ -117,7 +117,7 @@ class Computers(FleetKey):
         self.assertIn("is on old-laptop", got)
         self.assertIn("**datastash computer remove old-laptop**", got)
         self.answers[ds.AGENT_REGISTER_PATH] = (409, {"code": "agent_name_taken", "message": "Pick another name."})
-        self.assertEqual(ds.login_install("web-app", self.folder), ds.NAME_TAKEN_LINE)
+        self.assertEqual(ds.login_install("web-app", self.folder), ds.INSTALL_FAILED_LINE)  # XLI-470: 20 names tried
 
     # --- the signed-out line
     def test_a_signed_out_refresh_is_kept_and_said_once_at_the_next_start(self):
