@@ -399,7 +399,7 @@ class OffSwitch(StatusBase):
     def test_kept_beside_the_other_per_person_choices(self):
         ds.set_clean(no_code=True)
         self.prompt("turn off self-update")
-        self.assertEqual(ds.clean_settings(), {"commands": True, "no_code": True})
+        self.assertEqual(ds.clean_settings(), {"commands": False, "no_code": True})  # XLI-477: no_code alone
         ds.set_clean(commands=False)
         self.assertFalse(ds.self_update_on())
 

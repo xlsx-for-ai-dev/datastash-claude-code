@@ -116,7 +116,7 @@ class Watcher(Base):
 
     def test_every_other_command_stays_refused(self):
         self.allow()
-        for cmd in ("touch a", "rm -rf x", "bash -c 'touch F'", "datastash api POST /x", "tail -f a"):
+        for cmd in ("touch a", "rm -rf x", "bash -c 'touch F'", "tail -f a"):  # XLI-477: the datastash command runs
             self.assertTrue(denied(self.monitor(cmd)), cmd)
             self.assertTrue(denied(self.bg(cmd)), cmd)
             self.assertTrue(denied(self.call("Bash", {"command": cmd})), cmd)
@@ -178,7 +178,9 @@ class Watcher(Base):
         self.assertEqual(ds.watchers()[0]["path"], self.prog)
         # the list runs as a read in the main session
         self.assertFalse(denied(self.call("Bash", {"command": "datastash allow watcher --list"})))
-        self.assertTrue(denied(self.call("Bash", {"command": "datastash allow watcher ~/bin/inbox-new"})))
+        # XLI-477: the datastash command runs; it refuses an allow from a command itself (only the typed phrase allows)
+        self.assertFalse(denied(self.call("Bash", {"command": "datastash allow watcher ~/bin/inbox-new"})))
+        self.assertEqual(self.run_cmd(ds.cmd_allow, ["watcher", "~/bin/inbox-new"])[0], 1)
 
     def test_disallow_removes_one_with_the_typed_proof(self):
         self.allow()

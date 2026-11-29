@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.57**: Clean sessions is off unless you turn it on; subagents and the datastash command always run; each refusal is logged and **datastash doctor** shows it.
 - **1.0.56**: **/datastash:install [email]** takes only your email: it installs and signs you in (the emailed code comes next); datastash names each agent itself and never asks for a name (the same folder on a second computer becomes name-2); the example address is refused with one line.
 - **1.0.55**: The sign-in step now says to type **datastash sync you@email.com** on every machine you are using.
 - **1.0.54**: When the guard refuses a call, the refusal now also says: to change one of your own files, use the Edit tool instead of sed, perl or awk. What is refused does not change.

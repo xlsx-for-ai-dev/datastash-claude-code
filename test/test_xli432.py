@@ -270,7 +270,7 @@ class WatcherPin(Watcher):
         for cmd in ("~/bin/inbox-new --x", "~/bin/other-watcher", "touch F"):
             out = self.monitor(cmd)
             self.assertTrue(denied(out), cmd)
-            self.assertNotIn("systemMessage", out or {})
+            self.assertNotIn("changed since", (out or {}).get("systemMessage", ""))  # XLI-477: at most the one clean line
         self.assertTrue(denied(self.call("Bash", {"command": "~/bin/inbox-new"})))  # foreground: the one line
 
     def test_unchanged_file_runs_and_clean_off_changes_nothing(self):

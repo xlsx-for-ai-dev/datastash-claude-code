@@ -297,7 +297,7 @@ class Checklist(SetupBase):
         self.installed()
         a = ds.agent_for(self.folder)
         text = ds.checklist_text(a, self.folder, version="1.0.21")
-        for iid in ("A1", "A2", "A3", "A4", "A5", "B6", "B7", "B8", "B9", "B11", "C12", "C21", "D1", "D2"):
+        for iid in ("A1", "A2", "A3", "A4", "B6", "B7", "B8", "B9", "B11", "C12", "C21", "D1", "D2"):
             self.assertIn(f"{iid}: ", text)
         self.assertIn("Self-check, missing:", text)
         self.assertIn("A3: The computer is unlocked", text)

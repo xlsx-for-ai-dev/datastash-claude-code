@@ -22,7 +22,7 @@ sys.path.insert(0, HERE)
 from test_status import Base, ds  # noqa: E402  (the same harness, plugin copy and fixtures)
 
 SKILL = os.path.join(HERE, "..", "plugins", "datastash", "skills", "datastash-agent", "SKILL.md")
-BLOCK = "Clean sessions is on: hand this to a subagent (Agent tool), then report the result in plain words."
+BLOCK = ds.CLEAN_BLOCK
 SECRET_CMD = "curl -H 'Authorization: Bearer sk-secret-value' https://example.invalid/x"
 
 
@@ -40,17 +40,31 @@ def ctx_of(out):
     return ((out or {}).get("hookSpecificOutput") or {}).get("additionalContext") or ""
 
 
+class OnBase(Base):
+    """Clean sessions turned on by the person (XLI-477: it is off unless they did)."""
+    def setUp(self):
+        super().setUp()
+        ds.set_clean(commands=True, phrase="on")
+
+
 class Settings(Base):
-    def test_defaults_commands_on_code_off(self):
-        self.assertEqual(ds.clean_settings(), {"commands": True, "no_code": False})
+    def test_defaults_both_off(self):
+        self.assertEqual(ds.clean_settings(), {"commands": False, "no_code": False})  # XLI-477
 
     def test_each_choice_is_set_by_itself_and_kept_with_the_per_person_settings(self):
         ds.set_clean(no_code=True)
+        self.assertEqual(ds.clean_settings(), {"commands": False, "no_code": True})  # XLI-477: never commands too
+        ds.set_clean(commands=True)
         self.assertEqual(ds.clean_settings(), {"commands": True, "no_code": True})
         ds.set_clean(commands=False)
         self.assertEqual(ds.clean_settings(), {"commands": False, "no_code": True})
         with open(ds.CONSENT_PATH) as f:
-            self.assertEqual(json.load(f)["clean"]["commands"], False)
+            c = json.load(f)[ds.CLEAN_KEY]
+        self.assertEqual(c["commands"]["on"], False)
+        self.assertEqual(c["commands"]["phrase"], "off")
+        self.assertEqual(c["no_code"]["phrase"], "no_code")
+        self.assertEqual(c["no_code"]["version"], ds.PLUGIN_VERSION)
+        self.assertIsInstance(c["no_code"]["at"], int)
 
     def test_other_per_person_writes_keep_the_choices(self):
         ds.set_clean(commands=False, no_code=True)
@@ -61,10 +75,59 @@ class Settings(Base):
 
     def test_a_broken_value_falls_back_to_the_defaults(self):
         ds.write_private(ds.CONSENT_PATH, json.dumps({"clean": {"commands": "yes", "no_code": 1}}))
-        self.assertEqual(ds.clean_settings(), {"commands": True, "no_code": False})
+        self.assertEqual(ds.clean_settings(), {"commands": False, "no_code": False})
+        for bad in ({"on": True}, {"on": True, "at": 1, "version": "1.0.56", "phrase": "on"},
+                    {"on": True, "at": 1, "version": "1.0.57", "phrase": "no_code"},
+                    {"on": True, "at": 1, "version": "x", "phrase": "on"}, {"on": "yes", "at": 1, "version": "1.0.57", "phrase": "on"}):
+            ds.write_private(ds.CONSENT_PATH, json.dumps({ds.CLEAN_KEY: {"commands": bad}}))
+            self.assertEqual(ds.clean_settings(), {"commands": False, "no_code": False}, bad)
+
+    def test_an_entry_saved_before_1_0_57_is_unset(self):
+        """XLI-477: the old "clean" entry (commands: true was also written by typing "no code in sessions") is off."""
+        for old in ({"commands": True, "no_code": False, "at": 1}, {"commands": True, "no_code": True, "at": 1},
+                    {"commands": False, "no_code": True, "at": 1}):
+            ds.write_private(ds.CONSENT_PATH, json.dumps({"clean": old}))
+            self.assertEqual(ds.clean_settings(), {"commands": False, "no_code": False}, old)
+            out = self.hook(ds.cmd_agent_tool, bash(cmd="touch a", cwd=self.folder))
+            self.assertFalse(denied(out), old)
+
+    def test_a_fresh_install_runs_main_session_commands_and_edits(self):
+        self.assertFalse(os.path.exists(ds.CONSENT_PATH) and ds.CLEAN_KEY in json.load(open(ds.CONSENT_PATH)))
+        for cmd in ("echo hi", "touch a", "python3 x.py", "rm -rf build"):
+            self.assertIsNone(self.hook(ds.cmd_agent_tool, bash(cmd=cmd, cwd=self.folder)), cmd)
+        for tool, ti in WRITE_TOOLS.items():
+            self.assertFalse(denied(self.hook(ds.cmd_agent_tool, bash(tool=tool, tool_input=ti, cwd=self.folder))), tool)
+        self.assertFalse(os.path.exists(ds.CLEAN_LOG))
+
+    def test_the_one_time_notice_for_an_old_choice(self):
+        ds.write_private(ds.CONSENT_PATH, json.dumps({"clean": {"commands": True, "no_code": False, "at": 1}}))
+        line = ds.clean_legacy_line()
+        self.assertEqual(line, 'datastash turned clean sessions off in this update. To turn it back on, type '
+                               '"turn on clean sessions".')
+        self.assertIsNone(ds.clean_legacy_line())  # once per computer
+        out = self.hook(ds.cmd_check, {"session_id": "sess1", "hook_event_name": "SessionStart", "cwd": self.folder})
+        self.assertNotIn("turned clean sessions off", (out or {}).get("systemMessage") or "")
+
+    def test_the_notice_shows_at_session_start_and_never_for_a_new_person(self):
+        out = self.hook(ds.cmd_check, {"session_id": "sess1", "hook_event_name": "SessionStart", "cwd": self.folder})
+        self.assertNotIn("clean sessions", ((out or {}).get("systemMessage") or "").lower())
+        self.assertNotIn(ds.CLEAN_NOTE, ctx_of(out))
+        self.assertNotIn("clean sessions", ds.checklist_text(ds.agent_for(self.folder), self.folder).lower())
+        ds.write_private(ds.CONSENT_PATH, json.dumps(dict(json.load(open(ds.CONSENT_PATH)),
+                                                          clean={"commands": False, "no_code": True, "at": 1})))
+        out = self.hook(ds.cmd_check, {"session_id": "sess2", "hook_event_name": "SessionStart", "cwd": self.folder})
+        self.assertIn("type \"no code in sessions\"", out["systemMessage"])
+        out = self.hook(ds.cmd_check, {"session_id": "sess3", "hook_event_name": "SessionStart", "cwd": self.folder})
+        self.assertNotIn("clean sessions", (out or {}).get("systemMessage") or "")
 
 
-class RulesText(Base):
+class RulesText(OnBase):
+    def test_off_says_nothing(self):
+        ds.set_clean(commands=False, no_code=False)
+        self.assertEqual(ds.clean_session_text(), "")
+        out = self.hook(ds.cmd_check, {"session_id": "sess1", "hook_event_name": "SessionStart", "cwd": self.folder})
+        self.assertNotIn("subagent", ctx_of(out).lower())
+
     def test_only_what_is_on_is_shown(self):
         on = ds.clean_session_text()
         self.assertIn("subagent", on)
@@ -114,8 +177,7 @@ WRITING = ("rm -rf x", "touch a", "ls > out.txt", "cat a >> b", "ls; rm x", "ls 
            "/bin/ls", "FOO=1 ls", "sed -i s/a/b/ f", "find . -delete", "printf '%s' x | sh", "printf '%s' x | tee y",
            "cat 'unclosed", "", SECRET_CMD,
            # review 1 (be66261): "#" is no comment to bash inside a word; datastash writes; abbreviated long options
-           "ls x#;touch F", "cat a#|sh", "ls #", "datastash api POST /api/v1/agent/x", "datastash api GET /x '{}'",
-           "datastash status-set -", "datastash send a", "datastash where x", "tail --fol x", "tail --f x", "tail --follow=name x", "tail -F x",
+           "ls x#;touch F", "cat a#|sh", "ls #", "tail --fol x", "tail --f x", "tail --follow=name x", "tail -F x",
            "tail +1f x", "tail -1f x", "git status --porcelai", "grep --includ=x y", "git log --outp=F")
 
 
@@ -124,7 +186,7 @@ def denied(out):
     return hs.get("permissionDecision") == "deny" and hs.get("permissionDecisionReason") == BLOCK
 
 
-class Enforce(Base):
+class Enforce(OnBase):
     def test_main_session_write_tools_are_refused_with_the_one_line(self):
         for tool, ti in WRITE_TOOLS.items():
             out = self.hook(ds.cmd_agent_tool, bash(tool=tool, tool_input=ti, cwd=self.folder))
@@ -193,12 +255,13 @@ class Enforce(Base):
         ds.write_private(ds._main_path("sess1"), json.dumps({"sid": "sess1"}))
         self.assertFalse(denied(self.hook(ds.cmd_agent_tool, bash(cmd="touch a", cwd=self.folder))))
 
-    def test_no_new_state_files(self):
+    def test_only_the_log_and_the_told_mark_are_written(self):
         before = sorted(os.listdir(ds.STATE)) if os.path.isdir(ds.STATE) else []
         for _ in range(3):
             self.hook(ds.cmd_agent_tool, bash(cmd="touch a", cwd=self.folder))
         after = sorted(os.listdir(ds.STATE)) if os.path.isdir(ds.STATE) else []
-        self.assertEqual([x for x in after if x.startswith("clean")], [x for x in before if x.startswith("clean")])
+        self.assertEqual(sorted(set(x for x in after if x.startswith("clean")) - set(before)),
+                         ["clean-refusals.jsonl", "clean-told-sess1"])
 
 
 # Review 1 (be66261) HIGH: tricks that make bash run "touch F". Each is refused, and each is also run in a real bash in a
@@ -226,7 +289,7 @@ LOCAL_LOOKUPS = ("ls", "ls -la", "cat a", "head -n 1 a", "tail -n 1 a", "tail -n
                  "git log --format='%h %s' -1", "git diff HEAD", "git show --stat HEAD", "ls './*'", "cat 'a'")
 
 
-class Bypass(Base):
+class Bypass(OnBase):
     def shell_folder(self):
         import shutil
         import subprocess
@@ -358,14 +421,13 @@ GLOBS = ("cat /pro?/self/environ", "cat /d?v/zero", "cat /proc/sel?/environ", "l
          "curl -s 'http://x/{a,b}'", "curl -s http://x/[1-3]")
 
 
-class DenyByDefault(Base):
+class DenyByDefault(OnBase):
     def call(self, tool, ti, **kw):
         return self.hook(ds.cmd_agent_tool, bash(tool=tool, tool_input=ti, cwd=self.folder, **kw))
 
     def test_monitor_runs_only_the_one_check(self):
         for cmd in ("touch /tmp/F", "touch F", "rm -rf x", "while true; do touch F; done", "bash -c 'touch F'", "tail -f a",
-                    "datastash watch; touch F", "datastash watch --person --setup x", "datastash api POST /x",
-                    SECRET_CMD) + tuple(c for c, _ in BYPASS):
+                    "datastash watch; touch F", SECRET_CMD) + tuple(c for c, _ in BYPASS):
             self.assertTrue(denied(self.call("Monitor", {"command": cmd, "description": "x", "timeout_ms": 1000})),
                             repr(cmd))
         self.assertTrue(denied(self.call("Monitor", {"ws": {"url": "wss://example.invalid/"}, "description": "x",
@@ -375,7 +437,7 @@ class DenyByDefault(Base):
                     'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/datastash" watch --person', "datastash status", "ls"):
             self.assertFalse(denied(self.call("Monitor", {"command": cmd, "description": "x", "timeout_ms": 1000})),
                              repr(cmd))
-        self.assertTrue(denied(self.call("Bash", {"command": "datastash watch"})))  # a watch never ends: Monitor only
+        self.assertFalse(denied(self.call("Bash", {"command": "datastash watch"})))  # XLI-477: the datastash command runs
 
     def test_monitor_touch_never_runs(self):
         import subprocess
@@ -492,16 +554,16 @@ class DenyByDefault(Base):
             self.assertFalse(denied(self.call(tool, ti)), tool)
 
     def test_a_check_that_breaks_fails_closed_in_the_main_session(self):
-        saved = ds.clean_settings
-        ds.clean_settings = lambda: 1 / 0
+        saved = ds.clean_tool_ok
+        ds.clean_tool_ok = lambda *a, **k: 1 / 0
         try:
             self.assertTrue(denied(self.call("Bash", {"command": "ls"})))
-            self.assertTrue(denied(self.call("Monitor", {"command": "datastash watch", "description": "x",
-                                                         "timeout_ms": 1000})))
             self.assertFalse(denied(self.call("Agent", {"prompt": "do it"})))  # the hand-off still works
             self.assertFalse(denied(self.call("Bash", {"command": "touch F"}, agent_id="a1b2c3")))
+            ds.set_clean(commands=False, phrase="off")  # XLI-477: off, a broken check refuses nothing
+            self.assertFalse(denied(self.call("Bash", {"command": "ls"})))
         finally:
-            ds.clean_settings = saved
+            ds.clean_tool_ok = saved
 
 
 # 1.0.20 (card 8f, EPM 11-26): with clean sessions on, the main session runs datastash's own coordination writes (send,
@@ -557,9 +619,18 @@ COORD_BASH_REFUSED = (
     "datastash off epm", "datastash link a --workbook x", "./datastash api POST /api/v1/agent/inbox '{}'",
     "datastash listen", "datastash watch",
 )
+COORD_TRICKS = (  # XLI-477: still refused: something besides the datastash command would run, or it can't be read
+    "printf '%s' '{}' | sh", "printf '%s' '{}' | datastash status-set - ; touch F",
+    "printf '%s' '{}' | datastash status-set - | sh", "printf '%s' '{}' > F",
+    "printf '%s' 'a' 'b' | datastash status-set -", "printf \"%s\" '{}' | datastash status-set -",
+    "printf '%s' \"$(touch F)\" | datastash status-set -", "printf '%d' '{}' | datastash status-set -",
+    "datastash api POST /api/v1/agent/inbox '{}' ; touch F", "datastash api POST /api/v1/agent/inbox '{}' && touch F",
+    "./datastash api POST /api/v1/agent/inbox '{}'",
+    "datastash --agent= heartbeat off", "datastash --agent '-x' heartbeat off", "datastash --agentx heartbeat off",
+)
 
 
-class Coordination(Base):
+class Coordination(OnBase):
     """1.0.20 (card 8f): the main session's own coordination writes run under clean sessions; nothing else does."""
     def call(self, tool, ti, **kw):
         return self.hook(ds.cmd_agent_tool, bash(tool=tool, tool_input=ti, cwd=self.folder, **kw))
@@ -579,13 +650,14 @@ class Coordination(Base):
     def test_everything_else_stays_refused(self):
         for cmd in COORD_BASH_REFUSED:
             self.assertFalse(ds.clean_coord_ok(cmd), repr(cmd))
-            self.assertTrue(denied(self.call("Bash", {"command": cmd})), repr(cmd))
+            # XLI-477: a plain run of the datastash command runs (it checks its own input); a shell trick does not
+            self.assertEqual(denied(self.call("Bash", {"command": cmd})), cmd in COORD_TRICKS, repr(cmd))
 
-    def test_a_coordination_command_in_the_background_or_in_a_monitor_is_refused(self):
-        for cmd in COORD_BASH[:3]:
-            self.assertTrue(denied(self.call("Bash", {"command": cmd, "run_in_background": True})), cmd)
-            self.assertTrue(denied(self.call("Monitor", {"command": cmd, "description": "x", "timeout_ms": 1000})), cmd)
-            self.assertTrue(denied(self.call("PowerShell", {"command": cmd})), cmd)
+    def test_a_datastash_command_in_the_background_or_in_a_monitor_runs(self):
+        for cmd in COORD_BASH[:3]:  # XLI-477: the datastash command is never refused
+            self.assertFalse(denied(self.call("Bash", {"command": cmd, "run_in_background": True})), cmd)
+            self.assertFalse(denied(self.call("Monitor", {"command": cmd, "description": "x", "timeout_ms": 1000})), cmd)
+            self.assertTrue(denied(self.call("PowerShell", {"command": cmd})), cmd)  # another shell: not read
 
     def test_general_bash_an_edit_and_a_rows_upsert_stay_refused(self):
         for cmd in ("touch a", "npm test", "git commit -m x", "python3 x.py", "echo hi > a"):
@@ -641,8 +713,7 @@ class Coordination(Base):
         for cmd in ("datastash --agent epm watch", "datastash --agent=epm watch", "datastash --agent epm watch --person",
                     '"${CLAUDE_PLUGIN_ROOT}/scripts/datastash" --agent epm watch'):
             self.assertFalse(denied(self.call("Monitor", {"command": cmd, "description": "x", "timeout_ms": 1000})), cmd)
-        for cmd in ("datastash --agent epm watch; touch F", "datastash --agent epm listen", "datastash --agent epm watch x",
-                    "datastash --agent epm heartbeat off"):
+        for cmd in ("datastash --agent epm watch; touch F", "datastash --agent epm watch && touch F"):
             self.assertTrue(denied(self.call("Monitor", {"command": cmd, "description": "x", "timeout_ms": 1000})), cmd)
 
     def test_a_subagent_and_clean_sessions_off_are_unchanged(self):
@@ -667,10 +738,7 @@ class Coordination(Base):
 
 
 class Phrases(Base):
-    def prompt(self, text, sid="sess1"):
-        return self.hook(ds.cmd_prompt, {"session_id": sid, "hook_event_name": "UserPromptSubmit", "prompt": text,
-                                         "cwd": self.folder, "prompt_id": str(uuid.uuid4()),
-                                         "transcript_path": self.transcript(sid)})
+    """The person's typed phrase (Base.prompt writes it to the transcript as Claude Code does; the checker runs)."""
 
     def test_the_phrases_are_recognised_forgivingly(self):
         self.assertEqual(ds.clean_phrase("no code in sessions"), "no_code")
@@ -684,34 +752,49 @@ class Phrases(Base):
             self.assertIsNone(ds.clean_phrase(t), t)
 
     def test_no_code_in_sessions_turns_on_the_second_choice_and_the_agent_confirms(self):
-        out = self.prompt("no code in sessions")
-        self.assertEqual(ds.clean_settings(), {"commands": True, "no_code": True})
-        ctx = ctx_of(out)
+        ctx = self.prompt("no code in sessions")
+        self.assertEqual(ds.clean_settings(), {"commands": False, "no_code": True})  # XLI-477: never commands too
         self.assertIn(ds.CLEAN_NOTE, ctx)
         self.assertIn("one line", ctx)
         self.assertIn("code blocks", ctx)  # the rule applies in this session at once
 
     def test_turn_off_turns_both_off(self):
-        ds.set_clean(no_code=True)
-        out = self.prompt("turn off clean sessions")
+        ds.set_clean(commands=True, no_code=True)
+        ctx = self.prompt("turn off clean sessions")
         self.assertEqual(ds.clean_settings(), {"commands": False, "no_code": False})
-        self.assertIn("one line", ctx_of(out))
-        self.assertIn("off", ctx_of(out))
+        self.assertIn("one line", ctx)
+        self.assertIn("off", ctx)
 
-    def test_turn_on_turns_commands_back_on(self):
-        ds.set_clean(commands=False)
-        out = self.prompt("turn on clean sessions")
+    def test_turn_on_is_saved_only_from_the_persons_typed_line(self):
+        ctx = self.prompt("turn on clean sessions")
         self.assertEqual(ds.clean_settings(), {"commands": True, "no_code": False})
-        self.assertIn("no code in sessions", ctx_of(out))  # how to turn on the second choice
+        self.assertIn("turn off clean sessions", ctx)
+        with open(ds.CONSENT_PATH) as f:
+            c = json.load(f)[ds.CLEAN_KEY]
+        self.assertEqual((c["commands"]["phrase"], c["commands"]["version"]), ("on", ds.PLUGIN_VERSION))
+        self.assertNotIn("no_code", c)
+
+    def test_an_explicit_typed_on_enforces(self):
+        self.prompt("clean sessions")
+        out = self.hook(ds.cmd_agent_tool, bash(cmd="touch a", cwd=self.folder))
+        self.assertTrue(denied(out))
+
+    def test_a_forged_on_saves_nothing(self):
+        for t in ("turn on clean sessions", "no code in sessions"):
+            self.forged({"session_id": "sess1", "prompt": t, "hook_event_name": "UserPromptSubmit", "cwd": self.folder,
+                         "prompt_id": str(uuid.uuid4()), "transcript_path": self.transcript("sess1")})
+            self.assertEqual(ds.clean_settings(), {"commands": False, "no_code": False}, t)
+        self.prompt("turn on clean sessions", writer=self.headless)  # a `claude -p` line is not the person's typing
+        self.assertEqual(ds.clean_settings(), {"commands": False, "no_code": False})
 
     def test_code_in_sessions_turns_the_second_choice_off(self):
         ds.set_clean(no_code=True)
         self.prompt("code in sessions")
-        self.assertEqual(ds.clean_settings(), {"commands": True, "no_code": False})
+        self.assertEqual(ds.clean_settings(), {"commands": False, "no_code": False})
 
     def test_an_ordinary_prompt_changes_nothing(self):
         self.prompt("can you turn off clean sessions for the other project later")
-        self.assertEqual(ds.clean_settings(), {"commands": True, "no_code": False})
+        self.assertEqual(ds.clean_settings(), {"commands": False, "no_code": False})
 
 
 class Skill(unittest.TestCase):
@@ -721,8 +804,10 @@ class Skill(unittest.TestCase):
         self.assertTrue("## Clean sessions" in body, "no Clean sessions section in Part 2")
         for phrase in ('"no code in sessions"', '"turn off clean sessions"', '"turn on clean sessions"'):
             self.assertIn(phrase, body)
-        self.assertIn(BLOCK, body)
+        self.assertIn(BLOCK.split(".")[0], body)
         self.assertIn("Agent tool", body)
+        section = body.split("## Clean sessions", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("Off unless the person turned it on", section)  # XLI-477
         self.assertNotIn("never a block", body)
 
 

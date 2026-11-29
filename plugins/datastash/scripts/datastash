@@ -2871,6 +2871,10 @@ def cmd_check(_args):
         upd = updated_line()
     except Exception:  # noqa: BLE001
         upd = None
+    try:  # XLI-477: once per computer, a pre-1.0.57 clean sessions choice that is now off
+        upd = " ".join(x for x in (upd, clean_legacy_line()) if x) or None
+    except Exception:  # noqa: BLE001
+        pass
     if off_here(inp):
         # XLI-328: a folder the person left off: no sign-in, no count, no enroll; nothing is sent from here
         out = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": OFF_CHECK_LINE}}
@@ -5738,6 +5742,11 @@ def cmd_doctor(_args):
         rules = []
     for b in rules:
         print("problem: " + b["text"])
+    try:  # XLI-477: clean sessions refusals in the last 24 hours (nothing when none)
+        for i, line in enumerate(clean_doctor_lines()):
+            print(("note: " if i == 0 else "") + line)
+    except Exception:  # noqa: BLE001
+        pass
     found = found + rules + [v for v in vlines + mark if v[0] == "problem"]
     print(f"summary: {len(found)} problem{'s' if len(found) != 1 else ''}."
           + (" Tell the person each one in plain words." if found else ""))
@@ -7620,10 +7629,16 @@ def cmd_agent_tool(_args):
         return _agent_tool(inp)
     try:
         cdeny = clean_block(inp)  # XLI-396: clean sessions enforces subagents (the main session's writes are refused)
-    except Exception:  # noqa: BLE001  review 2: can't tell in the main session's PreToolUse: refused (fails closed)
+    except Exception:  # noqa: BLE001  review 2: can't tell in the main session's PreToolUse: refused (fails closed),
+        # XLI-477: only while clean sessions is on
         cdeny = CLEAN_DENY if (isinstance(inp, dict) and inp.get("hook_event_name") == "PreToolUse"
-                               and not inp.get("agent_id") and inp.get("tool_name") not in CLEAN_ALLOWED_TOOLS) else None
+                               and not inp.get("agent_id") and inp.get("tool_name") not in CLEAN_ALLOWED_TOOLS
+                               and clean_on()) else None
+    if cdeny is not None and isinstance(inp, dict) and inp.get("agent_id"):
+        clean_refusal_record(inp, cdeny, bug=True)  # XLI-477: a subagent is never refused; a bug if it ever comes here
+        cdeny = None
     if cdeny is not None:
+        cdeny = clean_refusal_record(inp, cdeny)  # XLI-477: the refusal log, and the person's line once per session
         print(json.dumps(cdeny), flush=True)
         return 0  # the call never runs, so it carries nothing to record
     try:
@@ -9064,7 +9079,7 @@ def keep_state():
     return None
 
 
-KEPT_KEYS = ("all", "server", "clean", "sync")  # the per-person keys every consent write keeps (XLI-386: "clean")
+KEPT_KEYS = ("all", "server", "clean", "clean_choices", "sync")  # the per-person keys every consent write keeps (XLI-386, XLI-477)
 
 
 def record_keep_all(keep, how):
@@ -9499,39 +9514,99 @@ def install_update_lines():
 
 # --- XLI-386: Clean sessions, two of the person's own choices for all their agents on this computer (owner 11-22: "it's
 # a personal thing"; each is chosen by itself). Kept in the per-person settings file beside the keep answer.
-CLEAN_DEFAULTS = {"commands": True, "no_code": False}  # commands through subagents: on; no code in sessions: off
+# XLI-477 (owner 11-28: "we should ship with clean sessions off"; "it's not ready yet"): both choices are OFF unless the
+# person turned one on. A choice counts only with the marker 1.0.57+ writes when the person types the phrase (the
+# version, the time and which phrase), per choice, under CLEAN_KEY. Anything saved before 1.0.57 (the old "clean" entry,
+# whose commands: true was also written by typing "no code in sessions") is unset, so off; the person is told once.
+CLEAN_DEFAULTS = {"commands": False, "no_code": False}  # XLI-477: unset is off, for both
+CLEAN_KEY = "clean_choices"  # {"commands": {"on", "at", "version", "phrase"}, "no_code": {...}}
+CLEAN_LEGACY_KEY = "clean"  # before 1.0.57: {"commands": bool, "no_code": bool, "at"}; never read as a choice now
+CLEAN_SINCE = (1, 0, 57)
+CLEAN_PHRASE_SETS = {"commands": {"on": True, "off": False}, "no_code": {"no_code": True, "code": False, "off": False}}
 CLEAN_NOTE = "datastash note (clean sessions; the person's own choices)"
-CLEAN_BLOCK = "Clean sessions is on: hand this to a subagent (Agent tool), then report the result in plain words."
+CLEAN_OFF_PHRASE = "turn off clean sessions"  # the exact phrases CLEAN_PHRASES takes
+CLEAN_ON_PHRASE = "turn on clean sessions"
+CLEAN_BLOCK = ("datastash clean sessions (the person's own setting) refused this in the main session. Hand it to a "
+               "subagent (Agent tool), then report the result in plain words. The person can turn clean sessions off "
+               "by typing: " + CLEAN_OFF_PHRASE)
 CLEAN_COMMANDS_RULE = ("Commands through subagents is on: this session doesn't edit files or run shell commands itself (the "
-                       "plugin refuses them here; only a short read-only lookup runs). Hand the work to a subagent "
-                       "(Agent tool), and ask it to report back in plain words only (what changed, the result, any "
-                       "blocker), with no commands or output.")
+                       "plugin refuses them here; short read-only lookups and the datastash command run). Hand the work "
+                       "to a subagent (Agent tool), and ask it to report back in plain words only (what changed, the "
+                       "result, any blocker), with no commands or output.")
 CLEAN_NO_CODE_RULE = ("No code in sessions is on: code reading and writing go to a subagent too, and this session shows "
                       "no code and no code blocks; the subagent reports in plain words.")
 
 
+def _clean_choice_ok(k, e):
+    """True/False for one choice's marker, or None when it is not a person's 1.0.57+ typed choice (unset)."""
+    if not isinstance(e, dict) or not isinstance(e.get("on"), bool) or not isinstance(e.get("at"), int):
+        return None
+    v = version_tuple(e.get("version"))
+    if v is None or v < CLEAN_SINCE:
+        return None
+    want = CLEAN_PHRASE_SETS[k].get(e.get("phrase"))
+    return e["on"] if want is e["on"] else None
+
+
 def clean_settings():
-    """The person's two Clean sessions choices on this computer: {"commands": bool, "no_code": bool} (the defaults when
-    unset or unreadable)."""
+    """The person's two Clean sessions choices on this computer: {"commands": bool, "no_code": bool}. Off unless the
+    person typed the phrase that turned it on (1.0.57+ marker); anything else, a pre-1.0.57 entry included, is off."""
     v = read_json(CONSENT_PATH, {})
-    v = v.get("clean") if isinstance(v, dict) else None
+    v = v.get(CLEAN_KEY) if isinstance(v, dict) else None
     v = v if isinstance(v, dict) else {}
-    return {k: v[k] if isinstance(v.get(k), bool) else d for k, d in CLEAN_DEFAULTS.items()}
+    return {k: bool(_clean_choice_ok(k, v.get(k))) for k in CLEAN_DEFAULTS}
 
 
-def set_clean(commands=None, no_code=None):
-    """Change one or both choices (None leaves it as it is); every other per-person setting stays."""
-    cur = clean_settings()
-    if commands is not None:
-        cur["commands"] = bool(commands)
-    if no_code is not None:
-        cur["no_code"] = bool(no_code)
+def clean_on():
+    """True while either choice is on (False when it can't be read)."""
+    try:
+        cur = clean_settings()
+        return bool(cur["commands"] or cur["no_code"])
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def set_clean(commands=None, no_code=None, phrase=None):
+    """Change one or both choices (None leaves it as it is); each changed choice gets its own marker (the version, the
+    time, the phrase), so typing one never writes the other. Every other per-person setting stays. Called only for the
+    person's own typed phrase (the prompt hook for off and code; the typed checker for on and no code)."""
     whole = read_json(CONSENT_PATH, {})
     whole = whole if isinstance(whole, dict) else {}
-    whole["clean"] = dict(cur, at=int(time.time()))
+    cur = whole.get(CLEAN_KEY) if isinstance(whole.get(CLEAN_KEY), dict) else {}
+    cur = {k: cur[k] for k in CLEAN_DEFAULTS if _clean_choice_ok(k, cur.get(k)) is not None}
+    now = int(time.time())
+    for k, val, default_phrase in (("commands", commands, ("on", "off")), ("no_code", no_code, ("no_code", "code"))):
+        if val is None:
+            continue
+        ph = phrase if phrase in CLEAN_PHRASE_SETS[k] and CLEAN_PHRASE_SETS[k][phrase] is bool(val) else \
+            default_phrase[0 if val else 1]
+        cur[k] = {"on": bool(val), "at": now, "version": PLUGIN_VERSION, "phrase": ph}
+    whole[CLEAN_KEY] = cur
     ensure_dirs()
     write_private(CONSENT_PATH, json.dumps(whole))
-    return cur
+    return clean_settings()
+
+
+CLEAN_LEGACY_TOLD = "clean-legacy-told"  # in STATE: the one-time notice was shown on this computer
+CLEAN_LEGACY_LINE = "datastash turned clean sessions off in this update. To turn it back on, type **{phrase}**."
+
+
+def clean_legacy_line():
+    """XLI-477: once per computer, at a session start on 1.0.57+: the person's line when a pre-1.0.57 entry had either
+    choice on (those are now off). None otherwise, and after it was shown once."""
+    if os.path.exists(os.path.join(STATE, CLEAN_LEGACY_TOLD)):
+        return None
+    old = read_json(CONSENT_PATH, {})
+    old = old.get(CLEAN_LEGACY_KEY) if isinstance(old, dict) else None
+    if not isinstance(old, dict) or not (old.get("commands") is True or old.get("no_code") is True):
+        return None
+    try:
+        ensure_dirs()
+        write_private(os.path.join(STATE, CLEAN_LEGACY_TOLD), str(int(time.time())))
+    except OSError:
+        return None  # not recorded: say nothing rather than at every start
+    phrase = CLEAN_ON_PHRASE if old.get("commands") is True else "no code in sessions"
+    return _plain_typed(CLEAN_LEGACY_LINE.format(phrase=phrase))
 
 
 def _clean_rules(cur):
@@ -9764,6 +9839,8 @@ def clean_command_ok(tool, ti, no_code=False, cwd=None):
     PowerShell and any other tool with a "command" are refused: the check reads bash only."""
     if tool not in CLEAN_COMMAND_TOOLS or not isinstance(ti, dict):
         return False
+    if (tool == "Bash" or ti.get("ws") is None) and clean_ds_command_ok(ti.get("command")):
+        return True  # XLI-477: the datastash command itself is never refused (foreground, background or a Monitor)
     if clean_watcher_ok(tool, ti):
         return True  # XLI-437: the person's own allowed watcher, in the background only
     if tool == "Bash" and ti.get("run_in_background"):
@@ -9906,6 +9983,66 @@ def clean_coord_ok(cmd):
         return False
 
 
+# XLI-477 (owner 11-28): the datastash command is never refused. Any run of it alone, in plain words and quoted
+# literals (no shell operator, $, backtick or glob), optionally with " 2>&1", fed by one single-quoted literal through
+# printf or echo, or by a heredoc whose delimiter is quoted (bash keeps its body literal). Nothing else runs with it.
+_CLEAN_DS_FEED = re.compile(r"(?:printf '%s(?:\\n)?'|echo(?: -n)?) '([^']*)' \| (.+)", re.S)
+_CLEAN_DS_HEREDOC = re.compile(r"(?:cat <<'([A-Za-z_][A-Za-z0-9_]{0,30})' \| ([^\n]+)|([^\n]+?) <<'([A-Za-z_][A-Za-z0-9_]{0,30})')"
+                               r"\n(.*)\n([A-Za-z_][A-Za-z0-9_]{0,30})\n?", re.S)
+
+
+def _clean_mask_literals(cmd):
+    """The command with each single-quoted literal emptied, read left to right as bash does (a quote inside double quotes
+    is refused: the check's double-quoted words hold plain characters only), or None when a quote is left open."""
+    out, i, n = [], 0, len(cmd)
+    while i < n:
+        c = cmd[i]
+        if c == "'":
+            j = cmd.find("'", i + 1)
+            if j < 0:
+                return None
+            out.append("''")
+            i = j + 1
+        elif c == '"':
+            j = cmd.find('"', i + 1)
+            if j < 0 or "'" in cmd[i + 1:j]:
+                return None
+            out.append(cmd[i:j + 1])
+            i = j + 1
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def clean_ds_command_ok(cmd):
+    """True for one run of the datastash command (see above); anything it can't read is False."""
+    try:
+        if not isinstance(cmd, str) or len(cmd) > 60000:
+            return False
+        cmd = cmd.strip(" ")
+        m = _CLEAN_DS_HEREDOC.fullmatch(cmd)
+        if m:
+            delim, head = (m.group(1), m.group(2)) if m.group(1) else (m.group(4), m.group(3))
+            body = m.group(5)
+            if m.group(6) != delim or ("\n" + body + "\n").find("\n" + delim + "\n") != -1:
+                return False  # the body must not end the heredoc early (anything after it would run)
+            cmd = head.strip(" ")
+        else:
+            m = _CLEAN_DS_FEED.fullmatch(cmd)
+            if m:
+                cmd = m.group(2).strip(" ")
+        if cmd.endswith(" 2>&1"):
+            cmd = cmd[:-5].rstrip(" ")
+        # bash keeps a single-quoted literal as it is ($, `, !, # included): read the shape with each literal emptied
+        masked = _clean_mask_literals(cmd)
+        if masked is None or not re.fullmatch(r"[\x20-\x7e]+", masked):
+            return False
+        return _clean_ds_words(masked) is not None
+    except Exception:  # noqa: BLE001  can't tell: not this
+        return False
+
+
 def clean_plugin_skill(ti):
     """1.0.20 (card 8f): the plugin's own datastash-agent skill loads in the main session; it runs no command when it
     loads (its SKILL.md has no !`command` line, checked here each time)."""
@@ -9984,6 +10121,137 @@ def clean_block(inp):
 
 CLEAN_DENY = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                      "permissionDecisionReason": CLEAN_BLOCK}}
+
+# XLI-477 (owner 11-28: "it needs logging. for sure. cause it breaks harnesses"; "the user doesn't know what to think but
+# its harness is broken"). Every refusal adds one record to the refusal log in the plugin's state folder (private, size
+# capped, one older file kept): the time, the folder's name, main or subagent, the tool, what kind of action, the first
+# word of a shell command (the program), which choice was on, and whether the person was told. Never the command text,
+# a path, file contents or any value. The first refusal in a session also shows the person one line (systemMessage).
+CLEAN_LOG = os.path.join(STATE, "clean-refusals.jsonl")
+CLEAN_LOG_MAX = 64 * 1024
+CLEAN_PERSON_LINE = "datastash clean sessions stopped {what} in this session. To turn it off, type **{phrase}**."
+_CLEAN_PROGRAM = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,39}")
+_CLEAN_FOLDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+
+
+def _clean_action(tool, ti):
+    ti = ti if isinstance(ti, dict) else {}
+    if tool == "Monitor":
+        return "watcher not allowed"
+    if tool == "Bash":
+        return "background command" if ti.get("run_in_background") else "shell command"
+    if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+        return "file edit"
+    if tool == "PowerShell" or "command" in ti:
+        return "shell command"
+    if tool == "Skill":
+        return "skill"
+    if tool.startswith("mcp__"):
+        return "connector write"
+    return "tool call"
+
+
+def _clean_program(ti):
+    """The first word of a shell command (its program's file name), or None when it could hold anything else."""
+    cmd = ti.get("command") if isinstance(ti, dict) else None
+    if not isinstance(cmd, str):
+        return None
+    first = cmd.strip().split(None, 1)[0] if cmd.strip() else ""
+    first = first.rsplit("/", 1)[-1]
+    return first if _CLEAN_PROGRAM.fullmatch(first) else None
+
+
+def _clean_log_write(rec):
+    ensure_dirs()
+    try:
+        if os.path.getsize(CLEAN_LOG) > CLEAN_LOG_MAX:
+            os.replace(CLEAN_LOG, CLEAN_LOG + ".1")
+    except OSError:
+        pass
+    fd = os.open(CLEAN_LOG, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "a") as f:
+        f.write(json.dumps(rec, separators=(",", ":")) + "\n")
+
+
+def clean_refusal_record(inp, deny, bug=False):
+    """Log one refusal (never in anyone's way) and, the first time in this session, add the person's line to the deny.
+    bug: a subagent's call reached a refusal (it is let through; the record says so)."""
+    out = deny
+    try:
+        tool = str(inp.get("tool_name") or "?")[:64]
+        ti = inp.get("tool_input")
+        cur = clean_settings()
+        what = _clean_action(tool, ti)
+        told = False
+        sid = inp.get("session_id")
+        if not bug and not deny.get("systemMessage") and isinstance(sid, str) and re.fullmatch(SID_RE, sid):
+            mark = os.path.join(STATE, f"clean-told-{sid}")
+            if not os.path.exists(mark):
+                try:
+                    ensure_dirs()
+                    write_private(mark, "1")
+                    told = True
+                except OSError:
+                    told = False
+        if told:
+            noun = {"file edit": "a file edit", "shell command": "a command", "background command": "a command",
+                    "watcher not allowed": "a command"}.get(what, "a tool call")
+            line = _plain_typed(CLEAN_PERSON_LINE.format(what=noun, phrase=CLEAN_OFF_PHRASE))
+            out = dict(deny, systemMessage=line)
+        proj = os.environ.get("CLAUDE_PROJECT_DIR") or inp.get("cwd") or ""
+        folder = os.path.basename(str(proj).rstrip("/"))
+        rec = {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "t": int(time.time()),
+               "folder": folder if _CLEAN_FOLDER.fullmatch(folder) and not _within(os.path.realpath(str(proj) or "/"), CONF)
+               else "?", "session": "subagent" if inp.get("agent_id") else "main"}
+        if not inp.get("agent_id"):
+            rec["depth"] = 0
+        rec.update({"tool": tool if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tool) else "?", "action": what})
+        prog = _clean_program(ti) if what in ("shell command", "background command", "watcher not allowed") else None
+        if prog:
+            rec["program"] = prog
+        rec["choice"] = "+".join(k for k in ("commands", "no_code") if cur[k]) or "none"
+        rec["person_told"] = told
+        if bug:
+            rec["bug"] = "subagent refused (let through)"
+        _clean_log_write(rec)
+    except Exception:  # noqa: BLE001  the log never changes what is refused
+        pass
+    return out
+
+
+def clean_refusals(hours=24):
+    """The refusal log's records from the last `hours` (oldest first), from both files."""
+    since, rows = time.time() - hours * 3600, []
+    for p in (CLEAN_LOG + ".1", CLEAN_LOG):
+        try:
+            with open(p, encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        r = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(r, dict) and isinstance(r.get("t"), int) and r["t"] >= since:
+                        rows.append(r)
+        except OSError:
+            continue
+    return rows
+
+
+def clean_doctor_lines(most=3):
+    """doctor: the count of refusals in the last 24 hours and the last few, one short line each ([] when none)."""
+    rows = clean_refusals()
+    if not rows:
+        return []
+    bugs = sum(1 for r in rows if r.get("bug"))
+    out = [f"clean sessions refused {len(rows)} tool call{'s' if len(rows) != 1 else ''} in the last 24 hours"
+           + (f" ({bugs} in a subagent: a bug, please report it)" if bugs else "")
+           + f". To turn it off, the person types: {CLEAN_OFF_PHRASE}"]
+    for r in rows[-most:]:
+        bits = [str(r.get("at", "?"))[:19].replace("T", " "), str(r.get("folder", "?")), str(r.get("session", "?")),
+                str(r.get("tool", "?")) + (f" ({r['program']})" if r.get("program") else ""), str(r.get("action", "?")),
+                "choice " + str(r.get("choice", "?"))]
+        out.append("  " + ", ".join(bits) + (" [BUG: subagent]" if r.get("bug") else ""))
+    return out
 
 
 # --- XLI-437 (EPM 11-28): a harness of the person's own (not datastash's) may need its wake watcher running as a
@@ -10298,33 +10566,43 @@ def clean_phrase(text):
 
 CLEAN_CHANGES = {"no_code": {"no_code": True}, "code": {"no_code": False}, "off": {"commands": False, "no_code": False},
                  "on": {"commands": True}}
+# XLI-477: turning a choice ON is only ever the person's own typed line: the checker turns it on once the transcript shows
+# the phrase typed by the person (as for the standing yes). Turning off is saved at once (it only refuses less).
+CLEAN_TYPED_KINDS = {"clean_on": "on", "clean_no_code": "no_code"}
+
+
+def _clean_say(cur):
+    if not cur["commands"] and not cur["no_code"]:
+        return f"Clean sessions is off for all your agents. To turn it back on, type **{CLEAN_ON_PHRASE}**."
+    say = ("Clean sessions for all your agents: "
+           + ("commands run in subagents" if cur["commands"] else "commands run in your sessions") + ", and "
+           + ("code stays out of your sessions too." if cur["no_code"] else "code stays in your sessions."))
+    return say + f" To turn it off, type **{CLEAN_OFF_PHRASE}**."
 
 
 def clean_prompt_context(inp):
     """The UserPromptSubmit note for the person's typed Clean sessions phrase (saved here, for all their agents on this
     computer), or None for any other prompt. The agent confirms in one line."""
     kind = clean_phrase(inp.get("prompt") if isinstance(inp, dict) else None)
-    if kind is None or hook_shape(inp) is None:
+    shape = hook_shape(inp) if kind is not None else None
+    if shape is None:
         return None
+    if kind in ("on", "no_code"):
+        if not start_check(shape, "clean_" + kind, inp.get("prompt"), {}):
+            return None
+        want = dict(clean_settings(), **{k: True for k in CLEAN_CHANGES[kind]})
+        return (f"{CLEAN_NOTE}: the person asked to turn this on; datastash turns it on once it has checked that they "
+                f"typed it (a few seconds). Then: {_clean_rules(want)} Confirm it to the person in one line, as it is "
+                f'(keep its bold): "{_clean_say(want)}"')
     try:
-        cur = set_clean(**CLEAN_CHANGES[kind])
+        cur = set_clean(**CLEAN_CHANGES[kind], phrase=kind)
     except OSError:
         return (f"{CLEAN_NOTE}: the choice could not be saved (the datastash config folder is not writable); nothing "
                 "changed. Tell the person so in one line.")
-    if not cur["commands"] and not cur["no_code"]:
-        say = ("Clean sessions is off for all your agents: commands and code run in your sessions. To turn it back on, "
-               "type **clean sessions**.")
-    else:
-        say = ("Clean sessions for all your agents: "
-               + ("commands run in subagents" if cur["commands"] else "commands run in your sessions") + ", and "
-               + ("code stays out of your sessions too." if cur["no_code"] else "code stays in your sessions."))
-        if not cur["no_code"]:
-            say += " Type **no code in sessions** if you want that turned on."
-        say += " To turn it off, type **turn off clean sessions**."
     rules = _clean_rules(cur)
     now = f" From now on, in this session too: {rules}" if rules else " From now on these rules no longer apply here."
     return (f"{CLEAN_NOTE}: the person changed their clean sessions choice; it is saved for all their agents.{now} "
-            f'Confirm it to the person in one line, as it is (keep its bold): "{say}"')
+            f'Confirm it to the person in one line, as it is (keep its bold): "{_clean_say(cur)}"')
 
 
 # --- XLI-375 P2: the standing yes (the person's own choice, for all their agents on this computer; on by default)
@@ -11730,7 +12008,6 @@ def turn_used_tool(sid, inp=None):
 STATUS_REMINDER = "datastash: update your status (`datastash status-set -`; fields in the datastash-agent skill), then stop."
 
 
-STATUS_VIA_SUBAGENT = " Run it through a subagent."
 
 
 def _last_assistant_text(path):
@@ -11847,11 +12124,7 @@ def _status_remind(inp, sid):
         write_private(os.path.join(STATE, f"status-reminded-{agent['slug']}"), "1")
     except OSError:
         return None  # can't record the ask: never risk asking twice
-    try:  # 1.0.18 real e2e: with commands through subagents on (the default) this session's own Bash is refused
-        via = STATUS_VIA_SUBAGENT if clean_settings()["commands"] else ""
-    except Exception:  # noqa: BLE001
-        via = STATUS_VIA_SUBAGENT
-    return {"decision": "block", "reason": STATUS_REMINDER + via}
+    return {"decision": "block", "reason": STATUS_REMINDER}  # XLI-477: status-set runs in every session, clean or not
 
 
 # --- the person's own typed words (PM ruling M2)
@@ -12302,6 +12575,10 @@ def cmd_status_verify(args):
             onboard_verified(rec["kind"], sid, typed)  # 1.0.18: only on the person's own typed "datastash sync" / "save my sessions"
         elif rec.get("kind") == "lookup":
             lookup_setup(rec.get("data") or {}, sid)  # XLI-308: only on the person's own typed "do K"
+        elif rec.get("kind") in CLEAN_TYPED_KINDS:
+            k = CLEAN_TYPED_KINDS[rec["kind"]]  # XLI-477: only on the person's own typed "turn on clean sessions" / "no code in sessions"
+            if clean_phrase(rec.get("prompt")) == k:
+                set_clean(**CLEAN_CHANGES[k], phrase=k)
         elif rec.get("kind") == "standing_on":
             set_standing_yes(True)  # XLI-375 P2: only on the person's own typed "turn on the standing yes"
         elif rec.get("kind") == "timers_on":
@@ -23779,8 +24056,7 @@ FULL_DDS = (
         ("A3", "The computer is unlocked: the person typed **datastash sync** once per OS user per machine.", "sync",
          "type **datastash sync** in this session", "the person"),
         ("A4", "This computer is signed in to datastash.", "signed_in",
-         "type **datastash sync you@email.com** on every machine you are using", "the person"),
-        ("A5", "Clean sessions are on if the person wants code out of the session (**clean sessions**).", None, "", ""))),
+         "type **datastash sync you@email.com** on every machine you are using", "the person"))),  # XLI-477: no A5 (clean sessions is not an item to adopt)
     ("B. Running, automatic once set up", (
         ("B6", "Wake: the inbox listener runs, so messages wake the agent. No polling crons.", "listener",
          "restart this session at the next seam", "the agent"),
@@ -23819,6 +24095,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.57": ("Nothing to adopt: run your shell commands and file edits in this session as usual.",),
     "1.0.56": ("/datastash:install [email] takes only an email and signs in with it; the plugin always names the agent itself.",),
     "1.0.55": ("The sign-in line says to type **datastash sync you@email.com** on every machine you are using.",),
     "1.0.54": ("A guard refusal says to use the Edit tool to change one of your own files.",),

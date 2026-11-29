@@ -154,38 +154,20 @@ save them from a file in batches with the connector's `ledger_rows_upsert` (up t
 For one session only, without installing, from a clone of this repository:
 `claude --plugin-dir ./datastash-claude-code/plugins/datastash`.
 
-## Clean sessions (plugin 0.8.0)
+## Clean sessions (off)
 
-Two choices of your own, each on or off by itself, for all your agents on this computer (kept in
-`~/.config/datastash/status-consent.json` beside your keep answer):
+Clean sessions is off unless you turn it on: type **turn on clean sessions**. It is not ready for general use yet.
 
-- **Commands through subagents** (on from the start): the main agent hands shell commands to a subagent, which reports
-  back in plain words, so your session stays readable and its context stays small.
-- **No code in sessions** (off from the start): code reading, writing and code blocks stay in subagents too.
-
-The session start gives the agent the rules only for what is on. Clean sessions enforces subagents (plugin 1.0.3,
-XLI-396): while either choice is on, the main session (Claude Code's hook input carries `agent_id` only inside a
-subagent) runs only tools that can't change a file or run code, and every other tool is refused with one fixed line:
-"Clean sessions is on: hand this to a subagent (Agent tool), then report the result in plain words." It is deny by
-default: the main session runs Read, Grep, Glob, Agent (Task), SendMessage, TaskStop, ListAgents, ReadNotifications,
-ToolSearch, AskUserQuestion, WebFetch and WebSearch, and the datastash connector's read-only tools, plus the
-connector steps the plugin checks or writes itself (an agent's sign-up and key, the "datastash main" step, the
-install, uninstall and private/public notes, and the chat save). Edit, Write, PowerShell, a skill, every other
-datastash write, any other MCP tool, and any tool it doesn't know (a future one too) are refused. Every tool that runs a command (Bash, Monitor, or any tool input with a `command`) goes through one check:
-one short read-only lookup (never in the background), and under a Monitor also `datastash watch`. A read-only lookup
-is a single command from this list, made only of plain words and quoted literals: no shell metacharacter outside
-quotes (`;`, `&`, `|`, `<`, `>`, `(`, `)`, newline), no glob or brace (`*`, `?`, `[`, `]`, `{`, `}`) outside quotes,
-and no `#`, `$`, backtick, backslash or `!` anywhere, nothing but plain ASCII. The list: `ls`, `cat`, `head`, `tail`
-(never following), `grep`, `wc`, `git status`, `git log`, `git diff`, `git show` (no `git -C` or `-c`), `gh pr view`
-(not `--web`), `curl -s <url>` (a GET to stdout: only `-s -S -f -L -I` and their long forms, no `[ ]` or `{ }` in the
-URL), and the reads of the plugin's own `datastash` command (`status`, `check`, `read INBOX`, `api GET PATH`; never
-`api POST` or any write). Each command has its own list of options; a long option must be spelled out in full
-(`tail --fol` is refused) and anything off the list is refused, as is a file under `/dev`, `/proc` or `/sys`. If the
-check itself fails, the main session's call is refused (only the tools above still run). With no code in sessions on,
-`cat`, `head`, `tail`, `grep`, `git diff`, `git show` and `git log -p` are
-refused too. Subagents are never refused, and neither is your datastash main session. Nothing is capped and no command text is repeated. Type "no code in sessions", "turn off clean sessions"
-(which turns both off, and with them every refusal), "turn on clean sessions" or "code in sessions"; the plugin saves
-it and the agent confirms in one line.
+- Off (the default): nothing is refused and no agent is told to use subagents.
+- On: the main session does not run shell commands or edit files; a subagent does. Subagents are never refused, and
+  neither are the `datastash` command, short read-only lookups or a watcher you allowed (**datastash allow watcher PATH**).
+- **no code in sessions** also keeps code out of the main session.
+- To turn it off: type **turn off clean sessions**.
+- Only your own typed line turns it on. A choice saved before 1.0.57 counts as off; datastash says so once.
+- The first refusal in a session shows you one line saying clean sessions stopped it and how to turn it off.
+- Each refusal is logged on this computer only, in the plugin's state folder (`clean-refusals.jsonl`): the time, the
+  folder name, main or subagent, the tool, the kind of action, the program name and which choice was on. Never the
+  command text, a path or file contents. `datastash doctor` shows the last 24 hours.
 
 ## Project map (plugin 0.7.0)
 

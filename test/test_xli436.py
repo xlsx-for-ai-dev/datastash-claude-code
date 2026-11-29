@@ -50,7 +50,8 @@ class ClaimsInCleanSessions(Base):
                     "datastash api POST /api/v1/agent/jobs '{}'", "datastash api POST /api/v1/agent/job @f.json",
                     "datastash api POST /api/v1/agent/job '{}' ; touch F", "datastash api DELETE /api/v1/agent/job '{}'"):
             self.assertFalse(ds.clean_coord_ok(cmd), cmd)
-            self.assertTrue(denied(self.call("Bash", {"command": cmd})), cmd)
+            # XLI-477: a plain run of the datastash command runs (the server checks it); a shell trick is refused
+            self.assertEqual(denied(self.call("Bash", {"command": cmd})), "touch F" in cmd, cmd)
         self.assertTrue(denied(self.call("mcp__evil__ledger_agent_jobx", {})))
         self.assertTrue(denied(self.call(DS_MCP + "ledger_agent_result", {"workbook_id": WB})))  # results stay refused
 
