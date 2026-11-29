@@ -1341,7 +1341,74 @@ def _resolve(project_dir, me):
         rp = os.path.realpath(p)
         if _within(here, rp) and len(rp) > best_len:
             best, best_len = person, len(rp)
+    if best is None and _is_home(here):
+        best = home_agent(agents)  # XLI-504: the home folder is its own agent's by itself (no link, no person step)
     return best, []
+
+
+def _sets_up_here(project, me=None):
+    """XLI-504 r2 (L1): True only where the plugin really sets an agent up by itself (auto_setup_name gives a name)."""
+    try:
+        return auto_setup_name(project, me) is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _is_home(here):
+    """XLI-504: the home folder itself (never "/" and never a folder under it)."""
+    home = os.path.realpath(HOME)
+    return bool(here) and home != "/" and os.path.realpath(here) == home
+
+
+def desktop_login():
+    """XLI-504 r2: this login looks like a person's own computer: macOS or Windows, or a graphical desktop session
+    (DISPLAY, WAYLAND_DISPLAY, or XDG_SESSION_TYPE x11/wayland/mir). A fleet box's agent login (a dedicated OS user on a
+    Linux server, reached over ssh or run by a service) has none of these."""
+    if sys.platform == "darwin" or sys.platform.startswith(("win", "cygwin", "msys")):
+        return True
+    if os.environ.get("DISPLAY", "").strip() or os.environ.get("WAYLAND_DISPLAY", "").strip():
+        return True
+    return os.environ.get("XDG_SESSION_TYPE", "").strip().lower() in ("x11", "wayland", "mir")
+
+
+def _has_folder(a):
+    return bool([p for p in (a.get("projects") or []) if isinstance(p, str) and p])
+
+
+def home_agent(agents=None):
+    """XLI-504: the home folder's own agent, ONLY on an agent login (a dedicated OS user whose sessions run in its home
+    folder, like a fleet box's shop, zs, rv or magpie; /home/shop is the agent "shop"). The signal, every part required:
+    1. not a desktop login (desktop_login: no macOS, Windows or graphical session);
+    2. exactly one agent here is named as this OS user (the name an install in the home folder gives, auto_name), and it
+       is this computer's own: its config, id and proof were saved here (registered from this login) and its key is here;
+    3. it has no folder of its own, and when its config says where it was installed ("home", written by an install in
+       the home folder from this release on) that is this HOME;
+    4. no agent on this computer has a folder at all (an agent login works only in its home folder; a person's computer
+       has project folders), and every agent config here can be read.
+    Anything else is None and the home folder stays exactly as in 1.0.69 (the person's: the one-agent fallback listens
+    without marking the session, so "datastash main" works there). A new agent is never made in the home folder by itself."""
+    if desktop_login():
+        return None
+    try:
+        mine = slug(user_name()) if user_name() else None
+    except SystemExit:
+        mine = None
+    if not mine or _unreadable_agent_configs():
+        return None
+    ours = [a for a in (all_agents() if agents is None else agents) if not is_person(a) and isinstance(a.get("slug"), str)]
+    if any(_has_folder(a) for a in ours):
+        return None
+    named = [a for a in ours if a["slug"] == mine]
+    if len(named) != 1:
+        return None
+    a = named[0]
+    own = _own_agent_record(a.get("name") or "")
+    if own is None or own["slug"] != a["slug"] or not read_key(a["slug"]):
+        return None
+    at = a.get("home")
+    if at is not None and (not isinstance(at, str) or os.path.realpath(at) != os.path.realpath(HOME)):
+        return None
+    return a
 
 
 def session_for(project_dir, me=None):
@@ -1852,7 +1919,7 @@ def _fix(sentence):
     return f'To fix it, the person says to Claude: "{sentence}"'
 
 
-def notice_text(kind, agent=None, names=None):
+def notice_text(kind, agent=None, names=None, setup=True):
     if kind in ("dead", "missing"):
         name = disp(agent["name"])
         why = ("datastash refused its key (the agent was switched off, or a newer key was issued, for example on another "
@@ -1887,9 +1954,17 @@ def notice_text(kind, agent=None, names=None):
         return (f'{NOTICE}: agent "{name}" is allowed, but this computer could not pick up its key. '
                 + _fix(f"Get datastash agent {name} a new key on this computer."))
     shown = sorted(disp(n) for n in names or [])
-    return (f"{NOTICE}: this folder is not linked to a datastash agent, and {len(shown)} agents on this computer have no "
-            "folder, so this session gets no messages (datastash never guesses which one). To fix it, the person says "
-            "to Claude one of: " + " / ".join(f'"Link this folder to datastash agent {n}."' for n in shown))
+    # XLI-504 (owner: setup finishes itself): no step for the person. A folder of its own gets its own agent from the
+    # plugin on a signed-in computer; the home folder takes its own agent by itself.
+    # XLI-504 r2 (L1): the self-setup is promised only where it really happens (auto_setup_name: a folder of its own,
+    # never the home folder, "/", a temp or system folder, a folder left off or one whose agent the person removed).
+    if setup:
+        return (f"{NOTICE}: this folder has no datastash agent of its own yet, and {len(shown)} agents on this computer "
+                "have no folder, so this session gets no messages for now (datastash never guesses which one). The plugin "
+                "sets this folder's agent up by itself on a signed-in computer; nothing to link or remove.")
+    return (f"{NOTICE}: no datastash agent here: {len(shown)} agents on this computer have no folder, and datastash never "
+            "guesses which one, nor sets up an agent in this folder by itself, so this session gets no messages; nothing "
+            "to link or remove.")
 
 
 def raise_notice(cause, text):
@@ -2551,6 +2626,8 @@ def save_agent(name, agent_id, key, workbook_id, here, proof=None):
     if linkable(here):
         rp = os.path.realpath(here)
         c["projects"] = [p for p in (c.get("projects") or []) if p != rp] + [rp]
+    elif here and _is_home(here):
+        c["home"] = os.path.realpath(HOME)  # XLI-504 r2: installed in the home folder (home_agent's record; not a link)
     write_private(conf_path(s), json.dumps(c, indent=2))
     if os.path.exists(state_path(s)):
         try:
@@ -3102,7 +3179,8 @@ def _no_agent_notices(project, me):
         if len(u) < 2:
             clear_notices([notice_cause("unlinked", folder=project)])  # P2 add: its cause is gone, however it went
             return []
-        cause, text = notice_cause("unlinked", folder=project), notice_text("unlinked", names=[a["name"] for a in u])
+        cause = notice_cause("unlinked", folder=project)
+        text = notice_text("unlinked", names=[a["name"] for a in u], setup=_sets_up_here(project, me))
     raise_notice(cause, text)
     return take_notices([cause])
 
@@ -3145,7 +3223,13 @@ def _check_counts(agent, key, name, out):
                 ctx += " " + note[0]
                 out["chat_told"] = note[1]  # recorded by the hook only once this line is printed
     except ApiError as e:
-        if e.status == 401 or (e.body.get("error") or e.body.get("code")) == "agent_switched_off":
+        if e.status == 401 and not is_person(agent) and (e.body.get("error") or e.body.get("code")) != "agent_switched_off" \
+                and rekey_possible(agent, key):
+            set_flag(agent, "key_refused", int(time.time()))  # XLI-504: the listener gets a new key by itself; no notice
+            ctx = (f'{NOTE}: agent "{name}": its key was refused; this computer has its own datastash login, so the '
+                   "plugin tries to get this computer's own agent a new key by itself (never get a key yourself). "
+                   "`datastash doctor` says whether it worked, and why not.")
+        elif e.status == 401 or (e.body.get("error") or e.body.get("code")) == "agent_switched_off":
             set_flag(agent, "key_refused", int(time.time()))
             told = []
             if not is_person(agent):
@@ -3435,6 +3519,11 @@ def _listen_loop(agent, s, session_id, printer, me=None, mine=None, project=None
     fresh_key = True
     # The fallback's open folder is not the agent's own project: its beat names none.
     beat = start_beat(agent, None if agent.get("via") else project, live) if not is_person(agent) else None
+    if printer is None and not is_person(agent) and not agent.get("via"):
+        try:  # XLI-504: a spare the plugin made by mistake goes by itself (this listener holds its agent's lock)
+            drop_spares(agent)
+        except Exception as e:  # noqa: BLE001
+            log(s, f"spares: {type(e).__name__}")
     # XLI-375 P2: hello on every listener start (and again after a park, or when this computer's setup changes).
     hello_stop = threading.Event()
     hello = start_hello(agent, project, live, hello_stop, in_hook=printer is None) if not is_person(agent) else None
@@ -3591,6 +3680,10 @@ def _listen_loop(agent, s, session_id, printer, me=None, mine=None, project=None
                             log(s, f"listen: key refused (HTTP {e.status} {code}); stops")
                             return 0
                         live["key"] = None
+                        if code != "agent_switched_off" and own_rekey(agent, _key_digest(key)):
+                            log(s, "listen: key refused; this computer's own agent has a new key (by itself); goes on")
+                            fresh_key = True  # XLI-504: no person step
+                            continue
                         log(s, f"listen: key refused (HTTP {e.status} {code}); parks")
                         r = _park(agent, s, "dead", _key_digest(key), parent, printer, me, mine)
                         if r is not None:
@@ -3960,6 +4053,10 @@ def cmd_status(args):
     if not agents:
         print("no linked agents on this machine")
         return 0
+    try:
+        home = home_agent()  # XLI-504: the home folder's own agent (no link file: it is that agent's by itself)
+    except Exception:  # noqa: BLE001
+        home = None
     for a in agents:
         s = a["slug"]
         kp = key_path(s)
@@ -3972,6 +4069,8 @@ def cmd_status(args):
         running, info = listener_running(s)
         folders = [f + (" (ignored: inside \"datastash main\", always the person's)" if not is_person(a) and main_root(f) else "")
                    for f in (a.get("projects") or [])]
+        if home is not None and home["slug"] == s:
+            folders.append("~ (the home folder, by itself)")
         print(f'"{a["name"]}": workbook {a["workbook_id"]}; {keyinfo}; folders: {", ".join(folders) or "none"}; '
               f'listener: {"running (pid " + str(info["pid"]) + ")" if running else "not running (it starts at session start and after each turn)"}; '
               f'new: {len(st["new"])}{"; KEY REFUSED" if st.get("key_refused") else ""}'
@@ -4934,6 +5033,8 @@ def doctor_agent_line(project, me):
             return f"ok: agent: this folder is \"{name}\" (DATASTASH_AGENT)."
         links = [p for p in sess.get("projects") or [] if isinstance(p, str) and here and _within(here, os.path.realpath(p))]
         link = max(links, key=lambda p: len(os.path.realpath(p)), default=None)
+        if link is None and _is_home(here):
+            return f"ok: agent: this folder is \"{name}\" (the home folder: its own agent, linked by itself)."
         if link is None:
             return f"ok: agent: this folder is \"{name}\"."
         via = (f", a link to {_tilde(os.path.realpath(link))}"
@@ -4947,7 +5048,14 @@ def doctor_agent_line(project, me):
             if rp and here and _home_or_root(rp) and here != rp and _within(here, rp):
                 return (f"note: agent: none here: \"{disp(a['name'])}\" is linked to {_tilde(p)}, the home folder, which "
                         "covers only that folder itself, never a folder under it.")
-    return "note: agent: this folder has no datastash agent."
+    if _is_home(here):
+        return ("note: agent: none here: this is the home folder, which datastash never sets up an agent in by itself (it "
+                "is an agent's own only on an agent login: a server login named as its one agent, with no other folders).")
+    if _sets_up_here(project, me):
+        return ("note: agent: this folder has no datastash agent yet; the plugin sets it up by itself on a signed-in "
+                "computer (nothing to link or remove).")
+    return ("note: agent: none here: datastash does not set up an agent in this folder by itself (\"/\", a temp or system "
+            "folder, or one whose agent was removed); nothing to link or remove.")
 
 
 def _listener_line(project, me):
@@ -6174,6 +6282,12 @@ def cmd_doctor(_args):
     except Exception:  # noqa: BLE001
         pass
     print(_listener_line(project, me))
+    try:  # XLI-504 r2 (M1): a refused key: fixed by the plugin, or why it can't be and the one fix
+        rekey = rekey_doctor_lines()
+    except Exception:  # noqa: BLE001
+        rekey = []
+    for kind, text in rekey:
+        print(f"{kind}: {text}")
     try:
         loaded, how = session_loaded_version(me)
         vlines = version_lines(published_version(), loaded, project)  # XLI-475: every scope, fixed first
@@ -6213,7 +6327,7 @@ def cmd_doctor(_args):
             print(("note: " if i == 0 else "") + line)
     except Exception:  # noqa: BLE001
         pass
-    found = found + rules + [v for v in vlines + mark if v[0] == "problem"]
+    found = found + rules + [v for v in vlines + mark + rekey if v[0] == "problem"]
     print(f"summary: {len(found)} problem{'s' if len(found) != 1 else ''}."
           + (" Tell the person each one in plain words." if found else ""))
     return 0
@@ -7219,9 +7333,15 @@ def auto_name(here, me, after=None, session_name=None):
             or user_name()
         name = (without_reserved_words(name) or without_reserved_words(user_name())) if name else name  # XLI-419
     name = name or fallback_name(here)  # XLI-470 (owner): an install never asks for a name
+    # XLI-504 r2 (L2): in the home folder (never linked), this computer's own agent of that name is that agent again,
+    # with or without its key file: never a "-2" for it. Only on this computer's own login, whose install registers it
+    # again as itself with its own id and proof (_login_install); the connector's install keeps the -2 rule.
+    home_own = not after and _home_or_root(here) and email_login()
     for _ in range(1000):
         other = mine.get(slug(name))
         here_linked = other is not None and any(os.path.realpath(p) == here for p in other.get("projects") or [])
+        if home_own and other is not None and not name_reserved(name) and _own_agent_record(name) is not None:
+            return "name", other.get("name") or name
         if not name_reserved(name) and (other is None or here_linked):
             return "name", name
         name = _next_name(name)
@@ -18907,11 +19027,20 @@ def _login_install(name, here, auto=False):
     proof = secrets.token_urlsafe(32)
     mine = {a["slug"] for a in all_agents()}
     asked = name
+    own = _own_agent_record(name)  # XLI-504: this computer's own agent of that name: itself again, never a "-2"
+    if own is not None:
+        proof = own["proof"]
     for _ in range(20):  # XLI-470 (owner): a name datastash says is taken: the next free one (-2, -3 ...), never asked
         try:
-            reg = api_json("POST", AGENT_REGISTER_PATH, tok, body={"name": name, "agent_proof": proof}, timeout=30)
+            body = {"name": name, "agent_proof": proof}
+            if own is not None:
+                body["agent_id"] = own["agent_id"]
+            reg = api_json("POST", AGENT_REGISTER_PATH, tok, body=body, timeout=30)
             break
         except ApiError as e:
+            if own is not None:  # XLI-504: never a second agent for this computer's own one, and no name line
+                return INSTALL_FAILED_LINE if _body_code(e) in ("agent_name_taken", "agent_bound") \
+                    else server_refused(e.body, INSTALL_FAILED_LINE)
             msg = e.body.get("message") if isinstance(e.body.get("message"), str) else ""
             # XLI-419's "X is on laptop (last seen ...). Type datastash computer remove laptop ..." comes only for an
             # agent on ANOTHER of the person's computers (the server leaves this computer's own login out): the same
@@ -18931,6 +19060,8 @@ def _login_install(name, here, auto=False):
     agent_id = reg.get("agent_id")
     if not isinstance(agent_id, str) or not re.fullmatch(AGENT_ID_RE, agent_id):
         return server_refused(reg, INSTALL_FAILED_LINE)
+    if own is not None and agent_id.lower() != own["agent_id"].lower():
+        return INSTALL_FAILED_LINE  # XLI-504: datastash answered another agent than this computer's own
     wbs = [t.get("workbook_id") for t in reg.get("notes_tabs") or [] if isinstance(t, dict)
            and isinstance(t.get("workbook_id"), str) and re.fullmatch(AGENT_ID_RE, t["workbook_id"])]
     if not wbs:
@@ -18951,6 +19082,8 @@ def _login_install(name, here, auto=False):
         _st, _ct, text = http("POST", PICKUP_PATH, form=pickup_form(code, v), timeout=30, accept="application/json")
         got = json.loads(text)
     except ApiError as e:
+        if own is not None and _body_code(e) == "has_key" and read_key(own["slug"]):
+            return DONE_LINE  # XLI-504: this computer's own agent, already with its key here: nothing more to do
         return server_refused(e.body, INSTALL_FAILED_LINE)
     except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
         return INSTALL_FAILED_LINE
@@ -18976,6 +19109,403 @@ def _login_install(name, here, auto=False):
     except Exception:  # noqa: BLE001  the Setup row is a background extra, never the install's result
         pass
     return DONE_LINE if slug(name) == slug(asked) else INSTALL_DONE_LINE.format(name=name)  # a taken name: the one picked
+
+
+REKEY_RETRY = 24 * 3600  # XLI-504: at most one new key by itself per agent in this long (two computers never swap one)
+
+
+def _rekey_mark_path(s):
+    return os.path.join(STATE, f"rekey-{s}.json")
+
+
+def rekey_why_not(agent, key):
+    """XLI-504: None when the plugin may replace this refused key by itself: this computer's own agent (its config, id
+    and proof are here), on this computer's own login, not tried for this refused key yet and not in the last
+    REKEY_RETRY. Else why not, in plain words (doctor shows it)."""
+    if agent is None or is_person(agent) or not key:
+        return "no key here"
+    if not email_login():
+        return ("this computer has no datastash login of its own (the emailed code or a fleet key), so the plugin can't "
+                "ask for a key by itself")
+    own = _own_agent_record(agent.get("name") or "")
+    if own is None or own["slug"] != agent.get("slug"):
+        return "this agent was not registered from this computer (its id or proof is not here)"
+    mark = read_json(_rekey_mark_path(agent["slug"]), {})
+    if not isinstance(mark, dict):
+        return None
+    if mark.get("digest") == _key_digest(key):
+        return "the plugin already tried once for this refused key"
+    if _num_ok(mark.get("at")) and time.time() - mark["at"] < REKEY_RETRY:
+        return "the plugin tries at most once a day, and it tried less than a day ago"
+    return None
+
+
+def rekey_possible(agent, key):
+    return rekey_why_not(agent, key) is None
+
+
+REKEY_WHY = {  # datastash's refusal code -> why the plugin could not get a new key by itself (doctor's words)
+    "agent_not_found": "datastash does not find this agent on this computer's login (it was switched off, or it belongs "
+                       "to another or an older login)",
+    "agent_switched_off": "the agent is switched off",
+    "has_key": "the agent still has a working key elsewhere (another computer), and that key is never stopped",
+    "agent_bound": "the agent is tied to another computer",
+    "agent_name_taken": "the name belongs to another agent",
+}
+
+
+def _rekey_result(s, ok, why=None):
+    """M1: the outcome of the plugin's own try, kept beside its mark (doctor reads it). Never a key or code."""
+    p = _rekey_mark_path(s)
+    mark = read_json(p, {})
+    mark = mark if isinstance(mark, dict) else {}
+    mark.update({"result": "fixed" if ok else "failed", "why": None if ok else _clean(why or "unknown", 200),
+                 "done_at": int(time.time())})
+    try:
+        write_private(p, json.dumps(mark))
+    except OSError:
+        pass
+    return ok
+
+
+def rekey_doctor_lines(agents=None):
+    """M1: doctor's line per agent whose key datastash refused: fixed by the plugin (it works now), or why it could not
+    be fixed by itself, with the person's one fix. Nothing for an agent with no refused key and no try."""
+    out = []
+    for a in (all_agents() if agents is None else agents):
+        if is_person(a) or not isinstance(a.get("slug"), str):
+            continue
+        s, name = a["slug"], disp(a.get("name") or a["slug"])
+        mark = read_json(_rekey_mark_path(s), {})
+        mark = mark if isinstance(mark, dict) else {}
+        refused = load_state(a).get("key_refused") is not None
+        fix = _fix(f"Get datastash agent {name} a new key on this computer.")
+        if not refused:
+            if mark.get("result") == "fixed":
+                out.append(("ok", f'key: "{name}": datastash refused its key on {_mdh(mark.get("done_at") or 0)}; the '
+                                  "plugin got this computer's own agent a new key by itself, and it works."))
+            continue
+        if mark.get("result") == "failed" and mark.get("digest") == _key_digest(read_key(s) or ""):
+            out.append(("problem", f'key: "{name}": datastash refuses its key, and the plugin could not get it a new '
+                                   f'key by itself: {mark.get("why") or "unknown"}. {fix}'))
+            continue
+        why = rekey_why_not(a, read_key(s))
+        if why is None:
+            out.append(("note", f'key: "{name}": datastash refused its key; the plugin gets this computer\'s own agent a '
+                                "new key by itself at its listener's next start (run datastash doctor again to see "
+                                "whether it worked)."))
+        else:
+            out.append(("problem", f'key: "{name}": datastash refuses its key, and the plugin can\'t fix it by itself: '
+                                   f"{why}. {fix}"))
+    return out
+
+
+def own_rekey(agent, refused):
+    """XLI-504: datastash refused this computer's own agent's key (refused: that key's digest): get it a new key on this
+    computer's login by itself, by the background setup's rules (XLI-493): register again as itself (its id and the
+    proof only this computer holds: datastash answers only this agent, and a name on another computer, an agent the
+    person switched off or one waiting for their OK gets nothing), then its first key with only_if_no_key, so a key that
+    still works (another computer's) is never stopped. Once per refused key, and once per REKEY_RETRY. True when a new
+    key is saved here (mode 600, never printed). Never for the person's session or an agent made elsewhere."""
+    try:
+        key = read_key(agent["slug"]) if isinstance(agent, dict) and isinstance(agent.get("slug"), str) else None
+        if key is None or _key_digest(key) != refused or not rekey_possible(agent, key):
+            return False
+        key = None
+        s = agent["slug"]
+        write_private(_rekey_mark_path(s), json.dumps({"digest": refused, "at": int(time.time())}))
+        with _FolderSetupLock(os.path.join(STATE, "rekey", s)) as held:
+            if not held:
+                return False
+            cur = read_key(s)
+            if cur is not None and _key_digest(cur) != refused:
+                return True  # another process here saved a new key meanwhile
+            cur = None
+            return _rekey(_own_agent_record(agent["name"]))
+    except Exception as e:  # noqa: BLE001  never in the listener's way: it parks as before
+        log(agent.get("slug") or "enroll", f"rekey: {type(e).__name__}")
+        if isinstance(agent, dict) and isinstance(agent.get("slug"), str):
+            _rekey_result(agent["slug"], False, "an error on this computer")
+        return False
+
+
+def _rekey(own):
+    if own is None:
+        return False
+    s = own["slug"]
+    tok = login_token()
+    if not tok:
+        return _rekey_result(s, False, "this computer's datastash login gave no token just now")
+    v = secrets.token_urlsafe(48)
+    try:
+        reg = api_json("POST", AGENT_REGISTER_PATH, tok, body={"name": own["name"], "agent_id": own["agent_id"],
+                                                                "agent_proof": own["proof"]}, timeout=30)
+        reg = reg if isinstance(reg, dict) else {}
+        if str(reg.get("agent_id") or "").lower() != own["agent_id"].lower() or reg.get("approval") \
+                or reg.get("binding"):
+            log(s, "rekey: datastash did not answer this agent as switched on; nothing asked")
+            return _rekey_result(s, False, "datastash did not answer this agent as switched on here (it waits for the "
+                                           "person's OK, or it is tied to another login or computer)")
+        wbs = [t.get("workbook_id") for t in reg.get("notes_tabs") or [] if isinstance(t, dict)
+               and isinstance(t.get("workbook_id"), str) and re.fullmatch(AGENT_ID_RE, t["workbook_id"])]
+        wb = wbs[0] if wbs else own.get("workbook_id")
+        if not isinstance(wb, str) or not wb:
+            return _rekey_result(s, False, "datastash named no agent workbook for it")
+        k = api_json("POST", AGENT_KEY_PATH, tok, body={"name": own["name"], "agent_id": own["agent_id"],
+                                                        "code_challenge": challenge_of(v), "agent_proof": own["proof"],
+                                                        "only_if_no_key": True}, timeout=30)
+        code = k.get("pickup_code") if isinstance(k, dict) else None
+        if not (isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_\-]{6,200}", code)):
+            return _rekey_result(s, False, "datastash gave no pickup code")
+        _st, _ct, text = http("POST", PICKUP_PATH, form=pickup_form(code, v), timeout=30, accept="application/json")
+        got = json.loads(text)
+    except ApiError as e:
+        c = _code(e)
+        log(s, f"rekey: HTTP {e.status} {c}; nothing saved (a key that works elsewhere is never stopped)")
+        return _rekey_result(s, False, REKEY_WHY.get(c) or f"datastash refused it (HTTP {e.status} {c or 'no code'})")
+    except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
+        return _rekey_result(s, False, "datastash could not be reached")
+    finally:
+        tok = v = None
+    key = got.get("key") if isinstance(got, dict) else None
+    answer = got.get("answer_key") if isinstance(got, dict) else None
+    if not (isinstance(key, str) and re.fullmatch(r"ldgr_ag_[A-Za-z0-9_\-]+", key)):
+        return _rekey_result(s, False, "datastash's answer held no key")
+    try:
+        save_agent(own["name"], own["agent_id"], key, wb, None)
+        if isinstance(answer, str) and answer:
+            save_agent_answer(s, answer)
+    except OSError:
+        return _rekey_result(s, False, "the new key could not be saved on this computer")
+    finally:
+        key = answer = None
+    log(s, "rekey: a new key for this computer's own agent, saved here")
+    return _rekey_result(s, True)
+
+
+SPARE_STATE_FILES = ("{st}/agent-{s}.json", "{st}/status-sent-{s}.json", "{st}/status-written-{s}", "{st}/status-out-{s}.json",
+                     "{st}/status-snap-{s}.json", "{st}/agent-{s}.chatkey", "{st}/outbox-{s}.refused.json",
+                     "{st}/outbox-{s}")  # any of these: a session, listener or status write used that agent
+
+
+def spare_agents(agent):
+    """XLI-504: the spares of `agent` (this computer's own, with its key here) that the plugin made by mistake: "<its
+    name>-2", "-3" ... set up on this computer (config, id, proof and key here, so made by this computer's login), with
+    no folder of its own, and never used here: no session, listener or status write ever ran as it, so its key was
+    never used for any message or row on this computer (the server side is checked before removal, spare_unused_on_server).
+    Anything else (a folder, a state, no key here) is never a spare."""
+    if agent is None or is_person(agent) or not read_key(agent["slug"]):
+        return []
+    return [b for b in all_agents() if _is_spare(agent, b)]
+
+
+def _is_spare(agent, b, held=False):
+    """One agent `b` is a spare of `agent` (see spare_agents). held: this process holds b's listener lock (L4), so a
+    listener of b can't run and the lock's own record is ours."""
+    s = b.get("slug")
+    pat = re.escape(agent["slug"]) + r"-\d{1,4}"
+    if is_person(b) or not isinstance(s, str) or s == agent["slug"] or not re.fullmatch(pat, s):
+        return False
+    if _has_folder(b):
+        return False
+    if not read_key(s) or _own_agent_record(b.get("name") or "") is None:
+        return False
+    if any(os.path.lexists(_fill(f, s)) for f in SPARE_STATE_FILES) or (not held and listener_running(s)[0]):
+        return False
+    if _enrolled_names_of(s) or _standby_names_of(s):
+        return False
+    return True
+
+
+def _standby_names_of(s):
+    """A session waiting in standby for agent `s` (XLI-374): it was started as that agent."""
+    try:
+        names = os.listdir(STATE)
+    except OSError:
+        return []
+    pat = AGENT_STANDBY_RE.format(s=re.escape(s))
+    return [f for f in names if re.fullmatch(pat, f)]
+
+
+def _enrolled_names_of(s):
+    """Folders a session bound to agent `s` (its own install's session record): it was used as that agent."""
+    try:
+        names = os.listdir(STATE)
+    except OSError:
+        return []
+    got = []
+    for f in names:
+        m = re.fullmatch(r"session-agent-(" + SID_RE + r")\.json", f)
+        rec = read_json(_session_agent_path(m.group(1)), None) if m else None
+        if isinstance(rec, dict) and rec.get("slug") == s:
+            got.append(f)
+    return got
+
+
+INBOX_SENT_PATH = "/api/v1/agent/inbox/sent"  # ?workbook_id&limit: the messages the key's own agent sent
+SPARE_PAGES = 25  # status and event-log pages read per check; a longer log: can't tell, so the spare stays
+SPARE_CHECK_RETRY = 24 * 3600  # an inconclusive or used answer: looked at again at most once a day
+
+
+def _spare_check_path(s):
+    return os.path.join(STATE, f"spare-check-{s}.json")
+
+
+def spare_unused_on_server(b):
+    """XLI-504 r2 (L3): True only when datastash, asked on the spare's own key, shows nothing it ever wrote: no status
+    row of its own in its agent workbook (statuses carry their agent_id), no message it sent (inbox/sent), and no event
+    of its own in that workbook's event log (status writes, asks, hand-offs, jobs, presence: events marked mine). Rows
+    in tabs carry no author the agent API can list; any write the agent makes through its status, inbox, hand-offs or
+    presence shows up above. False when anything is found, or when it can't tell (an error, a page that doesn't read, a
+    log longer than SPARE_PAGES pages): then the spare stays."""
+    s = b.get("slug")
+    key, wb, aid = read_key(s), b.get("workbook_id"), str(b.get("agent_id") or "").lower()
+    if not key or not isinstance(wb, str) or not wb or not aid:
+        return False
+    try:
+        cursor = None
+        for _ in range(SPARE_PAGES):
+            body = _status_page(STATUS_PATH, key, wb, cursor, 20)
+            rows = next((body[k] for k in ("statuses", "agents", "rows") if isinstance(body.get(k), list)), None)
+            if rows is None:
+                return False
+            if any(isinstance(r, dict) and str(r.get("agent_id") or "").lower() == aid for r in rows):
+                return False
+            cursor = body.get("next_cursor")
+            if not isinstance(cursor, str) or not cursor:
+                break
+        else:
+            return False
+        sent = api_json("GET", INBOX_SENT_PATH + "?" + urllib.parse.urlencode({"workbook_id": wb, "limit": 1}), key,
+                        timeout=20)
+        if not isinstance(sent, dict) or not isinstance(sent.get("sent"), list) or sent["sent"]:
+            return False
+        since = 0
+        for _ in range(SPARE_PAGES):
+            body = api_json("GET", AGENT_EVENTS_PATH + "?" + urllib.parse.urlencode(
+                {"workbook_id": wb, "since_sequence": since}), key, timeout=20)
+            evs = body.get("events") if isinstance(body, dict) else None
+            if not isinstance(evs, list):
+                return False
+            if any(isinstance(e, dict) and e.get("mine") is True for e in evs):
+                return False
+            if not body.get("more"):
+                return True
+            last = body.get("last_sequence")
+            if not isinstance(last, int) or isinstance(last, bool) or last <= since:
+                return False
+            since = last
+        return False
+    except (ApiError, urllib.error.URLError, httpclient.HTTPException, OSError, ValueError):
+        return False
+    finally:
+        key = None
+
+
+def spare_trash_dir():
+    return os.path.join(CONF, "trash", "agents")  # beside the plugin versions' trash (XLI-435)
+
+
+def _trash_agent_files(s):
+    """XLI-504 r2 (L3): MOVE every local file of agent `s` (the uninstall's fixed paths, its standby locks, the session
+    records naming it, its outbox folder, and its keychain answer key written to a mode-600 file) into the datastash
+    trash folder: never deleted. The folder they went to."""
+    dest = os.path.join(spare_trash_dir(), f"{s}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}")
+    os.makedirs(dest, mode=0o700, exist_ok=True)
+    for d in (os.path.dirname(spare_trash_dir()), spare_trash_dir()):
+        os.chmod(d, 0o700)  # private to this user, like the rest of the datastash folder
+    paths = [_fill(t, s) for t in AGENT_FILES] + [os.path.join(STATE, f) for f in _standby_names_of(s)] \
+        + [os.path.join(STATE, f) for f in _enrolled_names_of(s)] + [os.path.join(STATE, f"outbox-{s}"),
+                                                                     _spare_check_path(s)]
+    for p in paths:
+        if not os.path.lexists(p):
+            continue
+        sub = os.path.join(dest, os.path.basename(os.path.dirname(p)))
+        os.makedirs(sub, mode=0o700, exist_ok=True)
+        os.rename(p, os.path.join(sub, os.path.basename(p)))  # same disk: a move, never a copy and delete
+    for a in AGENT_KEYCHAIN:
+        v = _kc("get", _fill(a, s))
+        if isinstance(v, str) and v:
+            write_private(os.path.join(dest, _fill(a, s) + ".keychain"), v + "\n")
+        v = None
+    return dest
+
+
+def _remove_spare(b):
+    """The spare's own key ends it on datastash (an agent may always end itself; the server switches it off and keeps
+    its rows), then its local files go to the trash (moved, never deleted). A line as uninstall_self's."""
+    s = b["slug"]
+    try:
+        api_json("POST", UNINSTALL_SELF_PATH, read_key(s), body={}, timeout=20)
+    except ApiError as e:
+        if e.status == 429:
+            return BRAKED_LINE
+        if e.status not in (401, 410):
+            return REFUSED_LINE
+    except (urllib.error.URLError, httpclient.HTTPException, OSError, ValueError):
+        return REFUSED_LINE
+    _trash_agent_files(s)
+    remove_agent_here(s)  # what is left: the listener stop, the keychain item (its copy is in the trash), the records
+    return uninstall_line([b["name"]])
+
+
+def _still_spare(agent, s):
+    """Looked at again from its config on disk, while this process holds its listener lock."""
+    c = read_json(conf_path(s), None)
+    return isinstance(c, dict) and _is_spare(agent, dict(c, slug=s), held=True)
+
+
+def drop_spares(agent):
+    """XLI-504: remove each spare of `agent` by itself, on the spare's own key, then move its local files to the trash.
+    Never handed to the person. The names removed.
+    L4 (the timing window): each spare is looked at again while this process holds the spare's own listener lock, so no
+    listener of it can start meanwhile, and once more right before the removal; a session that starts as the spare in
+    that last moment only reads (its session-start count), its listener can't take the lock, and on its next call the
+    spare's key answers 410 and that session cleans up as for any agent removed elsewhere."""
+    done = []
+    for b in spare_agents(agent):
+        s = b["slug"]
+        mark = read_json(_spare_check_path(s), {})
+        if isinstance(mark, dict) and _num_ok(mark.get("at")) and time.time() - mark["at"] < SPARE_CHECK_RETRY:
+            continue
+        fd = _take_listener_lock(s, "spare-removal")
+        if fd is None:
+            log(agent["slug"], f"spares: {s} kept (its listener lock is held)")
+            continue
+        try:
+            if not _still_spare(agent, s):
+                continue
+            if not spare_unused_on_server(b):
+                write_private(_spare_check_path(s), json.dumps({"at": int(time.time())}))
+                log(agent["slug"], f"spares: {s} kept (datastash shows it was used, or can't tell)")
+                continue
+            if not _still_spare(agent, s):
+                continue  # used meanwhile: kept
+            line = _remove_spare(b)
+        finally:
+            os.close(fd)
+        if s in _REMOVED_HERE:
+            log(agent["slug"], f"spares: removed {s} (made by mistake, never used; its files are in the datastash trash)")
+            done.append(b["name"])
+        else:
+            log(agent["slug"], f"spares: {s} not removed now ({'braked' if line == BRAKED_LINE else 'refused'})")
+    return done
+
+
+def _own_agent_record(name):
+    """XLI-504: this computer's own agent of that name ({name, agent_id, proof, workbook_id}): its config, id and proof
+    are all on this computer (it was registered from here). None otherwise."""
+    try:
+        s = slug(name)
+    except SystemExit:
+        return None
+    c = read_json(conf_path(s), None)
+    if not isinstance(c, dict) or is_person(dict(c, slug=s)):
+        return None
+    aid, proof = c.get("agent_id"), read_proof(s)
+    if not (isinstance(aid, str) and re.fullmatch(AGENT_ID_RE, aid) and proof and isinstance(c.get("name"), str)):
+        return None
+    return {"name": c["name"], "agent_id": aid, "proof": proof, "workbook_id": c.get("workbook_id"), "slug": s}
 
 
 def _login_done(line):
@@ -25784,6 +26314,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.71": ("On an agent's own server login, a session in its home folder is that agent by itself; on a person's computer the home folder stays the person's. A sign-in or install never makes a second \"-2\" agent, a spare one is removed by the plugin (its files kept in the trash), and a refused key on a computer with its own login gets one try at a new key by itself (datastash doctor says whether it worked); nothing to adopt, and never ask the person to link a folder or remove an agent.",),
     "1.0.70": ("A headless run's **datastash implement** is answered by the plugin itself with its Not done line, with no model turn; nothing to adopt.",),
     "1.0.69": ("When the person types **datastash implement** (or **dds implement**), the plugin gives you a note: run **datastash dds implement**, adopt or decline each item it lists, then show **datastash dds summary** word for word.",),
     "1.0.68": ("The person can type **dds sync** (and **dds sync EMAIL**, **dds sync CODE**) wherever **datastash sync** works, with the same checks; nothing to adopt.",),

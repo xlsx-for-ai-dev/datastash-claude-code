@@ -3759,14 +3759,16 @@ class Xli374(Base):
         self.assertEqual(len(ds.take_notices([c])), 1)
 
     def test_every_notice_carries_its_copy_ready_fix(self):
-        for kind, kw in (("dead", {"agent": AGENT}), ("missing", {"agent": AGENT}), ("noagent", {}),
-                         ("unlinked", {"names": ["Alpha", "Beta"]})):
+        for kind, kw in (("dead", {"agent": AGENT}), ("missing", {"agent": AGENT}), ("noagent", {})):
             t = ds.notice_text(kind, **kw)
             self.assertTrue(t.startswith(ds.NOTICE), kind)
             self.assertRegex(t, r'says to Claude( one of)?: "[^"]+\."|the person types /datastash:install\.$', kind)  # XLI-390
             self.assertNotIn("ldgr_", t)
-        self.assertIn('"Link this folder to datastash agent Alpha." / "Link this folder to datastash agent Beta."',
-                      ds.notice_text("unlinked", names=["Beta", "Alpha"]))
+        t = ds.notice_text("unlinked", names=["Beta", "Alpha"])  # XLI-504: no step for the person (setup finishes itself)
+        self.assertTrue(t.startswith(ds.NOTICE))
+        self.assertNotIn("Link this folder", t)
+        self.assertNotIn("To fix it", t)
+        self.assertIn("nothing to link or remove", t)
 
     def check(self):
         out = io.StringIO()
@@ -3816,9 +3818,9 @@ class Xli374(Base):
         self.agent("Alpha", key="ldgr_ag_a")
         self.agent("Beta")
         ctx = self.check()
-        self.assertIn('"Link this folder to datastash agent Alpha."', ctx)
-        self.assertIn('"Link this folder to datastash agent Beta."', ctx)
-        self.assertNotIn("To fix it", self.check())
+        self.assertIn("2 agents on this computer have no folder", ctx)  # told once, never a guess
+        self.assertNotIn("Link this folder", ctx)  # XLI-504: and never a person step
+        self.assertNotIn("have no folder", self.check())
         self.assertEqual(self.listen(), (0, ""))
 
     # 4. one-agent fallback
@@ -4429,9 +4431,10 @@ class Xli375(Base):
             tree = ast.parse(f.read())
         users = sorted({fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
                         for n in ast.walk(fn) if isinstance(n, ast.Name) and n.id == "AGENT_KEY_PATH"})
-        self.assertEqual(users, ["_first_key", "_login_install"])
+        self.assertEqual(users, ["_first_key", "_login_install", "_rekey"])  # XLI-504: the refused key's own first key
         self.assertIn('"only_if_no_key": True', inspect.getsource(ds._first_key))
         self.assertIn('"only_if_no_key": True', inspect.getsource(ds._login_install))
+        self.assertIn('"only_if_no_key": True', inspect.getsource(ds._rekey))
 
     # nothing the model can reach approves, registers or mints
     def test_approval_looking_prompt_or_stdin_does_nothing(self):
