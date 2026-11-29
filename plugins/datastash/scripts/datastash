@@ -3102,6 +3102,13 @@ def _no_agent_notices(project, me):
     return take_notices([cause])
 
 
+def own_id_part(agent):
+    """XLI-472: "agent_id <id>, " for this session's own agent (an id, never a secret), so the AI sends its own agent_id on
+    connector calls (the plugin adds the proof) without asking ledger_agent_register for it; "" when there is none."""
+    aid = agent.get("agent_id")
+    return f"agent_id {aid.lower()}, " if isinstance(aid, str) and re.fullmatch(AGENT_ID_RE, aid) else ""
+
+
 def _check_counts(agent, key, name, out):
     """The SessionStart check's network part (in a helper thread): sets out["ctx"] and, when there are new items,
     out["ids"] (the ids to mark announced after the line is printed)."""
@@ -3118,7 +3125,7 @@ def _check_counts(agent, key, name, out):
                 ctx = (f'{NOTE}: datastash main (agent workbook {disp(agent["workbook_id"])}): no new items since the last '
                        f"notice{more}. The listener wakes this session when agents write.")
         else:
-            ctx = f'{NOTE}: agent "{name}" (workbook {disp(agent["workbook_id"])}): {what(agent, n)}{more}.'
+            ctx = f'{NOTE}: agent "{name}" ({own_id_part(agent)}workbook {disp(agent["workbook_id"])}): {what(agent, n)}{more}.'
             if n:
                 ctx += " " + inbox_pointer(agent)
         if is_person(agent):
@@ -7080,14 +7087,31 @@ def _proof_server(inp, name):
 
 
 def _own_proof(inp, name, args):
-    """The proof to send on this call, or None: only a call made as this session's own agent, on a datastash connector."""
+    """The proof to send on this call, or None: only a call made as this session's own agent, on a datastash connector.
+    XLI-472: also a ledger_agent_register that names this session's own agent and sends no agent_id (the AI asking
+    for its own agent_id): datastash answers the agent already bound to this proof, never a new one or another agent."""
     tool = name[5:].split("__", 1)[1] if "__" in name[5:] else ""
+    if tool == "ledger_agent_register" and "agent_id" not in args and _proof_server(inp, name):
+        return _own_register_proof(inp, args)
     aid = args.get("agent_id")
     if tool in NO_PROOF_TOOLS or not isinstance(aid, str) or not aid.strip() or not _proof_server(inp, name):
         return None
     agent = agent_for(project_of(inp), me=this_session(inp))
     own = agent.get("agent_id") if agent is not None else None
     if not isinstance(own, str) or own.strip().lower() != aid.strip().lower():
+        return None
+    return read_proof(agent["slug"])
+
+
+def _own_register_proof(inp, args):
+    """XLI-472: this session's agent's proof for a register naming exactly that agent (its name, ignoring case and
+    spaces), or None. Another name (a new agent, a helper, another folder's agent) goes out with no proof, as before."""
+    want = args.get("name")
+    agent = agent_for(project_of(inp), me=this_session(inp))
+    own = agent.get("name") if agent is not None else None
+    if not isinstance(want, str) or not isinstance(own, str) or not own.strip() or want.strip().lower() != own.strip().lower():
+        return None
+    if not isinstance(agent.get("agent_id"), str):
         return None
     return read_proof(agent["slug"])
 
@@ -24217,6 +24241,8 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.59": ("Your agent_id is in the session-start note, and the connector's agent tools (tabs, inbox, hand-offs, "
+               "status) work as your own agent with no reset or new name.",),
     "1.0.57": ("Nothing to adopt: run your shell commands and file edits in this session as usual.",),
     "1.0.56": ("/datastash:install [email] takes only an email and signs in with it; the plugin always names the agent itself.",),
     "1.0.55": ("The sign-in line says to type **datastash sync you@email.com** on every machine you are using.",),

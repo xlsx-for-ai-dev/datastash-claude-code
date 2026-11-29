@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.59**: the connector's agent tools (tabs, inbox, hand-offs, status) work as this folder's own agent after a fresh install, with no reset and no new name: the agent's own agent_id is in the session-start note, and asking datastash for it by this agent's name carries the agent's proof.
 - **1.0.57**: Clean sessions is off unless you turn it on; subagents and the datastash commands run by hand always run; only your own typed line turns it on or off, and datastash confirms it; each refusal is logged and **datastash doctor** shows it.
 - **1.0.56**: **/datastash:install [email]** takes only your email: it installs and signs you in (the emailed code comes next); datastash names each agent itself and never asks for a name (the same folder on a second computer becomes name-2); the example address is refused with one line.
 - **1.0.55**: The sign-in step now says to type **datastash sync you@email.com** on every machine you are using.
