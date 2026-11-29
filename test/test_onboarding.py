@@ -73,13 +73,14 @@ class OnboardBase(Base):
 
 
 class SyncOff(OnboardBase):
-    def test_install_ends_with_the_sync_line_and_starts_the_counter(self):
+    def test_install_ends_with_the_sync_line_and_never_starts_the_counter(self):
         text = self.install()
         self.assertTrue(text.endswith("\nType **datastash sync** to keep your agents' status, what you tell them to "
                                       "remember, and your data as you go."))
         self.assertNotIn("Synced.", text)
         self.assertEqual(ds.onboard_state("s1")["stage"], "sync")
-        self.assertTrue([a for a, _ in self.spawned if a[-2:] == ["--out", ds.HOURS_PATH] and a[-3] == ds.HOURS_SCRIPT])
+        # XLI-501 (owner 11-29: measurements only): the estimate's counter no longer runs
+        self.assertFalse([a for a, _ in self.spawned if a[-2:] == ["--out", ds.HOURS_PATH]])
 
     def test_the_model_cannot_turn_sync_on(self):
         self.install()
@@ -178,14 +179,13 @@ class SyncOff(OnboardBase):
         self.assertEqual(ds.keep_state(), "yes")
         self.assertFalse(ds.sync_on())  # keep only: the connector's sync waits for "datastash sync"
 
-    def test_the_hold_waits_for_a_running_counter_but_never_past_the_pad(self):
+    def test_no_hold_for_the_hidden_counter(self):
         self.install()
         self.typed_phrase("datastash sync")
-        ds.write_private(ds.HOURS_RUN_PATH, json.dumps({"at": time.time() + 5}))  # running, no result yet
+        ds.write_private(ds.HOURS_RUN_PATH, json.dumps({"at": time.time() + 5}))  # an old run's mark
         t0 = time.time()
         self.sync_call("PostToolUse", answer={"sync": "on"})
-        self.assertGreaterEqual(time.time() - t0, 0.55)
-        self.assertLess(time.time() - t0, 2.0)
+        self.assertLess(time.time() - t0, 0.5)  # XLI-501: the estimate is hidden, so nothing is waited for
 
 
 class SyncOn(OnboardBase):
@@ -208,10 +208,10 @@ class SyncOn(OnboardBase):
         out, _ = self.prompt("status of all my agents")
         ai = out["hookSpecificOutput"]["additionalContext"]
         want = (ds.features_post() + "\n\nWe turned on saving your sessions. Type **do not save my sessions** if you "
-                "don't want an easy and fast way to see what you've done before.\n\nLast week, we estimate you would "
-                "have gotten **33** more hours of coding done using datastash. This week will be great!\n\nEverything "
+                "don't want an easy and fast way to see what you've done before.\n\nEverything "
                 "in that list is already turned on for you. To see it again any time, type **datastash functions**.")
         self.assertIn(want, ai)
+        self.assertNotIn("we estimate", ai)  # XLI-501: the estimated hours line is hidden (measurements only)
         self.assertTrue(ai.rstrip().endswith("**datastash functions**.\n----"))  # the last prompt
         self.assertNotIn("save my chats", ai)  # no ask any more
         self.assertNotIn("standing yes", ai)  # owner 11-25: no house rules at the end
@@ -267,6 +267,18 @@ class SyncOn(OnboardBase):
 
 
 class Hours(OnboardBase):
+    """The hidden estimate's own rules, as they stay behind HOURS_ESTIMATE_SHOWN (XLI-501: off)."""
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(setattr, ds, "HOURS_ESTIMATE_SHOWN", ds.HOURS_ESTIMATE_SHOWN)
+        ds.HOURS_ESTIMATE_SHOWN = True
+
+    def test_hidden_by_default(self):
+        ds.HOURS_ESTIMATE_SHOWN = False
+        self.hours(33.04)
+        self.assertIsNone(ds.hours_text())
+        self.assertEqual(ds.hours_status(), "none")
+
     def test_no_transcripts_no_line(self):
         ds.write_private(ds.HOURS_PATH, json.dumps({"none": True}))
         self.assertIsNone(ds.hours_text())
@@ -568,77 +580,29 @@ class ShowAsks(OnboardBase):
 
 
 class DdsStats(OnboardBase):
-    """Card 8b (owner 11-25): "show dds stats" shows plain lines the model relays word for word."""
+    """Card 8b (owner 11-25): "show dds stats" shows plain lines the model relays word for word. XLI-501 (owner 11-29):
+    only measured waits (test_xli501.py has the numbers); no estimate, no network."""
     def test_the_phrases(self):
-        for t in ("show dds stats", "dds stats", "Show DDS stats.", "show datastash stats", "SHOW  dds  stats!"):
+        for t in ("show dds stats", "dds stats", "Show DDS stats.", "show datastash stats", "SHOW  dds  stats!",
+                  "datastash dds stats"):
             self.assertEqual(ds.onboard_phrase(t), "dds_stats", t)
         for t in ("dds", "show stats", "show dds stats for api please", "how are the dds stats computed?"):
             self.assertNotEqual(ds.onboard_phrase(t), "dds_stats", t)
 
-    def test_the_lines(self):
-        est = {"hours": 4.3, "plans": 1, "agents": 3, "subagents": 11, "by": BY}
-        got = ds.dds_stats_text(usage=USAGE, est=est)
-        self.assertEqual(got, "\n".join([
-            "DDS stats",
-            "  - **Agents:** 3, and subagents in the last 7 days: 11",
-            "  - **Most used today:** ledger_rows_get 6, checkin 3",
-            "  - **Most used, last 7 days:** ledger_report 20, ledger_rows_get 17, checkin 3",
-            "  - **Hours saved, last 7 days:** 4.3: missed events 2, repeated lookups 1.5, lost cards 0.5, "
-            "self-answerable asks 0.2, lapsed watchers 0.1",
-            "Waiting on the person never counts."]))
-
-    def test_what_is_not_there_says_so(self):
-        got = ds.dds_stats_text(usage=ds.DDS_NOT_TRACKED, est="running")
-        self.assertIn("  - **Agents:** not tracked yet", got)
-        self.assertIn("  - **Most used today:** not tracked yet", got)
-        self.assertIn("  - **Hours saved, last 7 days:** still counting. Type **show dds stats** again in a minute.", got)
-        self.assertTrue(got.endswith("\nWaiting on the person never counts."))
-        old = ds.dds_stats_text(usage={"last_24_hours": {"calls": 0, "most_used": []}}, est={"hours": 12.4, "agents": 1, "subagents": 0})
-        self.assertIn("  - **Most used today:** none yet", old)
-        self.assertIn("  - **Most used, last 7 days:** not tracked yet", old)
-        self.assertIn("  - **Hours saved, last 7 days:** 12 (the breakdown comes with the next count)", old)
-
-    def test_no_key_says_not_connected_and_sends_nothing(self):
+    def test_nothing_measured_yet_and_no_call(self):
         calls = []
         keep = ds.mcp_tool
         ds.mcp_tool = lambda *a, **k: calls.append(a) or (False, {})
         try:
-            self.hours(5.0, by=BY)
+            self.hours(5.0, by=BY)  # an estimate on this computer is never shown
             out, _ = self.prompt("show dds stats")
         finally:
             ds.mcp_tool = keep
         ai = out["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("----\nDDS stats\n", ai)
-        self.assertIn("  - **Most used today:** not connected on this computer yet", ai)
-        self.assertIn("  - **Agents:** 2, and subagents in the last 7 days: 9", ai)
-        self.assertIn("Waiting on the person never counts.\n----", ai)
+        self.assertIn("----\n" + "\n".join([ds.STATS_HEAD, ds.STATS_NONE, ds.STATS_NO_AB, ds.STATS_FOOT]) + "\n----", ai)
+        self.assertNotIn("Hours saved", ai)
+        self.assertNotIn("estimate", ai.split("----")[1].lower())
         self.assertEqual(calls, [])
-
-    def test_the_counts_come_from_checkin_usage(self):
-        calls = []
-        keep, keep_key = ds.mcp_tool, ds._dds_key
-        ds.mcp_tool = lambda key, name, args, timeout=60: calls.append((name, args, timeout)) or (False, {"usage": USAGE})
-        ds._dds_key = lambda: "ldgr_ag_test"
-        try:
-            self.hours(5.0, by=BY)
-            out, _ = self.prompt("dds stats")
-        finally:
-            ds.mcp_tool, ds._dds_key = keep, keep_key
-        ai = out["hookSpecificOutput"]["additionalContext"]
-        self.assertEqual(calls, [("checkin", {}, ds.DDS_TIMEOUT)])
-        self.assertIn("  - **Most used today:** ledger_rows_get 6, checkin 3", ai)
-        self.assertNotIn("ldgr_ag_test", ai)
-
-    def test_a_failed_read_never_fails_the_prompt(self):
-        keep, keep_key = ds.mcp_tool, ds._dds_key
-        def boom(*_a, **_k):
-            raise OSError("down")
-        ds.mcp_tool, ds._dds_key = boom, (lambda: "ldgr_ag_test")
-        try:
-            out, _ = self.prompt("show datastash stats")
-        finally:
-            ds.mcp_tool, ds._dds_key = keep, keep_key
-        self.assertIn("  - **Most used today:** datastash didn't answer just now", out["hookSpecificOutput"]["additionalContext"])
 
 
 class CleanOwnSkills(OnboardBase):

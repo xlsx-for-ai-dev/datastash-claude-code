@@ -3454,6 +3454,8 @@ def _listen_loop(agent, s, session_id, printer, me=None, mine=None, project=None
     # XLI-307: the project map of each linked git folder, mapped again only when HEAD moves (never for the person).
     start_map_refresher(agent, live)
     start_outbox_sender(agent, live)  # XLI-408: the kept writes go out in the background once datastash answers
+    if not is_person(agent) and printer is None:
+        start_waits_sender(agent, live, hello_stop)  # XLI-501: the measured waits go to the agent's own tabs
 
     def pause(seconds):
         _sleep(seconds, parent)
@@ -3528,6 +3530,15 @@ def _listen_loop(agent, s, session_id, printer, me=None, mine=None, project=None
                         if me is not None and not is_person(agent) and is_main_session(me):
                             log(s, "listen: this session is now the person's datastash main; agent listener stops")
                             return 0
+                        if not is_person(agent) and ab_off(s):
+                            # XLI-501: the person's typed A/B day: no wake for this agent, from the hook or a watch (the
+                            # waits are still measured); the items are marked told, as after a wake
+                            log(s, f"listen: {len(ids)} arrived; no wake (DDS off for the A/B day)")
+                            try:
+                                announce_ids(agent, ids, time.time())
+                            except OSError as e:
+                                log(s, f"listen: announced state not saved ({type(e).__name__})")
+                            continue
                         msg = wake_text(agent, n, ids)
                         log(s, f"listen: wake, {len(ids)} arrived, {n} new")
                         if printer is not None:
@@ -3622,6 +3633,8 @@ def _listen_loop(agent, s, session_id, printer, me=None, mine=None, project=None
                         pause(random.uniform(1.0, 2.0))  # "more" with an empty page: keep a floor
                     continue
                 catching_up = False
+                if fresh and not is_person(agent):
+                    waits_notice(s)  # XLI-501: a notice arrived: the measured wait runs until the agent's next step
                 if fresh and pending_since is None:
                     pending_since = time.time() - (WAKE_GATHER_SECONDS if wait == 0 else 0)
                 elif arrived and pending_since is not None and pending_since > time.time():
@@ -8054,6 +8067,7 @@ def cmd_agent_tool(_args):
     carrying an agent_proof the AI sent: the input with this agent's own proof, or with none (proof_binding). The session id's mark is written first, before the process walk, so a slow box
     can't skip it; the person's main session is never marked."""
     inp = hook_input()
+    waits_hook(inp)  # XLI-501: the measured waits this step ends or starts (a file write only; never fails the call)
     try:  # 1.0.21 (card 8e): a datastash connector answer here means this computer is signed in (a time mark only)
         note_connector_answer(inp)
     except Exception:  # noqa: BLE001
@@ -8317,6 +8331,7 @@ def cmd_prompt(_args):
     """UserPromptSubmit hook: the person typed "datastash main" (or "main datastash") in this session. Records the
     request for this session (bound to its process), or tells the AI in one line why this session can't be main."""
     inp = hook_input()
+    waits_hook(inp)  # XLI-501: the measured waits this prompt ends
     if isinstance(inp.get("prompt"), str) and UNINSTALL_RE.fullmatch(inp["prompt"]) and not installed_here():
         # 1.0.16: nothing of datastash on this computer (a second uninstall, say): the owner's line, shown plainly,
         # before anything else runs (the plugin's folder is gone, so no later step could answer).
@@ -8355,6 +8370,7 @@ def cmd_prompt(_args):
                    or clean_prompt_context(inp) or standing_prompt_context(inp)  # XLI-386: the clean sessions phrases first
                    or watcher_prompt_context(inp)  # XLI-437: "datastash allow watcher PATH" and its list and removal
                    or timers_prompt_context(inp)  # 1.0.18: "turn off timers" / "turn on timers"
+                   or ab_prompt_context(inp)  # XLI-501: "datastash dds off for a day" / "datastash dds on"
                    or self_update_prompt_context(inp) or onboard_prompt_context(inp) or status_prompt_context(inp))
             ctx = onboard_after_status(inp, ctx)  # 1.0.18: the feature list and the chats ask, after the status
         except Exception as e:  # never in the person's way
@@ -12641,6 +12657,7 @@ def _status_check():
     the agent did not write it this turn, the work changed materially, the agent was not reminded in the last 10
     minutes, the project is one the person said yes to, and the server's status door exists. Never loops."""
     inp = hook_input()
+    waits_hook(inp)  # XLI-501: the turn ended: a measured wait for the person starts
     sid = inp.get("session_id")
     if not isinstance(sid, str) or not re.fullmatch(SID_RE, sid):
         return 0
@@ -13206,6 +13223,9 @@ def cmd_status_verify(args):
                 add_outcome(sid, line)
         elif rec.get("kind") in (WATCHER_ALLOW_KIND, WATCHER_DISALLOW_KIND):
             for line in watcher_typed(rec):  # XLI-437: only the person's own typed allow / disallow watcher
+                add_outcome(sid, line)
+        elif rec.get("kind") in AB_KINDS:
+            for line in ab_typed(rec):  # XLI-501: only the person's own typed dds off for a day / dds on
                 add_outcome(sid, line)
     except OSError:
         return 0
@@ -16967,7 +16987,7 @@ SESSIONS_OFF_LINE = "Session saving is off. To turn it back on, type **save my s
 FUNCTIONS_AGAIN_LINE = ("Everything in that list is already turned on for you. To see it again any time, type "
                         "**datastash functions**.")
 FUNCTIONS_PHRASE_RE = re.compile(r"(?:datastash functions|functions datastash)")
-DDS_STATS_PHRASE_RE = re.compile(r"(?:show )?dds stats|show datastash stats")  # card 8b (owner 11-25)
+DDS_STATS_PHRASE_RE = re.compile(r"(?:show )?(?:datastash )?dds stats|show datastash stats")  # card 8b (owner 11-25); XLI-501
 ASKS_PHRASE_RE = re.compile(r"show (?:my )?asks")  # XLI-415 (owner 11-25)
 HOURS_LINE = ("Last week, we estimate you would have gotten **{x}** more hours of coding done using datastash. This week "
               "will be great!")
@@ -17088,8 +17108,17 @@ def with_onboarding(line, sid, after=None):
 # --- the person's own hours (the local counter, scripts/hours_count.py): transcripts are read on this computer only;
 # only its totals are kept (HOURS_PATH), never any text.
 
+# XLI-501 (owner 11-29: "i only want measurements. no estimates please."): the counter is an estimate, so its install
+# line ("Last week, we estimate ...") is hidden and the counter no longer runs, until measured numbers replace it (the
+# measured waits: dds_stats_text).
+HOURS_ESTIMATE_SHOWN = False
+
+
 def hours_kick():
-    """Start the counter in the background (at each install), unless a run is going or a result is recent."""
+    """Start the counter in the background (at each install), unless a run is going or a result is recent. Not while
+    the estimate is hidden (XLI-501)."""
+    if not HOURS_ESTIMATE_SHOWN:
+        return
     try:
         now = time.time()
         run = read_json(HOURS_RUN_PATH, {})
@@ -17115,6 +17144,8 @@ def _hours_done_since(at):
 
 
 def hours_running():
+    if not HOURS_ESTIMATE_SHOWN:
+        return False
     run = read_json(HOURS_RUN_PATH, {})
     at = run.get("at") if isinstance(run, dict) else None
     return isinstance(at, (int, float)) and time.time() - at < HOURS_RUN_MAX and not _hours_done_since(at)
@@ -17129,8 +17160,8 @@ def hours_wait(most=None):
 
 def hours_text():
     """The hours line from the counter's totals, or None: no result yet, no transcripts, or nothing to count. Never a
-    made-up number."""
-    if hours_running():
+    made-up number. XLI-501: None while the estimate is hidden."""
+    if not HOURS_ESTIMATE_SHOWN or hours_running():
         return None
     v = read_json(HOURS_PATH, None)
     if not isinstance(v, dict) or v.get("none"):
@@ -17182,65 +17213,9 @@ def onboard_phrase(text):
     return None
 
 
-# --- card 8b (owner 11-25): "show dds stats" ("dds stats", "show datastash stats"). "every time i ask you for a read i
-# want it. and so will all of our users." Plain lines the model relays word for word: the agents and subagents of the last
-# 7 days and the hours saved (the local hours counter, scripts/hours_count.py: totals only, never text), and the most-used
-# functions (the server's counter, checkin's usage: counts only). Nothing is made up: what isn't there yet says so.
-DDS_STATS_HEAD = "DDS stats"
-DDS_NOT_TRACKED = "not tracked yet"
-DDS_CLOSING = "Waiting on the person never counts."
-DDS_TOP = 5  # functions shown per line
+# --- card 8b (owner 11-25): "show dds stats" ("dds stats", "datastash dds stats", "show datastash stats"). XLI-501
+# (owner 11-29): only measured waits now, never an estimate (the agents, most-used and estimated hours lines are gone).
 DDS_TIMEOUT = 5  # seconds for the one checkin read (the prompt hook has 10)
-DDS_HOURS_PARTS = (("missed", "missed events"), ("lookups", "repeated lookups"), ("polling", "subagent polling"),
-                   ("lost", "lost cards"), ("asks", "self-answerable asks"), ("watchers", "lapsed watchers"))
-
-
-def _dds_hours_fmt(h):
-    return str(int(round(h))) if h >= 10 else (f"{h:.1f}".rstrip("0").rstrip(".") or "0")
-
-
-def _dds_estimate():
-    """The local counter's totals (dict), "running" while it counts, or None (no result: it is started now)."""
-    if hours_running():
-        return "running"
-    v = read_json(HOURS_PATH, None)
-    if not isinstance(v, dict):
-        hours_kick()
-        return "running" if hours_running() else None
-    if os.path.exists(HOURS_PATH) and time.time() - os.path.getmtime(HOURS_PATH) >= HOURS_REUSE:
-        hours_kick()  # an older result is shown now and counted again for the next ask
-    return v
-
-
-def _dds_num(v):
-    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and v >= 0 else None
-
-
-def _dds_agents_line(est):
-    if isinstance(est, dict) and not est.get("none") and _dds_num(est.get("agents")) is not None \
-            and _dds_num(est.get("subagents")) is not None:
-        return f"  - **Agents:** {int(est['agents'])}, and subagents in the last 7 days: {int(est['subagents'])}"
-    if isinstance(est, dict) and est.get("none"):
-        return "  - **Agents:** 0, and subagents in the last 7 days: 0"
-    return f"  - **Agents:** {DDS_NOT_TRACKED}"
-
-
-def _dds_hours_line(est):
-    if est == "running":
-        return "  - **Hours saved, last 7 days:** still counting. Type **show dds stats** again in a minute."
-    if not isinstance(est, dict):
-        return "  - **Hours saved, last 7 days:** not ready yet. Type **show dds stats** again in a minute."
-    if est.get("none"):
-        return "  - **Hours saved, last 7 days:** 0 (no sessions on this computer in the last 7 days)"
-    h = _dds_num(est.get("hours"))
-    if h is None:
-        return "  - **Hours saved, last 7 days:** not ready yet. Type **show dds stats** again in a minute."
-    line = f"  - **Hours saved, last 7 days:** {_dds_hours_fmt(h)}"
-    by = est.get("by") if isinstance(est.get("by"), dict) else None
-    if by is None:
-        return line + " (the breakdown comes with the next count)"
-    parts = [f"{label} {_dds_hours_fmt(_dds_num(by.get(k)))}" for k, label in DDS_HOURS_PARTS if _dds_num(by.get(k))]
-    return line + (": " + ", ".join(parts) if parts else "")
 
 
 def _dds_key():
@@ -17256,41 +17231,670 @@ def _dds_key():
     return None
 
 
-def _dds_usage():
-    """checkin's usage (dict) on this computer's key, or a short reason it isn't there."""
-    key = _dds_key()
-    if key is None:
-        return "not connected on this computer yet"
+# --- XLI-501 (owner 11-29: "I need actual time saved." "i only want measurements. no estimates please."): measured waits.
+# Each real wait of this computer's agents is recorded as it happens, from its own hooks and the server's own ask times:
+#   notice    a notice arrived (the listener saw a new inbox item) until the agent next acted (its next tool call or the
+#             next prompt in its main session);
+#   subagent  a subagent started (the main session's Agent / Task call) until its result was read (a foreground call:
+#             when it returned; one in the background: the main session's next step after the subagent stopped);
+#   ask       an ask opened until the person answered it (datastash's own ask_opened and answer_given times, from the
+#             agent's own event log);
+#   idle      the agent's turn ended until the person typed the next prompt (a wake by anything else is not counted).
+# Only labels and times are kept, never prompt, message, file or tool text. Rows go to the agent's own tabs "Waits: <name>"
+# (key, label, start, end, seconds, dds) and "Waits per day: <name>" (one row per UTC day: the measured waiting, overlaps
+# counted once, split by DDS on and off). The A/B switch: the person's typed **datastash dds off for a day** in an agent's
+# session turns DDS's wake-ups off for that agent only, for 24 hours (its waits are still measured);
+# **datastash dds on** ends it sooner. Actual time saved = waiting in the off window minus waiting in the same length of
+# time right before it (DDS on), same agent, both measured. "datastash dds stats" shows only those measurements.
+WAITS_LABELS = ("notice", "subagent", "ask", "idle")
+WAITS_LABEL_WORDS = {"notice": "notice to next step", "subagent": "subagent to result read", "ask": "ask to answer",
+                     "idle": "idle waiting on the person"}
+WAITS_KEEP = 31 * 86400  # rows kept on this computer (sent ones); the tabs keep them all
+WAITS_MIN_SECONDS = 1  # a wait under a second is not a wait
+WAITS_SEND_EVERY = float(os.environ.get("DATASTASH_WAITS_SEND_EVERY", "300"))  # the listener's send, about every 5 min
+WAITS_TIMELINE_PAGES = 20  # event-log pages read per send (50 events each); the rest at the next send
+WAITS_SID_RECHECK = 600  # a session with no agent of its own is looked up again after this long
+WAITS_TAB = "Waits: {name}"
+WAITS_DAY_TAB = "Waits per day: {name}"
+WAITS_PAGE = 200
+AGENT_EVENTS_PATH = "/api/v1/agent/events"  # XLI-366: the agent's own event log (ledger_agent_status "timeline")
+AB_PATH = os.path.join(CONF, "dds-ab.json")  # {"agents": {slug: [{"from", "until", "by"}]}} (the person's typed switch)
+AB_LENGTH = 86400
+AB_KINDS = ("dds_ab_off", "dds_ab_on")
+AB_OFF_RE = re.compile(r"\s*(?:datastash\s+)?dds\s+off\s+for\s+(?:a|one|1)\s+day\s*[.!]?\s*", re.I)
+AB_ON_RE = re.compile(r"\s*(?:datastash\s+)?dds\s+(?:back\s+)?on\s*[.!]?\s*", re.I)
+AB_OFF_SAYING = "Turning DDS wake-ups off for this agent for 24 hours once the plugin checks you typed it."
+AB_ON_SAYING = "Turning DDS wake-ups back on for this agent once the plugin checks you typed it."
+AB_OFF_DONE = ("DDS wake-ups are off for {agent} until {until}. Its waits are still measured. Type **datastash dds on** "
+               "to turn them back on sooner, and **datastash dds stats** to see the measured difference.")
+AB_OFF_ALREADY = "DDS wake-ups are already off for {agent} until {until}. Nothing changed."
+AB_ON_DONE = "DDS wake-ups are on again for {agent}."
+AB_ON_ALREADY = "DDS wake-ups were already on for {agent}. Nothing changed."
+AB_NO_AGENT = "This folder has no datastash agent, so nothing changed. Type **/datastash:install** first."
+STATS_HEAD = "DDS stats (measured waits only, days in UTC)"
+STATS_NONE = "  - **Measured waits:** none recorded on this computer yet."
+STATS_NO_AB = ("  - **Measured difference:** no A/B day yet. To measure one, type **datastash dds off for a day** in an "
+               "agent's session; DDS wake-ups come back on by themselves after 24 hours.")
+STATS_FOOT = ("Counted: a notice until the agent's next step, a subagent until its result was read, an ask until the "
+              "person answered, and the agent idle until the person typed. Overlapping waits count once.")
+STATS_DAYS = 7
+_WAITS_SAW = {}  # per process: the hook's own session lookup, so a hook resolves its agent once
+
+
+def _waits_path(s):
+    """The small state: the waits still open, the asks not answered yet, the event log's place, the rows file's sent mark."""
+    return os.path.join(STATE, f"waits-{s}.json")
+
+
+def _waits_rows_path(s):
+    """The finished waits, one JSON row a line, appended (only labels and times)."""
+    return os.path.join(STATE, f"waits-{s}.rows")
+
+
+def waits_rows(s, start=0):
+    """(rows, end offset): the finished waits from byte offset start (a half-written last line waits for the next read)."""
     try:
-        err, out = mcp_tool(key, "checkin", {}, timeout=DDS_TIMEOUT)
-    except Exception:  # noqa: BLE001  any network or answer problem: say so, never fail the prompt
-        return "datastash didn't answer just now"
-    u = out.get("usage") if not err and isinstance(out, dict) else None
-    if not isinstance(u, dict):
-        return "datastash didn't answer just now" if err else DDS_NOT_TRACKED
-    return u
+        with open(_waits_rows_path(s), "rb") as f:
+            f.seek(start)
+            data = f.read()
+    except OSError:
+        return [], start
+    whole = data[:data.rfind(b"\n") + 1]  # a half-written last line waits for the next read
+    return waits_rows_from(whole), start + len(whole)
 
 
-def _dds_used(w):
-    if not isinstance(w, dict):
-        return DDS_NOT_TRACKED
-    items = [x for x in w.get("most_used") or [] if isinstance(x, dict) and isinstance(x.get("tool"), str)
-             and _dds_num(x.get("calls")) is not None]
-    if not items:
-        return "none yet"
-    return ", ".join(f"{_clean(x['tool'], 64)} {int(x['calls'])}" for x in items[:DDS_TOP])
+def _waits_read(s):
+    st = read_json(_waits_path(s), None)
+    st = st if isinstance(st, dict) else {}
+    st["new"] = []
+    if not isinstance(st.get("open"), dict):
+        st["open"] = {}
+    for k in ("idle", "sub"):
+        if not isinstance(st["open"].get(k), dict):
+            st["open"][k] = {}
+    if not isinstance(st.get("asks"), dict):
+        st["asks"] = {}
+    return st
 
 
-def dds_stats_text(usage=None, est=None):
-    """The "show dds stats" answer: plain grouped bullets, one closing line."""
-    est = _dds_estimate() if est is None else est
-    usage = _dds_usage() if usage is None else usage
-    if isinstance(usage, dict):
-        today, week = _dds_used(usage.get("last_24_hours")), _dds_used(usage.get("last_7_days"))
-    else:
-        today = week = usage
-    return "\n".join([DDS_STATS_HEAD, _dds_agents_line(est), f"  - **Most used today:** {today}",
-                      f"  - **Most used, last 7 days:** {week}", _dds_hours_line(est), DDS_CLOSING])
+def _waits_update(s, fn):
+    """Read, change and write one agent's waits under its lock. fn(st) answers True when it changed anything."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9\-]{0,63}", str(s or "")):
+        return None
+    ensure_dirs()
+    lock = open(_waits_path(s) + ".lock", "a")
+    try:
+        if fcntl is not None:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        st = _waits_read(s)
+        changed = fn(st)
+        new = st.pop("new", [])
+        if new:
+            fd = os.open(_waits_rows_path(s), os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            with os.fdopen(fd, "a") as f:
+                f.write("".join(json.dumps(r) + "\n" for r in new))
+        if changed or new:
+            st.setdefault("since", time.time())
+            write_private(_waits_path(s), json.dumps(st))
+        return st
+    finally:
+        lock.close()
+
+
+def _waits_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and v >= 0
+
+
+def ab_windows(s):
+    v = read_json(AB_PATH, {})
+    w = (v.get("agents") or {}).get(s) if isinstance(v.get("agents"), dict) else None
+    return [x for x in w if isinstance(x, dict) and _waits_num(x.get("from")) and _waits_num(x.get("until"))] \
+        if isinstance(w, list) else []
+
+
+def ab_off(s, at=None):
+    """True while the person's typed A/B switch has DDS wake-ups off for agent s (at: that time; default now)."""
+    at = time.time() if at is None else at
+    return any(w["from"] <= at < w["until"] for w in ab_windows(s))
+
+
+def ab_mode(s, at):
+    return "off" if ab_off(s, at) else "on"
+
+
+def _ab_set(s, on, now=None):
+    """The switch for agent s: off for AB_LENGTH from now, or on now (an open window ends now). Answers (changed, until)."""
+    now = time.time() if now is None else now
+    ensure_dirs()
+    lock = open(AB_PATH + ".lock", "a")
+    try:
+        if fcntl is not None:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        v = read_json(AB_PATH, {})
+        agents = v.get("agents") if isinstance(v.get("agents"), dict) else {}
+        wins = [x for x in agents.get(s) or [] if isinstance(x, dict) and _waits_num(x.get("from"))
+                and _waits_num(x.get("until"))]
+        live = [x for x in wins if x["from"] <= now < x["until"]]
+        if not on:
+            if live:
+                return False, live[-1]["until"]
+            wins.append({"from": now, "until": now + AB_LENGTH, "by": "typed"})
+            until = now + AB_LENGTH
+        else:
+            if not live:
+                return False, None
+            for x in live:
+                x["until"] = now
+            until = None
+        agents[s] = wins[-50:]
+        write_private(AB_PATH, json.dumps({"agents": agents}))
+        return True, until
+    finally:
+        lock.close()
+
+
+def _waits_row(s, label, start, end, rid=None):
+    """One finished wait, or None (not a wait: under a second, or an end before its start)."""
+    if not (_waits_num(start) and _waits_num(end)) or end - start < WAITS_MIN_SECONDS or label not in WAITS_LABELS:
+        return None
+    rid = rid or f"{label}-{int(start * 1000)}-{secrets.token_hex(3)}"
+    return {"key": rid, "label": label, "start": round(start, 3), "end": round(end, 3),
+            "seconds": int(round(end - start)), "dds": ab_mode(s, start)}
+
+
+def _waits_add(st, s, label, start, end, rid=None):
+    r = _waits_row(s, label, start, end, rid)
+    if r is None:
+        return False
+    st["new"].append(r)
+    return True
+
+
+def _waits_close_subs(st, s, now):
+    """A background subagent that stopped: its result is read at the main session's next step (now)."""
+    changed = False
+    for k, v in list(st["open"]["sub"].items()):
+        if isinstance(v, dict) and _waits_num(v.get("stopped")) and v["stopped"] <= now:
+            _waits_add(st, s, "subagent", v.get("at"), now)
+            del st["open"]["sub"][k]
+            changed = True
+    return changed
+
+
+def _waits_agent(inp):
+    """The slug of this hook's session's own agent, or None (no agent here, the person's main session, a folder left off,
+    or a subagent's own hook). Looked up once per session (a miss again after WAITS_SID_RECHECK)."""
+    sid = inp.get("session_id") if isinstance(inp, dict) else None
+    if not isinstance(sid, str) or not re.fullmatch(SID_RE, sid):
+        return None
+    if sid in _WAITS_SAW:
+        return _WAITS_SAW[sid]
+    path = os.path.join(STATE, f"waits-sid-{sid}.json")
+    v = read_json(path, {})
+    if isinstance(v.get("slug"), str) and os.path.exists(conf_path(v["slug"])):
+        _WAITS_SAW[sid] = v["slug"]
+        return v["slug"]
+    if _waits_num(v.get("none_at")) and time.time() - v["none_at"] < WAITS_SID_RECHECK:
+        return None
+    s = None
+    try:
+        if not off_here(inp) and not is_main_session(this_session(inp)):
+            a = _own_agent(inp)
+            s = a["slug"] if a is not None else None
+    except Exception:  # noqa: BLE001  can't tell: nothing recorded
+        s = None
+    try:
+        ensure_dirs()
+        write_private(path, json.dumps({"slug": s} if s else {"none_at": time.time()}))
+    except OSError:
+        pass
+    _WAITS_SAW[sid] = s
+    return s
+
+
+def _person_prompt(inp):
+    p = inp.get("prompt")
+    return isinstance(p, str) and not p.lstrip().startswith(("<task-notification", "<system-reminder"))
+
+
+def waits_hook(inp, now=None):
+    """Every hook the plugin runs calls this first (PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit, Stop,
+    SubagentStop): the waits this step opens or ends, for this session's own agent. Never fails a hook."""
+    try:
+        return _waits_hook(inp, time.time() if now is None else now)
+    except Exception as e:  # noqa: BLE001
+        try:
+            log("status", f"waits: {type(e).__name__}")
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+
+def _waits_hook(inp, now):
+    if not isinstance(inp, dict):
+        return None
+    ev = inp.get("hook_event_name")
+    sub_stop = ev == "SubagentStop"
+    if inp.get("agent_id") and not sub_stop:
+        return None  # a subagent's own tool calls: not the agent's waits
+    if ev not in ("PreToolUse", "PostToolUse", "PostToolUseFailure", "UserPromptSubmit", "Stop", "SubagentStop"):
+        return None
+    if ev in ("PostToolUse", "PostToolUseFailure") and inp.get("tool_name") not in ("Agent", "Task"):
+        return None  # nothing to end: no file is read
+    s = _waits_agent(inp)
+    if s is None:
+        return None
+    sid = inp["session_id"]
+    tool = inp.get("tool_name")
+    tid = inp.get("tool_use_id") if isinstance(inp.get("tool_use_id"), str) else None
+
+    def fn(st):
+        o, changed = st["open"], False
+        if ev in ("PreToolUse", "UserPromptSubmit"):
+            if _waits_num(o.get("notice")) and o["notice"] <= now:
+                _waits_add(st, s, "notice", o["notice"], now)
+                o["notice"] = None
+                changed = True
+            changed = _waits_close_subs(st, s, now) or changed
+            if sid in o["idle"]:
+                if ev == "UserPromptSubmit" and _person_prompt(inp):
+                    _waits_add(st, s, "idle", o["idle"][sid], now)
+                del o["idle"][sid]  # a tool call first: the agent woke by itself, not by the person
+                changed = True
+            if ev == "PreToolUse" and tool in ("Agent", "Task") and tid:
+                o["sub"][tid] = {"at": now, "sid": sid}
+                changed = True
+        elif ev in ("PostToolUse", "PostToolUseFailure") and tool in ("Agent", "Task") and tid in o["sub"]:
+            r = inp.get("tool_response")
+            if ev == "PostToolUse" and isinstance(r, dict) and (r.get("isAsync") is True or r.get("status") == "async_launched"):
+                o["sub"][tid]["agent"] = str(r.get("agentId") or "")[:64] or None  # runs on: read once it stops
+            else:
+                if ev == "PostToolUse":
+                    _waits_add(st, s, "subagent", o["sub"][tid].get("at"), now)  # a foreground result, read now
+                del o["sub"][tid]
+            changed = True
+        elif ev == "Stop":
+            changed = _waits_close_subs(st, s, now)
+            o["idle"][sid] = now  # the latest turn end starts the wait for the person
+            changed = True
+        elif sub_stop:
+            aid = str(inp.get("agent_id") or "")
+            for v in o["sub"].values():
+                if isinstance(v, dict) and v.get("agent") and v["agent"] == aid and not v.get("stopped"):
+                    v["stopped"] = now
+                    changed = True
+        return changed
+
+    return _waits_update(s, fn)
+
+
+def waits_notice(s, now=None):
+    """The listener saw a new inbox item for agent s: a notice wait starts now, unless one is already waiting."""
+    now = time.time() if now is None else now
+
+    def fn(st):
+        if _waits_num(st["open"].get("notice")):
+            return False
+        st["open"]["notice"] = now
+        return True
+
+    try:
+        return _waits_update(s, fn)
+    except Exception as e:  # noqa: BLE001  never in the listener's way
+        log(s, f"waits: notice {type(e).__name__}")
+        return None
+
+
+def _iso(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+def _union_seconds(spans):
+    total, cur = 0.0, None
+    for a, b in sorted(spans):
+        if cur is None or a > cur[1]:
+            if cur is not None:
+                total += cur[1] - cur[0]
+            cur = [a, b]
+        else:
+            cur[1] = max(cur[1], b)
+    return total + (cur[1] - cur[0] if cur is not None else 0.0)
+
+
+def _waits_day(t):
+    return time.strftime("%Y-%m-%d", time.gmtime(t))
+
+
+def waits_by_day(rows):
+    """{day: {"on": seconds, "off": seconds}}: the measured waiting of each UTC day, overlaps counted once (a wait that
+    runs past midnight counts in each day it covers), split by whether DDS was on or off when the wait began."""
+    spans = {}
+    for r in rows:
+        if not isinstance(r, dict) or not (_waits_num(r.get("start")) and _waits_num(r.get("end"))):
+            continue
+        a, b, mode = r["start"], r["end"], "off" if r.get("dds") == "off" else "on"
+        while a < b:
+            day = _waits_day(a)
+            nxt = (int(a // 86400) + 1) * 86400.0
+            spans.setdefault(day, {}).setdefault(mode, []).append((a, min(b, nxt)))
+            a = nxt
+    return {d: {m: _union_seconds(v.get(m, [])) for m in ("on", "off")} for d, v in spans.items()}
+
+
+def _waited_in(rows, a, b):
+    return _union_seconds([(max(r["start"], a), min(r["end"], b)) for r in rows
+                           if isinstance(r, dict) and _waits_num(r.get("start")) and _waits_num(r.get("end"))
+                           and r["end"] > a and r["start"] < b])
+
+
+def ab_results(s, rows, since, now=None):
+    """The measured A/B for agent s: one entry per off window that has ended: its waiting, and the waiting in the same
+    length of time right before it (DDS on), or why there is no comparison."""
+    now = time.time() if now is None else now
+    out = []
+    for w in ab_windows(s):
+        a, b = w["from"], min(w["until"], now)
+        if b <= a:
+            continue
+        if w["until"] > now:
+            out.append({"from": a, "until": w["until"], "open": True})
+            continue
+        n = b - a
+        if not _waits_num(since) or since > a - n:
+            out.append({"from": a, "until": b, "short": True})
+            continue
+        off, on = _waited_in(rows, a, b), _waited_in(rows, a - n, a)
+        out.append({"from": a, "until": b, "off": off, "on": on, "saved": off - on})
+    return out
+
+
+def _hours(sec):
+    h = sec / 3600.0
+    if h < 0.05 and sec > 0:
+        return f"{max(1, int(round(sec / 60)))} min"
+    return f"{h:.1f}".rstrip("0").rstrip(".") + " h"
+
+
+def _md(t):
+    return time.strftime("%b %d", time.gmtime(t)).replace(" 0", " ")
+
+
+def _mdh(t):
+    return time.strftime("%b %d %H:%M UTC", time.gmtime(t)).replace(" 0", " ", 1)
+
+
+def dds_stats_text(now=None):
+    """The "datastash dds stats" answer: only measured waits, per agent and UTC day (DDS on, DDS off), and the measured
+    A/B difference. Never an estimate. From this computer's own records only (no network)."""
+    now = time.time() if now is None else now
+    lines, any_ab = [STATS_HEAD], False
+    first_day = _waits_day(now - (STATS_DAYS - 1) * 86400)
+    for a in sorted(all_agents(), key=lambda x: str(x.get("name")).lower()):
+        if is_person(a):
+            continue
+        st = _waits_read(a["slug"])
+        rows = waits_rows(a["slug"])[0]
+        name = disp(a["name"])
+        days = waits_by_day(rows)
+        for d in sorted((d for d in days if d >= first_day), reverse=True):
+            on, off = days[d]["on"], days[d]["off"]
+            label = time.strftime("%b %d", time.strptime(d, "%Y-%m-%d")).replace(" 0", " ")
+            parts = ([f"{_hours(on)} with DDS on"] if on or not off else []) + ([f"{_hours(off)} with DDS off"] if off else [])
+            lines.append(f"  - **{name}, {label}:** waited " + ", ".join(parts))
+        for r in ab_results(a["slug"], rows, st.get("since"), now):
+            any_ab = True
+            if r.get("open"):
+                lines.append(f"  - **{name}, A/B:** DDS wake-ups are off until {_mdh(r['until'])}; the difference "
+                             "shows once that ends.")
+            elif r.get("short"):
+                lines.append(f"  - **{name}, A/B {_md(r['from'])}:** no difference: waits were not recorded for the "
+                             "whole same length of time before it.")
+            else:
+                n = r["until"] - r["from"]
+                lines.append(f"  - **{name}, A/B {_md(r['from'])}:** waited {_hours(r['off'])} in {_hours(n)} with DDS "
+                             f"off, {_hours(r['on'])} in the {_hours(n)} before with DDS on. Measured difference: "
+                             f"{_hours(abs(r['saved']))} {'less' if r['saved'] >= 0 else 'more'} waiting with DDS on.")
+    if len(lines) == 1:
+        lines.append(STATS_NONE)
+    if not any_ab:
+        lines.append(STATS_NO_AB)
+    lines.append(STATS_FOOT)
+    return "\n".join(lines)
+
+
+# --- the A/B switch, typed by the person (checked by the checker like every typed phrase)
+
+def ab_kind(prompt):
+    if not isinstance(prompt, str) or len(prompt) > 60:
+        return None
+    if AB_OFF_RE.fullmatch(prompt):
+        return "dds_ab_off"
+    if AB_ON_RE.fullmatch(prompt):
+        return "dds_ab_on"
+    return None
+
+
+def ab_prompt_context(inp):
+    """The prompt hook's note for the person's typed **datastash dds off for a day** / **datastash dds on**, or None.
+    Nothing changes here: the checker sets it once the transcript shows the person typed it."""
+    prompt = inp.get("prompt") if isinstance(inp, dict) else None
+    kind = ab_kind(prompt)
+    if kind is None or off_here(inp):
+        return None
+    agent = _own_agent(inp)
+    shape = hook_shape(inp)
+    if agent is None or shape is None:
+        return ("datastash dds: nothing changed. Make no datastash calls and run no command for it. Your whole reply is "
+                "exactly this line: \"" + AB_NO_AGENT + "\"")
+    if not start_check(shape, kind, prompt, {"slug": agent["slug"]}):
+        return None
+    return ("datastash dds: the plugin itself does this once it has checked the person typed it. Make no datastash calls "
+            "and run no command for it. Your whole reply is exactly this line: \""
+            + (AB_OFF_SAYING if kind == "dds_ab_off" else AB_ON_SAYING) + "\"")
+
+
+def ab_typed(rec, now=None):
+    """The checker, after the person's own typed A/B phrase (their typed entry, fresh, used once): the switch for the
+    agent of the session it was typed in. The line for the person."""
+    kind = rec.get("kind")
+    d = rec.get("data") if isinstance(rec.get("data"), dict) else {}
+    s = d.get("slug")
+    if kind not in AB_KINDS or ab_kind(rec.get("prompt")) != kind or not isinstance(s, str) \
+            or not re.fullmatch(r"[a-z0-9][a-z0-9\-]{0,63}", s):
+        return []
+    agent = read_json(conf_path(s), None)
+    if not agent or is_person(dict(agent, slug=s)):
+        return [AB_NO_AGENT]
+    name = disp(agent.get("name") or s)
+    changed, until = _ab_set(s, kind == "dds_ab_on", now)
+    log(s, f"dds a/b: wake-ups {'on' if kind == 'dds_ab_on' else 'off'} ({'changed' if changed else 'unchanged'}), "
+           "typed by the person")
+    if kind == "dds_ab_off":
+        return [(AB_OFF_DONE if changed else AB_OFF_ALREADY).format(agent=name, until=_mdh(until))]
+    return [(AB_ON_DONE if changed else AB_ON_ALREADY).format(agent=name)]
+
+
+# --- the send: the asks from datastash's own event log, then the rows to the agent's own tabs (the listener's thread)
+
+def waits_read_asks(agent, key, pages=WAITS_TIMELINE_PAGES):
+    """Read the agent's own event log after the last read: each of its own asks opened (ask_opened) and answered by the
+    person (answer_given), by ask instance, at datastash's own times. Only kinds, times and ids are kept."""
+    s = agent["slug"]
+    st = _waits_read(s)
+    since = st.get("seq") if isinstance(st.get("seq"), int) and not isinstance(st.get("seq"), bool) else 0
+    opened, answered = {}, {}
+    for _ in range(pages):
+        q = urllib.parse.urlencode({"workbook_id": agent["workbook_id"], "since_sequence": since})
+        body = api_json("GET", AGENT_EVENTS_PATH + "?" + q, key, timeout=30)
+        evs = body.get("events") if isinstance(body, dict) else None
+        if not isinstance(evs, list):
+            break
+        for e in evs:
+            if not isinstance(e, dict):
+                continue
+            corr, at = e.get("correlation_id"), _when(e.get("at"))
+            if not isinstance(corr, str) or not re.fullmatch(ANSWER_ID_RE, corr) or at is None:
+                continue
+            if e.get("kind") == "ask_opened" and e.get("mine") is True:
+                opened.setdefault(corr.lower(), at)
+            elif e.get("kind") == "answer_given":
+                answered.setdefault(corr.lower(), at)
+        last = body.get("last_sequence")
+        if isinstance(last, int) and not isinstance(last, bool) and last > since:
+            since = last
+        if not body.get("more"):
+            break
+
+    def fn(st):
+        asks = st["asks"]
+        for k, at in opened.items():
+            asks.setdefault(k, at)
+        for k, at in answered.items():
+            if k in asks:
+                _waits_add(st, s, "ask", asks.pop(k), at, rid=f"ask-{k}")
+        cut = time.time() - WAITS_KEEP
+        st["asks"] = {k: v for k, v in asks.items() if _waits_num(v) and v >= cut}
+        st["seq"] = since
+        return True
+
+    _waits_update(s, fn)
+    return len(answered)
+
+
+def waits_send(agent, key):
+    """Send the rows not sent yet to the agent's own tab, then the day totals of the days they touch. A private agent's
+    rows stay on this computer. Answers how many rows went."""
+    s = agent["slug"]
+    if is_person(agent) or agent.get("via") or not shares_from(agent):
+        return 0
+    try:
+        waits_read_asks(agent, key)
+    except (ApiError, OSError, ValueError, httpclient.HTTPException) as e:
+        log(s, f"waits: ask times not read ({type(e).__name__})")
+    st = _waits_read(s)
+    mark = st.get("sent_to") if isinstance(st.get("sent_to"), int) and not isinstance(st.get("sent_to"), bool) else 0
+    try:
+        if mark > os.path.getsize(_waits_rows_path(s)):
+            mark = 0  # the rows file was replaced: everything in it goes again (the tab's key keeps one row each)
+    except OSError:
+        return 0
+    todo, end = waits_rows(s, mark)
+    if not todo:
+        return 0
+    name = _clean(agent.get("name"), 64) or s
+    wb = agent["workbook_id"]
+    made = st.get("tabs") if isinstance(st.get("tabs"), list) else []
+    for tab in (WAITS_TAB.format(name=name), WAITS_DAY_TAB.format(name=name)):
+        if tab not in made:
+            _waits_tab(agent, key, tab)
+            made.append(tab)
+    _waits_update(s, lambda st: st.update(tabs=made[-10:]) or True)
+    cells = [{"key": r["key"], "label": WAITS_LABEL_WORDS.get(r["label"], r["label"]), "start": _iso(r["start"]),
+              "end": _iso(r["end"]), "seconds": r["seconds"], "dds": r.get("dds") or "on"} for r in todo]
+    for i in range(0, len(cells), WAITS_PAGE):
+        is_err, body = mcp_tool(key, "ledger_rows_upsert", {"workbook_id": wb, "tab": WAITS_TAB.format(name=name),
+                                                            "rows": cells[i:i + WAITS_PAGE], "key": "key"}, timeout=60)
+        if is_err:
+            raise ApiError(400, body if isinstance(body, dict) else {})
+    days = waits_by_day(waits_rows(s)[0])
+    touched = sorted({_waits_day(t) for r in todo for t in (r["start"], r["end"])})
+    drows = []
+    for d in touched:
+        on, off = (int(round(days.get(d, {}).get(m, 0))) for m in ("on", "off"))
+        drows.append({"key": d, "day": d, "waited_seconds": on + off, "dds_on_seconds": on, "dds_off_seconds": off,
+                      "waited_hours": round((on + off) / 3600, 2)})
+    if drows:
+        is_err, body = mcp_tool(key, "ledger_rows_upsert", {"workbook_id": wb, "tab": WAITS_DAY_TAB.format(name=name),
+                                                            "rows": drows, "key": "key"}, timeout=60)
+        if is_err:
+            raise ApiError(400, body if isinstance(body, dict) else {})
+    def fn(st):
+        st["sent_to"] = end
+        return True
+
+    _waits_update(s, fn)
+    waits_compact(s)
+    return len(todo)
+
+
+WAITS_COMPACT_BYTES = 2 * 1024 * 1024
+
+
+def _waits_tab(agent, key, tab):
+    """The tab keyed by its key column, made once (one that is there already stays as it is)."""
+    try:
+        api_json("POST", "/api/v1/agent/tabs", key, body={"workbook_id": agent["workbook_id"], "name": tab,
+                                                          "key_column": "key", "columns": [{"name": "key", "type": "text"}]},
+                 timeout=30)
+    except ApiError as e:
+        if e.status != 409:
+            raise
+
+
+def waits_compact(s, now=None):
+    """Once the rows file is big, rows older than WAITS_KEEP that were sent are dropped from this computer (the tab keeps
+    them). Under the waits lock, so no row is lost to a hook writing meanwhile."""
+    now = time.time() if now is None else now
+    try:
+        if os.path.getsize(_waits_rows_path(s)) < WAITS_COMPACT_BYTES:
+            return False
+    except OSError:
+        return False
+
+    def fn(st):
+        mark = st.get("sent_to") if isinstance(st.get("sent_to"), int) else 0
+        with open(_waits_rows_path(s), "rb") as f:
+            whole = f.read()
+        head, tail = whole[:mark], whole[mark:]
+        keep = [r for r in waits_rows_from(head) if r["end"] >= now - WAITS_KEEP]
+        text = "".join(json.dumps(r) + "\n" for r in keep).encode("utf-8")
+        tmp = _waits_rows_path(s) + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(text + tail)
+        os.replace(tmp, _waits_rows_path(s))
+        st["sent_to"] = len(text)
+        return True
+
+    _waits_update(s, fn)
+    return True
+
+
+def waits_rows_from(data):
+    """The rows in data (whole lines of the rows file); a line that does not read as a row is skipped."""
+    out = []
+    for line in data.split(b"\n"):
+        try:
+            r = json.loads(line.decode("utf-8")) if line.strip() else None
+        except ValueError:
+            continue
+        if isinstance(r, dict) and _waits_num(r.get("start")) and _waits_num(r.get("end")) and isinstance(r.get("key"), str):
+            out.append(r)
+    return out
+
+
+def waits_sender(agent, live, stop):
+    s = agent["slug"]
+    while not stop.wait(WAITS_SEND_EVERY * random.uniform(0.9, 1.1)):
+        key = live.get("key") if live is not None else None
+        if not key:
+            continue
+        try:
+            n = waits_send(agent, key)
+            if n:
+                log(s, f"waits: sent {n} measured wait rows")
+        except Exception as e:  # noqa: BLE001  never in the listener's way; the rows stay and go next time
+            log(s, f"waits: not sent ({type(e).__name__})")
+
+
+def start_waits_sender(agent, live, stop):
+    if WAITS_SEND_EVERY <= 0 or is_person(agent) or agent.get("via"):
+        return None
+    try:
+        threading.Thread(target=waits_sender, args=(agent, live, stop), daemon=True, name="datastash-waits").start()
+    except Exception:  # noqa: BLE001
+        return None
+    return stop
 
 
 # --- XLI-415 (owner 11-25): "show asks" ("show my asks"). Every open ask across all the person's agents, in one list, from
@@ -23166,6 +23770,7 @@ def _tpc_hook():
     """SessionStart, SubagentStop and SessionEnd: when this folder is on, start the background send and return at once
     (at a session start it finishes any send an earlier session left pending, e.g. a failed session-end send)."""
     inp = hook_input()
+    waits_hook(inp)  # XLI-501: a subagent stopped: its result is read at the main session's next step
     try:
         folder = project_of(inp)
         sid, tp = inp.get("session_id"), inp.get("transcript_path")
@@ -25005,6 +25610,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.67": ("Your real waits are measured now (a notice until your next step, a subagent until you read its result, an ask until the person answers, idle until the person types), timestamps only, in your Waits tab; nothing to adopt.",),
     "1.0.66": ("Installing or updating leaves exactly one datastash copy (your user copy at the newest release); older copies for a project or folder are removed by the plugin; nothing to adopt.",),
     "1.0.65": ("Time estimates are off for now while we improve them: datastash estimate says so in one line; answer how-long questions without it until it says they are back; nothing to adopt.",),
     "1.0.64": ("The email sign-in says \"Check your email\" only once datastash took the request, and says plainly when the code limit was hit and when to try again; nothing to adopt.",),
