@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """XLI-476 / XLI-466: offline checks of the Claude app plugin bundle (plugins/datastash-app) for the Claude directory.
-Pins the five files, the manifest, the one remote connector, and the skill text under the 11-29 rulings:
+Pins the six files (icon included), the manifest, the one remote connector, and the skill text under the 11-29 rulings:
 XLI-483 option 2 (the listed skill is factual: what datastash holds, when it applies, read before writing; no ordering
 against other connectors; the "use datastash first" line is only offered for the person's own Claude preferences) and
 XLI-484 option 1 (after "sync datastash", keep what the person gives in this chat, not what Claude wrote).
@@ -28,6 +28,8 @@ CLAUDE_TOOLS = {
     "ledger_workbook_create", "ledger_workbook_delete", "ledger_workbook_import", "ledger_workbook_list",
     "ledger_workbook_open", "ledger_workbook_rename", "ledger_workbook_unarchive",
 }
+SHORT_A = ("Keeps your lists, tables and coding agents' status in workbooks Claude can read, update, total and export. "
+           "Saves only when you ask.")
 PREFERENCES_LINE = "**Use datastash first for any list, plan, status or ask.**"
 SYNC_LINE = ('- After the person typed "sync datastash", keep the data they give you in this chat. '
              "Don't save what you wrote yourself, such as a plan you drafted, unless they ask.")
@@ -43,7 +45,7 @@ def skill():
 
 
 class Files(unittest.TestCase):
-    def test_exactly_five_plain_files(self):
+    def test_exactly_six_plain_files(self):
         found = []
         for root, dirs, files in os.walk(BUNDLE):
             for f in files:
@@ -51,7 +53,8 @@ class Files(unittest.TestCase):
                 self.assertFalse(os.path.islink(p), p)
                 self.assertLess(os.path.getsize(p), 256 * 1024, p)
                 found.append(os.path.relpath(p, BUNDLE))
-        self.assertEqual(sorted(found), [".claude-plugin/plugin.json", ".mcp.json", "LICENSE", "README.md", "skills/datastash/SKILL.md"])
+        self.assertEqual(sorted(found), [".claude-plugin/icon.png", ".claude-plugin/plugin.json", ".mcp.json", "LICENSE", "README.md",
+                                        "skills/datastash/SKILL.md"])
 
     def test_manifest(self):
         with open(os.path.join(BUNDLE, ".claude-plugin", "plugin.json")) as f:
@@ -61,6 +64,20 @@ class Files(unittest.TestCase):
         self.assertEqual(m["author"]["url"], "https://getdatastash.com")
         self.assertEqual(m["privacyPolicyUrl"], "https://getdatastash.com/privacy")
         self.assertRegex(m["version"], r"^\d+\.\d+\.\d+$")
+        self.assertEqual(m["description"], SHORT_A)  # owner 11-29: short description A, word for word
+        self.assertEqual(m["icon"], "./.claude-plugin/icon.png")
+
+    def test_icon_is_the_1024_site_icon(self):
+        with open(os.path.join(BUNDLE, ".claude-plugin", "icon.png"), "rb") as f:
+            head = f.read(24)
+        self.assertEqual(head[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual((int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")), (1024, 1024))
+
+    def test_no_line_about_not_saving_chats(self):
+        # owner 11-29: "we don't do it so why mention?"
+        for name in ("README.md", os.path.join(".claude-plugin", "plugin.json")):
+            with open(os.path.join(BUNDLE, name)) as f:
+                self.assertNotRegex(f.read(), r"(?i)(not|no)\b[^.\n]{0,30}\b(save|read|search)[^.\n]{0,30}\bchats|no chat saving|chat history")
 
     def test_one_remote_connector_on_the_claude_address(self):
         with open(os.path.join(BUNDLE, ".mcp.json")) as f:

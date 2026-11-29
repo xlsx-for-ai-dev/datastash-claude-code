@@ -11,8 +11,7 @@ leads, tasks or results.
 - For dev datastash users: shows your coding agents' status and the questions they are waiting on, and sends your answers back.
 
 ## What it does not do
-- It does not save, read or search your chats.
-- It does not read Claude's memory, chat history or your files.
+- It does not read Claude's memory or your files.
 - It runs nothing on your computer. Setting up coding agents is done in Claude Code.
 - It takes no payment in chat. A paid workbook is approved on getdatastash.com.
 
