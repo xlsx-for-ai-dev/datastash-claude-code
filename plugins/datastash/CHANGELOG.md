@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.60**: datastash installed in more than one scope (for you and for a project) is now brought to the newest release in every scope by the plugin itself at session start, so a new session never loads an old copy; **datastash doctor** names each copy, says why and who can when a copy could not be updated, and names this folder's agent.
 - **1.0.59**: the connector's agent tools (tabs, inbox, hand-offs, status) work as this folder's own agent after a fresh install, with no reset and no new name: the agent's own agent_id is in the session-start note, and asking datastash for it by this agent's name carries the agent's proof.
 - **1.0.57**: Clean sessions is off unless you turn it on; subagents and the datastash commands run by hand always run; only your own typed line turns it on or off, and datastash confirms it; each refusal is logged and **datastash doctor** shows it.
 - **1.0.56**: **/datastash:install [email]** takes only your email: it installs and signs you in (the emailed code comes next); datastash names each agent itself and never asks for a name (the same folder on a second computer becomes name-2); the example address is refused with one line.

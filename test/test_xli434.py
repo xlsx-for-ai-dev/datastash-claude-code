@@ -170,7 +170,7 @@ class DeferredTools(unittest.TestCase):
 class OlderCopy(Patch):
     def test_older_copy_than_installed_says_the_line_once_per_session(self):
         self.patch("PLUGIN_VERSION", "1.0.30")
-        self.patch("installed_version", lambda root=None: "1.0.31")
+        self.patch("next_session_version", lambda project=None, entries=None: "1.0.31")  # XLI-475
         inp = {"session_id": "t434-resume-1", "source": "resume"}
         self.assertEqual(ds.new_session_line(inp, None), "Start a new session to use datastash 1.0.31.")
         self.assertIsNone(ds.new_session_line(inp, None))
@@ -180,7 +180,7 @@ class OlderCopy(Patch):
     def test_same_or_newer_copy_says_nothing(self):
         self.patch("PLUGIN_VERSION", "1.0.31")
         for disk in ("1.0.31", "1.0.30", None):
-            self.patch("installed_version", lambda root=None, d=disk: d)
+            self.patch("next_session_version", lambda project=None, entries=None, d=disk: d)
             self.assertIsNone(ds.new_session_line({"session_id": "t434-same"}, None))
 
 
