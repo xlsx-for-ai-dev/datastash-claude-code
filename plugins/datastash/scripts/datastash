@@ -1743,9 +1743,29 @@ def project_of(inp):
     repo's session, so it uses that repo's agent (or none) and never sets one up of its own."""
     here = os.environ.get("CLAUDE_PROJECT_DIR") or inp.get("cwd") or os.getcwd()
     try:
-        return worktree_parent(here) or here
+        top, parent = worktree_split(here)
+        if parent is None or worktree_has_agent(here, top):
+            return here  # XLI-509 r2 (M1): a worktree with an agent of its own keeps it (its identity, inbox and status)
+        return parent
     except Exception:  # noqa: BLE001
         return here
+
+
+def worktree_has_agent(here, top):
+    """XLI-509 r2 (M1): an agent on this computer is linked to this worktree itself (a folder in or at its top that
+    covers `here`), as a fleet builder working in its own long-lived worktree is. Only a worktree with none maps to its
+    parent repo's agent."""
+    if not top:
+        return False
+    rh, rt = os.path.realpath(here), os.path.realpath(top)
+    for a in all_agents():
+        for p in a.get("projects") or []:
+            if not isinstance(p, str) or not p:
+                continue
+            rp = os.path.realpath(p)
+            if _within(rp, rt) and _within(rh, rp):
+                return True
+    return False
 
 
 def what(agent, n):
@@ -8319,7 +8339,10 @@ def cmd_agent_tool(_args):
     if said:
         shown = _plain_typed("\n".join(said)) if any("\n" in x for x in said) else " ".join(said)  # as the Stop hook
         person = "datastash: " + shown + (f"\n{person}" if person else "")
-    said_ai = shown_ai("\n".join(said)) if said else None  # XLI-509 D7: the model sees it too (added last)
+    try:  # XLI-509 D7: an uninstall pick line shown now reaches the model too (r2 H1: only the pick's own lines)
+        said_ai = take_shown(sid) if said else None
+    except Exception:  # noqa: BLE001
+        said_ai = None
     try:
         ctx = login_approval_note(inp)
     except Exception:
@@ -8504,10 +8527,9 @@ def cmd_prompt(_args):
     if got is not None:
         line, ai, block = got
         line = _plain_typed(line) if isinstance(line, str) else line  # the plugin's own surface shows no markdown
-        try:  # XLI-509 D7: what the plugin shows the person reaches the model too (a blocked prompt: at the next one)
-            if block and line:
-                remember_shown(sid, line)
-            elif not block:
+        try:  # XLI-509 D7: the uninstall pick's own lines shown earlier reach the model with this prompt (r2 H1: only
+            # those; command_prompt saves a blocked pick line itself)
+            if not block:
                 ai = " ".join(x for x in (take_shown(sid), ai) if x)
         except Exception:  # noqa: BLE001  never in the person's way
             pass
@@ -12825,11 +12847,6 @@ def _status_check():
     login_step_wait(sid)  # card 1: this turn's own sign-in or install step shows its line in this turn
     clean_check_wait(sid)  # XLI-477: this turn's clean sessions change shows its line in this turn
     said = take_outcomes(sid) + take_gone_outcome(sid)  # the checker's line for the person (a refused phrase): no model turn
-    if said:
-        try:  # XLI-509 D7: the turn has ended, so the model gets these lines with the person's next prompt
-            remember_shown(sid, "\n".join(said))
-        except Exception:  # noqa: BLE001
-            pass
     msg = {"systemMessage": "datastash: " + (_plain_typed("\n".join(said)) if any("\n" in x for x in said)
                                              else " ".join(said))} if said else None
     try:  # 1.0.18 (XLI-413): the plugin saves this exchange itself, in the background; the person is told once
@@ -19544,8 +19561,20 @@ def _junk_mark_path():
     return os.path.join(STATE, "junk-sweep.json")
 
 
+def ssh_login():
+    """XLI-509 r2 (H2): this login came in over ssh (SSH_CONNECTION, SSH_CLIENT or SSH_TTY set; a tmux started from it
+    keeps them). Its DISPLAY is a forwarded one (ssh -X), never the person's own desktop."""
+    return any(os.environ.get(k, "").strip() for k in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"))
+
+
+def person_desktop():
+    """XLI-509 r2 (H2): the stricter "person's own computer" for a destructive step: a desktop login (desktop_login)
+    that did not come in over ssh. A fleet box reached with ssh -X (DISPLAY=localhost:10.0) is never one."""
+    return desktop_login() and not ssh_login()
+
+
 def _home_agent_on_desktop(b):
-    if not desktop_login() or _has_folder(b):
+    if not person_desktop() or _has_folder(b):
         return False
     at = b.get("home")
     if isinstance(at, str) and at:
@@ -19557,9 +19586,37 @@ def _home_agent_on_desktop(b):
     return bool(u) and re.fullmatch(re.escape(u) + r"(-\d{1,4})?", b.get("slug") or "") is not None
 
 
+MEDIA_ROOTS = ("/Volumes", "/media", "/mnt", "/run/media", "/net", "/Network", "/cygdrive")
+
+
+def folder_gone(p):
+    """XLI-509 r2 (L2): True only when the folder is surely gone: it does not exist, and the nearest folder above it
+    that exists can be read and is on no removable or network drive's root (/Volumes, /media, /mnt ...). A folder on
+    an unmounted drive (its drive's folder missing, or an empty mount point) is unknown: False, so it is never removed."""
+    try:
+        rp = os.path.abspath(p)
+        if os.path.lexists(rp):
+            return False
+        up = os.path.dirname(rp)
+        while up and not os.path.lexists(up):
+            nxt = os.path.dirname(up)
+            if nxt == up:
+                return False
+            up = nxt
+        if not up or up == os.path.dirname(up) or not os.path.isdir(up):
+            return False  # nothing of its path is left but the root (a drive's whole folder is missing): can't tell
+        if not os.listdir(up):
+            return False  # an empty folder: likely a mount point with its drive not mounted
+        if any(_within(x, r) for x in (rp, os.path.realpath(up)) for r in MEDIA_ROOTS):
+            return False
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def _throwaway_agent(b):
     ps = [p for p in b.get("projects") or [] if isinstance(p, str) and p]
-    return bool(ps) and all(throwaway_folder(p) or not os.path.isdir(p) for p in ps)
+    return bool(ps) and all(folder_gone(p) or (os.path.isdir(p) and throwaway_folder(p)) for p in ps)
 
 
 def junk_kind(b):
@@ -19600,7 +19657,10 @@ def drop_junk(force=False):
                 c = read_json(conf_path(s), None)
                 if not isinstance(c, dict) or junk_kind(dict(c, slug=s)) != kind:
                     continue
-                if kind == "worktree" and not spare_unused_on_server(dict(c, slug=s), allow_kinds=("presence_changed",)):
+                # XLI-509 r2 (H2): every junk kind ("home" too) goes only when datastash shows no use at all (no status
+                # row, no sent message, no event of its own but its start-up presence); a used one stays for the
+                # person's own typed uninstall
+                if not spare_unused_on_server(dict(c, slug=s), allow_kinds=("presence_changed",)):
                     log("junk", f"{s} kept (datastash shows it was used, or can't tell)")
                     continue
                 line = _remove_spare(dict(c, slug=s), keep_box=True)
@@ -19804,6 +19864,11 @@ def login_step_verify(rec, pending=None):
             lines = computer_step(rec, rec["kind"], int(t * 1000))
         else:
             lines = login_uninstall(sid, int(t * 1000))
+            try:  # XLI-509 D7: the uninstall pick's list or result reaches the model too (only these lines, r2 H1)
+                if rec["kind"] == "login_uninstall":
+                    remember_pick(sid, "\n".join(x for x in lines if isinstance(x, str)))
+            except Exception:  # noqa: BLE001
+                pass
         if rec["kind"] not in ("sync_email", "install_email"):
             # XLI-488: a "Check your email" still waiting (shown at a later tool call, or after a slow request) is out
             # of date once a later sign-in step has its result: never shown next to that result
@@ -21447,6 +21512,7 @@ PICK_CLOSED_AI = (f"{CMD_NOTE}: the person's prompt was not a list of agent name
                   "as usual; say nothing more about the uninstall unless they ask.")
 PICK_CANCEL_WORDS = ("cancel", "never mind", "nevermind", "nvm", "stop", "no", "nope", "quit", "exit", "forget it",
                      "skip", "abort", "none", "nothing", "no thanks", "not now")
+PICK_SENTENCE_WORDS = ("e.g", "eg", "i.e", "ie", "etc", "vs", "cf", "viz", "ok", "okay", "pls", "plz", "thx")
 NONE_HERE_LINE = "No datastash agents are set up on this computer. Nothing was removed."
 SHOWN_AI = ('datastash note (what the plugin showed the person; data, information only): the person\'s screen shows these '
             'datastash lines, which you did not see: "{text}" Use them when the person refers to them (the uninstall '
@@ -21472,7 +21538,9 @@ def names_line(text, lst):
         c = t.casefold()
         if q or c in names or difflib.get_close_matches(c, names, n=1, cutoff=0.75):
             continue
-        if re.fullmatch(r"[A-Za-z0-9._\-]+", t) and re.search(r"[0-9._\-]", t):
+        if not q and c.strip(".,;:!?") in PICK_SENTENCE_WORDS:
+            return False  # XLI-509 r2 (L1): "e.g.", "i.e.", "etc." are sentence words, never names: the pick closes
+        if re.fullmatch(r"[A-Za-z0-9._\-]+", t) and re.search(r"[0-9._\-]", t.rstrip(".")):
             continue  # name-shaped ("web-app-2", "wt-4hy2"): a name that is not on the list is refused by name
         f = fold_name(t)
         if f and (f in folded or difflib.get_close_matches(f, folded, n=1, cutoff=0.75)):
@@ -21490,18 +21558,30 @@ def here_list(lst):
     return dict(lst, agents=[a for a in lst["agents"] if a["id"] in mine])
 
 
+# XLI-509 r2 (H1): ONLY the uninstall pick's own lines (its list, a refusal, its result) reach the model, never any other
+# line the plugin shows the person (a fleet key, a sign-in step, an answer), and never a secret: a line with anything
+# key-shaped in it is never saved or sent, whatever its kind.
+SECRET_SHAPES_RE = re.compile(r"(?:ldgr|dsfk|sk|rk|pk|whsec|xoxb|ghp|gho|github_pat)_[A-Za-z0-9_\-]{8,}", re.I)
+
+
 def _shown_path(sid):
-    return os.path.join(STATE, f"shown-{sid}.json")
+    return os.path.join(STATE, f"pick-shown-{sid}.json")
 
 
 def shown_ai(text):
+    if not isinstance(text, str) or SECRET_SHAPES_RE.search(text):
+        return None
     text = re.sub(r"\s+", " ", _plain_typed(text)).strip()[:SHOWN_MAX]
     return SHOWN_AI.format(text=text.replace('"', "'")) if text else None
 
 
-def remember_shown(sid, text):
-    """XLI-509 D7: a line the plugin showed the person while no model turn ran (a blocked prompt, the turn's end)."""
+def remember_pick(sid, text):
+    """XLI-509 D7: one uninstall pick line (the list, a refusal, the result) the plugin showed the person while no model
+    turn ran (a blocked prompt, the checker's step): the model gets it at the next tool call or prompt. Only the uninstall
+    pick's callers call this (r2, H1); a key-shaped line is never saved."""
     if not sid or not re.fullmatch(SID_RE, sid) or not isinstance(text, str) or not text.strip():
+        return
+    if SECRET_SHAPES_RE.search(text):
         return
     rec = read_json(_shown_path(sid), {})
     lines = rec.get("lines") if isinstance(rec, dict) and isinstance(rec.get("lines"), list) else []
@@ -21610,7 +21690,7 @@ def command_prompt(inp):
         if not all_confirmed(prompt, rec):
             _drop(_cmd_path(sid))
             if re.match(r"\s*remove\s+all\b", prompt, re.I):  # a confirm typed wrong: refused, as before
-                return ALL_NOT_CONFIRMED_LINE, None, True
+                return _pick_shown(sid, ALL_NOT_CONFIRMED_LINE)
             return PICK_CLOSED_LINE, PICK_CLOSED_AI, False  # XLI-509 D2: any other prompt goes on as usual
         save_cmd(sid, dict(rec, **base, targets=list(rec["confirm"]["ids"]), confirm=None))
         return _login_uninstall_step(shape, prompt) if rec.get("rest") else (None, UNINSTALL_NOTE_AI.format(list=""), False)
@@ -21626,11 +21706,21 @@ def command_prompt(inp):
         return PICK_CLOSED_LINE, PICK_CLOSED_AI, False
     if got == "confirm":  # "all" alone: show every agent, remove nothing yet
         save_cmd(sid, dict(rec, at=time.time(), confirm=all_confirm(rec["list"])))
-        return all_confirm_lines(rec["list"]), None, True
+        return _pick_shown(sid, all_confirm_lines(rec["list"]))
     if got is None:
-        return pick_refused_line(prompt, rec["list"], own["agent_id"].lower() if own else None), None, True
+        return _pick_shown(sid, pick_refused_line(prompt, rec["list"], own["agent_id"].lower() if own else None))
     save_cmd(sid, dict(rec, **base, targets=got))
     return _login_uninstall_step(shape, prompt) if rec.get("rest") else (None, UNINSTALL_NOTE_AI.format(list=""), False)
+
+
+def _pick_shown(sid, line):
+    """XLI-509 D7: a blocked uninstall pick line (a refusal, the "all" confirm list): the person sees it now, and the
+    model with the next prompt (no model turn runs on a blocked prompt)."""
+    try:
+        remember_pick(sid, _plain_typed(line) if isinstance(line, str) else line)
+    except Exception:  # noqa: BLE001  never in the person's way
+        pass
+    return line, None, True
 
 
 def _install_prompt(inp, shape, base):
@@ -26896,30 +26986,36 @@ WORKTREE_DIR_RE = re.compile(r"(/.+?)/\.claude/worktrees/[^/]+(?:/.*)?")
 def worktree_parent(here):
     """XLI-509 D4: the parent repo's folder of the worktree `here` is in (a git worktree, or .claude/worktrees/NAME),
     else None (a main checkout, a submodule, a bare repo's worktree, no git, or anything it can't read)."""
+    return worktree_split(here)[1]
+
+
+def worktree_split(here):
+    """XLI-509: (the worktree's own top folder, its parent repo's folder) for a folder in a worktree, else (None, None)."""
     if not isinstance(here, str) or not here:
-        return None
+        return None, None
     try:
         rp = os.path.realpath(here)
     except (OSError, ValueError):
-        return None
+        return None, None
     m = WORKTREE_DIR_RE.fullmatch(rp)
     if m and os.path.isdir(m.group(1)):
-        return m.group(1)
+        top = re.match(r"(.+?/\.claude/worktrees/[^/]+)", rp)
+        return (top.group(1) if top else rp), m.group(1)
     d = rp
     for _ in range(64):
         g = os.path.join(d, ".git")
         try:
             if os.path.isdir(g):
-                return None  # a main checkout
+                return None, None  # a main checkout
             if os.path.isfile(g):
                 with open(g, encoding="utf-8", errors="replace") as f:
                     mm = re.match(r"gitdir:\s*(\S.*?)\s*$", f.read(4096).strip())
                 if not mm:
-                    return None
+                    return None, None
                 gd = mm.group(1)
                 gd = os.path.realpath(gd if os.path.isabs(gd) else os.path.join(d, gd))
                 if os.path.basename(os.path.dirname(gd)) != "worktrees":
-                    return None  # a submodule (.git/modules/NAME), never a worktree
+                    return None, None  # a submodule (.git/modules/NAME), never a worktree
                 try:
                     with open(os.path.join(gd, "commondir"), encoding="utf-8", errors="replace") as f:
                         c = f.read(4096).strip() or "../.."
@@ -26927,14 +27023,14 @@ def worktree_parent(here):
                     c = "../.."
                 c = os.path.realpath(c if os.path.isabs(c) else os.path.join(gd, c))
                 parent = os.path.dirname(c) if os.path.basename(c) == ".git" else None
-                return parent if parent and parent != d and os.path.isdir(parent) else None
+                return (d, parent) if parent and parent != d and os.path.isdir(parent) else (None, None)
         except OSError:
-            return None
+            return None, None
         up = os.path.dirname(d)
         if up == d:
-            return None
+            return None, None
         d = up
-    return None
+    return None, None
 
 
 def throwaway_folder(here):

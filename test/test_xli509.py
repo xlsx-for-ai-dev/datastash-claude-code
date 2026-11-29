@@ -32,6 +32,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import test_email_signin  # noqa: E402
+import test_fleet_key  # noqa: E402
 from test_install import ANSWER, LIST_ID, OWN, WB, proof_ok, ds  # noqa: E402
 
 REAL_HERE_LIST = ds.here_list  # test_install's Base sets it to the whole list; these tests keep the real one
@@ -287,7 +288,7 @@ class Pick(EmailSignIn):
         for text in ("shop", "shop, zs", "shop and zs", "web-ap", "MS, zs, shop-2", '"shop"', "all", "this", "wt-4hy2"):
             self.assertTrue(ds.names_line(text, lst), text)
         for text in ("ask MS about shop after lunch", "after", "what was that about?", "please remove shop",
-                     "hello", " ".join(["word"] * 150)):
+                     "hello", " ".join(["word"] * 150), "e.g. shop", "shop, i.e. the old one", "zs etc."):
             self.assertFalse(ds.names_line(text, lst), text)
         for text in ("cancel", "Never mind", "nevermind.", "NO", "stop!"):
             self.assertTrue(ds.pick_cancel(text), text)
@@ -311,6 +312,81 @@ class Pick(EmailSignIn):
         nxt, _ = self.type_names("why?")
         self.assertIn('"nobody-9" is not on the list', nxt["hookSpecificOutput"]["additionalContext"].replace("'", '"'))
         self.assertIsNone(ds.take_shown(SESSION_ONE))  # once
+
+    def test_e_g_in_a_sentence_closes_the_pick(self):
+        self.signed_in_by_code()
+        self.stop()
+        here = self.here_agents(2)
+        self.server_list(here, 0)
+        self.open_pick()
+        v, _ = self.type_names("e.g. here-1")
+        self.assertNotIn("decision", v)
+        self.assertEqual(v["systemMessage"], ds.PICK_CLOSED_LINE)
+        self.assertIsNone(ds.load_cmd(SESSION_ONE))
+        self.assertEqual(self.notes, [])
+
+    def test_only_pick_lines_reach_the_model(self):
+        """r2 H1: another line the plugin shows the person (a sign-in step's) never reaches the model's context."""
+        self.signed_in_by_code()
+        self.stop()
+        ds.add_outcome(SESSION_ONE, "a sign-in line for the person only")
+        out = self.hook(ds.cmd_agent_tool, {"session_id": SESSION_ONE, "hook_event_name": "PostToolUse",
+                                           "tool_name": "Bash", "tool_input": {}, "cwd": self.folder})
+        self.assertIn("a sign-in line for the person only", out["systemMessage"])
+        self.assertNotIn("a sign-in line", out.get("hookSpecificOutput", {}).get("additionalContext", ""))
+        ds.add_outcome(SESSION_ONE, "another line for the person only")
+        self.stop()
+        nxt, _ = self.prompt("thanks")
+        self.assertNotIn("another line", json.dumps(nxt or {}))
+        self.assertFalse(os.path.exists(ds._shown_path(SESSION_ONE)))
+
+
+class FleetKeyNeverToModel(test_fleet_key.FleetKey):
+    """r2 H1: the fleet key is shown to the person once and never reaches the model's context or a pickup file."""
+
+    def every_file_has_no_key(self):
+        for root in {ds.CONF, ds.STATE}:
+            for d, _subs, files in os.walk(root):
+                for f in files:
+                    try:
+                        with open(os.path.join(d, f), "rb") as fh:
+                            data = fh.read()
+                    except OSError:
+                        continue
+                    self.assertNotIn(test_fleet_key.FLEET_KEY.encode(), data, os.path.join(d, f))
+
+    def test_a_fleet_key_line_never_reaches_model_context_or_a_pickup_file(self):
+        key = test_fleet_key.FLEET_KEY
+        for busy in (True, False):
+            self.signed_in_person()
+            self.calls.clear()
+            v, pid = self.prompt("datastash fleet-key create my-fleet --expires 1d")
+            self.check(pid)
+            seen = [v]
+            if busy:  # a busy session: the step's line shows at the next tool call
+                out = self.hook(ds.cmd_agent_tool, {"session_id": "s1", "hook_event_name": "PostToolUse",
+                                                   "tool_name": "Bash", "tool_input": {}, "cwd": self.folder})
+                self.assertIn(key, out["systemMessage"])  # the person sees it once
+                seen.append(out.get("hookSpecificOutput") or {})
+            else:
+                self.assertIn(key, self.stop()["systemMessage"])
+            self.every_file_has_no_key()
+            seen.append(self.stop() or {})
+            nxt, _ = self.prompt("thanks")
+            seen.append((nxt or {}).get("hookSpecificOutput") or {})
+            for x in seen:
+                self.assertNotIn(key, json.dumps(x.get("hookSpecificOutput", x) if isinstance(x, dict) else x))
+            self.assertFalse(os.path.exists(ds._shown_path("s1")))
+            self.every_file_has_no_key()
+        line = ds.FLEET_SHOWN_LINES.format(name="box", until="", key=key)
+        ds.remember_pick("s1", line)  # even a caller by mistake: a key-shaped line is never saved or sent
+        self.assertFalse(os.path.exists(ds._shown_path("s1")))
+        self.assertIsNone(ds.shown_ai(line))
+
+
+for _name in dir(test_fleet_key.FleetKey):
+    if _name.startswith("test_"):
+        setattr(FleetKeyNeverToModel, _name, None)
 
 
 class Folders(EmailSignIn):
@@ -352,6 +428,24 @@ class Folders(EmailSignIn):
         got = ds.agent_for(ds.project_of({"cwd": wt}))
         self.assertEqual(got["slug"], "repo")
         self.assertEqual(ds.auto_name(ds.project_of({"cwd": wt}), None), ("linked", "repo"))
+
+    def test_a_worktree_with_its_own_agent_keeps_it(self):
+        """r2 M1: only a worktree with no agent of its own maps to the parent repo's agent."""
+        repo, wt = self.repo_with_worktree()
+        ds.save_agent("repo-agent", aid(1), akey(1), WB, repo)
+        ds.save_agent("builder", aid(2), akey(2), WB, None)
+        c = ds.read_json(ds.conf_path("builder"), {})
+        c["projects"] = [os.path.realpath(wt)]  # a fleet builder's own long-lived worktree, linked before 1.0.71
+        ds.write_private(ds.conf_path("builder"), json.dumps(c))
+        sub = os.path.join(wt, "src")
+        os.makedirs(sub)
+        for folder in (wt, sub):
+            self.assertEqual(ds.project_of({"cwd": folder}), folder)
+            self.assertEqual(ds.agent_for(ds.project_of({"cwd": folder}))["slug"], "builder", folder)
+        other = os.path.join(repo, ".claude", "worktrees", "agent-x")  # a worktree with no agent: the repo's
+        os.makedirs(other)
+        self.assertEqual(ds.project_of({"cwd": other}), os.path.realpath(repo))
+        self.assertEqual(ds.agent_for(ds.project_of({"cwd": other}))["slug"], "repo-agent")
 
     def test_a_worktree_of_a_repo_with_no_agent_makes_none(self):
         repo, wt = self.repo_with_worktree()
@@ -403,6 +497,11 @@ class Junk(EmailSignIn):
 
     def setUp(self):
         super().setUp()
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        for k in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"):
+            os.environ.pop(k, None)  # a person at their own desktop, unless a test says otherwise
         self.signed_in_by_code()  # web-app: this computer's real agent, in its repo folder
         self.stop()
         self.used = set()  # agent ids datastash shows real use for
@@ -495,6 +594,47 @@ class Junk(EmailSignIn):
         finally:
             os.close(fd)
         self.assertIsNotNone(ds.read_key(user))
+
+    def test_a_used_home_agent_on_a_person_computer_is_kept(self):
+        """r2 H2: a home-folder agent with real use (status rows) is never removed by the sweep."""
+        user = ds.slug(ds.user_name())
+        self.agent(1, user, home=ds.HOME)
+        self.agent(2, f"{user}-2")
+        self.used.add(aid(1))
+        with mock.patch.object(ds, "desktop_login", lambda: True):
+            self.assertEqual(ds.drop_junk(force=True), [f"{user}-2"])
+        self.assertIsNotNone(ds.read_key(user))
+        self.assertNotIn(akey(1), self.removed_keys())
+
+    def test_a_fleet_box_over_ssh_x_keeps_shop_zs_rv_and_magpie(self):
+        """r2 H2: DISPLAY over ssh (ssh -X, or a tmux started from it) is never a person's desktop."""
+        os.environ.update({"DISPLAY": "localhost:10.0", "SSH_CONNECTION": "10.0.0.5 50122 10.0.0.9 22",
+                           "SSH_TTY": "/dev/pts/3"})
+        for k in ("WAYLAND_DISPLAY", "XDG_SESSION_TYPE"):
+            os.environ.pop(k, None)
+        self.assertTrue(ds.desktop_login())
+        self.assertFalse(ds.person_desktop())
+        for n, name in enumerate(("shop", "zs", "rv", "magpie"), start=1):
+            self.agent(n, name, home=ds.HOME)
+            with mock.patch.object(ds, "user_name", lambda name=name: name):
+                self.assertIsNone(ds.junk_kind(ds.read_json(ds.conf_path(name), {}) | {"slug": name}), name)
+                self.assertEqual(ds.drop_junk(force=True), [], name)
+            self.assertIsNotNone(ds.read_key(name), name)
+        self.assertEqual(self.removed_keys(), [])
+
+    def test_a_folder_on_an_unmounted_drive_is_unknown_and_kept(self):
+        """r2 L2: a folder whose drive is not mounted is unknown, never gone, and its agent is never removed."""
+        empty_mount = os.path.join(os.path.dirname(self.folder), "drive-mount")
+        os.makedirs(empty_mount)
+        folders = ["/Volumes/Backup-Drive/proj-x", "/media/someone/usb/proj-y", os.path.join(empty_mount, "proj-z"),
+                   "/no-such-top-folder-509/proj-w"]
+        for n, folder in enumerate(folders, start=1):
+            self.assertFalse(ds.folder_gone(folder), folder)
+            self.agent(n, f"far-{n}", folder)
+        self.assertTrue(ds.folder_gone(os.path.join(os.path.dirname(self.folder), "wt-removed")))
+        self.assertEqual(ds.drop_junk(force=True), [])
+        for n in range(1, len(folders) + 1):
+            self.assertIsNotNone(ds.read_key(f"far-{n}"))
 
     def test_once_an_hour(self):
         self.agent(4, "wt-ddfj", os.path.join(os.path.dirname(self.folder), "wt-DDfJ"))
