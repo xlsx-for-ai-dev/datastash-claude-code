@@ -61,6 +61,7 @@ class OneCopy(test_xli475.Scopes):
         self.assertEqual(st["scopes"][2]["settings"], os.path.join(self.loc, ".claude", "settings.local.json"))
 
     def test_no_user_copy_is_installed_first_then_the_others_go(self):
+        self.user_on(None)  # no user copy: no settings line yet; Claude Code's install turns it on
         self.write(self.project("1.0.29"), self.local("1.0.30"))
         self.assertEqual(ds.self_update(now=1000), "updated")
         self.assertEqual(self.runs(), [
@@ -142,6 +143,63 @@ class OneCopy(test_xli475.Scopes):
         self.assertEqual(fixes, [f"mkdir -p {gone} && cd {gone} && claude plugin uninstall {PID} --scope project "
                                  "--keep-data"])  # another user's folder: no command for this user
 
+    # review H1: a user copy that is listed but turned off never lets another copy go
+    def test_user_copy_off_or_without_its_line_keeps_the_project_and_local_copies(self):
+        for value in (False, None):
+            for scope in ("project", "local"):
+                with self.subTest(user=value, scope=scope):
+                    self.calls[:] = []
+                    if os.path.exists(ds.SELF_UPDATE_FILE):
+                        os.replace(ds.SELF_UPDATE_FILE, ds.SELF_UPDATE_FILE + f".old-{value}-{scope}")
+                    self.user_on(value)
+                    other = self.project("1.0.29") if scope == "project" else self.local("1.0.29")
+                    self.write(self.user("1.0.56"), other)
+                    self.assertEqual(ds.self_update(now=1000), "left")
+                    self.assertFalse([c for c in self.calls if "uninstall" in c[0]])
+                    self.assertEqual(len(self.entries()), 2)
+                    st = ds.read_json(ds.SELF_UPDATE_FILE, {})
+                    self.assertIn("the user copy is turned off", st["scopes"][0]["why"])
+                    self.assertIsNone(ds.removed_copies_line())
+                    lines = ds.version_lines("1.0.56", "1.0.56", self.top, heal=lambda: "recent")
+                    prob = [t for k, t in lines if k == "problem"]
+                    self.assertEqual(len(prob), 1)
+                    self.assertIn("the user copy is turned off", prob[0])
+                    fixes = [t for k, t in lines if k == "fix"]
+                    self.assertEqual(fixes[0], f"claude plugin enable {PID} --scope user")  # first: one copy that loads
+                    self.assertEqual(len(fixes), 2)
+
+    def test_user_copy_off_then_on_the_copy_goes(self):
+        self.user_on(False)
+        self.write(self.user("1.0.56"), self.project("1.0.29"))
+        self.assertEqual(ds.self_update(now=1000), "left")
+        self.user_on(True)
+        self.assertEqual(ds.self_update(now=1000 + ds.SELF_UPDATE_EVERY), "updated")
+        self.assertEqual(self.scopes(), [("user", "1.0.56")])
+
+    # review L1: only project and local entries are ever removed
+    def test_a_second_or_crafted_user_entry_is_never_removed_and_does_not_crash(self):
+        self.write(self.user("1.0.56"), self.user("1.0.29"), dict(self.user("1.0.29"), projectPath=self.proj),
+                   {"scope": "weird", "version": "1.0.29", "projectPath": self.proj})
+        self.assertEqual(ds.extra_copies(self.entries()), [])
+        ds.self_update(now=1000)
+        self.assertFalse([c for c in self.calls if "uninstall" in c[0]])
+        self.assertEqual(len(self.entries()), 4)
+        ds.version_lines("1.0.56", "1.0.56", self.top, heal=lambda: "recent")  # no crash
+
+    # review L2: a custom Claude Code config folder (the one this copy was installed in) holds the user settings
+    def test_the_config_folder_this_copy_was_installed_in_is_honoured(self):
+        cfg = os.path.join(self.top, ".claude")  # this copy: <cfg>/plugins/cache/datastash/datastash/1.0.54
+        self.assertEqual(ds.claude_home_dir(), ds.CLAUDE_DIR)  # no settings.json there yet: ~/.claude
+        with open(os.path.join(cfg, "settings.json"), "w") as f:
+            json.dump({"enabledPlugins": {PID: False}}, f)
+        self.assertEqual(ds.claude_home_dir(), cfg)
+        self.assertEqual(ds._user_settings(), os.path.join(cfg, "settings.json"))
+        self.assertFalse(ds._is_user_settings(os.path.join(ds.HOME, ".claude", "settings.json")))
+        self.assertIs(ds._user_enabled(), False)  # ~/.claude/settings.json says on, but it is not this config's file
+        self.write(self.user("1.0.56"), self.project("1.0.29"))
+        self.assertEqual(ds.self_update(now=1000), "left")  # that user copy is off: the project copy stays
+        self.assertFalse([c for c in self.calls if "uninstall" in c[0]])
+
     def test_the_same_copies_wait_for_the_hour(self):
         gone = os.path.join(self.top, "gone")
         self.write(self.user("1.0.56"), self.project("1.0.29", gone))
@@ -169,6 +227,9 @@ class OneCopy(test_xli475.Scopes):
         real = self.fake_claude
 
         def claude(args, cwd=None):  # as real Claude Code 2.1.332: the uninstall takes the shared line out
+            if args[1] == "enable" and not enable_works:
+                self.calls.append((" ".join(args), cwd))
+                return 1
             rc = real(args, cwd)
             if args[1] in ("uninstall", "enable"):
                 with open(f) as fh:
@@ -214,7 +275,7 @@ class OneCopy(test_xli475.Scopes):
         ds.self_update(now=1000)
         line = ds.removed_copies_line()
         f = ds._tilde(os.path.join(self.proj, ".claude", "settings.json"))
-        self.assertEqual(line, f"Removed an older datastash copy in {ds._tilde(self.proj)}; this changed {f}.")
+        self.assertEqual(line, f"Removed another datastash copy in {ds._tilde(self.proj)}; this changed {f}.")
         self.assertIsNone(ds.removed_copies_line())  # once
         self.assertNotIn("settings.local.json", line)  # a local copy is the person's own file: no line
 

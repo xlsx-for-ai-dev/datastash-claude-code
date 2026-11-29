@@ -15,6 +15,8 @@
 #   4. Another fresh session: the line is not shown again.
 #   5. A second throwaway HOME with only a project copy (no user copy): one session start in that project installs the
 #      user copy at vR first, then removes the project copy.
+#   6. (review H1) A third HOME: the user copy at vR is listed but turned off, a project copy is on: nothing is removed,
+#      and doctor names why with `claude plugin enable ... --scope user` as the first fix.
 # Exit 0 PASS, 1 FAIL, 2 can't run here (no tmux or claude). The throwaway folder goes to ~/trash at the end.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -159,7 +161,7 @@ say "datastash trash: $t"
 # 3
 v="$(session "$H")"; sleep 3; endsession
 sed 's/^/    | /' "$PANE" | grep -i "datastash" | head -5
-line="Removed an older datastash copy in ~/ana; this changed ~/ana/.claude/settings.json."
+line="Removed another datastash copy in ~/ana; this changed ~/ana/.claude/settings.json."
 [[ "$v" == "$VR" ]] && pass "A3: a fresh session loads $v" || fail "A3: the fresh session loaded $v"
 grep -qF "$line" "$PANE" && pass "A3: the person saw: $line" || fail "A3: the project line was not shown"
 for ((i = 0; i < 20; i++)); do [[ "$(caches)" == "$VR" ]] && break; sleep 1; done
@@ -170,7 +172,7 @@ grep -q "installed: user $VR;" <<<"$d" && pass "A3: doctor: installed: user $VR"
 
 # 4
 v="$(session "$H")"; endsession
-grep -qF "Removed an older datastash copy" "$PANE" && fail "A4: the line was shown again" || pass "A4: the line is shown once only"
+grep -qF "Removed another datastash copy" "$PANE" && fail "A4: the line was shown again" || pass "A4: the line is shown once only"
 
 # ---- part B: no user copy, only a project copy
 home b
@@ -186,8 +188,31 @@ endsession
   || fail "B1: $v / $(entries)"
 v="$(session "$H/ana")"; endsession
 [[ "$v" == "$VR" ]] && pass "B2: a fresh session in ~/ana loads the user copy $v" || fail "B2: loaded $v"
-grep -qF "Removed an older datastash copy in ~/ana; this changed ~/ana/.claude/settings.json." "$PANE" \
+grep -qF "Removed another datastash copy in ~/ana; this changed ~/ana/.claude/settings.json." "$PANE" \
   && pass "B2: the person saw the ~/ana line" || fail "B2: no ~/ana line"
+
+# ---- part C (review H1): the user copy is listed but turned off; the project copy is the one that loads
+home c
+mkdir -p "$H/ana"
+pin "v$VP"; cc "$H" plugin marketplace add "$CAT"; cc "$H/ana" plugin install datastash@datastash --scope project
+pin "v$VR"; cc "$H" plugin marketplace update datastash; cc "$H" plugin install datastash@datastash --scope user
+cc "$H" plugin disable datastash@datastash --scope user
+[[ "$(entries)" == "project=$VP user=$VR" ]] && pass "C0: project copy on, user copy $VR off ($(entries))" \
+  || { fail "C0: $(entries)"; exit 1; }
+v="$(session "$H/ana")"
+for ((i = 0; i < 60; i++)); do
+  r="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("result"))' "$H/.config/datastash/state/self-update.json" 2>/dev/null)"
+  [[ -n "$r" && "$r" != "checking" ]] && break; sleep 1
+done
+endsession
+say "session copy $v, self-update result: $r"
+[[ "$(entries)" == "project=$VP user=$VR" ]] && has_ds "$H/ana/.claude/settings.json" \
+  && pass "C1: with the user copy off, the project copy stays (the one copy that loads)" || fail "C1: $(entries)"
+grep -qF "Removed another datastash copy" "$PANE" && fail "C1: a removal line was shown" || pass "C1: no removal line"
+d="$(DIR="$H/ana" ds "$VP" doctor | grep -E '^(problem: version|fix: )')"; echo "$d" | sed 's/^/    | /'
+grep -q "the user copy is turned off in ~/.claude/settings.json" <<<"$d" \
+  && [[ "$(grep '^fix: ' <<<"$d" | head -1)" == "fix: claude plugin enable datastash@datastash --scope user" ]] \
+  && pass "C1: doctor says the user copy is off, with the enable fix first" || fail "C1: doctor's lines"
 
 if ((FAILS)); then say "FAIL ($FAILS)"; exit 1; fi
 say "PASS"

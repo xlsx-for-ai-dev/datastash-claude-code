@@ -44,6 +44,20 @@ class Scopes(Base):
         self.patch("marketplace_catalog", lambda: catalog("v1.0.56", B))
         self.patch("_run_claude", self.fake_claude)
         self.fail_scope = None
+        self.settings = os.path.join(ds.claude_home_dir(), "settings.json")
+        os.makedirs(os.path.dirname(self.settings), exist_ok=True)
+        if os.path.exists(self.settings):
+            os.replace(self.settings, self.settings + f".old-{id(self)}")
+        self.user_on(True)  # XLI-500 review H1: the user copy is turned on, as Claude Code's install leaves it
+
+    def user_on(self, value):
+        """Claude Code's user settings: datastash's enabledPlugins line True / False, or None for no line."""
+        d = ds.read_json(self.settings, {}) if os.path.exists(self.settings) else {}
+        d.setdefault("enabledPlugins", {}).pop(PID, None)
+        if value is not None:
+            d["enabledPlugins"][PID] = value
+        with open(self.settings, "w") as f:
+            json.dump(d, f)
 
     def write(self, *entries):
         with open(os.path.join(self.plugins, "installed_plugins.json"), "w") as f:
@@ -54,6 +68,9 @@ class Scopes(Base):
 
     def fake_claude(self, args, cwd=None):  # Claude Code's update, install and uninstall: only the --scope entry
         self.calls.append((" ".join(args), cwd))   # (project/local: the one for cwd), as real Claude Code 2.1.332
+        if args[:2] == ["plugin", "enable"]:
+            self.user_on(True)
+            return 0
         if args[:2] not in (["plugin", "update"], ["plugin", "install"], ["plugin", "uninstall"]):
             return 0
         scope = args[args.index("--scope") + 1]
@@ -72,6 +89,8 @@ class Scopes(Base):
                 return 1
             rows.append({"scope": scope, "version": "1.0.56"} if scope == "user"
                         else {"scope": scope, "version": "1.0.56", "projectPath": cwd})
+            if scope == "user":
+                self.user_on(True)
         else:
             if not mine:
                 return 1

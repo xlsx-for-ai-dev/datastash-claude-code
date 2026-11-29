@@ -5089,9 +5089,10 @@ def heal_scopes(version, plugins, entries):
 
 
 def extra_copies(entries):
-    """XLI-500: the copies that should not be there: every entry but the first user one and managed ones (an admin's)."""
-    user = next((e for e in entries or [] if e.get("scope") == "user"), None)
-    return [e for e in entries or [] if e is not user and e.get("scope") != "managed"]
+    """XLI-500: the copies that should not be there: the project and local entries (with their folder). Never a user
+    entry (also a second one in a list Claude Code did not write), a managed one (an admin's) or a scope not known."""
+    return [e for e in entries or [] if e.get("scope") in ("project", "local") and isinstance(e.get("projectPath"), str)
+            and e["projectPath"]]
 
 
 def _user_entry(plugins):
@@ -5117,11 +5118,18 @@ def remove_copies(version, plugins, extras):
             continue
         done.add(key)
         rec = {"scope": scope_name(e), "from": e["version"]}
+        if e.get("scope") not in ("project", "local") or not isinstance(e.get("projectPath"), str):
+            continue  # only ever a project or local copy (review L1)
         user = _user_entry(plugins)
         if user is None or version_tuple(user.get("version")) is None \
                 or version_tuple(user["version"]) < version_tuple(version):
             out.append(dict(rec, result="left", why=f"the user copy is not at datastash {version} yet, so this copy "
                                                     "stays for now (the plugin never removes the last copy)"))
+            continue
+        if _user_enabled() is not True:  # review H1: listed is not enough; the user copy must be turned on
+            out.append(dict(rec, result="left", user_off=True,
+                            why=f"the user copy is turned off in {_tilde(_user_settings())}, so this copy stays (it may "
+                                "be the only one that loads); turn the user copy on, then the plugin removes this one"))
             continue
         why = scope_blocked(e, plugins)
         if why and why.endswith("is gone; it is only used there, so it is left as it is"):
@@ -5131,7 +5139,7 @@ def remove_copies(version, plugins, extras):
             out.append(dict(rec, result="left", why=why.replace("can update it", "can remove it")))
             continue
         shared = _is_user_settings(settings_file_of(e))  # a project copy for the home folder: ~/.claude/settings.json
-        was_on = shared and _user_enabled() is True
+        was_on = shared  # the user copy is on (checked just above)
         rc = _run_claude(["plugin", "uninstall", PLUGIN_ID, "--scope", e["scope"], "--keep-data"], cwd=e["projectPath"])
         now = installed_entries_at(plugins)
         still = now is None or any((x.get("scope"), x.get("projectPath")) == key for x in now)
@@ -5152,17 +5160,38 @@ def remove_copies(version, plugins, extras):
     return out
 
 
-def _is_user_settings(f):
-    """True when this settings file is the user settings file (~/.claude/settings.json), also through a link."""
+def claude_home_dir(root=None):
+    """XLI-500 review L2: Claude Code's own config folder, the one this copy was installed in (<config>/plugins/cache/
+    datastash/datastash/<v>, so a custom config folder counts too; the plugin reads no Claude Code env path), when that
+    folder has a settings.json; else ~/.claude."""
     try:
-        return isinstance(f, str) and os.path.realpath(f) == os.path.realpath(os.path.join(CLAUDE_DIR, "settings.json"))
+        root = os.path.realpath(root or os.environ.get("CLAUDE_PLUGIN_ROOT") or PLUGIN_ROOT)
+        if installed_from_marketplace(root):
+            d = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(root)))))
+            if os.path.isfile(os.path.join(d, "settings.json")):
+                return d
+    except (OSError, ValueError):
+        pass
+    return CLAUDE_DIR
+
+
+def _user_settings():
+    """Claude Code's user settings file (its config folder's settings.json, see claude_home_dir)."""
+    return os.path.join(claude_home_dir(), "settings.json")
+
+
+def _is_user_settings(f):
+    """True when this settings file is the user settings file, also through a link."""
+    try:
+        return isinstance(f, str) and os.path.realpath(f) == os.path.realpath(_user_settings())
     except (OSError, ValueError):
         return False
 
 
 def _user_enabled():
-    """datastash's enabledPlugins value in the user settings file (read only): True, False, or None when not set."""
-    v = read_json(os.path.join(CLAUDE_DIR, "settings.json"), {})
+    """datastash's enabledPlugins value in the user settings file (read only): True, False, or None when not set (Claude
+    Code counts a missing line as off)."""
+    v = read_json(_user_settings(), {})
     v = v.get("enabledPlugins") if isinstance(v, dict) else None
     v = v.get(PLUGIN_ID) if isinstance(v, dict) else None
     return v if isinstance(v, bool) else None
@@ -5171,7 +5200,7 @@ def _user_enabled():
 # XLI-500: the person's one line for each project-scope copy removed (its settings file may be shared in a repo); kept
 # here until a session start (or the install's answer) shows it, once.
 COPIES_TOLD_FILE = os.path.join(STATE, "copies-removed.json")
-PROJECT_REMOVED_LINE = "Removed an older datastash copy in {folder}; this changed {file}."
+PROJECT_REMOVED_LINE = "Removed another datastash copy in {folder}; this changed {file}."
 
 
 def note_removed(scopes):
@@ -5323,6 +5352,8 @@ def version_lines(newest, loaded, project, heal=None):
     out = [("note", first),
            ("problem", f"version: datastash is installed in {len(entries)} scope{'s' if len(entries) != 1 else ''} and "
                        f"{what}; {loaded_txt}. Not fixed: {who}.")]
+    if extras and not no_user and _user_enabled() is not True:
+        out.append(("fix", f"claude plugin enable {PLUGIN_ID} --scope user"))  # first: the copy that stays must load
     for e in old:
         w = whys.get(scope_name(e)) or ""
         if e.get("scope") == "user" and not w.startswith("Claude Code's plugins file"):
