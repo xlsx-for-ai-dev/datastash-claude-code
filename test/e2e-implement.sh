@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# e2e-implement.sh (XLI-503): the person's typed "datastash implement" in a real interactive Claude Code on a throwaway
+# HOME, against getdatastash.com, signed in as the selftest test account through the emailed code (x-live XLI-417: the
+# code is read through datastash's selftest door, secret in a file, never printed; the code limit is datastash's own:
+# when it is hit, this waits the time datastash names and tries once more, never loosening anything).
+#  1. a fresh agent: the person types `datastash sync EMAIL`, then `datastash sync CODE` -> Done.
+#  2. refused: `claude -p "datastash implement"` in the same HOME and folder -> the Not done line, no decision written
+#  3. the person types "datastash implement" -> the agent decides every item; `datastash dds list` shows a decision on
+#     every row (none "not decided yet") and the summary ("DDS implementation: NAME", Adopted:) is on screen
+# Then the test account goes back to rest (/datastash:uninstall all). Options: E2E_REF (git ref to install; default the
+# working tree), E2E_CLAUDE_ENV (default /home/xpm/handover/claude-e2e.env), E2E_SELFTEST_SECRET_FILE (default
+# /home/xpm/handover/selftest-oauth.secret), E2E_ACCOUNT (default plugin-e2e), E2E_MODEL (default: Claude Code's own).
+# Exit 0 PASS, 1 FAIL, 2 can't run. Cleanup: tmux session ends, the throwaway HOME goes to ~/trash.
+set -uo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+REPO="$(cd "$HERE/.." && pwd)"
+CLAUDE_BIN="$(command -v claude || true)"
+CLAUDE_ENV="${E2E_CLAUDE_ENV:-/home/xpm/handover/claude-e2e.env}"
+SECRET_FILE="${E2E_SELFTEST_SECRET_FILE:-/home/xpm/handover/selftest-oauth.secret}"
+ACCOUNT="${E2E_ACCOUNT:-plugin-e2e}"
+EMAIL="selftest-oauth-$ACCOUNT@example.invalid"
+MODEL_ARGS=()
+[[ -n "${E2E_MODEL:-}" ]] && MODEL_ARGS=(--model "$E2E_MODEL")
+REAL_HOME="$HOME"
+T="ds503-$$"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/ds-e2e-503.XXXXXX")"
+FAILS=0
+
+say() { printf '[%s] %s\n' "$(date -u +%H:%M:%SZ)" "$*"; }
+pass() { say "PASS $*"; }
+fail() { say "FAIL $*"; FAILS=$((FAILS + 1)); }
+cleanup() {
+  tmux kill-session -t "$T" 2>/dev/null
+  pkill -f "$WORK/" 2>/dev/null; sleep 1; pkill -9 -f "$WORK/" 2>/dev/null
+  mkdir -p "$REAL_HOME/trash"; mv "$WORK" "$REAL_HOME/trash/" 2>/dev/null
+}
+trap cleanup EXIT
+
+command -v tmux >/dev/null || { echo "CAN'T RUN: tmux missing"; exit 2; }
+[[ -n "$CLAUDE_BIN" ]] || { echo "CAN'T RUN: claude missing"; exit 2; }
+[[ -r "$CLAUDE_ENV" ]] || { echo "CAN'T RUN: no Claude login file"; exit 2; }
+[[ -r "$SECRET_FILE" ]] || { echo "CAN'T RUN: no selftest secret file"; exit 2; }
+
+CAT="$WORK/catalog"
+mkdir -p "$CAT/.claude-plugin" "$CAT/plugins"
+if [[ -n "${E2E_REF:-}" ]]; then
+  git -C "$REPO" archive "$E2E_REF" plugins/datastash | tar -x -C "$CAT" || { echo "CAN'T RUN: no ref $E2E_REF"; exit 2; }
+else
+  cp -r "$REPO/plugins/datastash" "$CAT/plugins/"
+fi
+python3 -I - "$REPO/.claude-plugin/marketplace.json" "$CAT/.claude-plugin/marketplace.json" <<'PY' || exit 2
+import json, sys
+cat = json.load(open(sys.argv[1]))
+for p in cat["plugins"]:
+    if p["name"] == "datastash":
+        p["source"] = "./plugins/datastash"
+json.dump(cat, open(sys.argv[2], "w"), indent=2)
+PY
+VERSION="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$CAT/plugins/datastash/.claude-plugin/plugin.json")"
+say "plugin $VERSION (${E2E_REF:-working tree}), Claude Code $("$CLAUDE_BIN" --version | head -n 1)"
+
+cat > "$WORK/launch.sh" <<'EOF'
+#!/usr/bin/env bash
+if [[ -n "${E2E_CLAUDE_ENV_FILE:-}" && -r "$E2E_CLAUDE_ENV_FILE" ]]; then
+  tok="$(sed -n 's/^CLAUDE_CODE_OAUTH_TOKEN=//p' "$E2E_CLAUDE_ENV_FILE" | head -n 1 | tr -d '\r')"
+  tok="${tok#\"}"; tok="${tok%\"}"; tok="${tok#\'}"; tok="${tok%\'}"
+  [[ -n "$tok" ]] && export CLAUDE_CODE_OAUTH_TOKEN="$tok"
+  unset tok
+fi
+unset E2E_CLAUDE_ENV_FILE
+exec "$@"
+EOF
+chmod 700 "$WORK/launch.sh"
+
+h="$WORK/person"; NAME="e2e503-$(date +%s)"; dir="$h/code/$NAME"
+mkdir -p "$dir" "$h/.claude" && git -C "$dir" init -q
+python3 -I - "$h/.claude.json" "$dir" <<'PY'
+import json, sys
+json.dump({"hasCompletedOnboarding": True, "theme": "dark",
+           "projects": {sys.argv[2]: {"hasTrustDialogAccepted": True}}}, open(sys.argv[1], "w"))
+PY
+printf '{"permissions": {"allow": ["Bash", "Read"]}}\n' > "$h/.claude/settings.json"
+PATHS="$(dirname "$CLAUDE_BIN"):/usr/local/bin:/usr/bin:/bin"
+BASE_ENV=(PATH="$PATHS" HOME="$h" USER=person LOGNAME=person LANG=C.UTF-8 ENABLE_CLAUDEAI_MCP_SERVERS=false)
+env -i "${BASE_ENV[@]}" "$CLAUDE_BIN" plugin marketplace add "$CAT" >/dev/null 2>&1 \
+  && env -i "${BASE_ENV[@]}" "$CLAUDE_BIN" plugin install datastash@datastash --scope user >/dev/null 2>&1 \
+  || { fail "plugin not installed"; exit 1; }
+
+pane() { tmux capture-pane -t "$T" -p -J -S -5000 2>/dev/null; }
+flat() { pane | tr -s ' \t\n' ' '; }
+type_line() { tmux send-keys -t "$T" -l -- "$1"; sleep 0.5; tmux send-keys -t "$T" Enter; }
+show_tail() { tmux capture-pane -t "$T" -p -J | grep -v '^[[:space:]]*$' | tail -n "${1:-20}" | sed 's/^/    | /'; }
+wait_until() { local end=$(( $(date +%s) + $2 )); while (( $(date +%s) < end )); do eval "$1" && return 0; sleep 0.5; done; return 1; }
+idle() { local i q=0; for ((i = 0; i < ${1:-600}; i++)); do
+  if tmux capture-pane -t "$T" -p | grep -qE "esc to interrupt"; then q=0; else q=$((q + 1)); fi; ((q >= 6)) && return 0; sleep 1; done; return 1; }
+ds() { local bin; bin="$(find "$h/.claude/plugins" -path '*/scripts/datastash' -type f 2>/dev/null | head -n 1)"
+  (cd "$dir" && env -i "${BASE_ENV[@]}" CLAUDE_PROJECT_DIR="$dir" python3 -I "$bin" "$@"); }
+selftest_code() {
+  python3 -I - "$SECRET_FILE" "$ACCOUNT" <<'PY'
+import json, sys, time, urllib.request
+sec = open(sys.argv[1]).read().strip()
+for _ in range(40):
+    r = urllib.request.Request("https://getdatastash.com/api/v1/selftest/email-code", data=b"{}", method="POST", headers={
+        "content-type": "application/json", "x-datastash-selftest-secret": sec, "x-datastash-selftest-account": sys.argv[2]})
+    with urllib.request.urlopen(r, timeout=20) as f:
+        code = json.loads(f.read()).get("code")
+    if isinstance(code, str) and code.isdigit():
+        print(code)
+        break
+    time.sleep(0.5)
+PY
+}
+wait_secs() {  # the wait datastash's code-limit line names ("Try again in 12 minutes."), in seconds (+30)
+  flat | grep -oE 'Try again in [0-9]+ (second|minute|hour)s?' | tail -n 1 | python3 -I -c '
+import re, sys
+m = re.search(r"(\d+) (second|minute|hour)", sys.stdin.read() or "")
+print((int(m.group(1)) * {"second": 1, "minute": 60, "hour": 3600}[m.group(2)] + 30) if m else 600)'
+}
+
+tmux new-session -d -s "$T" -x 220 -y 50 -c "$dir" \
+  "env -i PATH='$PATHS' HOME='$h' USER=person LOGNAME=person TERM=xterm-256color LANG=C.UTF-8 ENABLE_CLAUDEAI_MCP_SERVERS=false CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 E2E_CLAUDE_ENV_FILE='$CLAUDE_ENV' '$WORK/launch.sh' '$CLAUDE_BIN' --permission-mode default ${MODEL_ARGS[*]}"
+wait_until 'pane | grep -qE "for shortcuts|shift\+tab"' 60 || { fail "claude did not start"; show_tail; exit 1; }
+sleep 4
+
+# 1. sign in (the code limit is datastash's: wait what it says, once)
+signed=0
+for try in 1 2; do
+  idle 60
+  type_line "datastash sync $EMAIL"
+  if wait_until 'flat | grep -qF "says: Check your email for a 6-digit code"' 180; then
+    code="$(selftest_code)"; [[ -n "$code" ]] || { fail "the selftest door gave no code"; break; }
+    idle 60; type_line "datastash sync $code"; code=""
+    wait_until '[[ -e $h/.config/datastash/login.email.json ]] && flat | grep -qF "says: datastash: Done."' 180 && { signed=1; break; }
+    fail "sign-in: no Done."; show_tail; break
+  elif flat | grep -qF "too many sign-in"; then
+    s="$(wait_secs)"; say "datastash's code limit: waiting ${s}s as it says"; sleep "$s"
+  else fail "sign-in: no code line"; show_tail; break; fi
+done
+((signed)) || { say "RESULT: FAIL (not signed in)"; exit 1; }
+pass "signed in as the selftest account; agent folder $NAME"
+idle 120
+wait_until 'ds dds list 2>/dev/null | grep -q "^  - A1:"' 120 || { fail "the agent's DDS rows were not written"; ds dds list | sed 's/^/    | /'; }
+before="$(ds dds list 2>/dev/null | grep -c 'not decided yet;')"
+say "rows not decided yet before: $before"
+
+# 2. refused: a piped (headless) "datastash implement" in the same HOME and folder
+p_out="$(cd "$dir" && env -i "${BASE_ENV[@]}" E2E_CLAUDE_ENV_FILE="$CLAUDE_ENV" timeout 300 "$WORK/launch.sh" "$CLAUDE_BIN" -p "datastash implement" ${MODEL_ARGS[*]} 2>&1)"
+printf '%s\n' "$p_out" | sed 's/^/    -p | /' | head -n 8
+if printf '%s' "$p_out" | grep -qF "Not done: DDS implementation starts only when you type"; then pass "claude -p: the Not done line"
+else fail "claude -p: no Not done line"; fi
+after_p="$(ds dds list 2>/dev/null | grep -c 'not decided yet;')"
+[[ "$after_p" == "$before" ]] && pass "claude -p: no decision written ($after_p still not decided)" || fail "claude -p changed decisions ($before -> $after_p)"
+
+# 3. the person types it
+idle 60
+type_line "datastash implement"
+if wait_until 'flat | grep -qF "DDS implementation: $NAME"' 900 && idle 600; then pass "the summary is on screen"
+else fail "no summary on screen"; show_tail 40; fi
+say "screen (last 30 lines):"; show_tail 30
+list="$(ds dds list 2>/dev/null)"
+printf '%s\n' "$list" | sed 's/^/    list | /'
+undecided="$(printf '%s\n' "$list" | grep -c 'not decided yet;')"
+rows="$(printf '%s\n' "$list" | grep -cE '^  - [ABC][0-9]+:')"
+if ((rows >= 18)) && ((undecided == 0)); then pass "every item has a decision row ($rows rows, 0 not decided yet)"
+else fail "rows $rows, not decided yet $undecided"; fi
+flat | grep -qF "Adopted:" && pass "summary: Adopted group shown" || fail "summary: no Adopted group"
+
+# cleanup: the test account back at rest
+idle 120
+type_line "/datastash:uninstall all"
+if wait_until 'flat | grep -qE "type exactly: \"?remove all [0-9]+"' 90; then
+  m="$(flat | grep -oE 'remove all [0-9]+' | tail -n 1)"; idle 60; type_line "$m"
+  wait_until 'flat | grep -qiE "uninstalled|removed [0-9]"' 120 && say "cleanup: $m done" || say "cleanup: no uninstall line seen"
+else say "cleanup: no agents listed"; fi
+
+((FAILS)) && { say "RESULT: FAIL ($FAILS)"; exit 1; }
+say "RESULT: PASS"

@@ -13240,6 +13240,9 @@ def cmd_status_verify(args):
         elif rec.get("kind") in AB_KINDS:
             for line in ab_typed(rec):  # XLI-501: only the person's own typed dds off for a day / dds on
                 add_outcome(sid, line)
+        elif rec.get("kind") == IMPLEMENT_KIND:  # XLI-503: only the person's own typed "datastash implement"
+            agent = (rec.get("data") or {}).get("agent")
+            grant_typed(IMPLEMENT_KIND, sid, dict(typed, agent=agent if isinstance(agent, str) else None))
     except OSError:
         return 0
     return 0
@@ -17225,6 +17228,8 @@ def onboard_phrase(text):
         return "dds_update"  # XLI-438
     if dds_deliver_phrase(t) is not None:
         return "dds_deliver"  # XLI-438: the answer to the one where-to-deliver question
+    if IMPLEMENT_PHRASE_RE.fullmatch(t):
+        return IMPLEMENT_KIND  # XLI-503: the agent works through its own DDS implementation rows
     return None
 
 
@@ -18584,6 +18589,8 @@ def onboard_prompt_context(inp):
         return ONBOARD_RELAY_AI.format(text=dds_prompt_text(inp))
     if kind == "dds_deliver":  # XLI-439: kept on the account, only after the checker sees the person typed it
         return ONBOARD_RELAY_AI.format(text=dds_deliver_prompt_text(inp))
+    if kind == IMPLEMENT_KIND:  # XLI-503: one `datastash dds implement` run, only after the checker sees the person typed it
+        return implement_prompt_context(inp)
     if kind == "chats_off":  # only narrows: saved at once, no check
         try:
             record_sessions(False)
@@ -25777,6 +25784,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.69": ("When the person types **datastash implement** (or **dds implement**), the plugin gives you a note: run **datastash dds implement**, adopt or decline each item it lists, then show **datastash dds summary** word for word.",),
     "1.0.68": ("The person can type **dds sync** (and **dds sync EMAIL**, **dds sync CODE**) wherever **datastash sync** works, with the same checks; nothing to adopt.",),
     "1.0.67": ("Your real waits are measured now (a notice until your next step, a helper agent until you read its result, an ask until the person answers, idle until the person types), timestamps only, in your Waits tab; nothing to adopt.",),
     "1.0.66": ("Installing or updating leaves exactly one datastash copy (your user copy at the newest release); older copies for a project or folder are removed by the plugin; nothing to adopt.",),
@@ -26620,6 +26628,8 @@ DDS_HELP = """usage:
   datastash dds [list]               your own rows in the "DDS implementation" tab: your decision and datastash's status
   datastash dds adopt ITEM           you use this checklist item (e.g. C12)
   datastash dds decline ITEM REASON  you don't, with a one-line reason; a declined item is never asked about again
+  datastash dds implement            after the person typed "datastash implement": every item you have not decided yet
+  datastash dds summary              then: the person's short lines on what you adopted, declined, and what only they can do
 Setup items A1 to A4 are never declined. The status is datastash's own; nobody sets it. Never show this to the person."""
 
 
@@ -26818,6 +26828,8 @@ def cmd_dds(args):
     if "--folder" in rest:
         i = rest.index("--folder")
         del rest[i:i + 2]
+    if rest and rest[0] in ("implement", "summary"):
+        return cmd_dds_implement(rest[0], args)  # XLI-503: the person's typed "datastash implement"
     agent, here = _agent_here(args)
     if agent is None or is_person(agent):
         print("datastash: no agent here, so there are no DDS implementation rows.")
@@ -26879,6 +26891,258 @@ def cmd_dds(args):
     if undecided:
         lines.append(f"Not decided yet: {', '.join(undecided)}. Decide: datastash dds adopt ID, or datastash dds decline ID "
                      "\"one-line reason\".")
+    print("\n".join(lines))
+    return 0
+
+
+# ------------------------------------------------------------------ 1.0.69 (XLI-503, owner 11-29)
+# The person's typed "datastash implement" (or "dds implement"; case-insensitive, the whole line): the agent goes to the
+# "DDS implementation" tab (the source of truth: every item, how to do it, and its own rows), and decides each of its own
+# items not decided yet: adopt it (do the setup) or decline it with a one-line reason; setup items A1 to A4 are never
+# declined, just done. Each decision goes in its own row (`datastash dds adopt` / `decline`). Then `datastash dds summary`
+# gives the person short lines: adopted, declined, and anything only the person can do. Person-typed only: the prompt
+# hook hands the line to the same checker as "datastash sync", which opens ONE `datastash dds implement` run for this
+# session and agent once the transcript shows the person typed it. A piped, made-up or agent-run line opens nothing.
+IMPLEMENT_PHRASE_RE = re.compile(r"(?:datastash|dds) implement")
+IMPLEMENT_KIND = "implement"
+IMPLEMENT_WAIT = float(os.environ.get("DATASTASH_IMPLEMENT_WAIT", "45"))  # the run waits this long for the checker
+IMPLEMENT_NOTE = "datastash note (DDS implementation; for you, the agent)"
+IMPLEMENT_HEAD = "**DDS implementation: {agent}**"
+IMPLEMENT_NO_AGENT_LINE = "This folder has no datastash agent yet. Type **/datastash:install** first."
+IMPLEMENT_NOT_TYPED_LINE = ("Not done: DDS implementation starts only when you type **datastash implement** yourself. "
+                            "Nothing changed.")
+IMPLEMENT_NOTHING_LINE = "Nothing to implement: every DDS implementation item is already decided for {agent}."
+IMPLEMENT_FAILED_LINE = "Not done: datastash could not be reached just now. Type **datastash implement** again in a minute."
+IMPLEMENT_KEY_LINE = ("Not done: the plugin is still setting up this agent's key. Type **datastash implement** again "
+                      "in a minute.")
+
+
+# The person's summary names each item in a few words (the tab's "what" stays the agent's full line).
+IMPLEMENT_SHORT = {
+    "A1": "latest version", "A2": "own key", "A3": "typed sync", "A4": "signed in", "B6": "wake on messages",
+    "B7": "heartbeat", "B8": "time per card", "B9": "saved chats", "B11": "offline outbox", "C12": "claims",
+    "C13": "hand-offs", "C14": "answer asks", "C15": "timers over polling", "C16": "remember this", "C17": "asks kept current",
+    "C18": "restart at a seam", "C19": "person-typed steps", "C20": "carveout info", "C21": "no secrets in tabs",
+    "C22": "repeats", "C23": "estimates", "C24": "datastash first"}
+IMPLEMENT_GROUPS = (("A", "Setup"), ("B", "Running"), ("C", "Habits"))
+
+
+def _implement_name(iid):
+    return f"{iid} {IMPLEMENT_SHORT[iid]}" if iid in IMPLEMENT_SHORT else iid
+
+
+def _implement_cmd(agent):
+    return "datastash --agent " + shlex.quote(agent["name"])
+
+
+def _implement_sid():
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    return sid if isinstance(sid, str) and re.fullmatch(SID_RE, sid) else None
+
+
+def _implement_path(agent, sid):
+    return os.path.join(STATE, f"dds-implement-{agent['slug']}-{sid}.json")
+
+
+def _dds_order(iid):
+    return iid[:1], int(iid[1:]) if iid[1:].isdigit() else 0
+
+
+def _dds_undecided(rows):
+    """This agent's items not decided yet, in checklist order: a row that says so, or an item with no row yet."""
+    rows = rows if isinstance(rows, dict) else {}
+    out = []
+    for iid, *_rest in dds_items():
+        if iid in DDS_REQUIRED:
+            continue  # setup items are datastash's "adopted (required)": done, never decided
+        c = rows.get(iid)
+        dec = _clean(c.get("decision"), 40) if isinstance(c, dict) else ""
+        if dec in ("", DDS_UNDECIDED):
+            out.append(iid)
+    return out
+
+
+def implement_prompt_context(inp):
+    """The prompt hook's note to the agent for the person's typed "datastash implement" (file checks only: no network)."""
+    agent = None
+    if not off_here(inp):
+        project = project_of(inp)
+        me = this_session(inp)
+        agent, _warn = resolve(project, me=me)
+        if agent is None and _fallback_allowed(project, me):
+            agent = only_agent()  # XLI-374: the one agent with no folder of its own, as at session start
+    if agent is None or is_person(agent):
+        return ONBOARD_RELAY_AI.format(text=IMPLEMENT_NO_AGENT_LINE)
+    if not read_key(agent["slug"]) and not_signed_in(agent):
+        return ONBOARD_RELAY_AI.format(text=SIGN_IN_FIRST_LINE)
+    shape = hook_shape(inp)
+    if shape is None or not start_check(shape, IMPLEMENT_KIND, inp["prompt"], {"agent": agent["name"]}):
+        return ONBOARD_RELAY_AI.format(text=IMPLEMENT_NOT_TYPED_LINE)
+    rows = read_json(_dds_cache_path(agent), {}).get("rows")
+    open_ids = _dds_undecided(rows)
+    cmd = _implement_cmd(agent)
+    return (f"{IMPLEMENT_NOTE}: the person typed \"datastash implement\". Go to your own rows in the \"{DDS_TAB}\" tab "
+            "now; the tab is the source of truth. Your items not decided yet at the last read: "
+            f"{', '.join(open_ids) if open_ids else 'none'}. "
+            f"1. Run `{cmd} dds implement`: it waits for the plugin's check that the person typed this, then lists every "
+            "item you have not decided yet, how to do it and its status. "
+            "2. For each one: adopt it (do its setup yourself now, then "
+            f"`{cmd} dds adopt ID`) or decline it with a one-line reason (`{cmd} dds decline ID \"reason\"`). Setup items "
+            "A1 to A4 are never declined: just do them. Never ask the person to fix setup. "
+            f"3. Run `{cmd} dds summary` and make its output your whole reply, word for word (keep its bold), with "
+            "nothing before or after it. If a command prints one line only (it starts with \"Not done\" or \"Nothing to "
+            "implement\"), your whole reply is that line, word for word.")
+
+
+def _implement_granted(agent, sid):
+    """True when the checker opened this session's one implement run, for this agent."""
+    if not sid or not grant_ok(IMPLEMENT_KIND, sid):
+        return False
+    t = read_json(_grant_path(IMPLEMENT_KIND, sid), {}).get("typed")
+    a = t.get("agent") if isinstance(t, dict) else None
+    return isinstance(a, str) and slug(a) == agent["slug"]
+
+
+def _implement_pending(sid):
+    """True while the checker still holds a typed "datastash implement" of this session to look at."""
+    try:
+        names = os.listdir(STATE)
+    except OSError:
+        return False
+    for n in names:
+        if not (n.startswith("status-pending-") and n.endswith(".json")):
+            continue
+        r = read_json(os.path.join(STATE, n), {})
+        if isinstance(r, dict) and r.get("sid") == sid and r.get("kind") == IMPLEMENT_KIND:
+            return True
+    return False
+
+
+def _implement_item_line(iid, c, fallback):
+    """One item for the agent: what it is, can it be declined, its status, and how to do it (the tab's own text)."""
+    _id, what, _kind, step, who = fallback
+    c = c if isinstance(c, dict) else {}
+    what = _clean(c.get("what"), 300) or what
+    st = _clean(c.get("status"), 20)
+    why = _clean(c.get("why"), 200)
+    fix = _clean(c.get("fix"), 300) or step
+    who = _clean(c.get("who"), 40) or who
+    line = f"  - {iid} ({'setup: never declined' if iid in DDS_REQUIRED else 'adopt or decline'}): {what}"
+    if st:
+        line += f" Status: {st}" + (f" ({why})" if why else "") + "."
+    if fix:
+        line += f" How: {fix}" + (f" ({who})" if who else "") + "."
+        if _fold(who) == "the person":
+            line += " Only the person can do this step: it goes in the summary; never ask them yourself."
+    elif iid[:1] == "C":
+        line += " How: make it your habit from now on."
+    return line
+
+
+def _person_steps(rows):
+    """[(id, the one line the person types)] of this agent's rows only the person can act on (not in use or blocked)."""
+    rows = rows if isinstance(rows, dict) else {}
+    out = []
+    for iid, _what, _kind, step, who in dds_items():
+        c = rows.get(iid)
+        if not isinstance(c, dict) or c.get("decision") == "declined" or c.get("status") not in ("not in use", "blocked"):
+            continue
+        if _fold(str(c.get("who") or who or "")) != "the person":
+            continue
+        fix = step if "**" in (step or "") else (_clean(c.get("fix"), 300) or step)
+        if fix:
+            out.append((iid, fix))
+    return out
+
+
+def implement_summary_text(agent, rows, items):
+    """The person's short lines: what this agent adopted and declined of `items`, and what only the person can do."""
+    rows = rows if isinstance(rows, dict) else {}
+    adopted, declined, left = [], [], []
+    for iid in sorted(items, key=_dds_order):
+        c = rows.get(iid) if isinstance(rows.get(iid), dict) else {}
+        dec = _clean(c.get("decision"), 40)
+        if dec.startswith("adopted"):
+            adopted.append(iid)
+        elif dec == "declined":
+            declined.append(f"  - {_implement_name(iid)}: {_clean(c.get('reason'), 200) or 'declined'}")
+        else:
+            left.append(iid)
+    lines = [IMPLEMENT_HEAD.format(agent=agent["name"])]
+    if adopted:
+        lines.append("Adopted:")
+        for letter, head in IMPLEMENT_GROUPS:
+            got = [_implement_name(i) for i in adopted if i[:1] == letter]
+            if got:
+                lines.append(f"  - {head}: {', '.join(got)}")
+    if declined:
+        lines += ["Declined:"] + declined
+    steps = _person_steps(rows)
+    if steps:
+        lines += ["Only you can do:"] + [f"  - {_implement_name(iid)}: {fix}" for iid, fix in steps]
+    if left:
+        lines += ["Not decided yet:", f"  - {', '.join(_implement_name(i) for i in left)}"]
+    if not (adopted or declined or steps or left):
+        lines.append("  - Nothing changed.")
+    return "\n".join(lines)
+
+
+def cmd_dds_implement(sub, args):
+    """`datastash dds implement` (once the person typed "datastash implement") and `datastash dds summary`."""
+    agent, here = _agent_here(args)
+    if agent is None or is_person(agent):
+        print(IMPLEMENT_NO_AGENT_LINE)
+        return 1
+    sid = _implement_sid()
+    if sub == "implement":
+        deadline, gone = time.time() + IMPLEMENT_WAIT, None
+        while not _implement_granted(agent, sid):
+            now = time.time()
+            if not sid or now >= deadline or (gone is not None and now - gone > 3):
+                print(IMPLEMENT_NOT_TYPED_LINE)  # no check of the person's own typed line opened this run
+                return 1
+            if gone is None and not _implement_pending(sid):
+                gone = now  # the checker is done: its grant (if any) is written within moments
+            time.sleep(0.3)
+        grant_use(IMPLEMENT_KIND, sid)
+    else:
+        run = read_json(_implement_path(agent, sid), {}) if sid else {}
+        if not isinstance(run.get("items"), list):
+            print(IMPLEMENT_NOT_TYPED_LINE)
+            return 1
+    key = read_key(agent["slug"])
+    if not key:
+        print(IMPLEMENT_KEY_LINE)
+        return 1
+    try:
+        if sub == "implement":
+            write_dds_rows(agent, here)
+        rows = read_dds_rows(agent, key) or {}
+    except (ApiError, urllib.error.URLError, httpclient.HTTPException, OSError, ValueError) as e:
+        log(agent["slug"], f"dds implement: not read ({type(e).__name__})")
+        print(IMPLEMENT_FAILED_LINE)
+        return 1
+    if sub == "summary":
+        print(implement_summary_text(agent, rows, run["items"]))
+        return 0
+    open_ids = _dds_undecided(rows)
+    try:
+        ensure_dirs()
+        write_private(_implement_path(agent, sid), json.dumps({"items": open_ids, "at": int(time.time())}))
+    except OSError:
+        pass
+    if not open_ids:
+        print(IMPLEMENT_NOTHING_LINE.format(agent=agent["name"]))
+        return 0
+    cmd = _implement_cmd(agent)
+    full = {it[0]: it for it in dds_items()}
+    lines = [f"DDS implementation, {agent['name']}: {len(open_ids)} item{'s' if len(open_ids) != 1 else ''} not decided "
+             f"yet (from your own rows in the \"{DDS_TAB}\" tab). For each: do it and adopt it, or decline it with a "
+             "one-line reason."]
+    lines += [_implement_item_line(i, rows.get(i), full[i]) for i in open_ids]
+    lines += [f"Record each decision: {cmd} dds adopt ID, or {cmd} dds decline ID \"one-line reason\".",
+              f"When every item is recorded: run {cmd} dds summary and make its output your whole reply, word for word "
+              "(keep its bold). Never show this list to the person."]
     print("\n".join(lines))
     return 0
 
