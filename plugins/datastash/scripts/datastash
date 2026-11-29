@@ -27574,6 +27574,10 @@ def write_dds_rows(agent, here):
     key = read_key(agent["slug"])
     if not key:
         return "no_key"
+    if not os.path.exists(EST_STATE_PATH):
+        # XLI-503 e2e triage: while datastash's estimates choice is unknown here, ask it first, so C23 is never
+        # written as a row that is hidden once the answer says estimates are off (can't reach it: as before)
+        est_fetch(key, timeout=3)
     mark = os.path.join(STATE, f"dds-tab-{agent['slug']}.json")
     if read_json(mark, {}).get("workbook_id") != agent["workbook_id"]:
         _ensure_dds_tab(agent, key)

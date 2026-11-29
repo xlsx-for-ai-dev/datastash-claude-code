@@ -236,6 +236,25 @@ class Checklist(OffState):
         self.assertIn("C23", ds.checklist_text(None, None, version="1.0.65"))
         self.assertEqual(ds._dds_open(rows)[0], ["C23", "C24"])
 
+    def test_dds_rows_written_while_the_choice_is_unknown_ask_first(self):
+        # XLI-503 e2e triage: the first DDS write, before any session start fetched the choice, sent a C23 row
+        self.clear_state()
+        self.stub(ds, OFF)
+        sent = []
+        saved = (ds.mcp_tool, ds.read_dds_rows, ds._ensure_dds_tab)
+        self.addCleanup(lambda: (setattr(ds, "mcp_tool", saved[0]), setattr(ds, "read_dds_rows", saved[1]),
+                                 setattr(ds, "_ensure_dds_tab", saved[2])))
+        ds.mcp_tool = lambda key, tool, args, timeout=None: sent.append(args) or (False, {})
+        ds.read_dds_rows = lambda agent, key: None
+        ds._ensure_dds_tab = lambda agent, key: None
+        self.assertEqual(ds.write_dds_rows(dict(AGENT), harness.ROOT), "written")
+        self.assertIn(("GET", ds.EST_PATH), self.calls)
+        self.assertTrue(ds.est_off())
+        self.assertNotIn("C23", [r.get("item") for r in sent[0]["rows"]])
+        self.calls.clear()
+        ds.write_dds_rows(dict(AGENT), harness.ROOT)  # known now: not asked again
+        self.assertNotIn(("GET", ds.EST_PATH), self.calls)
+
     def test_whats_new_and_version(self):
         self.assertIn("1.0.65", ds.WHATS_NEW)
         self.assertIn("Time estimates are off for now while we improve them", ds.WHATS_NEW["1.0.65"][0])
