@@ -104,9 +104,11 @@ Subcommands (run `datastash help`); `datastash --agent NAME COMMAND ...` runs an
   off NAME                  turn NAME's folders off on this computer (no datastash calls from them), switch it off on
                             datastash with its own key, and move its key file to ~/.config/datastash/off/
   watch                     print one line each time new messages arrive (for a Monitor loop)
-  doctor                    check this machine's setup (hooks firing, Claude Code settings files, plugin enabled, key
+  doctor [--host-proof]     check this machine's setup (hooks firing, Claude Code settings files, plugin enabled, key
                             files, reaching getdatastash.com, the listener) and print each problem with its exact fix;
-                            the cheap checks also run at an agent's first datastash use and in status
+                            the cheap checks also run at an agent's first datastash use and in status. --host-proof:
+                            only what the process table proves for this session (host, proven yes or no, the chain's
+                            shape with paths as patterns, no user names)
   remember FACT             save one fact for every agent in the Team tab, with this agent and today's date
   skills-sync               copy the person's own kept skills onto this computer (the session start runs it)
   self-check                the full-DDS checklist for this folder's agent and what is missing here
@@ -6515,6 +6517,8 @@ def prune_new_session_marks(keep_sid=None):
 
 def cmd_doctor(_args):
     """Every setup check, each with ok/problem/note, and each problem's exact fix."""
+    if _args and _args[0] == "--host-proof":
+        return cmd_host_proof()  # XLI-489: the release's one real-Mac check
     project = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     if is_off(project):
         # XLI-328: nothing is checked against datastash from a folder the person left off (no network call)
@@ -13738,11 +13742,63 @@ def _proc_row(pid):
     try:
         a = subprocess.run(["ps", "-ww", "-o", "ppid=,comm=", "-p", str(pid)], capture_output=True, text=True,
                            timeout=3).stdout.strip()
+        ppid, _, comm = a.partition(" ")
+        if not comm.strip():
+            return None
+        if sys.platform == "darwin":
+            # XLI-489 review L1: the kernel's own argument list (KERN_PROCARGS2), each argument whole; ps's joined
+            # args line is never split (a space inside a path or a setting would read as its own "-p"). Unread: None.
+            argv = _darwin_argv(int(pid))
+            return (int(ppid), comm.strip(), argv) if argv is not None else None
         b = subprocess.run(["ps", "-ww", "-o", "args=", "-p", str(pid)], capture_output=True, text=True,
                            timeout=3).stdout.strip()
-        ppid, _, comm = a.partition(" ")
-        return (int(ppid), comm.strip(), b.split()) if comm.strip() else None
+        return int(ppid), comm.strip(), b.split()
     except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def _parse_procargs2(raw):
+    """macOS KERN_PROCARGS2's buffer as the argument list, each argument whole, or None: argc (a C int), the exec
+    path, NUL padding, then argc NUL-ended arguments (the environment follows; never read)."""
+    try:
+        if not isinstance(raw, (bytes, bytearray)) or len(raw) < 5:
+            return None
+        argc = int.from_bytes(raw[:4], sys.byteorder, signed=True)
+        if not 0 < argc <= 65536:
+            return None
+        end = raw.index(b"\0", 4)  # the end of the exec path
+        k = end
+        while k < len(raw) and raw[k] == 0:
+            k += 1
+        out = []
+        while len(out) < argc:
+            nul = raw.index(b"\0", k)  # an argument cut short by the buffer: unread
+            out.append(bytes(raw[k:nul]).decode("utf-8", "replace"))
+            k = nul + 1
+        return out
+    except (ValueError, IndexError, TypeError):
+        return None
+
+
+def _darwin_argv(pid):
+    """macOS: a process's arguments, each whole, from sysctl KERN_PROCARGS2 (the call ps itself makes), or None."""
+    try:
+        import ctypes
+        libc = _cdll(_libc_name())
+        size = ctypes.c_size_t(ctypes.sizeof(ctypes.c_int))
+        argmax = ctypes.c_int(0)
+        mib = (ctypes.c_int * 2)(1, 8)  # CTL_KERN, KERN_ARGMAX
+        if libc.sysctl(mib, 2, ctypes.byref(argmax), ctypes.byref(size), None, ctypes.c_size_t(0)) != 0:
+            return None
+        if not 0 < argmax.value <= (1 << 24):
+            return None
+        buf = ctypes.create_string_buffer(argmax.value)
+        size = ctypes.c_size_t(argmax.value)
+        mib = (ctypes.c_int * 3)(1, 49, int(pid))  # CTL_KERN, KERN_PROCARGS2, pid
+        if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, ctypes.c_size_t(0)) != 0:
+            return None
+        return _parse_procargs2(buf.raw[:min(size.value, argmax.value)])
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -13858,22 +13914,51 @@ STARTED_LINE = ("Not done: this Claude Code was started from another Claude Code
                 "and type it again. Nothing changed.")
 UNPROVEN_HOST_LINE = ("Not done: datastash couldn't confirm this is the Claude desktop app or VS Code, so it can't tell "
                       "that you typed it. Type it in Claude Code in your own terminal. Nothing changed.")
-HOST_LATER_LINE = ("Not done: in the desktop app's Code tab and the VS Code panel, datastash can check only **do not save "
-                   "my sessions** and **standing yes off** so far. Type this one in Claude Code in your terminal. "
-                   "Nothing changed.")
+HOST_LATER_LINE = ("Not done: in the desktop app's Code tab, datastash can check only **do not save my sessions** and "
+                   "**standing yes off** so far. Type this one in Claude Code in your terminal. Nothing changed.")
+# XLI-489 review M1 + M3 (PM ruling, cycle 2): VS Code is not a proven person host on macOS or Linux until a real capture
+# of the VS Code panel's process chain exists (XLI-420). Off: every person step typed in the panel, the two opt-outs
+# included, gets VSCODE_LINE. The code path below stays for that capture; turn this on only with it.
+VSCODE_HOST_PROVEN = False
+VSCODE_LINE = ("Not done: datastash can't yet confirm a line typed in the VS Code panel. Type this in your own terminal: "
+               "start claude there and type it again (VS Code's built-in terminal works too). Nothing changed.")
+
+
+def _cdll(name):
+    import ctypes
+    return ctypes.CDLL(name)
+
+
+def _libc_name():
+    import ctypes.util
+    return ctypes.util.find_library("c") or "/usr/lib/libSystem.B.dylib"
+
+
+def _pidpath_libs():
+    """Where proc_pidpath is looked up, in order: libproc, then the system C library (libSystem exports it too)."""
+    import ctypes.util
+    return [("libproc", ctypes.util.find_library("proc") or "/usr/lib/libproc.dylib"), ("libc", _libc_name())]
+
+
+def _darwin_exe_via(pid):
+    """(real executable path, "libproc" or "libc") from the kernel's proc_pidpath, or (None, None) when both fail."""
+    for which, name in _pidpath_libs():
+        try:
+            import ctypes
+            lib = _cdll(name)
+            buf = ctypes.create_string_buffer(4096)
+            n = lib.proc_pidpath(int(pid), buf, ctypes.c_uint32(4096))
+            if n > 0 and buf.value:
+                return buf.value.decode("utf-8", "replace"), which
+        except Exception:  # noqa: BLE001
+            continue
+    return None, None
 
 
 def _darwin_exe(pid):
-    """macOS: the real executable path of a process, from the kernel (libproc proc_pidpath), or None."""
-    try:
-        import ctypes
-        import ctypes.util
-        lib = ctypes.CDLL(ctypes.util.find_library("proc") or "/usr/lib/libproc.dylib")
-        buf = ctypes.create_string_buffer(4096)
-        n = lib.proc_pidpath(int(pid), buf, ctypes.c_uint32(4096))
-        return buf.value.decode("utf-8", "replace") if n > 0 else None
-    except Exception:  # noqa: BLE001
-        return None
+    """macOS: the real executable path of a process, from the kernel (proc_pidpath: libproc, else the system C
+    library), or None when both fail (fail safe: no host tag, so no host is proven)."""
+    return _darwin_exe_via(pid)[0]
 
 
 def _root_owned(path):
@@ -13980,6 +14065,8 @@ def person_host(chain=None, env=None):
                     or tuple(c.get("host") for c in above) != DESKTOP_CHAIN_SHAPE):
                 return None
             return want
+        if not VSCODE_HOST_PROVEN:
+            return None  # XLI-489 M1 + M3: VS Code is not a proven host until a real capture exists (XLI-420)
         run = 0  # VS Code (no capture of a real one yet): one or more of its own processes right above, nothing else
         while run < len(above) and above[run].get("host") == want:
             run += 1
@@ -13988,8 +14075,8 @@ def person_host(chain=None, env=None):
         if sys.platform.startswith("linux"):
             for n, c in enumerate([chain[i]] + above[:run]):
                 se = _start_env(c.get("pid"))
-                if se is None or se.get("CLAUDECODE") == "1":
-                    return None
+                if se is None or se.get("CLAUDECODE") == "1" or se.get("ELECTRON_RUN_AS_NODE"):
+                    return None  # (review M1: VS Code's Electron run as a plain node is not the editor)
                 if n == 0 and PERSON_HOST_ENTRYPOINTS.get(se.get("CLAUDE_CODE_ENTRYPOINT", "").strip()) != want:
                     return None
         return want
@@ -13997,9 +14084,15 @@ def person_host(chain=None, env=None):
         return None
 
 
+def _unproven_route(ep):
+    """The refusal of a claimed person host the process table does not prove: "vscode" while VS Code is not a proven
+    host (its own line: type it in your own terminal), else "unproven"."""
+    return "vscode" if ep == "claude-vscode" and not VSCODE_HOST_PROVEN else "unproven"
+
+
 def person_gate(prompt=None, chain=None, env=None):
     """XLI-489: None when this prompt hook may hand a person-only step to the checker, else the route it came by
-    ("headless", "sdk", "nested", "started", "unproven" or "argv"). Read in the prompt hook itself."""
+    ("headless", "sdk", "nested", "started", "unproven", "vscode" or "argv"). Read in the prompt hook itself."""
     try:
         env = os.environ if env is None else env
         ep = str(env.get("CLAUDE_CODE_ENTRYPOINT") or "").strip()
@@ -14009,7 +14102,7 @@ def person_gate(prompt=None, chain=None, env=None):
         chain = process_chain() if chain is None else chain
         i = next((n for n, c in enumerate(chain) if _is_cc(c)), None) if chain else None
         if i is None:
-            return "unproven" if claimed else None
+            return _unproven_route(ep) if claimed else None
         c, flags = chain[i], chain[i].get("flags") or []
         if c.get("headless") or _headless(flags):
             return "headless"
@@ -14022,7 +14115,7 @@ def person_gate(prompt=None, chain=None, env=None):
             return "sdk"
         host = person_host(chain, env) if claimed else None
         if claimed and host is None:
-            return "unproven"
+            return _unproven_route(ep)
         if (c.get("stream") or any(f in STREAM_FLAGS for f in flags)) and host is None and not desktop_host_proven(chain):
             return "sdk"  # (XLI-420's own desktop proof still counts once its app chain is filled in)
         if isinstance(prompt, str) and _is_start_arg(c.get("pid"), prompt):
@@ -14054,7 +14147,8 @@ def gate_line(prompt, route=None):
             return _plain_typed(IMPLEMENT_NOT_TYPED_LINE)
     except Exception:  # noqa: BLE001
         pass
-    return _plain_typed({"started": STARTED_LINE, "unproven": UNPROVEN_HOST_LINE}.get(route, PERSON_ONLY_LINE))
+    return _plain_typed({"started": STARTED_LINE, "unproven": UNPROVEN_HOST_LINE, "vscode": VSCODE_LINE}.get(route,
+                                                                                                    PERSON_ONLY_LINE))
 
 
 def gate_block(inp):
@@ -14075,6 +14169,71 @@ def chain_line():
             + (f" [{' '.join(c['flags'])}]" if c["flags"] else "") for c in chain]
     return ("process chain (nearest first): " + " > ".join(show)
             + ("; desktop app: yes" if desktop_host_proven(chain) else "; desktop app: not proven"))
+
+
+def _path_pattern(path):
+    """A path reduced to its pattern for the host proof: the home folder as ~, any other user's folder as <user>, a
+    version as <version>, a hash folder as <hash>; nothing else of the person's."""
+    p = str(path or "").replace("\\", "/")
+    home = os.path.realpath(HOME)
+    if home not in ("", "/") and (p == home or p.startswith(home + "/")):
+        p = "~" + p[len(home):]
+    p = re.sub(r"^/(Users|home)/[^/]+", r"/\1/<user>", p)
+    p = re.sub(r"(?<=/)\d{1,4}\.\d{1,4}\.\d{1,6}(?=/|$)", "<version>", p)
+    p = re.sub(r"(?<=/)[0-9a-f]{6,64}(?=/|$)", "<hash>", p)
+    return _clean(p, 200)
+
+
+def _real_exe(pid):
+    """A process's real executable path from the kernel (macOS proc_pidpath, Linux /proc/PID/exe), or ""."""
+    if sys.platform == "darwin":
+        return _darwin_exe(pid) or ""
+    try:
+        return os.readlink(f"/proc/{int(pid)}/exe")
+    except (OSError, ValueError, TypeError):
+        return ""
+
+
+def host_proof_lines(chain=None, env=None):
+    """`datastash doctor --host-proof`: what the process table proves for this session: the host claimed, proven yes
+    or no, the gate's answer, the macOS path lookup, and the chain's shape (paths as patterns, no user names)."""
+    env = os.environ if env is None else env
+    chain = process_chain() if chain is None else chain
+    ep = str(env.get("CLAUDE_CODE_ENTRYPOINT") or "").strip()
+    claimed = PERSON_HOST_ENTRYPOINTS.get(ep) or "none (a terminal or other)"
+    shown_ep = ep if ep in PERSON_HOST_ENTRYPOINTS or ep in ("cli", "") or ep.startswith("sdk") else "other"
+    host = person_host(chain, env) if ep in PERSON_HOST_ENTRYPOINTS else None
+    route = person_gate(None, chain=chain, env=env)
+    lines = ["datastash doctor --host-proof (this session's process chain; information only)",
+             f"host claimed: {claimed} (entrypoint {shown_ep or 'unset'})",
+             f"host proven: {'yes (' + host + ')' if host else 'no'}",
+             f"person gate: {'passes' if route is None else 'refused (' + route + ')'}"]
+    if ep == "claude-vscode" and not VSCODE_HOST_PROVEN:
+        lines.append("note: VS Code is not a proven host yet (XLI-420): its steps are typed in a terminal")
+    if sys.platform == "darwin":
+        _p, which = _darwin_exe_via(os.getpid())
+        lines.append(f"macOS real-path lookup: {'works (' + which + ')' if which else 'failed (no host can be proven)'}")
+    if chain is None:
+        lines.append("chain: can't be read here")
+        return lines
+    lines.append(f"chain (nearest first, {len(chain)} processes, then launchd or init):")
+    for n, c in enumerate(chain):
+        bits = [_path_pattern(c.get("name"))]
+        if c.get("host"):
+            bits.append(f"host={c['host']}")
+        if c.get("flags"):
+            bits.append("[" + " ".join(c["flags"]) + "]")
+        if c.get("headless"):
+            bits.append("headless")
+        bits.append(_path_pattern(_real_exe(c.get("pid"))) or "(path unread)")
+        lines.append(f"  {n + 1}. " + " ".join(bits))
+    return lines
+
+
+def cmd_host_proof():
+    for line in host_proof_lines():
+        print(line)
+    return 0
 
 
 def _desktop_typed(v, desktop=False):
@@ -28253,7 +28412,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
-    "1.0.75": ("The person's settings and steps, on and off, now change only from their own typed line in their own session; a headless, SDK, nested, agent-started or made-up prompt, or a host the process table does not show, is refused with one Not done line. In the Code tab and the VS Code panel, only \"do not save my sessions\" and \"standing yes off\" work there so far. `datastash off NAME`, `datastash time-per-card off` and `datastash logout` are the person's steps: from a tool call they print Not done. Never type, pipe or start a setting phrase yourself, and never run those three; nothing to adopt.",),
+    "1.0.75": ("The person's settings and steps, on and off, now change only from their own typed line in their own session; a headless, SDK, nested, agent-started or made-up prompt, or a host the process table does not show, is refused with one Not done line. In the Code tab, only \"do not save my sessions\" and \"standing yes off\" work there so far; in the VS Code panel every person step is typed in a terminal for now. `datastash off NAME`, `datastash time-per-card off` and `datastash logout` are the person's steps: from a tool call they print Not done. Never type, pipe or start a setting phrase yourself, and never run those three; nothing to adopt.",),
     "1.0.74": ("The plugin keeps this computer's setup state in codes (stage reached, a code per known stuck state, versions; never a path, name, email or key) and sends it with your own status as health.setup; never write health.setup yourself, and datastash doctor shows it. A message in a workbook you moved from wakes you with its own line: read that inbox with the command it gives. Nothing to adopt.",),
     "1.0.73": ("datastash updates inside this session with no restart: once a newer reviewed release is installed, the session switches to it between turns by itself (never mid-turn), the listener too; `datastash self-update --now` does it at once. When a release changes skill text, slash commands, the hook list or the connector setup, the plugin says once to type /reload-plugins; an agent working on its own restarts at its next seam. Never ask the person to restart for an update.",),
     "1.0.71": ("On an agent's own server login, a session in its home folder is that agent by itself; on a person's computer the home folder stays the person's. A sign-in or install never makes a second \"-2\" agent, a spare one is removed by the plugin (its files kept in the trash), and a refused key on a computer with its own login gets one try at a new key by itself (datastash doctor says whether it worked); nothing to adopt, and never ask the person to link a folder or remove an agent.", "/datastash:uninstall lists only this computer's agents; any other prompt while its pick is open closes it (\"Nothing was removed.\") and comes to you as usual, and the list and the result reach you too, so never ask the person to retype them. A worktree or temp folder session is its parent repo's (or no agent's), and on a person's own computer the home folder is never an agent; the agents made that way are removed by the plugin by itself; nothing to adopt.",),
