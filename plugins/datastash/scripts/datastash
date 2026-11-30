@@ -177,6 +177,7 @@ import fnmatch
 import hashlib
 import hmac
 import http.client as httpclient
+import io
 import json
 import math
 import os
@@ -2647,6 +2648,116 @@ def _pickup(code, verifier):
     return key if status == 200 and re.fullmatch(r"ldgr_ag_[A-Za-z0-9_\-]+", key) else None
 
 
+# XLI-508 (S68): an agent moved to another workbook (a re-link) is still sent messages in its earlier one (a reply to
+# something it sent from there). The config keeps the workbooks it moved from (at most MOVED_MAX, for MOVED_KEEP), and
+# the listener looks at their inboxes too, every OLD_INBOX_EVERY, and wakes the session for a new one there, once each.
+MOVED_MAX = 3
+MOVED_KEEP = 30 * 86400
+OLD_INBOX_EVERY = float(os.environ.get("DATASTASH_OLD_INBOX_SECONDS", "300"))
+OLD_INBOX_PAGES = 5  # pages read per look (the rest at the next look)
+_WB_ID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+
+def note_workbook_move(c, new):
+    """Before an agent's config takes workbook `new`: keep the one it leaves in c["moved_from"] (a move back drops it)."""
+    old, now = c.get("workbook_id"), int(time.time())
+    kept = [m for m in (c.get("moved_from") or []) if isinstance(m, dict) and isinstance(m.get("workbook_id"), str)
+            and _WB_ID_RE.fullmatch(m["workbook_id"]) and _num_ok(m.get("at")) and now - m["at"] < MOVED_KEEP
+            and m["workbook_id"].lower() not in (str(new).lower(), str(old).lower())]
+    if isinstance(old, str) and _WB_ID_RE.fullmatch(old) and isinstance(new, str) and old.lower() != new.lower():
+        kept.append({"workbook_id": old, "at": now})
+    if kept:
+        c["moved_from"] = kept[-MOVED_MAX:]
+    else:
+        c.pop("moved_from", None)
+
+
+def moved_workbooks(agent):
+    """The workbooks this agent moved from, still looked at (newest last)."""
+    c = read_json(conf_path(agent["slug"]), {})
+    now, cur = time.time(), str(agent.get("workbook_id") or "").lower()
+    return [m["workbook_id"] for m in (c.get("moved_from") or []) if isinstance(m, dict)
+            and isinstance(m.get("workbook_id"), str) and _WB_ID_RE.fullmatch(m["workbook_id"])
+            and _num_ok(m.get("at")) and now - m["at"] < MOVED_KEEP and m["workbook_id"].lower() != cur]
+
+
+def _forget_moved(agent, wid):
+    c = read_json(conf_path(agent["slug"]), None)
+    if isinstance(c, dict) and isinstance(c.get("moved_from"), list):
+        c["moved_from"] = [m for m in c["moved_from"] if not (isinstance(m, dict) and m.get("workbook_id") == wid)]
+        if not c["moved_from"]:
+            c.pop("moved_from")
+        write_private(conf_path(agent["slug"]), json.dumps(c, indent=2))
+
+
+def _old_inbox_path(s):
+    return os.path.join(STATE, f"old-inbox-{s}.json")
+
+
+OLD_INBOX_LINE = ('datastash: {n} new message{s} in your earlier workbook; read {them} with datastash{flag} api GET '
+                  '"{path}?workbook_id={wid}" (see the datastash-agent skill).')
+
+
+def old_inbox_check(agent, key):
+    """The listener's look at the inboxes of the workbooks this agent moved from: the wake line for messages there not
+    told yet, or None. A workbook datastash says this agent can't read (400, 403, 404, 410) is no longer looked at."""
+    olds = moved_workbooks(agent)
+    s = agent["slug"]
+    if not olds:
+        return None
+    st = read_json(_old_inbox_path(s), {})
+    st = st if isinstance(st, dict) else {}
+    told_n, first, unread = 0, None, False
+    for wid in olds:
+        w = st.get(wid) if isinstance(st.get(wid), dict) else {}
+        cursor = w.get("cursor") if isinstance(w.get("cursor"), str) else None
+        new = set(x for x in (w.get("new") or []) if isinstance(x, str))
+        told = set(x for x in (w.get("told") or []) if isinstance(x, str))
+        gone = False
+        for _ in range(OLD_INBOX_PAGES):
+            q = {"workbook_id": wid}
+            if cursor is not None:
+                q["after"] = cursor
+            try:
+                out = api_json("GET", INBOX_PATH + "?" + urllib.parse.urlencode(q), key, timeout=20)
+            except ApiError as e:
+                if e.status in (400, 403, 404, 410):
+                    gone = True
+                    break
+                return None
+            except (urllib.error.URLError, httpclient.HTTPException, OSError, ValueError):
+                return None
+            items = out.get("messages") if isinstance(out, dict) else None
+            if not isinstance(items, list) or not isinstance(out.get("cursor"), (str, int)):
+                return None
+            for it in items:
+                if isinstance(it, dict):
+                    iid, is_new = item_id_and_new(agent, it)
+                    if iid is not None:
+                        (new.add if is_new else new.discard)(iid)
+            cursor = str(out["cursor"])
+            if not out.get("more"):
+                break
+        if gone:
+            log(s, "listen: an earlier workbook's inbox can't be read; no longer looked at")
+            _forget_moved(agent, wid)
+            st.pop(wid, None)
+            continue
+        fresh = new - told
+        st[wid] = {"cursor": cursor, "new": sorted(new, key=_num), "told": sorted((told & new) | fresh, key=_num)}
+        unread = unread or bool(new)
+        if fresh:
+            told_n += len(fresh)
+            first = first or wid
+    write_private(_old_inbox_path(s), json.dumps({k: v for k, v in st.items() if k in olds}))
+    (setup_event if unread else setup_event_clear)("S68", s)
+    if not told_n:
+        return None
+    return OLD_INBOX_LINE.format(n=told_n, s="s" if told_n != 1 else "", them="them" if told_n != 1 else "it",
+                                 flag=f' --agent {s}' if agent.get("via") else "", path=INBOX_PATH,
+                                 wid=urllib.parse.quote(first, safe=""))
+
+
 def save_agent(name, agent_id, key, workbook_id, here, proof=None):
     """Save a new agent's key (mode 600; never printed), its proof and its config, and link here (linkable folders
     only). Returns the saved config (with slug)."""
@@ -2659,6 +2770,7 @@ def save_agent(name, agent_id, key, workbook_id, here, proof=None):
     c["name"] = name
     if agent_id:
         c["agent_id"] = agent_id
+    note_workbook_move(c, workbook_id)  # XLI-508 (S68)
     c["workbook_id"] = workbook_id
     if linkable(here):
         rp = os.path.realpath(here)
@@ -3066,6 +3178,7 @@ def cmd_check(_args):
     agent, warn = resolve(project, me=me)
     if reload_note:
         warn = list(warn) + [reload_note[1]]
+    setup_state_kick(project, me=me, inp=inp, agent=agent)  # XLI-508: the setup state, kept and carried by the status
     put_on_path()
     dup = None
     try:  # XLI-454: a hand-configured server at the connector's URL makes Claude Code drop the plugin's connector
@@ -3112,7 +3225,7 @@ def cmd_check(_args):
             except Exception:  # noqa: BLE001
                 setup = None
             if setup == NOT_SIGNED_IN_AI:
-                waiting["line"] = NOT_SIGNED_IN_LINE
+                waiting["line"] = with_mcp_note(NOT_SIGNED_IN_LINE)  # XLI-508 (S45)
             warn = warn + [setup or (f'{LINK_NOTE}: this session is not a datastash agent yet. To set it up, the person '
                                      "types /datastash:install in this session (the plugin does it); never register an "
                                      "agent or get a key yourself.")]
@@ -3656,6 +3769,7 @@ def _listen_loop(agent, s, session_id, printer, me=None, mine=None, project=None
     pending_since = None  # when the first arrival not yet woken for was seen
     got_new = False  # XLI-501: an item turned new in the pages read since the last notice check
     chat_next = time.time() + CHATSTASH_FIRST  # XLI-391: when to read the person's chatstash setting next
+    old_next = 0.0  # XLI-508 (S68): when to look at the inboxes of the workbooks this agent moved from next
     log(s, f"listen: start session={session_id[:8]} parent={parent}")
     # The local status copy, refreshed beside the inbox poll; for an agent, only while the listener polls with a live
     # key (never while parked on a refused or missing key).
@@ -3773,6 +3887,21 @@ def _listen_loop(agent, s, session_id, printer, me=None, mine=None, project=None
                         pause(left)
                         continue
                     wait = min(WAIT_SECONDS, int(left))  # keep gathering until the wake is due
+                if not is_person(agent) and not catching_up and pending_since is None and time.time() >= old_next:
+                    old_next = time.time() + OLD_INBOX_EVERY
+                    try:  # XLI-508 (S68): a message in a workbook this agent moved from wakes it too, once each
+                        old_line = None if ab_off_until(s) is not None else old_inbox_check(agent, key)
+                    except Exception as e:  # noqa: BLE001
+                        log(s, f"listen: earlier inbox: {type(e).__name__}")
+                        old_line = None
+                    if old_line:
+                        log(s, "listen: wake, new in an earlier workbook")
+                        if printer is not None:
+                            printer(old_line)
+                            continue
+                        print(old_line, file=sys.stderr)
+                        sys.stderr.flush()
+                        return 2
                 cur = load_state(agent).get("cursor")
                 t0 = time.time()
                 try:
@@ -4137,6 +4266,7 @@ def cmd_link(args):
     c = read_json(conf_path(s), {})
     c["name"] = name
     if opts.get("--workbook"):
+        note_workbook_move(c, opts["--workbook"])  # XLI-508 (S68)
         c["workbook_id"] = opts["--workbook"]
     if not c.get("workbook_id"):
         die("send --workbook WORKBOOK_ID (the agent workbook's id)")
@@ -6454,10 +6584,306 @@ def cmd_doctor(_args):
             print(("note: " if i == 0 else "") + line)
     except Exception:  # noqa: BLE001
         pass
+    try:  # XLI-508: the setup state in codes (kept here; it goes with this agent's own status)
+        print(setup_doctor_line(setup_state_kick(project, me=me, findings=[f for f in found if isinstance(f, dict)])))
+    except Exception:  # noqa: BLE001
+        pass
     found = found + rules + [v for v in vlines + mark + rekey if v[0] == "problem"]
     print(f"summary: {len(found)} problem{'s' if len(found) != 1 else ''}."
           + (" Tell the person each one in plain words." if found else ""))
     return 0
+
+
+# ------------------------------------------------------------------ XLI-508 phase 1: the setup state, in codes
+# Owner 11-29: "we figure out, repair so that all installs complete." Each known stuck state (the 11-29 inventory,
+# ~/x/ops/stuck-states-20261129.md, one code per row: S01..S70; F01.. for doctor findings outside that list) has one
+# fixed code. The session start and doctor work out this computer's setup state (the stage reached, the codes that apply
+# now, the plugin and Claude Code versions, the OS family and a few setup choices) from local files only, keep it here
+# (mode 600) and carry it in the agent's OWN status row (health.setup, the existing status route), so the stuck states
+# can be counted across installs. Codes and versions only: never a path, a name, an email, a key, a prompt or file text.
+# It goes out only where the agent's status goes (its key, the person's keep yes, not private); nothing else is sent.
+SETUP_STATE_V = 1
+SETUP_STAGES = ("installed", "signed_in", "agent", "key", "synced")  # the furthest reached, in order
+SETUP_CODES = {
+    "S01": "wrong install scope", "S02": "settings not this user's (auto-update or settings can't be saved)",
+    "S03": "old marketplace source", "S04": "no plugin", "S05": "several plugin copies",
+    "S06": "copy too old to heal itself", "S07": "old copy on PATH or old cache folders", "S08": "auto-update stalled",
+    "S09": "self-update once a day", "S10": "auto-update off (heals itself)", "S11": "session runs an older copy",
+    "S12": "wrong update steps in docs", "S13": "folder-trust prompt after a restart", "S14": "legacy /mcp sign-in steps",
+    "S15": "placeholder header", "S16": "legacy connector-only sign-in", "S17": "device sign-in retired",
+    "S18": "allow on the site per call", "S19": "sign-in finished silently", "S20": "email with no account",
+    "S21": "code limit said too late", "S22": "stray did-not-answer", "S23": "slow code check",
+    "S24": "install email taken as a name", "S25": "refused line joined to the next typed line",
+    "S26": "email blocked in the prompt", "S27": "keeping off, then email sign-in", "S28": "typed sync not seen per agent",
+    "S29": "computer not signed in", "S30": "lost or replaced computer", "S31": "home-folder install lost its agent",
+    "S32": "spare -N agent", "S33": "reinstall named agent", "S34": "folder never set up", "S35": "new folder's key not saved",
+    "S36": "agent with no key here", "S37": "home folder not linked", "S38": "refused key", "S39": "agent from before session proofs",
+    "S40": "connector didn't know the agent", "S41": "half registration at the tab cap", "S42": "duplicate notes tabs",
+    "S43": "wrong sign-in answers", "S44": "setup tabs read-only", "S45": "Claude Code's /mcp note before sign-in",
+    "S46": "connector needs-auth mark while signed in", "S47": "hand-added duplicate connector",
+    "S48": "deferred tools read as not connected", "S49": "connector only in the next session", "S50": "connector-only features",
+    "S51": "desktop Code tab typed check", "S52": "picker rewrites the install command", "S53": "Claude app connector place",
+    "S54": "clean sessions on by default", "S55": "clean sessions vs the harness watcher", "S56": "clean sessions hides typed prompts",
+    "S57": "agent nudges shown to the person", "S58": "status reminder buried the sign-in lines", "S59": "key-folder guard refusals",
+    "S60": "CLI hygiene", "S61": "watcher allow lost after pinning", "S62": "onboarding missing", "S63": "email install skipped onboarding",
+    "S64": "uninstall gave no result", "S65": "no agent here after Done", "S66": "setup-change notice repeats",
+    "S67": "doctor disagreed with the session", "S68": "moved agent not woken by its earlier inbox",
+    "S69": "release gate tested the old sign-in", "S70": "subagent stuck loading tools",
+    "F01": "a Claude Code settings file is not valid JSON", "F02": "plugin turned off", "F03": "hooks never ran",
+    "F04": "hooks not in this session", "F05": "a key file is not private or not a file", "F06": "datastash not reachable",
+}
+# doctor's finding ids (setup_findings) as codes
+SETUP_FINDING_CODES = {"other_owner": "S02", "no_access": "S02", "unreadable": "S02", "bad_json": "F01",
+                       "plugin_disabled": "F02", "hooks_never": "F03", "hooks_not_here": "F04", "not_signed_in": "S29",
+                       "key_missing": "S36", "key_mode": "F05", "key_not_file": "F05", "no_reach": "F06"}
+SETUP_EVENT_TTL = 86400  # a code seen as an event (a joined line, an unread earlier inbox) counts for a day
+SETUP_RESEND_EVERY = 600  # a changed setup state rides a resent status at most this often per agent
+_SETUP_WORD = re.compile(r"[a-z0-9][a-z0-9.\-]{0,23}")
+_SETUP_VER = re.compile(r"\d{1,4}\.\d{1,4}\.\d{1,6}")
+
+
+def _setup_path(s=None):
+    return os.path.join(STATE, f"setup-state-{s}.json" if s else "setup-state-computer.json")
+
+
+def _setup_events_path():
+    return os.path.join(STATE, "setup-events.json")
+
+
+def setup_event(code, s=None):
+    """Record one event code (now), for this computer (s None) or one agent. Never raises."""
+    if code not in SETUP_CODES:
+        return
+    try:
+        ensure_dirs()
+        ev = read_json(_setup_events_path(), {})
+        ev = ev if isinstance(ev, dict) else {}
+        key = f"{code}:{s}" if s else code
+        ev[key] = int(time.time())
+        now = time.time()
+        ev = {k: v for k, v in ev.items() if isinstance(v, int) and now - v < SETUP_EVENT_TTL}
+        write_private(_setup_events_path(), json.dumps(ev))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def setup_event_clear(code, s=None):
+    try:
+        ev = read_json(_setup_events_path(), {})
+        key = f"{code}:{s}" if s else code
+        if isinstance(ev, dict) and key in ev:
+            ev.pop(key)
+            write_private(_setup_events_path(), json.dumps(ev))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _setup_events(s=None):
+    """The event codes that count now: this computer's, and this agent's."""
+    ev = read_json(_setup_events_path(), {})
+    if not isinstance(ev, dict):
+        return set()
+    now, out = time.time(), set()
+    for k, v in ev.items():
+        if not isinstance(k, str) or not isinstance(v, int) or now - v >= SETUP_EVENT_TTL:
+            continue
+        code, _sep, who = k.partition(":")
+        if code in SETUP_CODES and (not who or who == s):
+            out.add(code)
+    return out
+
+
+def _cc_version(inp=None, prev=None):
+    """Claude Code's version ("2.1.340"), from this session's transcript, else the one kept last time, else None."""
+    tp = (inp or {}).get("transcript_path") if isinstance(inp, dict) else None
+    if isinstance(tp, str):
+        try:
+            for e in reversed(_jsonl_tail(tp, 128 * 1024)):
+                v = e.get("version") if isinstance(e, dict) else None
+                if isinstance(v, str) and _SETUP_VER.fullmatch(v):
+                    return v
+        except Exception:  # noqa: BLE001
+            pass
+    v = (prev or {}).get("cc")
+    return v if isinstance(v, str) and _SETUP_VER.fullmatch(v) else None
+
+
+def _os_word():
+    p = sys.platform
+    return "macos" if p == "darwin" else "windows" if p.startswith("win") else "linux" if p.startswith("linux") else "other"
+
+
+def _setup_word(v):
+    v = str(v or "").lower()
+    return v if _SETUP_WORD.fullmatch(v) else "unknown"
+
+
+def setup_state(project, me=None, inp=None, agent=None, deep=False, findings=None):
+    """This computer's setup state for this folder, from local files (deep: also doctor's network checks):
+    {v, stage, codes, plugin, cc, os, shape, at}. Codes and versions only. Never raises."""
+    codes = set()
+    try:
+        for f in (findings if findings is not None else setup_findings(project, me=me, deep=deep)):
+            c = SETUP_FINDING_CODES.get(f.get("id"))
+            if c:
+                codes.add(c)
+    except (Exception, SystemExit):  # noqa: BLE001
+        pass
+    copies = None
+    try:
+        entries = installed_entries()[1]
+        copies = len(entries) if entries is not None else None
+        if copies and copies > 1:
+            codes.add("S05")
+        disk = next_session_version(project, entries)
+        if version_tuple(disk) and version_tuple(PLUGIN_VERSION) and version_tuple(disk) > version_tuple(PLUGIN_VERSION):
+            codes.add("S11")
+    except Exception:  # noqa: BLE001
+        pass
+    update = "unknown"
+    try:
+        update, _why = autoupdate_state()
+        codes |= {"blocked": {"S02"}, "off": {"S10"}}.get(update, set())
+    except Exception:  # noqa: BLE001
+        pass
+    mode = "unknown"
+    try:
+        mode = signin_state(wait=0).get("mode")
+        if mode == SIGNIN_LEGACY:
+            codes.add("S16")
+    except Exception:  # noqa: BLE001
+        pass
+    signed = False
+    try:
+        signed = signed_in()
+        if signed:
+            age, _w = connector_mark_info()
+            if age is not None and mark_fresh(age):
+                codes.add("S46")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        if agent is None and project:
+            agent = agent_for(project, me=me)
+    except (Exception, SystemExit):  # noqa: BLE001
+        agent = None
+    if agent is not None and is_person(agent):
+        agent = None
+    stage = "installed"
+    s = agent["slug"] if agent else None
+    try:
+        if signed or (project and keyed_agent_here(project, me=me)):
+            stage = "signed_in"
+        if agent is not None:
+            stage = "agent"
+            refused = load_state(agent).get("key_refused") is not None
+            if refused:
+                codes.add("S38")
+            if read_key(s) is not None and not refused:
+                stage = "key"
+                if consent_for(linked_folder(agent, project) or project):
+                    stage = "synced"
+    except (Exception, SystemExit):  # noqa: BLE001
+        pass
+    if stage == "installed":
+        codes.add("S29")
+        codes.add("S45")  # Claude Code shows its own /mcp note until this computer signs in
+    try:
+        codes |= _setup_events(s)
+    except Exception:  # noqa: BLE001
+        pass
+    prev = read_json(_setup_path(s), {}) if s else read_json(_setup_path(), {})
+    shape = {"signin": _setup_word(mode), "update": _setup_word(update), "clean": "on" if clean_on() else "off",
+             "copies": copies if isinstance(copies, int) else -1}
+    return {"v": SETUP_STATE_V, "stage": stage, "codes": sorted(codes), "plugin": PLUGIN_VERSION or "unknown",
+            "cc": _cc_version(inp, prev if isinstance(prev, dict) else None) or "unknown", "os": _os_word(),
+            "shape": shape, "at": int(time.time())}
+
+
+def _setup_same(a, b):
+    return isinstance(a, dict) and isinstance(b, dict) and all(a.get(k) == b.get(k) for k in
+                                                              ("v", "stage", "codes", "plugin", "cc", "os", "shape"))
+
+
+def setup_state_save(st, s=None):
+    """Keep it here (mode 600). True when it differs from the one kept before."""
+    prev = read_json(_setup_path(s), None)
+    try:
+        ensure_dirs()
+        write_private(_setup_path(s), json.dumps(st))
+    except OSError:
+        return False
+    return not _setup_same(prev, st)
+
+
+def setup_for_status(s):
+    """The kept setup state for agent s, as the status row's health.setup (only the fixed keys), or None."""
+    st = read_json(_setup_path(s), None)
+    if not isinstance(st, dict) or st.get("v") != SETUP_STATE_V:
+        return None
+    codes = [c for c in st.get("codes") or [] if c in SETUP_CODES] if isinstance(st.get("codes"), list) else []
+    shape = st.get("shape") if isinstance(st.get("shape"), dict) else {}
+    return {"v": SETUP_STATE_V, "stage": st.get("stage") if st.get("stage") in SETUP_STAGES else "installed",
+            "codes": codes, "plugin": _setup_word(st.get("plugin")), "cc": _setup_word(st.get("cc")),
+            "os": _setup_word(st.get("os")),
+            "shape": {k: (shape.get(k) if k == "copies" and isinstance(shape.get(k), int) and not isinstance(shape.get(k), bool)
+                          else _setup_word(shape.get(k))) for k in ("signin", "update", "clean", "copies")},
+            "at": st.get("at") if _num_ok(st.get("at")) else 0}
+
+
+def setup_status_resend(agent):
+    """A changed setup state rides the agent's last status again (the same words, the new health.setup), through the
+    usual background send: only with the person's keep yes for its project, never for a private agent, at most every
+    SETUP_RESEND_EVERY. No status from this computer yet: nothing is sent (it rides the agent's first one)."""
+    s = agent["slug"]
+    out = read_json(_outbox_path(s), None)
+    if not isinstance(out, dict) or not isinstance(out.get("body"), dict) or not isinstance(out.get("here"), str):
+        return False
+    if not consent_for(out["here"]) or not shares_from(agent) or read_key(s) is None:
+        return False
+    mark = os.path.join(STATE, f"setup-resent-{s}")
+    t = _mtime(mark)
+    if t is not None and time.time() - t < SETUP_RESEND_EVERY:
+        return False
+    setup = setup_for_status(s)
+    if setup is None:
+        return False
+    body = dict(out["body"])
+    body["health"] = dict(body.get("health") if isinstance(body.get("health"), dict) else _norm_health(None), setup=setup)
+    seq = secrets.token_hex(6)
+    write_private(_outbox_path(s), json.dumps(dict(out, seq=seq, body=body, consent=True)))
+    write_private(mark, "1")
+    spawn_detached([sys.executable, os.path.abspath(__file__), "status-send", s, seq],
+                   out["here"] if os.path.isdir(out["here"]) else CONF)
+    return True
+
+
+def setup_state_kick(project, me=None, inp=None, agent=None, deep=False, findings=None):
+    """Work out the setup state, keep it, and when it changed let it ride the agent's status. Returns the state, or
+    None. Never raises (the session start and doctor go on whatever this hits)."""
+    try:
+        if agent is not None and is_person(agent):
+            agent = None
+        st = setup_state(project, me=me, inp=inp, agent=agent, deep=deep, findings=findings)
+        a = agent
+        if a is None and st["stage"] in ("agent", "key", "synced"):
+            a = agent_for(project, me=me)
+        changed = setup_state_save(st, a["slug"] if a else None)
+        if changed and a is not None and st["stage"] in ("key", "synced"):
+            setup_status_resend(a)
+        return st
+    except (Exception, SystemExit) as e:  # noqa: BLE001
+        log("status", f"setup state: {type(e).__name__}")
+        return None
+
+
+def setup_doctor_line(st):
+    """doctor's one line: the stage and the codes, each with its short name."""
+    if not st:
+        return "note: setup state: could not be worked out here."
+    codes = "; ".join(f"{c} {SETUP_CODES[c]}" for c in st["codes"]) or "none"
+    return (f"note: setup state (codes and versions only; it goes with this agent's status): stage {st['stage']}; "
+            f"codes: {codes}; datastash {st['plugin']}, Claude Code {st['cc']}, {st['os']}.")
 
 
 # ------------------------------------------------------------------ the offline outbox (XLI-408)
@@ -8595,7 +9021,112 @@ def _agent_tool(inp):
     return 0
 
 
-def cmd_prompt(_args):
+# XLI-508 (S25): a prompt the hook blocked stays in Claude Code's input box, so the person's next line joins onto it
+# ("<the earlier line><datastash sync ...>") and the step never starts. The hook keeps only a hash and the length of the
+# last prompt it blocked in this session (never its text); a later prompt that starts with exactly that text and ends in
+# a step of the person's own (typed_step_phrase) gets one line: what happened and the one line to type. Nothing runs.
+JOINED_FRESH = 1800  # a blocked prompt is looked for at the start of the next ones for this long
+JOINED_LINE = "Your last line was still in the input box, so this one came in joined to it. Clear the input box, then type **{line}**."
+
+
+def _blocked_prompt_path(sid):
+    return os.path.join(STATE, f"blocked-prompt-{sid}.json")
+
+
+def _prompt_digest(text):
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def note_blocked_prompt(inp, out):
+    """After the prompt hook: when it blocked this prompt, keep its hash and length for this session (mode 600)."""
+    sid, p = _sid(inp), inp.get("prompt")
+    if not sid or not isinstance(p, str) or not p:
+        return
+    last = None
+    for line in reversed((out or "").strip().splitlines()):
+        try:
+            last = json.loads(line)
+            break
+        except ValueError:
+            continue
+    if isinstance(last, dict) and last.get("decision") == "block":
+        ensure_dirs()
+        write_private(_blocked_prompt_path(sid), json.dumps({"h": _prompt_digest(p), "n": len(p), "at": int(time.time())}))
+
+
+def typed_step_phrase(prompt):
+    """True for a whole prompt the plugin itself answers as one of the person's steps (install, uninstall, sign-in,
+    sync, main and the settings phrases). Never raises."""
+    try:
+        p = prompt if isinstance(prompt, str) else None
+        if p is None or not p.strip() or len(p) > 4000:
+            return False
+        if any(r.fullmatch(p) for r in (INSTALL_RE, UNINSTALL_RE, SYNC_EMAIL_RE, SYNC_CODE_RE, FLEET_PROMPT_RE,
+                                         COMPUTERS_PROMPT_RE)):
+            return True
+        if (is_main_phrase(p) or clean_phrase(p) or standing_phrase(p) or timers_phrase(p) or self_update_phrase(p)
+                or keep_phrase(p)):
+            return True
+        return onboard_phrase(p) in ("sync", "chats", "chats_off")
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def joined_prompt_line(inp):
+    """The one line for a prompt that is the last blocked one with the person's own step joined onto it, or None."""
+    sid, p = _sid(inp), inp.get("prompt")
+    if not sid or not isinstance(p, str):
+        return None
+    rec = read_json(_blocked_prompt_path(sid), None)
+    if not isinstance(rec, dict) or not isinstance(rec.get("n"), int) or not isinstance(rec.get("h"), str):
+        return None
+    if not _num_ok(rec.get("at")) or time.time() - rec["at"] > JOINED_FRESH or not 0 < rec["n"] < len(p):
+        return None
+    if not hmac.compare_digest(_prompt_digest(p[:rec["n"]]), rec["h"]):
+        return None
+    rest = p[rec["n"]:].strip()
+    if not rest or "\n" in rest or len(rest) > 300 or not typed_step_phrase(rest) or typed_step_phrase(p):
+        return None
+    return JOINED_LINE.format(line=rest.replace("*", ""))
+
+
+def cmd_prompt(args):
+    """UserPromptSubmit hook (see _prompt_hook). XLI-508 (S25): a step joined onto the last blocked line gets its one line
+    first; every prompt the hook blocks is noted (a hash and a length) so the next one can be checked."""
+    inp = hook_input()
+    before = _HOOK_RAW[0]
+    try:
+        joined = joined_prompt_line(inp)
+    except Exception:  # noqa: BLE001  never in the person's way
+        joined = None
+    if joined:
+        setup_event("S25")
+        out = json.dumps({"decision": "block", "reason": joined, "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True}})
+        print(out)
+        try:
+            note_blocked_prompt(inp, out)
+        except Exception:  # noqa: BLE001
+            pass
+        return 0
+    real, buf = sys.stdout, io.StringIO()
+    sys.stdout = buf
+    _HOOK_RAW[0] = json.dumps(inp)  # _prompt_hook reads the same input again
+    try:
+        return _prompt_hook(args)
+    finally:
+        _HOOK_RAW[0] = before
+        sys.stdout = real
+        text = buf.getvalue()
+        real.write(text)
+        real.flush()
+        try:
+            note_blocked_prompt(inp, text)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _prompt_hook(_args):
     """UserPromptSubmit hook: the person typed "datastash main" (or "main datastash") in this session. Records the
     request for this session (bound to its process), or tells the AI in one line why this session can't be main."""
     inp = hook_input()
@@ -12673,12 +13204,17 @@ def build_status(data, here, agent_name, project):
             "version": None, "sequence": None, "updated_at": time.time()}
 
 
-def status_body(row, workbook_id):
-    """POST /api/v1/agent/status: the caller's own row for one project."""
+def status_body(row, workbook_id, setup=None):
+    """POST /api/v1/agent/status: the caller's own row for one project. XLI-508: health.setup is the plugin's own setup
+    state (codes and versions only), never the agent's words."""
+    health = dict(row["health"])
+    health.pop("setup", None)
+    if setup:
+        health["setup"] = setup
     return {"workbook_id": workbook_id, "project": row["project"], "doing": row["doing"], "details": row["details"],
             "context": row["context"],
             "asks": [{k: a[k] for k in ("id", "text", "touches", "if_yes", "if_no", "details")} for a in row["asks"]],
-            "cards": row["cards"], "running": row["running"], "health": row["health"],
+            "cards": row["cards"], "running": row["running"], "health": health,
             "done_asked": row["done_asked"], "waiting_on": row["waiting_on"]}
 
 
@@ -12719,7 +13255,8 @@ def save_own_status(agent, here, data):
     seq = secrets.token_hex(6)
     ctx_given = data.get("context") if isinstance(data.get("context"), dict) else {}
     last_given = bool(_clean(data.get("last_change") or ctx_given.get("last_change"), 80))
-    write_private(_outbox_path(s), json.dumps({"seq": seq, "here": here, "body": status_body(whole, agent["workbook_id"]),
+    write_private(_outbox_path(s), json.dumps({"seq": seq, "here": here, "body": status_body(whole, agent["workbook_id"],
+                                                                                         setup=setup_for_status(s)),
                                                "pr_given": bool(row["context"]["pr"]), "cards_given": bool(row["cards"]),
                                                "last_given": last_given, "consent": ok, "written_at": row["updated_at"]}))
     if not private:
@@ -19333,6 +19870,14 @@ LOGIN_STEP_KINDS = ("sync_email", "sync_code", "login_install", "login_uninstall
                     "install_email")  # XLI-470: the install command with an email: the email sign-in's first step
 LOGIN_STEP_WAIT = 25.0  # the Stop hook (30 s) waits this long at most for the plugin's own step to finish (XLI-427)
 SIGN_IN_FIRST_LINE = "Type **datastash sync you@email.com** on every machine you are using."
+# XLI-508 (S45): before this computer signs in, Claude Code shows its own note that a server "needs authentication" (it is
+# Claude Code's, not datastash's, so the plugin can't take it away). Every line that asks a not-signed-in person to sign
+# in says once, plainly, to ignore it; it goes once the computer is signed in.
+MCP_NOTE_LINE = "Ignore Claude Code's \"needs authentication\" note; datastash doesn't need it."
+
+
+def with_mcp_note(line):
+    return f"{line} {MCP_NOTE_LINE}" if line and MCP_NOTE_LINE not in line else line
 CHECK_EMAIL_LINE = "Check your email for a 6-digit code. Then type **datastash sync CODE** here."
 DONE_LINE = "Done."
 NO_CODE_ASKED_LINE = "Not done: no code was asked for in this session. Type **datastash sync you@email.com** first."
@@ -22268,7 +22813,7 @@ def _install_prompt(inp, shape, base):
             return INSTALL_FAILED_LINE, None, True
         return None, LOGIN_STEP_AI.format(line="Setting up."), False
     if not_signed_in(own):  # card 1: nothing here is signed in: the one line, nothing tried
-        return SIGN_IN_FIRST_LINE, None, True
+        return with_mcp_note(SIGN_IN_FIRST_LINE), None, True  # XLI-508 (S45)
     save_cmd(sid, dict(base, kind="install", name=name, here=here))
     hours_kick()  # 1.0.18: the person's own hours, counted here in the background while the install runs
     steps = "" if own is not None and read_agent_answer(own["slug"]) else INSTALL_KEY_STEPS.format(name=name)
@@ -27178,6 +27723,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.74": ("The plugin keeps this computer's setup state in codes (stage reached, a code per known stuck state, versions; never a path, name, email or key) and sends it with your own status as health.setup; never write health.setup yourself, and datastash doctor shows it. A message in a workbook you moved from wakes you with its own line: read that inbox with the command it gives. Nothing to adopt.",),
     "1.0.73": ("datastash updates inside this session with no restart: once a newer reviewed release is installed, the session switches to it between turns by itself (never mid-turn), the listener too; `datastash self-update --now` does it at once. When a release changes skill text, slash commands, the hook list or the connector setup, the plugin says once to type /reload-plugins; an agent working on its own restarts at its next seam. Never ask the person to restart for an update.",),
     "1.0.71": ("On an agent's own server login, a session in its home folder is that agent by itself; on a person's computer the home folder stays the person's. A sign-in or install never makes a second \"-2\" agent, a spare one is removed by the plugin (its files kept in the trash), and a refused key on a computer with its own login gets one try at a new key by itself (datastash doctor says whether it worked); nothing to adopt, and never ask the person to link a folder or remove an agent.", "/datastash:uninstall lists only this computer's agents; any other prompt while its pick is open closes it (\"Nothing was removed.\") and comes to you as usual, and the list and the result reach you too, so never ask the person to retype them. A worktree or temp folder session is its parent repo's (or no agent's), and on a person's own computer the home folder is never an agent; the agents made that way are removed by the plugin by itself; nothing to adopt.",),
     "1.0.72": ("Agents set up before session proofs bind themselves to this computer at session start, so their connector hand-offs and tab edits work.",),

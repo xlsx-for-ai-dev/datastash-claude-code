@@ -94,7 +94,8 @@ class EmailSignIn(Base):
     def test_install_not_signed_in_says_the_one_line_and_tries_nothing(self):
         v, _pid = self.slash("/datastash:install")
         self.assertEqual(v["decision"], "block")
-        self.assertEqual(v["reason"], 'Type "datastash sync you@email.com" on every machine you are using.')
+        self.assertEqual(v["reason"], 'Type "datastash sync you@email.com" on every machine you are using. '
+                                      + ds.MCP_NOTE_LINE)  # XLI-508 (S45)
         self.assertEqual(self.calls, [])
         self.assertEqual(self.spawned, [])
 
