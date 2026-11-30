@@ -2,7 +2,8 @@
 """Offline tests for XLI-508 phase 1 (plugin 1.0.74): every install completes.
 - The setup state: one fixed code per known stuck state (S01..S70, F01..), worked out at session start and by doctor
   from local files, kept here (mode 600) and carried in the agent's own status row as health.setup (the existing status
-  route), only where that status already goes. Codes and versions only: no path, name, email or key.
+  route), only inside the agent's own next status (an old status is never sent again). Codes and versions only: no
+  path, name, email or key.
 - S45: a line asking a not-signed-in person to sign in says to ignore Claude Code's "needs authentication" note (and
   never says /mcp or Authenticate).
 - S25: a step joined onto the last blocked line (still in the input box) gets one line and the line to type; nothing runs.
@@ -115,25 +116,70 @@ class InTheStatusRow(Base508):
         self.assertNotIn("setup", body["health"])
         self.assertEqual(ds._norm_health({"setup": {"x": 1}}), {"new_errors": "", "failing_checks": [], "note": ""})
 
-    def test_a_changed_state_rides_the_last_status_only_with_the_keep_yes(self):
+    def old_status(self, workbook=WB):
+        body = ds.status_body(self.row(), workbook)
         ds.write_private(ds._outbox_path("web-app"), json.dumps({"seq": "a1", "here": self.folder, "consent": True,
-                                                                 "body": ds.status_body(self.row(), WB)}))
-        ds.consent_for = lambda folder: False
-        self.assertFalse(ds.setup_status_resend(self.a))
-        self.assertEqual(self.spawned, [])
-        ds.consent_for = lambda folder: True
-        self.assertTrue(ds.setup_status_resend(self.a))
-        out = ds.read_json(ds._outbox_path("web-app"), {})
-        self.assertNotEqual(out["seq"], "a1")
-        self.assertEqual(out["body"]["doing"], "d")  # the same words
-        self.assertEqual(out["body"]["health"]["setup"]["stage"], "key")
-        self.assertEqual(self.spawned[-1][0][-3:], ["status-send", "web-app", out["seq"]])
-        self.assertFalse(ds.setup_status_resend(self.a))  # at most every SETUP_RESEND_EVERY
+                                                                 "body": body}))
+        return ds.read_json(ds._outbox_path("web-app"), {})
 
-    def test_no_earlier_status_sends_nothing(self):
+    def setup_changes(self):
+        ds.setup_event("S25", "web-app")
+        ds.installed_entries = lambda root=None: (None, [{"scope": "user", "version": "1.0.70"},
+                                                         {"scope": "project", "version": "1.0.60"}])
+        ds.setup_state_kick(self.folder)
+        ds.setup_state_kick(self.folder, findings=[{"id": "no_reach"}])  # doctor's pass
+
+    def status_posts(self):
+        return [c for c in self.calls if c[0] == "POST"]
+
+    def test_a_setup_change_with_no_new_status_sends_nothing(self):
         ds.consent_for = lambda folder: True
-        self.assertFalse(ds.setup_status_resend(self.a))
+        before = self.old_status()
+        self.setup_changes()
         self.assertEqual(self.spawned, [])
+        self.assertEqual(self.status_posts(), [])
+        self.assertEqual(ds.read_json(ds._outbox_path("web-app"), {}), before)  # the old status is never touched
+        st = ds.read_json(ds._setup_path("web-app"), {})
+        self.assertIn("S25", st["codes"])  # kept here; doctor shows it
+        self.assertIn("next status", ds.setup_doctor_line(st))
+        self.assertFalse(hasattr(ds, "setup_status_resend") or hasattr(ds, "SETUP_RESEND_EVERY"))
+
+    def test_the_next_real_status_carries_the_setup(self):
+        ds.consent_for = lambda folder: True
+        self.setup_changes()
+        _row, how = ds.save_own_status(self.a, self.folder, {"doing": "new work", "details": "", "asks": []})
+        self.assertEqual(how, "sending to datastash in the background")
+        out = ds.read_json(ds._outbox_path("web-app"), {})
+        self.assertEqual(out["body"]["doing"], "new work")
+        self.assertEqual(out["body"]["health"]["setup"]["stage"], "synced")
+        self.assertIn("S25", out["body"]["health"]["setup"]["codes"])
+        self.assertEqual(len(self.spawned), 1)
+        self.assertEqual(self.spawned[0][0][-3:], ["status-send", "web-app", out["seq"]])
+
+    def test_a_cleared_status_is_never_resurrected(self):
+        ds.consent_for = lambda folder: True
+        self.old_status()
+        # the agent cleared its status elsewhere (the connector): only the server row went; the local copy is old
+        for _ in range(3):
+            self.setup_changes()
+            ds.setup_event_clear("S25", "web-app")
+            ds.installed_entries = lambda root=None: (None, [{"scope": "user", "version": ds.PLUGIN_VERSION}])
+            ds.setup_state_kick(self.folder)
+        self.assertEqual(self.spawned, [])
+        self.assertEqual(self.status_posts(), [])
+
+    def test_after_a_workbook_move_nothing_goes_to_the_old_workbook(self):
+        ds.consent_for = lambda folder: True
+        self.old_status(WB)
+        a = dict(ds.save_agent("web-app", OWN, KEY, WB2, self.folder), slug="web-app")
+        self.setup_changes()
+        self.assertEqual(self.spawned, [])
+        self.assertEqual(self.status_posts(), [])
+        ds.save_own_status(a, self.folder, {"doing": "moved", "details": "", "asks": []})
+        out = ds.read_json(ds._outbox_path("web-app"), {})
+        self.assertEqual(out["body"]["workbook_id"], WB2)
+        self.assertEqual(len(self.spawned), 1)
+        self.assertNotIn(WB, json.dumps([c[3] for c in self.calls if c[0] == "POST"]))
 
 
 class McpNote(Base508):
@@ -175,6 +221,23 @@ class JoinedLine(Base508):
         rec = ds.read_json(ds._blocked_prompt_path("s1"), {})
         ds.write_private(ds._blocked_prompt_path("s1"), json.dumps(dict(rec, at=rec["at"] - ds.JOINED_FRESH - 5)))
         self.assertIsNone(ds.joined_prompt_line({"session_id": "s1", "prompt": f"/datastash:installdatastash sync {EMAIL}"}))
+
+    def test_the_hash_is_salted_per_install(self):
+        self.prompt("/datastash:install")
+        rec = ds.read_json(ds._blocked_prompt_path("s1"), {})
+        import hashlib
+        self.assertNotEqual(rec["h"], hashlib.sha256(b"/datastash:install").hexdigest())
+        salt = ds._prompt_salt_path()
+        self.assertEqual(stat.S_IMODE(os.stat(salt).st_mode), 0o600)
+        self.assertEqual(ds._prompt_digest("/datastash:install"), rec["h"])
+        ds.write_private(salt, "ab" * 32 + "\n")  # another install's salt: another hash
+        self.assertNotEqual(ds._prompt_digest("/datastash:install"), rec["h"])
+
+    def test_session_end_drops_the_blocked_prompt_file(self):
+        self.prompt("/datastash:install")
+        self.assertTrue(os.path.exists(ds._blocked_prompt_path("s1")))
+        self.hook(ds.cmd_end, {"session_id": "s1", "hook_event_name": "SessionEnd", "cwd": self.folder})
+        self.assertFalse(os.path.exists(ds._blocked_prompt_path("s1")))
 
     def test_an_ordinary_prompt_is_not_noted(self):
         self.prompt("what is in this folder?")
@@ -231,6 +294,19 @@ class MovedAgent(Base508):
         self.answers[ds.INBOX_PATH] = (503, {})
         self.assertIsNone(ds.old_inbox_check(a, KEY))
         self.assertEqual(ds.moved_workbooks(a), [WB])
+
+    def test_forgetting_an_earlier_workbook_waits_for_the_config_lock(self):
+        import threading
+        a = dict(ds.save_agent("web-app", OWN, KEY, WB2, self.folder), slug="web-app")
+        done = []
+        with ds.ConfLock("web-app"):
+            t = threading.Thread(target=lambda: (ds._forget_moved(a, WB), done.append(1)))
+            t.start()
+            t.join(0.3)
+            self.assertEqual(done, [])  # held: it waits
+        t.join(5)
+        self.assertEqual(done, [1])
+        self.assertEqual(ds.moved_workbooks(a), [])
 
     def test_an_agent_that_never_moved_makes_no_call(self):
         self.assertIsNone(ds.old_inbox_check(self.a, KEY))

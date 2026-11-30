@@ -1474,6 +1474,26 @@ class StateLock:
         os.close(self.fd)
 
 
+class ConfLock:
+    """One agent's config file's lock (read, change and write it back under it; none where there is no file locking)."""
+
+    def __init__(self, s):
+        self.path = os.path.join(STATE, f"agent-{s}.conf.lock")
+
+    def __enter__(self):
+        ensure_dirs()
+        self.fd = None
+        if fcntl is not None:
+            self.fd = os.open(self.path, os.O_WRONLY | os.O_CREAT, 0o600)
+            fcntl.flock(self.fd, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *a):
+        if self.fd is not None:
+            fcntl.flock(self.fd, fcntl.LOCK_UN)
+            os.close(self.fd)
+
+
 def load_state(agent):
     st = read_json(state_path(agent["slug"]), {})
     # A state from another workbook, or one whose shape is wrong, starts over.
@@ -2682,12 +2702,14 @@ def moved_workbooks(agent):
 
 
 def _forget_moved(agent, wid):
-    c = read_json(conf_path(agent["slug"]), None)
-    if isinstance(c, dict) and isinstance(c.get("moved_from"), list):
-        c["moved_from"] = [m for m in c["moved_from"] if not (isinstance(m, dict) and m.get("workbook_id") == wid)]
-        if not c["moved_from"]:
-            c.pop("moved_from")
-        write_private(conf_path(agent["slug"]), json.dumps(c, indent=2))
+    """Drop one earlier workbook from the agent's config, under its config lock (never races a link or register)."""
+    with ConfLock(agent["slug"]):
+        c = read_json(conf_path(agent["slug"]), None)
+        if isinstance(c, dict) and isinstance(c.get("moved_from"), list):
+            c["moved_from"] = [m for m in c["moved_from"] if not (isinstance(m, dict) and m.get("workbook_id") == wid)]
+            if not c["moved_from"]:
+                c.pop("moved_from")
+            write_private(conf_path(agent["slug"]), json.dumps(c, indent=2))
 
 
 def _old_inbox_path(s):
@@ -2766,18 +2788,19 @@ def save_agent(name, agent_id, key, workbook_id, here, proof=None):
     write_private(key_path(s), key + "\n")
     if proof:
         write_private(proof_path(s), proof + "\n")
-    c = read_json(conf_path(s), {})
-    c["name"] = name
-    if agent_id:
-        c["agent_id"] = agent_id
-    note_workbook_move(c, workbook_id)  # XLI-508 (S68)
-    c["workbook_id"] = workbook_id
-    if linkable(here):
-        rp = os.path.realpath(here)
-        c["projects"] = [p for p in (c.get("projects") or []) if p != rp] + [rp]
-    elif here and _is_home(here):
-        c["home"] = os.path.realpath(HOME)  # XLI-504 r2: installed in the home folder (home_agent's record; not a link)
-    write_private(conf_path(s), json.dumps(c, indent=2))
+    with ConfLock(s):
+        c = read_json(conf_path(s), {})
+        c["name"] = name
+        if agent_id:
+            c["agent_id"] = agent_id
+        note_workbook_move(c, workbook_id)  # XLI-508 (S68)
+        c["workbook_id"] = workbook_id
+        if linkable(here):
+            rp = os.path.realpath(here)
+            c["projects"] = [p for p in (c.get("projects") or []) if p != rp] + [rp]
+        elif here and _is_home(here):
+            c["home"] = os.path.realpath(HOME)  # XLI-504 r2: installed in the home folder (home_agent's record; not a link)
+        write_private(conf_path(s), json.dumps(c, indent=2))
     if os.path.exists(state_path(s)):
         try:
             set_flag(dict(c, slug=s), "key_refused", None)
@@ -4051,6 +4074,7 @@ def cmd_end(_args):
         if re.fullmatch(SID_RE, str(me["sid"])):
             _drop(os.path.join(STATE, f"new-session-told-{me['sid']}"))  # XLI-435: told once; the session ended
             _drop(_run_version_path(me["sid"]))  # XLI-506: the version this session switched to ends with it
+            _drop(_blocked_prompt_path(me["sid"]))  # XLI-508 (S25): the blocked prompt's hash ends with its session
         _drop(_seen_path(me["sid"]))
         _drop(os.path.join(STATE, f"setup-checked-sid-{me['sid']}"))
         for part in ("", ".tools", ".asked", ".tests", ".work"):
@@ -4263,16 +4287,6 @@ def cmd_link(args):
     _no_agent_in_main(me, "links an agent")
     ensure_dirs()
     mark_agent_use(me, "link")
-    c = read_json(conf_path(s), {})
-    c["name"] = name
-    if opts.get("--workbook"):
-        note_workbook_move(c, opts["--workbook"])  # XLI-508 (S68)
-        c["workbook_id"] = opts["--workbook"]
-    if not c.get("workbook_id"):
-        die("send --workbook WORKBOOK_ID (the agent workbook's id)")
-    if opts.get("--agent-id"):
-        c["agent_id"] = opts["--agent-id"]
-    c.pop("watch_tab", None)
     proj = os.path.realpath(opts.get("--project") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
     if main_root(proj) is not None:
         die(f'{proj} is the person\'s "datastash main" folder or inside it; an agent is never linked there. '
@@ -4280,9 +4294,20 @@ def cmd_link(args):
     if _home_or_root(proj):  # 1.0.18 real e2e: a home-folder link made every repo under it act as that agent
         die(f"{proj} is the home folder or \"/\": an agent is never linked there (every folder under it would act as "
             "that agent). The home folder's agent needs no link; nothing was changed.")
-    projects = [p for p in (c.get("projects") or []) if p != proj] + [proj]
-    c["projects"] = projects
-    write_private(conf_path(s), json.dumps(c, indent=2))
+    with ConfLock(s):  # XLI-508: read, change and write the config under its lock
+        c = read_json(conf_path(s), {})
+        c["name"] = name
+        if opts.get("--workbook"):
+            note_workbook_move(c, opts["--workbook"])  # XLI-508 (S68)
+            c["workbook_id"] = opts["--workbook"]
+        if not c.get("workbook_id"):
+            die("send --workbook WORKBOOK_ID (the agent workbook's id)")
+        if opts.get("--agent-id"):
+            c["agent_id"] = opts["--agent-id"]
+        c.pop("watch_tab", None)
+        projects = [p for p in (c.get("projects") or []) if p != proj] + [proj]
+        c["projects"] = projects
+        write_private(conf_path(s), json.dumps(c, indent=2))
     print(f"linked \"{name}\" to {proj} (workbook {c['workbook_id']}). New sessions in this folder act as \"{name}\".")
     return 0
 
@@ -6637,7 +6662,6 @@ SETUP_FINDING_CODES = {"other_owner": "S02", "no_access": "S02", "unreadable": "
                        "plugin_disabled": "F02", "hooks_never": "F03", "hooks_not_here": "F04", "not_signed_in": "S29",
                        "key_missing": "S36", "key_mode": "F05", "key_not_file": "F05", "no_reach": "F06"}
 SETUP_EVENT_TTL = 86400  # a code seen as an event (a joined line, an unread earlier inbox) counts for a day
-SETUP_RESEND_EVERY = 600  # a changed setup state rides a resent status at most this often per agent
 _SETUP_WORD = re.compile(r"[a-z0-9][a-z0-9.\-]{0,23}")
 _SETUP_VER = re.compile(r"\d{1,4}\.\d{1,4}\.\d{1,6}")
 
@@ -6831,36 +6855,11 @@ def setup_for_status(s):
             "at": st.get("at") if _num_ok(st.get("at")) else 0}
 
 
-def setup_status_resend(agent):
-    """A changed setup state rides the agent's last status again (the same words, the new health.setup), through the
-    usual background send: only with the person's keep yes for its project, never for a private agent, at most every
-    SETUP_RESEND_EVERY. No status from this computer yet: nothing is sent (it rides the agent's first one)."""
-    s = agent["slug"]
-    out = read_json(_outbox_path(s), None)
-    if not isinstance(out, dict) or not isinstance(out.get("body"), dict) or not isinstance(out.get("here"), str):
-        return False
-    if not consent_for(out["here"]) or not shares_from(agent) or read_key(s) is None:
-        return False
-    mark = os.path.join(STATE, f"setup-resent-{s}")
-    t = _mtime(mark)
-    if t is not None and time.time() - t < SETUP_RESEND_EVERY:
-        return False
-    setup = setup_for_status(s)
-    if setup is None:
-        return False
-    body = dict(out["body"])
-    body["health"] = dict(body.get("health") if isinstance(body.get("health"), dict) else _norm_health(None), setup=setup)
-    seq = secrets.token_hex(6)
-    write_private(_outbox_path(s), json.dumps(dict(out, seq=seq, body=body, consent=True)))
-    write_private(mark, "1")
-    spawn_detached([sys.executable, os.path.abspath(__file__), "status-send", s, seq],
-                   out["here"] if os.path.isdir(out["here"]) else CONF)
-    return True
-
-
 def setup_state_kick(project, me=None, inp=None, agent=None, deep=False, findings=None):
-    """Work out the setup state, keep it, and when it changed let it ride the agent's status. Returns the state, or
-    None. Never raises (the session start and doctor go on whatever this hits)."""
+    """Work out the setup state and keep it here. Returns the state, or None. Never raises (the session start and
+    doctor go on whatever this hits). Nothing is sent from here: an old status is never sent again. The kept state goes
+    out only inside the agent's own next status (save_own_status, the usual route); until then it stays here and doctor
+    shows it."""
     try:
         if agent is not None and is_person(agent):
             agent = None
@@ -6868,9 +6867,7 @@ def setup_state_kick(project, me=None, inp=None, agent=None, deep=False, finding
         a = agent
         if a is None and st["stage"] in ("agent", "key", "synced"):
             a = agent_for(project, me=me)
-        changed = setup_state_save(st, a["slug"] if a else None)
-        if changed and a is not None and st["stage"] in ("key", "synced"):
-            setup_status_resend(a)
+        setup_state_save(st, a["slug"] if a else None)
         return st
     except (Exception, SystemExit) as e:  # noqa: BLE001
         log("status", f"setup state: {type(e).__name__}")
@@ -6882,7 +6879,7 @@ def setup_doctor_line(st):
     if not st:
         return "note: setup state: could not be worked out here."
     codes = "; ".join(f"{c} {SETUP_CODES[c]}" for c in st["codes"]) or "none"
-    return (f"note: setup state (codes and versions only; it goes with this agent's status): stage {st['stage']}; "
+    return (f"note: setup state (codes and versions only; kept here, it goes with this agent's next status): stage {st['stage']}; "
             f"codes: {codes}; datastash {st['plugin']}, Claude Code {st['cc']}, {st['os']}.")
 
 
@@ -9033,8 +9030,41 @@ def _blocked_prompt_path(sid):
     return os.path.join(STATE, f"blocked-prompt-{sid}.json")
 
 
+def _prompt_salt_path():
+    return os.path.join(STATE, "blocked-prompt.salt")
+
+
+def _prompt_salt():
+    """This install's own random salt for the blocked-prompt hash (made once, mode 600, never sent)."""
+    p = _prompt_salt_path()
+    try:
+        with open(p, "r") as f:
+            v = f.read().strip()
+        if re.fullmatch(r"[0-9a-f]{64}", v):
+            return bytes.fromhex(v)
+    except OSError:
+        pass
+    ensure_dirs()
+    v = secrets.token_hex(32)
+    try:
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(v + "\n")
+    except FileExistsError:  # another hook made it first (or it was not valid): use the one there, else a fresh one
+        try:
+            with open(p, "r") as f:
+                w = f.read().strip()
+            if re.fullmatch(r"[0-9a-f]{64}", w):
+                return bytes.fromhex(w)
+        except OSError:
+            pass
+        write_private(p, v + "\n")
+    return bytes.fromhex(v)
+
+
 def _prompt_digest(text):
-    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+    """An HMAC of the prompt under this install's own salt: the same text gives a different hash on every computer."""
+    return hmac.new(_prompt_salt(), text.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()
 
 
 def note_blocked_prompt(inp, out):
