@@ -23306,7 +23306,7 @@ AGENT_FILES = (
     "{p}/agent-{s}.verifier", "{st}/status-sent-{s}.json", "{st}/status-written-{s}", "{st}/status-out-{s}.json",
     "{st}/status-snap-{s}.json", "{st}/status-reminded-{s}", "{st}/agent-{s}.chatkey",
     "{st}/outbox-{s}.add.lock", "{st}/outbox-{s}.send.lock", "{st}/outbox-{s}.refused.json",
-    "{st}/jobs-{s}.json", "{st}/jobs-{s}.json.lock", "{st}/jobs-paths-{s}.json")  # 1.0.84 (N4): its local jobs too
+    "{st}/jobs-{s}.json", "{st}/jobs-{s}.json.lock", "{st}/jobs-{s}.paths.json")  # 1.0.84 (N4, L2): its local jobs too
 # Plus its offline outbox folder (XLI-408): {st}/outbox-{s}/ with its kept writes (<16 digits>.json) and next.json (_drop_outbox).
 # Plus each session's standby lock for the agent (XLI-374): {st}/agent-{s}.standby-<16 hex>.listener.lock (standby_path).
 AGENT_STANDBY_RE = r"agent-{s}\.standby-[0-9a-f]{{16}}\.listener\.lock"
@@ -27530,16 +27530,19 @@ def _step_bg(args):
 # private before any row is written (key "job"), by a detached send (`datastash jobs send AGENT`), so a hook never waits
 # on the network. No new server route: the rows and tabs doors and ledger_agent_workbook "private", as they are.
 # Review 1.0.83 (H1, L4): a transcript or output file's path never leaves the computer: it lives only in this computer's
-# STATE/jobs-paths-<agent>.json, keyed by job id; the tab row has no path (no user name, no project path). The session
+# STATE/jobs-<agent>.paths.json, keyed by job id; the tab row has no path (no user name, no project path). The session
 # start joins a row to that file by job id (another computer's job simply has no path here), and a transcript's tail is
 # read only from a path in that file, never from one that came back from the tab. (M2) Keeping off (or the folder off)
 # clears every row's "send to the tab" mark, and each send round checks keeping again first and stops at once when it
 # is off. (M5) Model-written words (a subagent's or a command's description, the to-do in progress) are scrubbed of
 # emails, phone numbers and anything key-shaped and capped at JOBS_SAY_MAX before they are kept. (L3) Every job value
 # in the session start's words is quoted and escaped, and the words say they are data.
-# 1.0.84 (review N1-N5): a job started or changed while keeping is off is marked local for good ("local") and never goes
-# to the tab, not even after keeping is turned on again (N1); `datastash remove NAME` takes the agent's jobs files too
-# (N4); model-written words also lose every path but its last part (N2) and emails written with [at] or (at) (N3); the
+# 1.0.84 (review N1-N5, 1.0.84 review M1, L1, L2): only a job marked "kept" ever goes to the tab, and a job is kept only
+# when it was made here while keeping and the folder were on; the mark goes for good the moment keeping or the folder is
+# seen off, and a job without it (any job from before 1.0.84) is never sent (N1, M1). The died mark at a session start
+# never puts a transcript step into a row (that step is for the words only). `datastash remove NAME` takes the agent's
+# jobs files too (N4), named so no agent's files are another's (L2); model-written words also lose every path but its
+# last part, never a home folder's user name (N2, L1), and emails written with [at] or (at) (N3); the
 # session start's words never hold a path: each job is named by its job id, and the hook reads a transcript's last step
 # or an output file's last line itself, from this computer's own paths file only (N5).
 JOBS_TAB = "Jobs: {name}"
@@ -27553,6 +27556,8 @@ JOBS_AT_EMAIL_RE = re.compile(r"[\w.+\-]+\s*[\[({<]\s*at\s*[\])}>]\s*[\w\-]+"
                               r"(?:\s*(?:[\[({<]\s*dot\s*[\])}>]|\.)\s*[\w\-]+)*", re.I)  # jo [at] x [dot] com (N3)
 JOBS_WORD_RE = re.compile(r"[^\s\"'`<>|()\[\]{},;]+")
 JOBS_ABS_RE = re.compile(r"(?:file:/+|~[\w.\-]*[\\/]|\.{1,2}[\\/]|[\\/]|[A-Za-z]:[\\/])")
+JOBS_HOME_RE = re.compile(r"(?i)(?<![\w.\-])(?:[a-z]:)?[\\/]?(?:home|users)[\\/](?:[^\\/\s]+(?: [^\\/\s]+){0,2}(?=[\\/])|"
+                          r"[^\\/\s]+(?: (?-i:[A-Z])[^\\/\s]*){0,2})|(?<![\w])~[a-z_][\w.\-]*|-(?:home|users)-[^\s\\/]+")  # L1
 JOBS_OUT_TAIL = 8192  # how much of a background command's output file end is read for its last line
 JOBS_KEYISH_RE = re.compile(r"(?<![A-Za-z0-9])(?:(?i:gh[pousr]_|github_pat_|sk[-_]|pk[-_]|rk[-_]|xox[abprs]-|glpat-|ya29\.|npm_|"
                             r"pypi-|shpat_|sq0|whsec_|ds_|xfa_|ldgr_|dsfk_)[A-Za-z0-9_\-.]{6,}|(?:AKIA|ASIA)[A-Z0-9]{12,}|"
@@ -27587,7 +27592,7 @@ def _jobs_read(s):
 
 
 def _jobs_paths_path(s):
-    return os.path.join(STATE, f"jobs-paths-{s}.json")
+    return os.path.join(STATE, f"jobs-{s}.paths.json")  # 1.0.84 L2: a slug has no ".", so no two agents share a name
 
 
 def _jobs_paths(s):
@@ -27626,10 +27631,11 @@ def _jobs_update(s, fn):
 
 
 def _jobs_unmark(st):
-    """Review M2: keeping is off: no row keeps a "send to the tab" mark, so nothing changed now goes up later."""
+    """Review M2: keeping (or the folder) is off: no row keeps a "send to the tab" mark, and (1.0.84 review M1) no job
+    stays kept: none of them ever goes to the tab again."""
     hit = False
     for r in st["jobs"].values():
-        if isinstance(r, dict) and r.pop("to_tab", None) is not None:
+        if isinstance(r, dict) and (r.pop("to_tab", None) is not None) | (r.pop("kept", None) is not None):
             hit = True
     return hit
 
@@ -27664,10 +27670,24 @@ def _jobs_text(v, n=200):
     return t if len(t) <= n else t[: n - 1].rstrip() + "…"
 
 
+def _jobs_unhome(t):
+    """1.0.84 review L1: a home folder with its user name (/home/<user>, /Users/<user name>, C:\\Users\\<user>, ~<user>,
+    an encoded -home-<user>-...) becomes "~"; a home folder that ends the path becomes "file"."""
+    def one(m):
+        rest = t[m.end():m.end() + 1]
+        return "~" if rest in ("/", "\\") else "file"
+    return JOBS_HOME_RE.sub(one, t)
+
+
 def _jobs_unpath(t):
     """Review N2: every path in model-written words cut to its last part (/home/<user>/proj/x.py -> x.py): absolute,
     home (~), relative (./ ../), Windows (C:\\) and file: paths, and any word with two or more separators. A web link,
-    a date or a number like 1/2 stays."""
+    a date or a number like 1/2 stays. Never a home folder's user name (1.0.84 review L1)."""
+    try:
+        me = os.path.basename(HOME.rstrip("/\\")).lower()
+    except (TypeError, AttributeError):
+        me = ""
+
     def one(m):
         w = m.group(0)
         if "/" not in w and "\\" not in w or re.fullmatch(r"[\d/\\.\-:]+", w):
@@ -27677,8 +27697,10 @@ def _jobs_unpath(t):
         if not JOBS_ABS_RE.match(w) and len(re.findall(r"[\\/]", w.strip("/\\"))) < 2:
             return w
         parts = [p for p in re.split(r"[\\/]+", w) if p]
-        return parts[-1] if parts else w
-    return JOBS_WORD_RE.sub(one, t)
+        last = parts[-1] if parts else ""
+        return "file" if not last or last == "~" or (me and last.lower() == me) or last.lower() in ("home", "users") \
+            or re.fullmatch(r"(?i)file:|[a-z]:", last) else last
+    return JOBS_WORD_RE.sub(one, _jobs_unhome(t))
 
 
 def _jobs_say(v):
@@ -27732,21 +27754,22 @@ def _jobs_proc():
 
 def _jobs_change(agent, to_tab, fn, folder=None):
     """fn(jobs) changes jobs and answers the ids it changed; each gets a new version, is marked for the tab when it may
-    go there, and a background send starts for them. Keeping off: every mark is cleared (review M2), and each job
-    started or changed now is local for good: it never goes to the tab, not even once keeping is on again (review N1).
-    The folder is kept so each send round can check keeping again."""
+    go there, and a background send starts for them. Only a kept job may go there (1.0.84 review M1): kept is set only on
+    a job made now while keeping and the folder are on. Keeping off: every mark and every kept flag is cleared, for good
+    (review M2, N1). The folder is kept so each send round can check keeping again."""
     s = agent["slug"]
     kick = []
 
     def go(st):
+        before = set(st["jobs"])
         ids = [j for j in (fn(st["jobs"]) or []) if j in st["jobs"]]
         marked = []
         for j in ids:
             rec = st["jobs"][j]
             rec["v"] = int(rec.get("v") or 0) + 1
-            if not to_tab:
-                rec["local"] = True
-            elif not rec.get("local"):
+            if to_tab and j not in before:
+                rec["kept"] = True
+            if to_tab and rec.get("kept") is True:
                 rec["to_tab"] = True
                 marked.append(j)
         unmarked = False
@@ -27980,6 +28003,7 @@ def jobs_tool_hook(inp):
                 pass
         who = _jobs_who(inp)
         if who is None:
+            _jobs_off_unmark(inp)  # 1.0.84 review M1: the folder seen off ends every kept flag
             return
         agent, folder, to_tab = who
         now = time.time()
@@ -28078,9 +28102,10 @@ def jobs_board(agent, to_tab, mark, now=None, key=None, folder=None):
             running.append(rec)
         else:
             died.append(rec)
-    for rec in died:  # the step it got to: this computer's transcript, when it is here (only ever a local path)
+    for rec in died:  # the step it got to: this computer's transcript, when it is here (only ever a local path); for the
+        # words only, never into a row (1.0.84 review M1: it may be from a time keeping was off)
         if rec.get("kind") == "subagent" and rec.get("computer") == me and not rec.get("from_tab"):
-            rec["last_step"] = _jobs_last_step_of(paths.get(rec["id"], "")) or rec.get("last_step") or ""
+            rec["word_step"] = _jobs_last_step_of(paths.get(rec["id"], ""))
     if mark and (died or finished):
         ends = {r["id"]: (r, "died") for r in died}
         ends.update({r["id"]: (r, "finished") for r in finished})
@@ -28090,7 +28115,7 @@ def jobs_board(agent, to_tab, mark, now=None, key=None, folder=None):
             for jid, (r, how) in ends.items():
                 cur = jobs.get(jid)
                 if cur is None:
-                    cur = jobs[jid] = {k: v for k, v in r.items() if k != "from_tab"}
+                    cur = jobs[jid] = {k: v for k, v in r.items() if k not in ("from_tab", "word_step")}
                 elif _jobs_num(cur.get("ended")):
                     continue
                 cur.update(ended=now, outcome=how, last_step=r.get("last_step") or cur.get("last_step") or "")
@@ -28102,6 +28127,8 @@ def jobs_board(agent, to_tab, mark, now=None, key=None, folder=None):
         out = []
         for r in rs:
             r = dict(r)
+            if r.get("word_step"):
+                r["last_step"] = r.pop("word_step")
             p = paths.get(r["id"], "") if not r.get("from_tab") and r.get("computer") == me else ""
             if p and r.get("kind") == "shell":
                 r["last_out"] = _jobs_last_out_of(p)
@@ -28171,7 +28198,7 @@ def _jobs_start(agent, to_tab, now, folder=None):
         def fn(st):
             moved = st.get("folder") != folder
             st["folder"] = folder
-            if any(isinstance(r, dict) and r.get("to_tab") and not r.get("local") and r.get("v") != r.get("sent")
+            if any(isinstance(r, dict) and r.get("to_tab") and r.get("kept") is True and r.get("v") != r.get("sent")
                    for r in st["jobs"].values()) \
                     and _jobs_kick_due(st):
                 kick.append(True)
@@ -28228,7 +28255,7 @@ def _jobs_send_once(s):
     if not _jobs_still_kept(s, agent, st):
         return 0
     todo = [dict(r) for r in st["jobs"].values()
-            if isinstance(r, dict) and r.get("to_tab") and not r.get("local") and r.get("v") != r.get("sent")]  # N1
+            if isinstance(r, dict) and r.get("to_tab") and r.get("kept") is True and r.get("v") != r.get("sent")]  # M1
     if not todo:
         return 0
     wb, tab = str(agent["workbook_id"]).lower(), JOBS_TAB.format(name=agent["name"])

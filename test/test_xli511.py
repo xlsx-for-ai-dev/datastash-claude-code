@@ -365,10 +365,11 @@ class RemoveOne(Base511):
     def test_datastash_remove_takes_one_old_agent_out_signed_by_the_login(self):
         self.signed_in_with_two_agents()
         jobs = [os.path.join(ds.STATE, n) for n in ("jobs-old-helper.json", "jobs-old-helper.json.lock",
-                                                     "jobs-paths-old-helper.json")]
+                                                     "jobs-old-helper.paths.json")]
         for p in jobs:  # 1.0.84 (N4): the agent's local jobs files go with it
             ds.write_private(p, "{}")
         ds.write_private(os.path.join(ds.STATE, "jobs-web-app.json"), "{}")
+        ds.write_private(os.path.join(ds.STATE, "jobs-web-app.paths.json"), "{}")
         v, pid = self.answer("datastash remove old-helper")
         self.assertIn("Removing it.", v["hookSpecificOutput"]["additionalContext"])
         sent = self.sent(ds.AGENT_REMOVE_PATH)
@@ -382,6 +383,7 @@ class RemoveOne(Base511):
         self.assertTrue(ds.login_present())
         self.assertEqual([p for p in jobs if os.path.exists(p)], [])  # N4
         self.assertTrue(os.path.exists(os.path.join(ds.STATE, "jobs-web-app.json")))
+        self.assertTrue(os.path.exists(os.path.join(ds.STATE, "jobs-web-app.paths.json")))
 
     def test_after_a_remove_the_folder_installs_the_same_name_again_never_a_dash_2(self):
         """XLI-511 (1.0.79 e2e R): the removed agent's name record keeps its folder and its folder link goes, so the next

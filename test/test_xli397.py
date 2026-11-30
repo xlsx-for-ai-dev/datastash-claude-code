@@ -14,6 +14,9 @@
 - 1.0.84 (review N1-N5): a job started or changed while keeping is off never goes to the tab later (N1); paths in model
   words are cut to their last part (N2); [at]/(at) emails are removed (N3); the session start gives no path, only the job
   id, and reads the last step / last output line itself (N5). N4 (remove NAME clears the jobs files) is in test_xli511.
+- 1.0.84 review: only a job made while keeping and the folder were on is "kept" and ever sent; 1.0.83 rows never are;
+  the died mark never puts a transcript step into a row (M1, the reviewer's probes P1-P6); no home folder user name in
+  scrubbed words (L1); the paths file's name cannot be another agent's jobs file (L2).
 No network, no key; under test/harness.py.
 Run: python3 -I test/test_xli397.py"""
 import io
@@ -421,7 +424,7 @@ class Jobs(unittest.TestCase):
         self.sub_file("a11", description="secret plan while off")
         self.me = DEAD
         self.hook("SubagentStart", agent_id="a11", agent_type="general-purpose")
-        self.assertTrue(self.jobs()["sub:a11"]["local"])
+        self.assertNotIn("kept", self.jobs()["sub:a11"])
         self.me = (os.getpid(), ds._proc_start(os.getpid()))
         self.kept = True
         text = self.start("startup")  # keeping is on now: the died mark is local only
@@ -440,7 +443,7 @@ class Jobs(unittest.TestCase):
         tool = {"session_id": SID, "transcript_path": self.transcript(), "cwd": self.folder, "agent_id": "a11",
                 "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"description": "Off-time step"}}
         ds.jobs_tool_hook(tool)
-        self.assertTrue(self.jobs()["sub:a11"]["local"])
+        self.assertNotIn("kept", self.jobs()["sub:a11"])
         self.kept = True
         self.hook("SubagentStop", agent_id="a11", agent_type="general-purpose")  # touched again while on
         self.start("startup")
@@ -498,6 +501,155 @@ class Jobs(unittest.TestCase):
         self.assertNotIn("transcript or output file", text)
         ds.cmd_jobs(["send", "web-app"])
         self.assertNotIn("step 3 of 9", json.dumps(self.posts))  # the output line is for the words only
+
+    # ---- 1.0.84 review (M1 with the reviewer's probes P1-P6, L1, L2)
+    def rows(self):
+        return [r for p in self.posts if p[1] == ds.ROWS_PATH for r in p[2]["rows"]]
+
+    def test_m1_p1_a_1083_job_with_no_kept_flag_is_never_sent(self):
+        now = time.time() - 600
+        legacy = {"jobs": {"sub:old1": {"id": "sub:old1", "kind": "subagent", "what": "LEGACYSECRET off-period plan",
+                                        "card": "", "computer": "box-1", "session": SID, "started": now,
+                                        "last_seen": now, "last_step": "LEGACYSTEP", "outcome": "running",
+                                        "pid": DEAD[0], "pstart": DEAD[1], "v": 1, "to_tab": True}}}
+        ds.write_private(ds._jobs_path("web-app"), json.dumps(legacy))
+        text = self.start("startup")
+        self.assertIn("LEGACYSECRET", text)  # the local restart help still tells it
+        ds.cmd_jobs(["send", "web-app"])
+        self.assertNotIn("LEGACY", json.dumps(self.posts))
+        self.assertEqual(self.rows(), [])
+
+    def test_m1_p2_the_died_mark_never_sends_a_transcript_step(self):
+        p = self.sub_file("a21", description="on-time job")
+        self.me = DEAD
+        self.hook("SubagentStart", agent_id="a21", agent_type="general-purpose")
+        ds.cmd_jobs(["send", "web-app"])
+        self.kept = False
+        with open(p, "a") as f:  # off-period work in the transcript, no hook recorded it
+            f.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "name": "Bash", "input": {"description": "OFFPERIODSTEP deploy secret"}}]}}) + "\n")
+        self.me = (os.getpid(), ds._proc_start(os.getpid()))
+        self.kept = True
+        text = self.start("startup")
+        self.assertIn('last step: "OFFPERIODSTEP deploy secret"', text)  # the words still have it
+        ds.cmd_jobs(["send", "web-app"])
+        self.assertNotIn("OFFPERIODSTEP", json.dumps(self.posts))
+        self.assertEqual([(r["job"], r["outcome"]) for r in self.rows()], [("sub:a21", "running"), ("sub:a21", "died")])
+        self.assertNotIn("OFFPERIODSTEP", json.dumps(self.jobs()))
+
+    def test_m1_p2b_the_folder_seen_off_ends_the_kept_flag(self):
+        p = self.sub_file("a61", description="on-time job")
+        self.me = DEAD
+        self.hook("SubagentStart", agent_id="a61", agent_type="general-purpose")
+        ds.cmd_jobs(["send", "web-app"])
+        saved = ds.off_here
+        ds.off_here = lambda inp: True  # the person left this folder off
+        try:
+            with open(p, "a") as f:
+                f.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "name": "Bash", "input": {"description": "FOLDEROFFSTEP"}}]}}) + "\n")
+            for n in os.listdir(ds.STATE):
+                if n.startswith("jobs-seen-"):
+                    os.utime(os.path.join(ds.STATE, n), (0, 0))
+            ds.jobs_tool_hook({"session_id": SID, "transcript_path": self.transcript(), "cwd": self.folder, "agent_id": "a61",
+                               "hook_event_name": "PostToolUse", "tool_name": "Bash",
+                               "tool_input": {"description": "FOLDEROFFSTEP"}})
+            self.hook("Stop", background_tasks=[{"id": "a61", "type": "subagent"}])
+        finally:
+            ds.off_here = saved
+        self.assertNotIn("kept", self.jobs()["sub:a61"])
+        self.me = (os.getpid(), ds._proc_start(os.getpid()))
+        self.start("startup")
+        ds.cmd_jobs(["send", "web-app"])
+        self.assertNotIn("FOLDEROFFSTEP", json.dumps(self.posts))
+        self.assertEqual(len(self.rows()), 1)  # the on-time row only; nothing more after the folder was off
+
+    def test_m1_p3_flips_send_nothing_from_an_off_period(self):
+        self.sub_file("a31", description="flip job")
+        self.hook("SubagentStart", agent_id="a31", agent_type="general-purpose")
+        ds.cmd_jobs(["send", "web-app"])
+        for i in range(2):
+            self.kept = False
+            ds.jobs_tool_hook({"session_id": SID, "transcript_path": self.transcript(), "cwd": self.folder,
+                               "agent_id": "a31", "hook_event_name": "PostToolUse", "tool_name": "Bash",
+                               "tool_input": {"description": f"OFFFLIP{i}"}})
+            for n in os.listdir(ds.STATE):
+                if n.startswith("jobs-seen-"):
+                    os.utime(os.path.join(ds.STATE, n), (0, 0))
+            self.kept = True
+            self.start("resume")
+            ds.jobs_tool_hook({"session_id": SID, "transcript_path": self.transcript(), "cwd": self.folder,
+                               "agent_id": "a31", "hook_event_name": "PostToolUse", "tool_name": "Bash",
+                               "tool_input": {"description": f"ONFLIP{i}"}})
+            ds.cmd_jobs(["send", "web-app"])
+        self.assertNotIn("OFFFLIP", json.dumps(self.posts))
+
+    def test_m1_p4_a_private_agents_job_is_never_sent_later(self):
+        saved = ds.private_here
+        ds.private_here = lambda inp: True
+        try:
+            self.sub_file("a41", description="PRIVJOB")
+            self.hook("SubagentStart", agent_id="a41", agent_type="general-purpose")
+        finally:
+            ds.private_here = saved
+        self.hook("SubagentStop", agent_id="a41", agent_type="general-purpose")
+        ds.cmd_jobs(["send", "web-app"])
+        self.assertNotIn("PRIVJOB", json.dumps(self.posts))
+        self.assertNotIn("kept", self.jobs()["sub:a41"])
+
+    def test_m1_p5_a_change_while_off_during_a_running_send_is_never_sent(self):
+        self.sub_file("a51", description="send race")
+        self.hook("SubagentStart", agent_id="a51", agent_type="general-purpose")
+        orig = ds.api_json
+        did = []
+
+        def api(method, path, key, body=None, timeout=40):
+            if path == ds.ROWS_PATH and not did:
+                did.append(1)
+                self.kept = False
+                ds.jobs_tool_hook({"session_id": SID, "transcript_path": self.transcript(), "cwd": self.folder,
+                                   "agent_id": "a51", "hook_event_name": "PostToolUse", "tool_name": "Bash",
+                                   "tool_input": {"description": "RACEOFF"}})
+                self.kept = True
+            return orig(method, path, key, body, timeout)
+        ds.api_json = api
+        try:
+            ds.cmd_jobs(["send", "web-app"])
+            ds.cmd_jobs(["send", "web-app"])
+        finally:
+            ds.api_json = orig
+        self.assertNotIn("RACEOFF", json.dumps(self.posts))
+        self.assertNotIn("kept", self.jobs()["sub:a51"])
+
+    def test_m1_p6_l1_no_path_or_user_name_in_the_session_start(self):
+        out = os.path.join(TMP, "b77.output")
+        with open(out, "w") as f:
+            f.write("listening in /home/alice\n")
+        self.me = DEAD
+        ds.jobs_tool_hook({"session_id": SID, "cwd": self.folder, "hook_event_name": "PostToolUse", "tool_name": "Bash",
+                           "tool_input": {"command": "x", "description": "Serve", "run_in_background": True},
+                           "tool_response": {"backgroundTaskId": "b77", "backgroundOutputPath": out}})
+        self.me = (os.getpid(), ds._proc_start(os.getpid()))
+        t = self.start("startup")
+        self.assertIn('last output line: "listening in file"', t)
+        for x in (TMP, self.folder, self.claude, os.environ["HOME"], "alice"):
+            self.assertNotIn(x, t)
+
+    def test_l1_the_scrubber_never_keeps_a_home_folder_user_name(self):
+        for raw, want in (("cd /home/alice", "cd file"), ("cd /home/alice/", "cd file"), ("in /Users/alice", "in file"),
+                          ("C:\\Users\\alice", "file"), ("--out=/home/alice", "--out=file"),
+                          ("/Users/Jane Doe/x.py", "x.py"), ("/Users/Jane Doe", "file"), ("~alice/x.py", "x.py"),
+                          ("home/alice/x.py", "x.py"), ("-home-alice-proj", "file"), ("/home/alice/proj", "proj"),
+                          ("file:///C:/Users/alice/x", "x"), ("the home team and Users guide", "the home team and Users guide")):
+            self.assertEqual(ds._jobs_say(raw), want, raw)
+        me = os.path.basename(ds.HOME.rstrip("/"))
+        self.assertNotIn(me, ds._jobs_say(f"Read /srv/{me}/"))
+
+    def test_l2_no_agents_jobs_file_is_another_agents_paths_file(self):
+        names = {ds._jobs_path("x"), ds._jobs_paths_path("x")}
+        for other in ("paths-x", "x-paths", "jobs-x", "x-paths-json"):  # a slug is [a-z0-9-] only: never "x.paths"
+            self.assertFalse(names & {ds._jobs_path(other), ds._jobs_paths_path(other)}, other)
+        self.assertEqual(os.path.basename(ds._jobs_paths_path("x")), "jobs-x.paths.json")
 
 
 if __name__ == "__main__":
