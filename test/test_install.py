@@ -3,8 +3,8 @@
 - Install: this agent's key only through collect (the connector call carries the S256 challenge of a verifier made
   here; no code or key in any hook output), saved mode 600 (the answer key in the keychain or mode 600), then the
   fixed-format list (name and public or private, no computer) and the removal line.
-- Uninstall: the list, then names or "all" typed by the person, signed over agent ids from the list id; model-typed
-  text and a note with no command are refused; names that differ only by case or look-alike letters are refused.
+- Uninstall: XLI-511 (owner 11-30) replaced the list and the typed names with one question and the person's typed yes
+  (test/test_xli511.py); the name parsing these tests still cover serves "make <names> private/public".
 - Cleanup: every row of the cleanup table goes, and nothing else; the box goes with its last agent.
 - 410 agent_removed: the listener confirms with the dead key and cleans up by itself; a plain 410 does not.
 - Review 1 (cycle 2): the slash commands pass the typed check in the real Claude Code 2.1.330 shape
@@ -230,18 +230,6 @@ class Install(Base):
                                "To make one private: say **make <name> private**.\n"
                                "To make one public: say **make <name> public**.\n" + ds.SYNC_TYPE_LINE))
 
-    def test_the_only_agent_gets_the_list_with_no_note(self):
-        self.installed()
-        self.slash("/datastash:install")
-        out = self.tool("PostToolUse", "ledger_agents_list", {}, dict(LIST, agents=LIST["agents"][:1]))
-        text = ("Done. Datastash is on for web-app. " + ds.TPC_ON_LINE + "\ndatastash is on for your agents:\n- web-app "
-                "(public)\n" + ds.REMOVE_LINE + "\n" + ds.PRIVATE_LINE + "\n" + ds.PUBLIC_LINE + "\n" + ds.SYNC_TYPE_LINE)
-        self.assertEqual(out["systemMessage"], ds._plain_typed(text))
-        self.assertIn('Type "datastash sync" to keep', out["systemMessage"])  # 1.0.18: no markdown on that surface
-        self.assertEqual(out["hookSpecificOutput"]["updatedMCPToolOutput"], [{"type": "text", "text": text}])
-        self.assertIn(text, out["hookSpecificOutput"]["additionalContext"])
-        self.assertEqual(self.tool("PreToolUse", "ledger_agents_note", {})["hookSpecificOutput"]["permissionDecision"], "deny")
-
     def test_a_list_without_visibility_shows_private(self):
         lst = ds.norm_list({"list_id": LIST_ID.upper(), "agents": [{"agent_id": ALPHA, "name": "a"},
                                                                   {"agent_id": BETA, "name": "b", "visibility": "public"}]})
@@ -348,108 +336,6 @@ class Install(Base):
         self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
 
 
-class Uninstall(Base):
-    def setUp(self):
-        super().setUp()
-        self.installed()
-
-    def show_list(self, text="/datastash:uninstall"):
-        self.prompt(text)
-        return self.tool("PostToolUse", "ledger_agents_list", {}, LIST)
-
-    def test_the_list_then_typed_names(self):
-        shown = self.show_list()["systemMessage"]
-        self.assertEqual(shown, "Your datastash agents:\n- web-app (public)\n- alpha (private)\n- beta (public)\n"
-                                + ds._plain_typed(ds.PICK_LINE))
-        v, pid = self.prompt("Beta")
-        self.assertIn('kind "uninstall"', v["hookSpecificOutput"]["additionalContext"])
-        got = self.tool("PreToolUse", "ledger_agents_note", {"targets": [OWN, ALPHA]})["hookSpecificOutput"]["updatedInput"]
-        self.assertEqual(got["targets"], [BETA])  # never the model's targets
-        self.assertTrue(proof_ok(got["typed_proof"], "uninstall", [BETA], pid, "Beta"))
-        self.assertEqual(sorted(got), ["kind", "list_id", "targets", "typed_proof"])
-        again = self.tool("PreToolUse", "ledger_agents_note", {})  # used once
-        self.assertEqual(again["hookSpecificOutput"]["permissionDecision"], "deny")
-
-    def test_all_in_one_go_removes_this_agent_last_and_says_who_is_unconfirmed(self):
-        v, _ = self.slash("/datastash:uninstall all")  # the real slash-command entry, with args
-        self.assertIsNone(v.get("decision"))
-        shown = self.tool("PostToolUse", "ledger_agents_list", {}, LIST)
-        self.assertEqual(shown["systemMessage"], "This removes all 3 of your datastash agents:\n- web-app (public)\n"
-                         "- alpha (private)\n- beta (public)\n" + ds._plain_typed(ds.ALL_CONFIRM_LINE.format(n=3)))
-        self.assertTrue(shown["hookSpecificOutput"]["additionalContext"].startswith(ds.ALL_CONFIRM_AI))
-        self.assertEqual(self.tool("PreToolUse", "ledger_agents_note", {})["hookSpecificOutput"]["permissionDecision"],
-                         "deny")  # "all" alone removes nothing yet
-        v, pid = self.prompt("remove all 3")
-        self.assertIn('kind "uninstall"', v["hookSpecificOutput"]["additionalContext"])
-        got = self.tool("PreToolUse", "ledger_agents_note", {})["hookSpecificOutput"]["updatedInput"]
-        self.assertEqual(got["targets"], sorted([OWN, ALPHA, BETA]))
-        self.assertTrue(proof_ok(got["typed_proof"], "uninstall", [OWN, ALPHA, BETA], pid, "remove all 3"))
-        status = "/api/v1/agent/uninstall/" + RUN
-        self.answers[status] = (200, {"run_id": RUN, "kind": "uninstall", "total": 3, "confirmed": ["beta"],
-                                      "not_confirmed": ["alpha", "web-app"]})
-        self.answers[ds.UNINSTALL_SELF_PATH] = (200, {"result": "removed", "run_id": RUN})
-        line = self.tool("PostToolUse", "ledger_agents_note", got, {
-            "run_id": RUN, "kind": "uninstall", "targets": 3, "removed": ["alpha", "beta"], "this_agent_last": True,
-            "status_path": status})["systemMessage"]
-        self.assertIn(("GET", status, KEY, None), self.calls)  # who confirmed, on this agent's still-live key
-        self.assertIn(("POST", ds.UNINSTALL_SELF_PATH, KEY, {"run_id": RUN}), self.calls)  # then this agent, last
-        self.assertLess(self.calls.index(("GET", status, KEY, None)), self.calls.index(("POST", ds.UNINSTALL_SELF_PATH, KEY, {"run_id": RUN})))
-        self.assertEqual(line, "Done. Datastash is uninstalled from web-app, alpha and beta. Still to clean up on their own "
-                               "computers when they next start: alpha. Your datastash connector in Claude is unchanged.")
-        self.assertFalse(os.path.exists(ds.CONF))  # the last agent here: the box goes too
-
-    def test_model_typed_text_is_refused(self):
-        self.show_list()
-        self.prompt("alpha", source="sdk")  # a headless or model-made prompt: no person origin
-        out = self.tool("PreToolUse", "ledger_agents_note", {})
-        self.assertEqual(out["systemMessage"], ds.NOT_PERSON_LINE)
-        self.assertTrue(os.path.exists(ds.key_path("web-app")))
-
-    def test_look_alike_names_are_refused_and_other_prompts_pass(self):
-        lst = dict(LIST, agents=LIST["agents"] + [{"agent_id": str(uuid.UUID(int=4)), "name": "Be ta", "visibility": "public"}])
-        self.prompt("/datastash:uninstall")
-        self.tool("PostToolUse", "ledger_agents_list", {}, lst)
-        v, _ = self.prompt("beta")
-        self.assertEqual(v["decision"], "block")  # 1.0.11 final: "Be ta" is an old-style name; "beta" may stand for it
-        self.assertTrue(v["reason"].startswith('Not done: "beta" may stand for your agent "Be ta", which has an old-style name'),
-                        v["reason"])
-        self.assertIn("Nothing was removed.", v["reason"])
-        self.assertEqual(ds.fold_name("A1pha"), ds.fold_name("alpha"))
-        v = self.prompt("what was that about?")[0]  # not a pick: an ordinary prompt (XLI-509 D2: the pick closes)
-        self.assertNotIn("decision", v)
-        self.assertEqual(v["systemMessage"], ds.PICK_CLOSED_LINE)
-        self.assertIn("Be ta", v["hookSpecificOutput"]["additionalContext"])  # XLI-509 D7: the refusal reaches the model
-
-    def test_this_agent_alone_ends_itself_on_its_own_key(self):
-        self.answers[ds.UNINSTALL_SELF_PATH] = (200, {"ok": True})
-        self.show_list()
-        _, pid = self.prompt("this")
-        out = self.tool("PreToolUse", "ledger_agents_note", {})
-        # 1.0.16: never a denied call on success: the note goes out signed, and its own answer carries the result
-        self.assertNotIn("permissionDecision", out["hookSpecificOutput"])
-        got = out["hookSpecificOutput"]["updatedInput"]
-        self.assertEqual(got["targets"], [OWN])
-        self.assertTrue(proof_ok(got["typed_proof"], "uninstall", [OWN], pid, "this"))
-        done = self.tool("PostToolUse", "ledger_agents_note", got, {"run_id": RUN, "kind": "uninstall", "targets": 1,
-                                                                     "removed": [], "this_agent_last": True})
-        line = "Done. Datastash is uninstalled from web-app. Your datastash connector in Claude is unchanged."
-        self.assertEqual(done["systemMessage"], line)
-        self.assertEqual(done["hookSpecificOutput"]["updatedMCPToolOutput"], [{"type": "text", "text": line}])
-        self.assertIn(line, done["hookSpecificOutput"]["additionalContext"])
-        self.assertIn(("POST", ds.UNINSTALL_SELF_PATH, KEY, {"run_id": RUN}), self.calls)
-
-    def test_this_agent_with_no_answer_key_still_ends_itself(self):
-        self.answers[ds.UNINSTALL_SELF_PATH] = (200, {"ok": True})
-        ds._kc("drop", "agent-answer-web-app")
-        ds._drop(ds._fill("{c}/agent-{s}.answer", "web-app"))
-        self.show_list()
-        self.prompt("this")
-        out = self.tool("PreToolUse", "ledger_agents_note", {})
-        self.assertEqual(out["systemMessage"], "Done. Datastash is uninstalled from web-app. Your datastash connector "
-                         "in Claude is unchanged.")
-        self.assertIn(("POST", ds.UNINSTALL_SELF_PATH, KEY, {}), self.calls)
-
-
 AX, AX2, AX3 = (str(uuid.UUID(int=i)) for i in (0x51, 0x52, 0x53))
 AX_LIST = dict(LIST, agents=LIST["agents"] + [{"agent_id": AX, "name": "alex", "visibility": "public"},
                                               {"agent_id": AX2, "name": "alex-2", "visibility": "public"}])
@@ -492,11 +378,6 @@ class StrictNames(Base):
         self.assertEqual(self.tool("PreToolUse", "ledger_agents_note", {})["hookSpecificOutput"]["permissionDecision"], "deny")
 
     # reviewer CRITICAL 1: tokens are never joined into a longer name
-    def test_a_b_c_with_bc_listed_removes_exactly_a_b_c(self):
-        self.picks("a b c", ABC_LIST)
-        self.assertEqual(sorted(self.targets()), sorted([A, B, C]))
-        self.assertNotIn(BC, picks_of("a b c", ABC_LIST))
-
     def test_b_c_never_becomes_bc_and_bc_never_becomes_b_c(self):
         self.assertEqual(sorted(picks_of("b c", ABC_LIST)), sorted([B, C]))
         self.assertEqual(picks_of("bc", ABC_LIST), [BC])
@@ -507,19 +388,6 @@ class StrictNames(Base):
         self.assertEqual(picks_of("alpha-beta", lst), [C])
 
     # reviewer HIGH 1: "all" only as the single token
-    def test_x_all_is_refused_and_removes_nothing(self):
-        for text in ("alex all", "all alex", "alex, all", "alex and all", "all all", "alex alex-2 all"):
-            self.assertIsNone(picks_of(text, AX_LIST), text)
-        self.refused(self.picks("alex all"), "all")
-
-    def test_all_typed_after_the_list_next_to_a_name_is_refused(self):
-        self.prompt("/datastash:uninstall")
-        self.tool("PostToolUse", "ledger_agents_list", {}, AX_LIST)
-        v, _ = self.prompt("alex all")
-        self.assertEqual(v["decision"], "block")
-        self.assertTrue(v["reason"].startswith('Not done: "all" must be typed alone'))
-        self.assertIn("Nothing was removed.", v["reason"])
-
     def test_all_alone_is_every_agent_and_this_alone_is_this_agent(self):
         self.assertEqual(picks_of("all", AX_LIST), "confirm")  # stored-name HIGH: "all" alone asks to confirm first
         self.assertEqual(picks_of("  ALL  ", AX_LIST), "confirm")
@@ -530,22 +398,11 @@ class StrictNames(Base):
         self.assertIsNone(picks_of("alex a ll", AX_LIST))
 
     # hyphenated pairs
-    def test_hyphenated_pair_by_space_comma_and(self):
-        for text in ("alex alex-2", "alex-2 alex", "alex,alex-2", "alex-2 and alex", "alex ,  alex-2\n"):
-            self.assertEqual(sorted(picks_of(text, AX_LIST)), sorted([AX, AX2]), text)
-        self.picks("alex alex-2")
-        self.assertEqual(sorted(self.targets()), sorted([AX, AX2]))
-
     def test_each_hyphenated_name_alone_is_only_that_agent(self):
         self.assertEqual(picks_of("alex", AX_LIST), [AX])
         self.assertEqual(picks_of("alex-2", AX_LIST), [AX2])
         self.assertIsNone(picks_of("alex 2", AX_LIST))  # "2" is no name: never joined to alex-2
         self.assertIsNone(picks_of("alex alex2", AX_LIST))  # no folding of the dash
-
-    def test_never_a_prefix_or_fuzzy_match(self):
-        for text in ("ale", "alex-", "alex-3", "alexx", "a1ex", "web", "webapp"):
-            self.assertNotIsInstance(picks_of(text, AX_LIST), list, text)
-        self.refused(self.picks("alex alex-3"), "alex-3")
 
     # names that contain spaces (1.0.11 final: an old-style name, never picked by name, quoted or not)
     def test_a_quoted_name_with_spaces_never_counts(self):
@@ -561,30 +418,13 @@ class StrictNames(Base):
         self.assertIsNone(picks_of("be ta x", lst))
         self.assertIsNone(picks_of('"be  ta" "be"', lst))
 
-    def test_an_unclosed_quote_refuses_the_whole_command(self):
-        out = self.picks('alex "alex-2')
-        self.assertTrue(out["systemMessage"].startswith("Not done: a quote is not closed"))
-        self.assertIn("Nothing was removed.", out["systemMessage"])
-        self.assertEqual(self.tool("PreToolUse", "ledger_agents_note", {})["hookSpecificOutput"]["permissionDecision"], "deny")
-
     # case differences
-    def test_case_differences_match_and_case_twins_are_refused(self):
-        self.assertEqual(sorted(picks_of("ALEX Alex-2", AX_LIST)), sorted([AX, AX2]))
-        twins = plain("Alex", "alex", ids=[A, B])
-        self.assertIsNone(picks_of("alex", twins))
-        self.refused(self.picks("ALEX", twins), "ALEX")
-
     def test_look_alike_twins_are_refused(self):
         lst = plain("beta", "Be-ta", ids=[A, B])
         self.assertIsNone(picks_of("beta", lst))
         self.assertIsNone(picks_of("Be-ta", lst))
 
     # duplicate tokens
-    def test_duplicate_tokens_pick_the_agent_once(self):
-        self.assertEqual(picks_of("alex alex ALEX, alex", AX_LIST), [AX])
-        self.picks("alex-2 alex alex-2")
-        self.assertEqual(sorted(self.targets()), sorted([AX, AX2]))
-
     # an empty input
     def test_an_empty_input_picks_nothing(self):
         for text in ("", "   ", ",,", "and", " , and \n"):
@@ -594,28 +434,10 @@ class StrictNames(Base):
         self.assertIsNone(picks_of('alex ""', AX_LIST))
 
     # any unknown token refuses the whole command
-    def test_one_unknown_token_refuses_all_of_it_and_names_it(self):
-        out = self.picks("alex alex-2 nobody")
-        self.assertTrue(out["systemMessage"].startswith('Not done: "nobody" is not on the list'))
-        self.refused(out, "nobody")
-
-    def test_a_single_unknown_name_on_the_slash_line_names_it(self):  # reviewer LOW 1
-        out = self.picks("alexis")
-        self.assertTrue(out["systemMessage"].startswith('Not done: "alexis" is not on the list (closest exact names: "alex"'))
-        self.refused(out, "alexis")
-
     def test_refusal_line_names_closest_exact_names(self):
         lst = ds.norm_list(dict(AX_LIST, agents=AX_LIST["agents"] + [{"agent_id": AX3, "name": "al-ex", "visibility": "public"}]))
         self.assertEqual(ds.pick_refused_line("alex-2 alex", lst, None), ds.PICK_REFUSED_LINE.format(
             why='"alex" matches more than one agent (closest exact names: "alex", "al-ex"); type one in double quotes exactly as the list shows it'))
-
-    def test_a_refused_typed_pick_after_the_list_names_the_token(self):
-        self.prompt("/datastash:uninstall")
-        self.tool("PostToolUse", "ledger_agents_list", {}, AX_LIST)
-        v, _ = self.prompt("alex, nobody-here")
-        self.assertEqual(v["decision"], "block")
-        self.assertTrue(v["reason"].startswith('Not done: "nobody-here" is not on the list'))
-        self.assertIn("Nothing was removed.", v["reason"])
 
     # reviewer HIGH 2: public/private share the parser and never take "all"
     def test_make_alpha_all_public_changes_nothing(self):
@@ -769,31 +591,6 @@ class ReservedWords(Base):
         self.assertFalse([c for c in self.calls if c[1] in (ds.AGENT_REGISTER_PATH, ds.PICKUP_PATH)])
 
     # 3. an agent that already has such a name
-    def test_cycle2_high_typing_all_with_an_agent_named_all_removes_nothing(self):
-        """Stored-name HIGH: "all" alone never blocks; it lists every agent (the one named "all" too) and removes
-        nothing until the person types "remove all 4"."""
-        lst = plain("web-app", "alpha", "beta", "all", ids=[OWN, ALPHA, BETA, KEPT])
-        out = self.picks("all", lst)
-        self.assertEqual(out["systemMessage"], ds._plain_typed(ds.all_confirm_lines(ds.norm_list(lst))))
-        self.assertIn("- all (public)", out["systemMessage"])
-        self.assertTrue(self.denied())
-        self.prompt("/datastash:uninstall")
-        self.tool("PostToolUse", "ledger_agents_list", {}, lst)
-        v, _ = self.prompt("all")
-        self.assertEqual(v["decision"], "block")
-        self.assertEqual(v["reason"], ds._plain_typed(ds.all_confirm_lines(ds.norm_list(lst))))
-        self.assertTrue(self.denied())
-        self.prompt("remove all 4")
-        self.assertEqual(self.tool("PreToolUse", "ledger_agents_note", {})["hookSpecificOutput"]["updatedInput"]["targets"],
-                         sorted([OWN, ALPHA, BETA, KEPT]))
-        self.assertTrue(ds.pick_refused_line('"all"', ds.norm_list(lst), OWN).endswith(ds.OLD_STYLE_LINE))
-
-    def test_cycle2_high_typing_this_with_an_agent_named_this_removes_nothing(self):
-        lst = with_kept("this", "x")
-        self.assertIsNone(picks_of("this", lst, OWN))
-        self.kept_refusal(self.picks("this", lst)["systemMessage"], "this", "this")
-        self.assertTrue(self.denied())
-
     def test_a_kept_name_is_never_picked_quoted_or_spelled_otherwise(self):
         for word in WORDS:
             lst = with_kept(word)
@@ -819,14 +616,6 @@ class ReservedWords(Base):
             self.assertIsNone(picks_of(f'"{name}"', lst, OWN), name)
             if " " not in name:  # unquoted, a name with spaces is several tokens, none of them a name
                 self.assertEqual(picks_of(name, lst, OWN), "confirm" if name.casefold() == "all" else None, name)
-
-    def test_other_names_still_work_beside_a_kept_name(self):
-        lst = with_kept("all", "x", "y")
-        self.assertEqual(sorted(picks_of("x y", lst)), sorted([X, Y]))
-        self.assertEqual(picks_of("web-app", lst), [OWN])
-        self.picks("x", lst)
-        self.assertEqual(self.tool("PreToolUse", "ledger_agents_note", {})["hookSpecificOutput"]["updatedInput"]["targets"],
-                         [X])
 
     def test_a_different_word_is_not_ambiguous(self):
         lst = with_kept("this", "x")
@@ -906,33 +695,10 @@ class ReservedWords(Base):
         self.assertIsNone(picks_of(long + "zzz x", lst))
         self.assertTrue(ds.pick_refused_why(long + "zzz x", ds.norm_list(lst), None).startswith(f'"{long}..." is not on the list'))
 
-    def test_low2_a_long_ordinary_prompt_after_the_list_passes_through(self):
-        self.prompt("/datastash:uninstall")
-        self.tool("PostToolUse", "ledger_agents_list", {}, AX_LIST)
-        v = self.prompt(" ".join(["word"] * 150))[0]  # XLI-509 D2: it closes the pick and goes on to the model
-        self.assertNotIn("decision", v)
-        self.assertEqual(v["systemMessage"], ds.PICK_CLOSED_LINE)
-        self.assertTrue(self.denied())
-
     def test_low2_more_than_100_names_is_still_refused(self):
         self.assertIsNone(picks_of(" ".join(["alex"] * 101), AX_LIST))
         self.assertEqual(ds.pick_refused_why(" ".join(["alex"] * 101), ds.norm_list(AX_LIST), None),
                          "more than 100 names were typed")
-
-    def test_low3_a_quoted_exact_name_picks_one_of_two_near_names(self):
-        lst = plain("alpha", "alpha.", "Alex", "alex", ids=[A, B, C, BC])
-        self.assertIsNone(picks_of("alpha", lst))  # unquoted stays refused
-        self.assertIsNone(picks_of("alpha.", lst))
-        self.assertEqual(picks_of('"alpha"', lst), [A])
-        self.assertEqual(picks_of('"alpha."', lst), [B])
-        self.assertEqual(picks_of('"alex"', lst), [BC])
-        self.assertEqual(picks_of('"Alex"', lst), [C])
-        self.assertIsNone(picks_of('"ALEX"', lst))  # not character for character either of them
-        self.assertIn("type one in double quotes exactly as the list shows it", ds.pick_refused_why("alpha", ds.norm_list(lst), None))
-        out = self.picks('"alpha."', lst)
-        self.assertEqual(self.tool("PreToolUse", "ledger_agents_note", {})["hookSpecificOutput"]["updatedInput"]["targets"], [B])
-        self.assertIsNotNone(out)
-
 
 LOOKALIKES = ("\u13aall", "\u1d00\u029f\u029f", "\uab7all", "\u1d1bhis", "\u1d1b\u029c\u026a\ua731", "\u13a2his",
               "\u0430ll", "\u0430nd", "th\u0456s", "\uff41\uff4c\uff4c", "\uff54\uff48\uff49\uff53", "a\u200bll",
@@ -1026,56 +792,7 @@ class PlainNames(Base):
         self.assertFalse([c for c in self.calls if c[1] == ds.PICKUP_PATH])
 
     # 3. typed names
-    def test_a_typed_name_that_is_not_ascii_refuses_the_whole_command(self):
-        lst = plain("web-app", "alpha", "all-2", ids=[OWN, X, Y])
-        for tok in LOOKALIKES + ("alph\u0430", "\uff41lpha", "alpha\u200b"):
-            for text in (tok, f"alpha {tok}", f'"{tok}"', f"{tok}, web-app"):
-                self.assertIsNone(picks_of(text, lst, OWN), repr(text))
-                self.assertIsNone(ds.resolve_picks(text, ds.norm_list(lst), None, reserved=False), repr(text))
-                self.assertIn("not plain ASCII", ds.pick_refused_why(text, ds.norm_list(lst), OWN), repr(text))
-        out = self.picks("\u13aall", lst)
-        self.assertIn("Nothing was removed.", out["systemMessage"])
-        self.assertEqual(out["hookSpecificOutput"]["additionalContext"], ds.PICK_REFUSED_AI)
-        self.assertTrue(self.denied())
-        self.prompt("/datastash:uninstall")
-        self.tool("PostToolUse", "ledger_agents_list", {}, lst)
-        v, _ = self.prompt("\u1d00\u029f\u029f")
-        self.assertEqual(v["decision"], "block")
-        self.assertIn("Nothing was removed.", v["reason"])
-        self.assertTrue(self.denied())
-        self.prompt("make \u1d1bhis public")
-        out = self.tool("PostToolUse", "ledger_agents_list", {}, lst)
-        self.assertIn("Nothing was changed.", out["systemMessage"])
-        self.assertTrue(self.denied())
-
     # 4. an agent whose stored name is not plain ASCII
-    def test_redesign_high_typing_all_or_this_beside_a_look_alike_agent_removes_nothing(self):
-        for odd in LOOKALIKES:
-            lst = plain("web-app", "vault", odd, ids=[OWN, X, KEPT])
-            words = ds._old_words(ds.show_name(odd))  # what the name as listed may read as
-            for word in ("this", "and"):  # refused only while the listed name may read as that very word
-                if word in words:
-                    self.assertIsNone(picks_of(word, lst, OWN), (odd, word))
-                    line = ds.pick_refused_line(word, ds.norm_list(lst), OWN)
-                    self.assertIn("old-style name", line, repr(odd))
-                    self.assertTrue(line.endswith(ds.OLD_STYLE_LINE), line)
-                    self.assertNotIn("agents page", line)
-            self.assertNotIsInstance(picks_of('"all"', lst, OWN), list, repr(odd))
-            self.assertEqual(picks_of("vault and web-app", lst, OWN), None if "and" in words else [X, OWN], repr(odd))
-            self.assertEqual(picks_of("this", lst, OWN), None if "this" in words else [OWN], repr(odd))
-            for word in ("all", "ALL"):  # stored-name HIGH: "all" alone never blocks; it asks to confirm
-                self.assertEqual(picks_of(word, lst, OWN), "confirm", (odd, word))
-            self.assertEqual(sorted(picks_of("vault web-app", lst, OWN)), sorted([X, OWN]), repr(odd))
-            out = self.picks("all", lst)
-            self.assertEqual(out["systemMessage"], ds._plain_typed(ds.all_confirm_lines(ds.norm_list(lst))), repr(odd))
-            self.assertTrue(self.denied())
-            if "this" in words:
-                self.prompt("/datastash:uninstall")
-                self.tool("PostToolUse", "ledger_agents_list", {}, lst)
-                v, _ = self.prompt("this")
-                self.assertEqual(v["decision"], "block", repr(odd))
-                self.assertTrue(self.denied())
-
     def test_an_agent_whose_name_is_not_plain_ascii_is_never_picked_by_name(self):
         for odd, typed in (("alpha\u202e", "alpha"), ("caf\u00e9", "cafe"), ("\u0430lpha", "alpha"),
                            ("\uff41\uff4c\uff50\uff48\uff41", "alpha"), ("al\u200bpha", "alpha"),
@@ -1166,34 +883,6 @@ class OldStyleNames(Base):
                 "Nothing was changed. " + ds.OLD_STYLE_LINE))
             self.assertEqual(sorted(picks_of("vault web-app", lst, OWN)), sorted([X, OWN]), old)
 
-    def test_the_critical_end_to_end_all_comma_on_the_slash_line_and_after_the_list(self):
-        for old in ("all,", "all and", ",all", "and all", "all ,"):
-            lst = plain("web-app", "vault", old, ids=[OWN, X, KEPT])
-            alone = old.strip().casefold() == "all"  # confirm review HIGH: "all,", ",all", "all ," refuse, never confirm
-            out = self.picks(old, lst)
-            if alone:  # stored-name HIGH: the confirm step, which lists the old-style name too; nothing removed yet
-                self.assertEqual(out["systemMessage"], ds.all_confirm_lines(ds.norm_list(lst)), old)
-                self.assertIn(f"- {old} (public)", out["systemMessage"])
-            else:
-                self.assertEqual(out["systemMessage"], f'Not done: your agent "{old}" can\'t be picked by name. Nothing '
-                                 "was removed. " + ds._plain_typed(ds.OLD_STYLE_LINE), old)
-                self.assertEqual(out["hookSpecificOutput"]["additionalContext"], ds.PICK_REFUSED_AI)
-            self.assertTrue(self.denied(), old)
-            self.prompt("/datastash:uninstall")
-            self.tool("PostToolUse", "ledger_agents_list", {}, lst)
-            v, _ = self.prompt(old)
-            self.assertEqual(v["decision"], "block", old)
-            self.assertIn("This removes all 3" if alone else ds._plain_typed(ds.OLD_STYLE_LINE), v["reason"])
-            self.assertTrue(self.denied(), old)
-
-    def test_this_comma_never_removes_this_sessions_agent(self):
-        lst = plain("web-app", "x", "this,", ids=[OWN, X, KEPT])
-        for text in ("this,", "this", "THIS ,", '"this,"'):
-            self.assertIsNone(picks_of(text, lst, OWN), text)
-        out = self.picks("this,", lst)
-        self.assertIn("Nothing was removed.", out["systemMessage"])
-        self.assertTrue(self.denied())
-
     def test_an_old_name_that_may_read_as_a_pick_word_refuses_the_words_too(self):
         """Stored-name HIGH: "all" is never refused for an old-style name (alone it asks to confirm); "this" and "and"
         are refused only while an old-style name may read as that very word (LOW 3: "all," no longer blocks "and")."""
@@ -1213,18 +902,6 @@ class OldStyleNames(Base):
         self.assertEqual(ds._old_words("all,"), {"all"})
         self.assertEqual(ds._old_words("this,"), {"this"})
         self.assertEqual(ds._old_words("all and"), {"all", "and"})
-
-    def test_all_alone_still_removes_an_old_name_that_reads_as_no_word(self):
-        """Stored-name HIGH: "all" alone asks to confirm every agent, old-style ones too, and the refusal says so."""
-        for old in OLD_PLAIN + ("alpha‮", "café-long-name"):
-            lst = plain("web-app", "vault", old, ids=[OWN, X, KEPT])
-            self.assertEqual(picks_of("all", lst, OWN), "confirm", old)
-            if old.isascii():
-                self.assertTrue(ds.pick_refused_line(old, ds.norm_list(lst), OWN).endswith(ds.OLD_STYLE_LINE), old)
-        out = self.picks("all", plain("web-app", "a b", ids=[OWN, KEPT]))
-        self.assertIn("- a b (public)", out["systemMessage"])
-        self.prompt("remove all 2")
-        self.assertEqual(sorted(self.targets()), sorted([OWN, KEPT]))
 
     def test_an_old_name_never_blocks_names_beside_it(self):
         lst = plain("a", "b", "a b", "x", "y", "x;y", "alpha", "beta", ids=[str(uuid.UUID(int=0x300 + i)) for i in range(8)])
@@ -1257,24 +934,6 @@ class OldStyleNames(Base):
                     continue
                 self.assertNotIsInstance(picks_of(text, lst, OWN), list, (odd, text))
             self.assertEqual(sorted(picks_of("vault web-app", lst, OWN)), sorted([X, OWN]), repr(odd))
-
-    def test_the_owners_case_alex_and_alex_2(self):
-        for extra in ((), ("all,",), ("a b", "x;y"), ("this,", "Ꭺll")):
-            lst = plain("web-app", "alex", "alex-2", *extra, ids=[OWN, AX, AX2] + [KEPT, X, Y][:len(extra)])
-            for text, exp in {"alex alex-2": [AX, AX2], "alex-2 alex": [AX, AX2], "alex, alex-2": [AX, AX2],
-                              "alex and alex-2": [AX, AX2], "ALEX  Alex-2": [AX, AX2], "alex": [AX], "alex-2": [AX2],
-                              '"alex"': [AX], '"alex-2"': [AX2]}.items():
-                if extra and "and" in text.split() and any("and" in ds._old_words(n) for n in extra):
-                    self.assertIsNone(picks_of(text, lst, OWN), (extra, text))  # "and" is refused while one is listed
-                    continue
-                self.assertEqual(sorted(picks_of(text, lst, OWN)), sorted(exp), (extra, text))
-        lst = plain("web-app", "alex", "alex-2", "all,", ids=[OWN, AX, AX2, KEPT])
-        self.picks("alex alex-2", lst)
-        self.assertEqual(sorted(self.targets()), sorted([AX, AX2]))
-        self.picks("alex", lst)
-        self.assertEqual(self.targets(), [AX])
-        self.picks("alex-2", lst)
-        self.assertEqual(self.targets(), [AX2])
 
     def test_every_attack_of_every_review_with_old_names_listed(self):
         lst = ds.norm_list(plain("a", "b", "c", "bc", "alpha", "beta", "alpha-beta", "alex", "alex-2", "all,", "a b",
@@ -1336,132 +995,6 @@ class AllConfirm(Base):
     def note(self):
         return self.tool("PreToolUse", "ledger_agents_note", {})["hookSpecificOutput"]
 
-    def test_the_exact_count_removes_every_agent_with_the_persons_typed_proof(self):
-        for slash in (False, True):
-            shown = self.open_step(slash=slash)
-            self.assertEqual(shown, "This removes all 3 of your datastash agents:\n- web-app (public)\n- alpha (private)\n"
-                             "- beta (public)\nTo go ahead, type exactly: \"remove all 3\". Anything else removes nothing.")
-            self.assertEqual(self.note()["permissionDecision"], "deny")  # nothing is picked before the confirm
-            v, pid = self.prompt("remove all 3")
-            self.assertIn('kind "uninstall"', v["hookSpecificOutput"]["additionalContext"])
-            got = self.note()["updatedInput"]
-            self.assertEqual(got["targets"], sorted([OWN, ALPHA, BETA]))
-            self.assertTrue(proof_ok(got["typed_proof"], "uninstall", [OWN, ALPHA, BETA], pid, "remove all 3"))
-            self.assertEqual(self.note()["permissionDecision"], "deny")  # one use
-        self.open_step()
-        self.prompt("  Remove  ALL 3 ")  # case and runs of spaces do not matter; the count does
-        self.assertEqual(self.note()["updatedInput"]["targets"], sorted([OWN, ALPHA, BETA]))
-
-    def test_a_wrong_count_or_any_other_reply_removes_nothing(self):
-        for reply in ("remove all 2", "remove all 4", "remove all", "remove all three", "yes", "all", "remove all 3 now",
-                      "remove all 03", "alpha", "remove all 3.", "\"remove all 3\"", "remove all ３", "this"):
-            self.open_step()
-            v, _ = self.prompt(reply)
-            if reply.startswith("remove all"):  # a confirm typed wrong: refused, as before
-                self.assertEqual(v["decision"], "block", reply)
-                self.assertEqual(v["reason"], ds.ALL_NOT_CONFIRMED_LINE, reply)
-                self.assertIn("Nothing was removed.", v["reason"])
-            else:  # XLI-509 D2: any other prompt closes the step and goes on to the model
-                self.assertNotIn("decision", v, reply)
-                self.assertEqual(v["systemMessage"], ds.PICK_CLOSED_LINE, reply)
-            self.assertEqual(self.note()["permissionDecision"], "deny", reply)
-            after = self.prompt("remove all 3")[0]  # the step is closed: an ordinary prompt now
-            self.assertTrue(after is None or "decision" not in after, reply)
-            self.assertEqual(self.note()["permissionDecision"], "deny", reply)
-        self.assertTrue(os.path.exists(ds.key_path("web-app")))
-
-    def test_a_confirm_not_typed_by_the_person_is_refused(self):
-        self.open_step()
-        self.prompt("remove all 3", source="sdk")  # a headless or model-made prompt: no person origin
-        out = self.tool("PreToolUse", "ledger_agents_note", {})
-        self.assertEqual(out["systemMessage"], ds.NOT_PERSON_LINE)
-        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
-        self.open_step()
-        self.prompt("remove all 3", entry="remove all 2")  # the transcript does not hold the person's exact reply
-        self.assertEqual(self.tool("PreToolUse", "ledger_agents_note", {})["systemMessage"], ds.NOT_TYPED_LINE)
-        self.open_step()  # the model calling the note itself while the step is open
-        self.assertEqual(self.tool("PreToolUse", "ledger_agents_note", {"targets": [OWN, ALPHA, BETA]})["systemMessage"],
-                         ds.NO_STEP_LINE)
-        self.assertTrue(os.path.exists(ds.key_path("web-app")))
-
-    def test_the_confirm_is_bound_to_the_list_shown(self):
-        self.open_step()
-        other = dict(LIST, list_id=str(uuid.UUID(int=0xA2)))
-        # 1.0.16 (real e2e): a list fetched again with exactly the same agents keeps the step open on that newest list
-        again = self.tool("PostToolUse", "ledger_agents_list", {}, other)
-        self.assertTrue(again["systemMessage"].startswith("This removes all 3 of your datastash agents:"))
-        v, pid = self.prompt("remove all 3")
-        self.assertNotIn("reason", v)
-        got = self.note()["updatedInput"]
-        self.assertEqual(got["list_id"], other["list_id"])
-        self.open_step()
-        self.tool("PostToolUse", "ledger_agents_list", {}, dict(LIST, agents=LIST["agents"][:2]))  # other agents
-        self.assertEqual(self.prompt("remove all 2")[0]["reason"], ds.ALL_NOT_CONFIRMED_LINE)
-        self.assertEqual(self.note()["permissionDecision"], "deny")
-
-    def test_old_style_names_are_listed_and_removed_by_the_confirmed_all(self):
-        lst = ds.norm_list(self.OLD_LIST)
-        for slash in (False, True):
-            shown = self.open_step(self.OLD_LIST, slash=slash)
-            self.assertTrue(shown.startswith("This removes all 8 of your datastash agents:"), shown)
-            for a in lst["agents"]:
-                self.assertIn(f"\n- {a['name']} (public)", shown)
-            self.assertNotIn("agents page", shown)
-            self.prompt("remove all 8")
-            self.assertEqual(self.note()["updatedInput"]["targets"], sorted(a["id"] for a in lst["agents"]))
-        for old in ("all,", "all and", "x;y", "a b"):  # by name they stay refused, with the one way out
-            line = ds.pick_refused_line(f"alex {old}", lst, OWN)
-            self.assertTrue(line.endswith(ds.OLD_STYLE_LINE), line)
-            self.assertNotIn("agents page", line)
-            self.assertNotIn("/agents", line.replace("/datastash:uninstall", ""))
-
-    def test_alex_and_alex_2_together_and_alone_beside_old_style_names(self):
-        for text, want in (("alex alex-2", [AX, AX2]), ("alex and alex-2", [AX, AX2]), ("alex, alex-2", [AX, AX2]),
-                           ("alex", [AX]), ("alex-2", [AX2])):
-            self.slash("/datastash:uninstall " + text)
-            self.tool("PostToolUse", "ledger_agents_list", {}, plain("web-app", "alex", "alex-2", "all,", "a b",
-                                                                     ids=[OWN, AX, AX2, KEPT, X]))
-            self.assertEqual(sorted(self.note()["updatedInput"]["targets"]), sorted(want), text)
-            self.prompt("/datastash:uninstall")
-            self.tool("PostToolUse", "ledger_agents_list", {}, plain("web-app", "alex", "alex-2", "all,",
-                                                                     ids=[OWN, AX, AX2, KEPT]))
-            self.prompt(text)
-            self.assertEqual(sorted(self.note()["updatedInput"]["targets"]), sorted(want), text)
-
-    def test_all_with_any_other_token_or_stray_separator_is_refused_whole(self):
-        """1.0.11 confirm review HIGH (PM ruling): typed "all" anywhere must be the whole input. "all and", "and all",
-        "all,", ", all" and "all" with any other word refuse the command; nothing falls back to this session's agent."""
-        bad = ("all and", "and all", "all,", ", all", "all all", "all this", "this and all", "all alpha", "alpha all",
-               "all, and", "and, all", "ALL AND", "And All", ",all", "all ,", "all and alpha")
-        for lst in (LIST, self.OLD_LIST):
-            for text in bad:
-                self.assertIsNone(picks_of(text, lst, OWN), (text, len(lst["agents"])))
-                for slash in (False, True):
-                    if slash:
-                        self.slash("/datastash:uninstall " + text)
-                        shown = self.tool("PostToolUse", "ledger_agents_list", {}, lst)["systemMessage"]
-                    else:
-                        self.prompt("/datastash:uninstall")
-                        self.tool("PostToolUse", "ledger_agents_list", {}, lst)
-                        v, _ = self.prompt(text)
-                        if "decision" not in v:  # XLI-509 D2: a plain word that is no name ("alpha" here) closes the
-                            self.assertEqual(v["systemMessage"], ds.PICK_CLOSED_LINE, text)  # pick: nothing removed
-                            self.assertFalse(ds.names_line(text, ds.norm_list(lst)), text)
-                            continue
-                        self.assertEqual(v["decision"], "block", text)
-                        shown = v["reason"]
-                    self.assertIn("Nothing was removed.", shown, (text, slash))
-                    self.assertNotIn("remove all", shown, (text, slash))  # no confirm step is opened
-                    self.assertEqual(self.note()["permissionDecision"], "deny", (text, slash))
-                    self.prompt("remove all 3")  # no step is open, so this confirms nothing
-                    self.assertEqual(self.note()["permissionDecision"], "deny", (text, slash))
-        self.assertTrue(os.path.exists(ds.key_path("web-app")))
-        for text in ("all", " ALL ", "all\t", "\u00a0all"):  # "all" alone (whitespace only) still asks to confirm
-            self.assertEqual(picks_of(text, LIST, OWN), "confirm", repr(text))
-        self.assertEqual(picks_of("this", LIST, OWN), [OWN])  # only "this" typed alone picks this session's agent
-        self.assertIsNone(picks_of("this", LIST, None))
-        self.assertEqual(picks_of("", LIST, OWN), "none")  # empty input picks nothing (no default target)
-
     def test_low1_punctuation_beside_a_word_reads_as_the_word(self):
         for name, word in (("all!", "all"), ("all;", "all"), ("(all)", "all"), ("al'l", "all"), ("a,ll", "all"),
                            ("this?", "this"), ("t,his", "this"), ("(and)", "and")):
@@ -1510,14 +1043,6 @@ class RealSlashShape(Base):
         self.assertTrue(ds._command_origin(own) and ds._command_origin(bare))
         self.assertTrue(ds.CMD_TAG_RE.fullmatch(own["message"]["content"]) and ds.CMD_TAG_RE.fullmatch(bare["message"]["content"]))
 
-    def test_the_real_entry_passes_and_the_list_then_typed_names_works_after_a_bare_command(self):
-        got = self.note_after()["hookSpecificOutput"]
-        self.assertEqual(got["updatedInput"]["targets"], sorted([OWN, ALPHA, BETA]))
-        self.slash("/datastash:uninstall")
-        self.tool("PostToolUse", "ledger_agents_list", {}, LIST)
-        self.prompt("alpha")
-        self.assertEqual(self.tool("PreToolUse", "ledger_agents_note", {})["hookSpecificOutput"]["updatedInput"]["targets"], [ALPHA])
-
     def test_anything_else_is_refused(self):
         for change in ({"entrypoint": "sdk-cli"}, {"entrypoint": None}, {"promptSource": "sdk"},
                        {"promptSource": "typed"}, {"isMeta": True}, {"isSidechain": True}, {"isSidechain": None},
@@ -1542,15 +1067,6 @@ class RealSlashShape(Base):
                          ({"kind": "human"}, "claude-desktop", "human", False, False))
         return {k: own[k] for k in ("entrypoint", "turnOrigin", "version", "userType")}
 
-    def test_the_desktop_code_tab_entry_passes(self):
-        """XLI-420: the real entry the Claude desktop app's Code tab writes for a typed slash command (Claude Code 2.1.332
-        as the desktop host) passes when the hook's process chain is the desktop app's (stand-in until the capture)."""
-        keep = self.desktop_entry()
-        self.chains("desktop_stand_in")
-        got = self.note_after(**keep)["hookSpecificOutput"]
-        self.assertEqual(got["updatedInput"]["targets"], sorted([OWN, ALPHA, BETA]))
-        self.assertFalse(ds._command_origin(dict(keep, origin={"kind": "human"}, isSidechain=False)))  # entry alone: no
-
     def test_review_1_headless_and_nested_slash_commands_are_refused(self):
         """Review 1 HIGH: the same slash-command entry from a headless or nested run (an agent's shell), a detached run,
         a terminal chain, an unreadable chain, or the shipped empty desktop part, is refused."""
@@ -1561,12 +1077,6 @@ class RealSlashShape(Base):
             self.chains(chain, app)
             out = self.note_after(**keep)
             self.assertEqual(out["hookSpecificOutput"].get("permissionDecision"), "deny", chain)
-
-    def test_the_terminal_entry_is_unchanged_on_a_terminal_chain(self):
-        for chain in ("terminal", None):
-            self.chains(chain)
-            got = self.note_after()["hookSpecificOutput"]
-            self.assertEqual(got["updatedInput"]["targets"], sorted([OWN, ALPHA, BETA]), chain)
 
     def test_a_headless_chain_is_refused_by_the_person_gate(self):
         """XLI-489: under `claude -p` (read in the prompt hook) the uninstall is blocked with the fixed line: nothing is
@@ -1609,19 +1119,6 @@ class NothingLeft(Base):
         self.assertEqual(out["systemMessage"], "Done. Datastash is uninstalled from web-app. Your datastash connector in "
                          "Claude is unchanged.")
         self.assertFalse(os.path.exists(ds.CONF))
-
-    def test_the_uninstall_turns_own_hooks_make_no_folder_again(self):
-        self.remove_all()
-        base = {"session_id": "s1", "cwd": self.folder, "transcript_path": self.transcript("s1")}
-        self.tool("PostToolUse", "ledger_agents_note", {}, {"run_id": RUN})
-        self.hook(ds.cmd_status_check, dict(base, hook_event_name="Stop"))
-        self.hook(ds.cmd_agent_tool, dict(base, hook_event_name="PreToolUse", tool_name="Bash", tool_input={"command": "ls"}))
-        self.hook(ds.cmd_prompt, dict(base, hook_event_name="UserPromptSubmit", prompt="thanks", prompt_id=str(uuid.uuid4())))
-        ds.log("web-app", "a late line from the listener's hello thread")
-        ds.log("status", "status-check: a late line")
-        self.assertFalse(os.path.exists(ds.CONF))
-        self.slash("/datastash:install")  # the person's own install sets it up again
-        self.assertTrue(os.path.isdir(ds.CONF))
 
     def test_a_late_log_line_for_a_removed_agent_makes_no_file(self):
         ds.save_agent("other", str(uuid.UUID(int=5)), KEY, WB, self.folder + "-2")
@@ -1778,73 +1275,6 @@ class UninstallNoKey(Base):
         _, pid = self.prompt(text, source=source)
         return self.tool("PreToolUse", "ledger_agents_note", {"targets": [OWN], "typed_proof": {"v": 1}}), pid
 
-    def test_named_agents_are_removed_with_the_typed_proof_of_an_agent_on_this_computer(self):
-        out, pid = self.note("beta")
-        got = out["hookSpecificOutput"]["updatedInput"]
-        self.assertNotIn("permissionDecision", out["hookSpecificOutput"])
-        self.assertEqual(got["targets"], [BETA])  # the person's names, never the model's targets or proof
-        self.assertTrue(proof_ok(got["typed_proof"], "uninstall", [BETA], pid, "beta", own=ALPHA, answer=ANSWER_A))
-        self.assertEqual(sorted(got), ["kind", "list_id", "targets", "typed_proof"])
-        self.assertNotIn(KEY_A, json.dumps(out))
-        self.assertNotIn(ANSWER_A, json.dumps(out))  # the key never reaches the model
-        status = "/api/v1/agent/uninstall/" + RUN
-        self.answers[status] = (200, {"run_id": RUN, "kind": "uninstall", "total": 1, "confirmed": [], "not_confirmed": ["beta"]})
-        line = self.tool("PostToolUse", "ledger_agents_note", got, {
-            "run_id": RUN, "kind": "uninstall", "targets": 1, "removed": ["beta"], "this_agent_last": False,
-            "status_path": status})["systemMessage"]
-        # 1.0.14: beta is set up on this computer, so it is cleaned up here at once (its dead key's one confirm)
-        self.assertIn(("POST", ds.UNINSTALL_CONFIRM_PATH, KEY_B, {}), self.calls)
-        self.assertFalse(any(c[:2] == ("POST", ds.UNINSTALL_SELF_PATH) for c in self.calls))  # the signer stays
-        self.assertEqual(line, "Done. Datastash is uninstalled from beta. Your datastash connector in Claude is unchanged.")
-        self.assertFalse(os.path.exists(ds.key_path("beta")))
-        self.assertTrue(os.path.exists(ds.key_path("alpha")))
-
-    def test_every_agent_on_this_computer_named_the_signer_goes_last_on_its_own_key(self):
-        out, pid = self.note("alpha, beta")
-        got = out["hookSpecificOutput"]["updatedInput"]
-        self.assertEqual(got["targets"], sorted([ALPHA, BETA]))
-        self.assertTrue(proof_ok(got["typed_proof"], "uninstall", [ALPHA, BETA], pid, "alpha, beta", own=ALPHA,
-                                 answer=ANSWER_A))
-        status = "/api/v1/agent/uninstall/" + RUN
-        self.answers[status] = (200, {"run_id": RUN, "kind": "uninstall", "total": 2, "confirmed": [], "not_confirmed": ["alpha", "beta"]})
-        self.answers[ds.UNINSTALL_SELF_PATH] = (200, {"result": "removed", "run_id": RUN})
-        line = self.tool("PostToolUse", "ledger_agents_note", got, {
-            "run_id": RUN, "kind": "uninstall", "targets": 2, "removed": ["beta"], "this_agent_last": True,
-            "status_path": status})["systemMessage"]
-        self.assertIn(("POST", ds.UNINSTALL_SELF_PATH, KEY_A, {"run_id": RUN}), self.calls)  # the signer, last
-        self.assertFalse(os.path.exists(ds.key_path("alpha")))  # and cleaned up here
-        self.assertFalse(os.path.exists(ds.key_path("beta")))  # 1.0.14: beta, set up here too, at once
-        self.assertLess(self.calls.index(("POST", ds.UNINSTALL_CONFIRM_PATH, KEY_B, {})),
-                        self.calls.index(("POST", ds.UNINSTALL_SELF_PATH, KEY_A, {"run_id": RUN})))
-        self.assertEqual(line, "Done. Datastash is uninstalled from alpha and beta. Your datastash connector in Claude is "
-                               "unchanged.")
-        self.assertNotIn("/datastash:install", line)
-
-    def test_remove_all_from_a_session_with_no_key(self):
-        self.prompt("/datastash:uninstall all")
-        self.tool("PostToolUse", "ledger_agents_list", {}, LIST)
-        _, pid = self.prompt("remove all 3")
-        got = self.tool("PreToolUse", "ledger_agents_note", {})["hookSpecificOutput"]["updatedInput"]
-        self.assertTrue(proof_ok(got["typed_proof"], "uninstall", [OWN, ALPHA, BETA], pid, "remove all 3", own=ALPHA,
-                                 answer=ANSWER_A))
-
-    def test_a_model_made_uninstall_is_still_refused(self):
-        out, _ = self.note("beta", source="sdk")  # a headless or model-made prompt: no person origin
-        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
-        self.assertEqual(out["systemMessage"], ds.NOT_PERSON_LINE)
-        self.assertNotIn("updatedInput", out["hookSpecificOutput"])
-        self.assertTrue(os.path.exists(ds.key_path("alpha")) and os.path.exists(ds.key_path("beta")))
-        none = self.tool("PreToolUse", "ledger_agents_note", {"kind": "uninstall", "targets": [BETA]}, sid="s2")
-        self.assertEqual(none["systemMessage"], ds.NO_STEP_LINE)  # no typed command in that session: nothing to sign
-
-    def test_an_agent_not_on_the_list_never_signs(self):
-        lst = dict(LIST, agents=[a for a in LIST["agents"] if a["agent_id"] != ALPHA])
-        self.prompt("/datastash:uninstall")
-        self.tool("PostToolUse", "ledger_agents_list", {}, lst)
-        _, pid = self.prompt("web-app")
-        got = self.tool("PreToolUse", "ledger_agents_note", {})["hookSpecificOutput"]["updatedInput"]
-        self.assertTrue(proof_ok(got["typed_proof"], "uninstall", [OWN], pid, "web-app", own=BETA, answer=ANSWER_B))
-
     def test_no_agent_on_this_computer_says_what_to_do_and_never_install(self):
         for s in ("alpha", "beta"):
             ds._drop(ds.key_path(s))  # a record left here with no key: nothing on this computer can sign
@@ -1854,52 +1284,6 @@ class UninstallNoKey(Base):
         self.assertEqual(ds.NO_SIGNER_LINE, ds.NOT_INSTALLED_LINE)
         self.assertNotIn("/datastash:install", ds.NO_SIGNER_LINE)
         self.assertFalse(any(c[0] == "POST" for c in self.calls))
-
-
-class UninstallNoKeyRealHooks(Base):
-    """The same key-less uninstall, end to end through the plugin's real hook commands as Claude Code runs them (a
-    separate python3 process per hook, the hook input on stdin, the real slash-command transcript entries): the prompt
-    hook opens the step, the list's PostToolUse shows it, the typed pick is taken, and the note's PreToolUse comes back
-    signed by an agent on this computer. No network: it stops before the note goes out."""
-
-    def run_hook(self, args, inp):
-        env = dict(os.environ, DATASTASH_CONFIG_DIR=ds.CONF, DATASTASH_NO_NETWORK="1")
-        env.pop("CLAUDE_PROJECT_DIR", None)
-        r = subprocess.run([sys.executable, "-I", BIN, *args], input=json.dumps(inp), capture_output=True, text=True,
-                           env=env, timeout=30, cwd=self.folder)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        return json.loads(r.stdout) if r.stdout.strip() else None
-
-    def test_a_keyless_session_uninstall_through_the_real_hooks(self):
-        two_agents_elsewhere(self)
-        with open(os.path.join(FIXTURES, "slash-command-2.1.330-hooks.json")) as f:
-            shape = dict([h for h in json.load(f) if h["prompt"].startswith("/datastash:uninstall")][0], prompt="/datastash:uninstall")
-        sid, tp = "s1", self.transcript("s1")
-        pid = str(uuid.uuid4())
-        v = self.run_hook(["prompt"], dict(shape, session_id=sid, cwd=self.folder, prompt_id=pid, transcript_path=tp))
-        self.assertIn("ledger_agents_list", v["hookSpecificOutput"]["additionalContext"])
-        own, meta = real_entries("datastash:uninstall")
-        with open(tp, "a") as f:
-            c = "<command-message>datastash:uninstall</command-message>\n<command-name>/datastash:uninstall</command-name>"
-            f.write(json.dumps(dict(own, promptId=pid, sessionId=sid, message={"role": "user", "content": c}, timestamp=time.strftime(
-                "%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()))) + "\n" + json.dumps(dict(meta, promptId=pid, sessionId=sid)) + "\n")
-        tool = {"session_id": sid, "cwd": self.folder, "transcript_path": tp}
-        shown = self.run_hook(["agent-tool"], dict(tool, hook_event_name="PostToolUse", tool_name=TOOL + "ledger_agents_list",
-                                                   tool_input={}, tool_response=[{"type": "text", "text": json.dumps(LIST)}]))
-        self.assertTrue(shown["systemMessage"].startswith("Your datastash agents:"), shown)
-        pid = str(uuid.uuid4())
-        v = self.run_hook(["prompt"], {"session_id": sid, "prompt": "beta", "hook_event_name": "UserPromptSubmit",
-                                       "cwd": self.folder, "prompt_id": pid, "transcript_path": tp})
-        self.assertIn('kind "uninstall"', v["hookSpecificOutput"]["additionalContext"])
-        self.typed(sid, "beta", pid)
-        out = self.run_hook(["agent-tool"], dict(tool, hook_event_name="PreToolUse", tool_name=TOOL + "ledger_agents_note",
-                                                 tool_input={"kind": "uninstall", "targets": [OWN]}))
-        got = out["hookSpecificOutput"]["updatedInput"]
-        self.assertEqual(got["targets"], [BETA])
-        self.assertTrue(proof_ok(got["typed_proof"], "uninstall", [BETA], pid, "beta", own=ALPHA, answer=ANSWER_A))
-        self.assertNotIn("/datastash:install", json.dumps(out))
-        for secret in (KEY_A, ANSWER_A, KEY_B, ANSWER_B):
-            self.assertNotIn(secret, json.dumps(out) + json.dumps(shown) + json.dumps(v))
 
 
 class UninstallNoBox(Base):
@@ -2265,13 +1649,6 @@ class FirstSessionInNewFolder(Base):
             f.write(json.dumps(v2) + "\n")
         self.assertEqual(ds._typed_entry(dict(ds.read_json(ds._cmd_path(sid), {}), sid=sid)), v2)
 
-    def test_the_first_uninstall_in_a_new_folder_gets_its_note(self):
-        sid, pid = "s-new-2", str(uuid.uuid4())
-        _, tp = self.new_folder_transcript(sid)
-        self.installed()  # 1.0.16: with nothing installed here the plugin says so instead (UninstallResultLines)
-        v = self.hook(ds.cmd_prompt, self.hook_input("/datastash:uninstall web-app", sid, tp, pid))
-        self.assertEqual(v["hookSpecificOutput"]["additionalContext"], ds.UNINSTALL_LIST_AI)
-
     def test_a_missing_folder_that_is_not_this_sessions_own_is_still_refused(self):
         sid = "s-new-3"
         other = os.path.join(os.path.dirname(self.folder), "elsewhere")
@@ -2319,61 +1696,6 @@ class FirstSessionInNewFolder(Base):
         self.assertFalse(ds._transcript_ok(rec["tp"], sid))  # the real read needs the real file
 
 
-class UninstallCleansThisComputer(Base):
-    """1.0.14 (real e2e, 11-25, bug C): a confirmed uninstall cleans up, at once, every removed agent set up on this
-    computer (its dead key's one confirm, then the plugin's fixed-path cleanup), not only the signer; an agent on another
-    computer still cleans up at its own next start; and one whose files can't be removed here is named plainly."""
-
-    def setUp(self):
-        super().setUp()
-        two_agents_elsewhere(self)
-
-    def remove(self, text, targets, removed, not_confirmed):
-        self.prompt("/datastash:uninstall")
-        self.tool("PostToolUse", "ledger_agents_list", {}, LIST)
-        self.prompt(text)
-        got = self.tool("PreToolUse", "ledger_agents_note", {})["hookSpecificOutput"]["updatedInput"]
-        self.assertEqual(got["targets"], sorted(targets))
-        status = "/api/v1/agent/uninstall/" + RUN
-        self.answers[status] = (200, {"run_id": RUN, "kind": "uninstall", "total": len(targets), "confirmed": [],
-                                      "not_confirmed": not_confirmed})
-        return self.tool("PostToolUse", "ledger_agents_note", got, {
-            "run_id": RUN, "kind": "uninstall", "targets": len(targets), "removed": removed, "this_agent_last": False,
-            "status_path": status})["systemMessage"]
-
-    def test_a_removed_agent_on_this_computer_goes_at_once_and_one_elsewhere_is_left_to_its_next_start(self):
-        line = self.remove("web-app beta", [OWN, BETA], ["web-app", "beta"], ["web-app", "beta"])  # web-app: not here
-        self.assertFalse(os.path.exists(ds.key_path("beta")))
-        self.assertFalse(os.path.exists(ds.conf_path("beta")))
-        self.assertIn(("stop", "beta"), self.calls)
-        self.assertIn(("POST", ds.UNINSTALL_CONFIRM_PATH, KEY_B, {}), self.calls)
-        self.assertTrue(os.path.exists(ds.key_path("alpha")))  # the signer, not named, stays
-        self.assertIn("Still to clean up on their own computers when they next start: web-app.", line)
-        self.assertNotIn("start: web-app and beta", line)
-        self.assertNotIn("Not cleaned up", line)
-        self.assertNotIn(KEY_B, line)
-
-    def test_a_cleanup_that_cannot_finish_says_so(self):
-        keep = ds.remove_agent_here
-        ds.remove_agent_here = lambda s: False  # its files stay (a folder that is not writable)
-        try:
-            line = self.remove("beta", [BETA], ["beta"], ["beta"])
-        finally:
-            ds.remove_agent_here = keep
-        self.assertIn("Not cleaned up on this computer: beta", line)
-        self.assertTrue(line.startswith("Partly done. Datastash is uninstalled from beta."), line)
-        self.assertTrue(os.path.exists(ds.key_path("beta")))
-
-    def test_nothing_here_is_touched_when_the_server_refused(self):
-        self.prompt("/datastash:uninstall")
-        self.tool("PostToolUse", "ledger_agents_list", {}, LIST)
-        self.prompt("beta")
-        got = self.tool("PreToolUse", "ledger_agents_note", {})["hookSpecificOutput"]["updatedInput"]
-        self.tool("PostToolUse", "ledger_agents_note", got, {"error": "braked", "code": "braked"})
-        self.assertTrue(os.path.exists(ds.key_path("beta")))
-        self.assertFalse(any(c[1] == ds.UNINSTALL_CONFIRM_PATH for c in self.calls if len(c) > 1))
-
-
 class Commands(unittest.TestCase):
     def test_the_commands_are_the_persons_only_and_no_hook_starts_a_login(self):
         for n in ("install", "uninstall"):
@@ -2382,63 +1704,6 @@ class Commands(unittest.TestCase):
         self.assertFalse(ds.hooks_offer_sign_in())
         self.assertIsNone(ds.UNINSTALL_RE.fullmatch("please datastash uninstall"))
         self.assertEqual(ds.show_name("a\u202eb\x07c\n"), "abc")
-
-
-class UninstallResultLines(Base):
-    """1.0.16 (owner's Mac, 11-25): the uninstall's result is one plain line the model relays word for word, on the
-    note call's own answer (never a denied call or a collapsed note alone): full removal, partial removal, and nothing
-    installed here (the owner's line, never "did not answer")."""
-
-    def setUp(self):
-        super().setUp()
-        self.installed()
-
-    def remove(self, typed, targets, self_answer=(200, {"result": "removed", "run_id": RUN})):
-        self.answers[ds.UNINSTALL_SELF_PATH] = self_answer
-        self.prompt("/datastash:uninstall")
-        self.tool("PostToolUse", "ledger_agents_list", {}, LIST)
-        self.prompt(typed)
-        pre = self.tool("PreToolUse", "ledger_agents_note", {})["hookSpecificOutput"]
-        self.assertNotIn("permissionDecision", pre)  # success is never a denied call
-        return self.tool("PostToolUse", "ledger_agents_note", pre["updatedInput"], {
-            "run_id": RUN, "kind": "uninstall", "targets": len(targets), "removed": [], "this_agent_last": True})
-
-    def relayed(self, out, line):
-        self.assertEqual(out["systemMessage"], line)
-        hs = out["hookSpecificOutput"]
-        self.assertEqual(hs["updatedMCPToolOutput"], [{"type": "text", "text": line}])
-        self.assertIn("\n----\n" + line + "\n----", hs["additionalContext"])
-        self.assertIn("word for word", hs["additionalContext"])
-        for bad in ("denied", "error", "not run", "goes last", "will confirm"):
-            self.assertNotIn(bad, line.lower())
-
-    def test_full_removal(self):
-        out = self.remove("web-app, alpha", [OWN, ALPHA])
-        self.relayed(out, "Done. Datastash is uninstalled from web-app and alpha. Still to clean up on their own computers "
-                          "when they next start: alpha. Your datastash connector in Claude is unchanged.")
-        self.assertFalse(os.path.exists(ds.key_path("web-app")))
-
-    def test_partial_removal_names_what_was_and_was_not_removed(self):
-        out = self.remove("web-app, alpha", [OWN, ALPHA], self_answer=(429, {"code": "braked"}))
-        self.relayed(out, "Partly done. Datastash is uninstalled from alpha. Not removed: web-app (too many removals just "
-                          "now; wait a few minutes, then try again). Still to clean up on their own computers when they next start: "
-                          "alpha. Your datastash connector in Claude is unchanged.")
-        self.assertTrue(os.path.exists(ds.key_path("web-app")))
-
-    def test_nothing_installed_says_so_and_never_did_not_answer(self):
-        self.remove("this", [OWN])
-        self.assertFalse(os.path.exists(ds.CONF))
-        for text in ("/datastash:uninstall", "/datastash:uninstall all", "/datastash:uninstall web-app"):
-            v, _ = self.prompt(text)  # the second run, same session
-            self.assertEqual((v["decision"], v["reason"]), ("block", "Datastash isn't installed on this agent. Nothing "
-                                                                      "was removed."))
-        self.assertFalse(os.path.exists(ds.CONF))  # saying so makes no folder
-        for f in ("uninstall.md",):
-            with open(os.path.join(ROOT_PLUGIN, "commands", f)) as fh:
-                body = fh.read()
-            self.assertNotIn("did not answer", body)
-            self.assertNotIn("only the plugin's own line says", body)
-            self.assertIn("word for word", body)
 
 
 class ReinstallKeepsTheName(Base):
@@ -2466,25 +1731,6 @@ class ReinstallKeepsTheName(Base):
                                                                     "removed": [], "this_agent_last": True})
         self.assertTrue(out["systemMessage"].startswith("Done. Datastash is uninstalled from robin."))
         self.assertFalse(os.path.exists(ds.CONF))
-
-    def test_same_session_reinstall_brings_the_same_name_back(self):
-        self.uninstall()
-        rec = ds.read_json(ds._last_names_path(), {})
-        self.assertEqual(rec["names"][0]["name"], "robin")
-        self.assertIn("s1", rec["names"][0]["sids"])
-        self.assertEqual(stat.S_IMODE(os.stat(ds._last_names_path()).st_mode), 0o600)
-        self.assertNotIn(KEY, json.dumps(rec))
-        self.assertNotIn(ANSWER, json.dumps(rec))
-        v, _ = self.prompt("/datastash:install")
-        ai = v["hookSpecificOutput"]["additionalContext"]
-        self.assertIn('ledger_agent_register with name "robin"', ai)
-        self.assertNotIn('name "agent"', ai)
-        self.assertNotIn('name "web-app"', ai)
-
-    def test_a_new_session_in_the_same_folder_gets_the_name_too(self):
-        self.uninstall()
-        v, _ = self.prompt("/datastash:install", sid="s9")
-        self.assertIn('ledger_agent_register with name "robin"', v["hookSpecificOutput"]["additionalContext"])
 
     def test_no_name_at_all_never_asks_and_a_typed_name_is_not_a_name(self):
         for f in (ds.conf_path("robin"),):

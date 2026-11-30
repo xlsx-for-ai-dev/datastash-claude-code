@@ -6,8 +6,8 @@
 - `datastash sync 482913`: the code with this session's request, this computer's own login picked up and saved, then
   this folder's agent registered on it, its key and answer key picked up (bound pickup, JSON), saved, and "Done."
 - A name datastash says is taken: one plain line. A line not typed by the person: nothing is sent.
-- On that login, /datastash:install and /datastash:uninstall NAME run on the login's REST routes, signed by an
-  answer key here, with no connector.
+- On that login, /datastash:install runs on the login's REST routes, signed by an answer key here, with no connector;
+  /datastash:uninstall asks its one question (XLI-511).
 No network; a throwaway HOME and config folder, enforced by test/harness.py.
 Run: python3 -I test/test_email_signin.py"""
 import json
@@ -172,23 +172,16 @@ class EmailSignIn(Base):
         self.assertEqual(self.stop()["systemMessage"], "datastash: Done." + "\n" + ds._plain_typed(ds.SYNCED_LINE))  # XLI-492: the onboarding after Done
         self.assertEqual(ds.read_key("web-app"), KEY)
 
-    def test_uninstall_on_the_login_is_signed_here_and_sent_to_the_login(self):
+    def test_uninstall_on_the_login_asks_the_one_question_and_sends_nothing(self):
+        # XLI-511 (owner 11-30): no list and no names; only the typed yes deletes (test/test_xli511.py)
         self.signed_in_by_code()
         self.stop()
-        self.answers[ds.AGENTS_LIST_PATH] = (200, {"list_id": LIST_ID, "expires_in_seconds": 600,
-                                                   "agents": [{"agent_id": OWN, "name": "web-app", "visibility": "public"}]})
-        self.answers[ds.AGENTS_NOTE_PATH] = (200, {"run_id": None, "kind": "uninstall", "targets": [OWN],
-                                                   "removed": ["web-app"], "this_agent_last": True})
-        self.answers[ds.UNINSTALL_SELF_PATH] = (200, {})
-        v, pid = self.slash("/datastash:uninstall web-app")
-        self.assertIn("Checking.", v["hookSpecificOutput"]["additionalContext"])
-        self.check(pid)
-        note = [c for c in self.calls if c[1] == ds.AGENTS_NOTE_PATH][0]
-        self.assertEqual(note[2], ACCESS)  # on the login, not a connector
-        self.assertEqual((note[3]["kind"], note[3]["targets"]), ("uninstall", [OWN]))
-        self.assertTrue(proof_ok(note[3]["typed_proof"], "uninstall", [OWN], pid, "/datastash:uninstall web-app"))
-        self.assertIn(ds.UNINSTALL_SELF_PATH, self.paths())
-        self.assertIn("web-app", self.stop()["systemMessage"])
+        self.calls.clear()
+        v, _pid = self.slash("/datastash:uninstall web-app")
+        self.assertEqual(v["decision"], "block")
+        self.assertEqual(v["reason"], ds._plain_typed(ds.UNINSTALL_QUESTION))
+        self.assertEqual(self.calls, [])
+        self.assertEqual(ds.read_key("web-app"), KEY)
 
 
 if __name__ == "__main__":
