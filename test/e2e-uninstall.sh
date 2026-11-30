@@ -65,12 +65,21 @@ say() { printf '[%s] %s\n' "$(date -u +%H:%M:%SZ)" "$*"; }
 pass() { say "PASS $*"; RESULTS+=("PASS  $*"); }
 fail() { say "FAIL $*"; RESULTS+=("FAIL  $*"); FAILS=$((FAILS + 1)); }
 
+drop_run_notes() {  # drop_run_notes TAG: cleanup, best effort: this run's agents' notes tabs leave the shared account's
+  # Agent workbook (test/e2e_server.py drop-notes, the person's own delete), so the workbook's 200-tab cap is never reached
+  local tf="$WORK/notes-drop-token.json" out
+  [[ -r "$SECRET_FILE" ]] || return 0
+  out="$(E2E_ACCOUNT="$ACCOUNT" E2E_SELFTEST_SECRET_FILE="$SECRET_FILE" E2E_SERVER_TOKEN_FILE="$tf" python3 -I "$HERE/e2e_server.py" signin 2>&1 \
+    && E2E_ACCOUNT="$ACCOUNT" E2E_SELFTEST_SECRET_FILE="$SECRET_FILE" E2E_SERVER_TOKEN_FILE="$tf" python3 -I "$HERE/e2e_server.py" drop-notes "$1" 2>&1)"
+  say "cleanup: $(printf '%s' "$out" | tail -n 1)"
+}
 cleanup() {
   local s
   trap - EXIT
   ((CLEANED)) || say "note: the fresh install's agent \"$FOLDER\" may be left on the shared test account \"$ACCOUNT\" (the run stopped early); remove it with a typed datastash remove $FOLDER"
   for s in $(tmux ls -F '#{session_name}' 2>/dev/null | grep "^$RUN-"); do tmux kill-session -t "$s" 2>/dev/null; done
   pkill -f "$WORK/" 2>/dev/null; sleep 1; pkill -9 -f "$WORK/" 2>/dev/null
+  [[ -n "$RS" ]] && { drop_run_notes "$RS" || true; }
   mkdir -p "$REAL_HOME/trash"
   mv "$WORK" "$REAL_HOME/trash/" 2>/dev/null && [[ "${E2E_KEEP:-0}" == 1 ]] && say "throwaway HOMEs kept in $REAL_HOME/trash/$(basename "$WORK")"
   say "log: $E2E_LOG"

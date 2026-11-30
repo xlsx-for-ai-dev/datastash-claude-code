@@ -22,6 +22,9 @@ Run with python3 -I. Never prints a secret, a code or a token.
                            whether one has an answer after it (holding MUST, when given), as JSON {"count", "answered"}
   timer-find WB NOTE        (1.0.18) whether a timer with NOTE is set in agent workbook WB; then cancels it, as JSON
   drop-tab NAME            (1.0.21) remove every tab called NAME from the account's workbooks (the clean start)
+  drop-notes TAG           (XLI-511) remove this run's agents' notes tabs ("<agent> notes") from the account's Agent
+                           workbook: agents named TAG, <word>-TAG or either with -<n>, and only when not on the agents
+                           list (each run cleans up after itself, so the workbook's 200-tab cap is never reached)
   inbox-marks WB INBOX MARK  (XLI-408 step 9) every message in that inbox of workbook WB whose text holds "MARK #<n>",
                            as a JSON list of the n's in the order datastash added them (a repeat shows twice)
 
@@ -30,7 +33,7 @@ E2E_SIGNIN_LEDGER (optional: each selftest sign-in appends its time there). A re
 server's reason (rate_limited, too_many_accounts, ...) and its text.
 Exit 0 ok, 1 refused or failed (one line on stderr), 2 can't run.
 """
-import base64, hashlib, json, os, secrets, stat, sys, time, urllib.error, urllib.parse, urllib.request
+import base64, hashlib, json, os, re, secrets, stat, sys, time, urllib.error, urllib.parse, urllib.request
 
 HOST = "getdatastash.com"
 ORIGIN = f"https://{HOST}"
@@ -416,6 +419,33 @@ def cmd_drop_tab(name):
     print(f"removed {n} tab(s) named {name!r}")
 
 
+def cmd_drop_notes(tag):
+    """XLI-511: delete the notes tabs of this run's agents (agent TAG, <word>-TAG, either with -<n>) in the Agent
+    workbook, the person's own delete. An agent still on the agents list keeps its notes tab."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{2,40}", tag or ""):
+        die("drop-notes: the run tag is a-z, 0-9 and -", 2)
+    agent = re.compile(r"(?:[a-z0-9]+-)?" + re.escape(tag) + r"(?:-[0-9]+)?")
+    notes = re.compile(r"(?P<agent>\S+) notes(?: [0-9]+)?")
+    err, out = tool("ledger_agents_list", {})
+    if err or not isinstance(out, dict) or not isinstance(out.get("agents"), list):
+        die("ledger_agents_list refused")
+    live = {a.get("name") for a in out["agents"] if isinstance(a, dict)}
+    err, out = tool("ledger_workbook_list", {})
+    items = (out.get("items") or out.get("workbooks") or []) if isinstance(out, dict) and not err else []
+    n = 0
+    for w in items:
+        if not isinstance(w, dict) or w.get("name") != "Agent workbook":
+            continue
+        wb = w.get("workbook_id") or w.get("id")
+        err, got = tool("ledger_workbook_open", {"workbook_id": wb})
+        for t in (got.get("tabs") or []) if isinstance(got, dict) and not err else []:
+            m = notes.fullmatch(t.get("name") or "") if isinstance(t, dict) else None
+            if m and agent.fullmatch(m.group("agent")) and m.group("agent") not in live:
+                e2, _ = tool("ledger_tab_delete", {"workbook_id": wb, "tab_id": t.get("tab_id") or t.get("id"), "confirm": True})
+                n += not e2
+    print(f"removed {n} notes tab(s) of this run's agents")
+
+
 def main(argv):
     if not argv:
         die(__doc__.strip().splitlines()[0], 2)
@@ -448,6 +478,8 @@ def main(argv):
         return cmd_inbox_marks(argv[1], argv[2], argv[3])
     if c == "drop-tab" and len(argv) == 2:
         return cmd_drop_tab(argv[1])
+    if c == "drop-notes" and len(argv) == 2:
+        return cmd_drop_notes(argv[1])
     die("unknown command", 2)
 
 
