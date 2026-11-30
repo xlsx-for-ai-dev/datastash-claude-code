@@ -14,10 +14,11 @@
 #      datastash's own sign-in page (the page a person signs in on). The run stops there (Esc).
 #   5. (1.0.23+: a not-signed-in computer shows "datastash sync you@email.com" and records no install.) /datastash:install: the plugin's own prompt hook takes the typed command and picks the agent's name: "agent" in
 #      the home folder (1.0.1: the computer user's name), "web-app" in the repo.
-#   6. /datastash:uninstall in that same session, which has no agent key on this computer (1.0.12 refused it there
-#      with "Type /datastash:install again"): 1.0.16's prompt hook answers it with its own line, "Datastash isn't
-#      installed on this agent. Nothing was removed." The key-less signing by another agent on this computer is covered
-#      offline (test/test_install.py UninstallNoKey, UninstallNoKeyRealHooks).
+#   6. /datastash:uninstall in that same session, on a computer that is not signed in (XLI-511, 1.0.79: the uninstall
+#      deletes everything for the account, so it needs this computer's own login): the plugin's prompt hook answers it
+#      with its own line, "Not done: this computer is not signed in to datastash. ... Nothing was deleted.", and never
+#      shows the delete question. The typed yes on a signed-in computer is covered by test/e2e-real.sh (step X, on a
+#      throwaway test account) and offline by test/test_xli511.py.
 # PASS only when every step passes in every folder. Exit 0 PASS, 1 FAIL, 2 can't run here (no tmux, claude, network).
 #
 # NOT covered here (said as NOT RUN at the end of every run): finishing Authenticate's sign-in, and what follows it
@@ -230,15 +231,16 @@ check_install_hook() {  # step 5, the plugin's half: the typed /datastash:instal
     fail "$where step 5: wanted agent name \"$want\", the plugin picks: ${got:-nothing}"
   fi
   tmux send-keys -t "$T" Escape; sleep 1
-  # Step 6 (1.0.16): uninstall from this key-less session (no agent key on this computer, the install never finished)
-  # is answered by the plugin's own prompt hook, before any step runs: the person sees its one line, and no other.
-  local none_line="Datastash isn't installed on this agent. Nothing was removed."
+  # Step 6 (XLI-511, 1.0.79): the uninstall on a computer that is not signed in is answered by the plugin's own prompt
+  # hook, before anything runs: its one sign-in line ("... Nothing was deleted."), and never the delete question.
+  local none_line="this computer is not signed in to datastash" kept_line="Nothing was deleted."
+  local question="Do you want to delete everything for all of your agents?"
   type_line "/datastash:uninstall"
   wait_for "$none_line" 30
-  if pane | grep -qF -- "$none_line" && ! pane | grep -q "Type /datastash:install again. Nothing changed"; then
-    pass "$where step 6: /datastash:uninstall from a session with no agent key shows \"$none_line\""
+  if pane | grep -qF -- "$none_line" && pane | grep -qF -- "$kept_line" && ! pane | grep -qF -- "$question"; then
+    pass "$where step 6: /datastash:uninstall on a computer that is not signed in shows \"Not done: $none_line ... $kept_line\""
   else
-    fail "$where step 6: /datastash:uninstall from a key-less session did not show \"$none_line\""; show_tail
+    fail "$where step 6: /datastash:uninstall on a computer that is not signed in did not show \"Not done: $none_line ... $kept_line\" alone"; show_tail
   fi
   tmux send-keys -t "$T" Escape; sleep 1
 }
@@ -251,8 +253,8 @@ done
 say "NOT RUN (can't be automated here): finishing Authenticate's sign-in (Google only; no selftest door signs a"
 say "  throwaway account in through the connector's OAuth), and so the agent /datastash:install makes, a retry that"
 say "  reuses it (no \"-2\"), the install note accepted, and /datastash:uninstall cleaning up. Also the session runs"
-say "  with no Claude login. Covered offline by test/test_install.py (HomeFolderInstall, FreshHome, UninstallNoKey,"
-say "  UninstallNoKeyRealHooks: the key-less uninstall signed by an agent on this computer)."
+say "  with no Claude login. Covered offline by test/test_install.py (HomeFolderInstall, FreshHome) and"
+say "  test/test_xli511.py (the uninstall's typed yes, signed by this computer's login); for real by test/e2e-real.sh (X)."
 if ((FAILS == 0)); then say "RESULT: PASS (${TAG:-$MARKETPLACE}; folders: $FOLDERS)"; exit 0; fi
 say "RESULT: FAIL, $FAILS step(s) (${TAG:-$MARKETPLACE}; folders: $FOLDERS)"
 exit 1

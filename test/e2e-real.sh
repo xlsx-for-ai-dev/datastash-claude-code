@@ -35,16 +35,33 @@
 #   E  computer B (the updated copy), the same folder name, the same account: its own "/datastash:install <email>" and
 #      code (the second and last code of the run); the agent takes the next free name "<FOLDER>-2" with no question;
 #      B's status --all lists both computers' agents.
-#   R  computer A, the owner's install / uninstall / reinstall gate: a second agent "keep-<run>" in another folder
-#      (signed in already: no code), so the uninstall below is not A's last one (the last agent's uninstall takes the
-#      whole datastash folder, sign-in included); "/datastash:uninstall <FOLDER>" typed in a third folder's session (a
-#      signed-in computer registers that folder as its own agent "notes-<run>" at session start, so no session here is
-#      agent-less any more; XLI-493: its key file is on A after that first session): done; the server no longer lists it, "<FOLDER>-2" (B) and "keep-<run>" are left alone, its key file on A is gone,
-#      the sign-in stays; then "/datastash:install" in its own folder again: the same name (no "-2"), on the server.
-#   Z  cleanup, pass or fail: "/datastash:uninstall all" and the typed "remove all N" from a signed-in computer of this
-#      run ("Auto-update is off for datastash." on that last uninstall); then the account's agent list is read from the
-#      server with the other computer's login (A's datastash folder goes only at its next session start): FAIL when the "remove all N" step never
-#      showed, the list can't be read, or any agent is left. The tmux sessions end, the HOMEs go to ~/trash.
+#   R  computer A, on the shared test account: a second agent "keep-<run>" in another folder (signed in already: no
+#      code); "datastash remove <FOLDER>" typed in a third folder's session (a signed-in computer registers that folder
+#      as its own agent "notes-<run>" at session start; XLI-493: its key file is on A after that first session): "<FOLDER>
+#      is removed from datastash."; the server no longer lists it, "<FOLDER>-2" (B) and "keep-<run>" are left alone, its
+#      key file on A is gone, the sign-in stays; then "/datastash:install" in its own folder again: the same name (no
+#      "-2"), on the server. R-no (XLI-511): "/datastash:uninstall" shows the owner's question word for word ("Do you want
+#      to delete everything for all of your agents? If you just want to remove an agent, type datastash remove [agent
+#      name]"), and a typed "no" shows "Nothing was deleted." and changes nothing (the server's list, the keys, the
+#      sign-in, the plugin; no uninstall run started). The uninstall's yes is NEVER typed on the shared account (it
+#      deletes the whole account); X does it on its own throwaway account.
+#   Z  cleanup, pass or fail: this run's agents ("<FOLDER>", "<FOLDER>-2", "keep-<run>", "notes-<run>") out of the shared
+#      test account, one typed "datastash remove NAME" each, from computer A (else B); then the account's agent list is
+#      read from the server with that computer's login: FAIL when a remove never said it was done, the list can't be
+#      read, or one of this run's agents is left (other runs' agents are only noted).
+#   X  the new uninstall (XLI-511, owner 11-30: "if they say yes it's all gone"), on its OWN throwaway test account
+#      (E2E_DELETE_ACCOUNT, default "uninstall-<run>", made here by the selftest sign-in; never the shared one): computer
+#      X signs in (agent "<FOLDER>") and gets a second agent "two-<run>" and a row in a tab; computer X2 signs in to the
+#      same account ("<FOLDER>-2"). On X: "/datastash:uninstall", the typed "yes"; the session is killed in the middle
+#      (a `claude` stand-in on that session's PATH holds the plugin step, so the kill lands after the delete on
+#      datastash and before the plugin goes); the run log says it stopped there and "datastash doctor" names the step;
+#      a fresh session's "/datastash:uninstall" names the stopped step before the question, and "yes" finishes it:
+#      "Done. Everything in datastash is deleted: ... This computer is signed out and the datastash plugin is
+#      uninstalled." Then: the plugin is gone from X, so is its datastash folder, the run log says done (its secret
+#      gone); X2's login no longer reads the account, and neither does the harness's own read-back sign-in (the
+#      account is deleted, every computer signed out).
+#      Each run uses up one selftest label: the server keeps at most 10 selftest accounts and a deleted one is never
+#      made again. E2E_DELETE_ACCOUNT=skip leaves X out (said as a KNOWN GAP).
 # A permission dialog is answered Yes only when the dialog itself names a datastash connector tool (they are allowed in
 # the HOMEs' settings as a person's Yes would, so none is expected), or for the skill's own status line (printf '<json>'
 # | datastash status-set -, as Claude Code itself names it: "don't ask again for: datastash status-set *"); any other
@@ -52,10 +69,11 @@
 # is pasted into the session from a tmux buffer, never put on a command line. claude.ai connectors are off in
 # the throwaway HOMEs (ENABLE_CLAUDEAI_MCP_SERVERS=false), so no step reaches any account but the test one.
 #
-# The code limit: the selftest door gives at most 5 codes an hour per email (never loosened here). A run asks for 2
-# (C and E); D reuses C's sign-in and U needs none. The harness records each code it asks for (E2E_CODE_LEDGER, default
-# ~/.local/state/datastash-e2e/email-codes, one time per line) and, before it starts, waits until its 2 fit in the
-# rolling hour (E2E_BUDGET_WAIT=0: stop instead). A refusal anyway ("slow_down") FAILs naming the limit.
+# The code limit: a run asks for 4 codes (C and E on the shared account, X and X2 on X's own); D reuses C's sign-in and U needs none. The server's per-email
+# code limit is switched off for now (x-live LEDGER_SIGNIN_PER_EMAIL_LIMIT=off), so the harness no longer waits on a
+# budget of its own. It still records each code it asks for (E2E_CODE_LEDGER, default
+# ~/.local/state/datastash-e2e/email-codes, one time per line), for the log line only. A refusal anyway ("slow_down")
+# FAILs naming the limit.
 #
 # What to test (default: the published pin in this checkout's .claude-plugin/marketplace.json, installed from the
 # published marketplace as the README says):
@@ -67,7 +85,7 @@
 # Inputs (files, never printed): E2E_CLAUDE_ENV (default /home/xpm/handover/claude-e2e.env, CLAUDE_CODE_OAUTH_TOKEN=...),
 #   E2E_SELFTEST_SECRET_FILE (default /home/xpm/handover/selftest-oauth.secret). No code, key or token is ever printed;
 #   the test email shows as <test email>.
-# Options: E2E_ACCOUNT, E2E_MODEL (a --model for the sessions), E2E_OLD_TAG, E2E_LOG (default
+# Options: E2E_ACCOUNT, E2E_DELETE_ACCOUNT (X's throwaway label, or skip), E2E_MODEL (a --model for the sessions), E2E_OLD_TAG, E2E_LOG (default
 #   ~/x/ops/proofs/plugin-e2e-real-<UTC time>-<pid>.log), E2E_KEEP=1 (say where the HOMEs went in ~/trash).
 # The result is recorded per release (README, "Releasing"): plugin-<version>-e2e-real.md in ~/x/ops/proofs, naming the
 # log, the result line, and the triage of each FAIL.
@@ -83,9 +101,18 @@ SECRET_FILE="${E2E_SELFTEST_SECRET_FILE:-/home/xpm/handover/selftest-oauth.secre
 ACCOUNT="${E2E_ACCOUNT:-plugin-e2e}"
 EMAIL="selftest-oauth-$ACCOUNT@example.invalid"
 CODE_LEDGER="${E2E_CODE_LEDGER:-$REAL_HOME/.local/state/datastash-e2e/email-codes}"
-CODES_PER_HOUR=5 CODES_NEEDED=2
+CODES_NEEDED=4
+DEL_ACCOUNT="${E2E_DELETE_ACCOUNT:-}"
 RS="r$(date -u +%m%d%H%M)"
 FOLDER="e2eapp-$RS"
+[[ -n "$DEL_ACCOUNT" ]] || DEL_ACCOUNT="uninstall-$RS"
+if [[ "$DEL_ACCOUNT" != skip ]]; then
+  [[ "$DEL_ACCOUNT" =~ ^[a-z0-9-]{1,32}$ ]] || { echo "CAN'T RUN: E2E_DELETE_ACCOUNT is a-z, 0-9 and -, at most 32 characters"; exit 2; }
+  [[ "$DEL_ACCOUNT" != "$ACCOUNT" && "$DEL_ACCOUNT" != plugin-e2e ]] \
+    || { echo "CAN'T RUN: E2E_DELETE_ACCOUNT must be a throwaway label, never the shared test account ($ACCOUNT): the uninstall's yes deletes it"; exit 2; }
+fi
+UNINSTALL_Q="Do you want to delete everything for all of your agents? If you just want to remove an agent, type datastash remove [agent name]"
+XPATH=""
 TAB_C="e2ec$(date -u +%m%d%H%M%S)" TAB_D="e2ed$(date -u +%m%d%H%M%S)"
 RUN="dsreal-$$"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ds-e2e-real.XXXXXX")"
@@ -104,7 +131,7 @@ fail() { say "FAIL $*"; RESULTS+=("FAIL  $*"); FAILS=$((FAILS + 1)); }
 cleanup() {
   local s
   trap - EXIT
-  ((CLEANED)) || [[ -z "$SIGNED" ]] || cleanup_agents "${SIGNED##* }" "cleanup (the run stopped early)" || true
+  ((CLEANED)) || [[ -z "$SIGNED" ]] || cleanup_agents "$(z_computer)" "cleanup (the run stopped early)" || true
   for s in $(tmux ls -F '#{session_name}' 2>/dev/null | grep "^$RUN-"); do tmux kill-session -t "$s" 2>/dev/null; done
   pkill -f "$WORK/" 2>/dev/null; sleep 1; pkill -9 -f "$WORK/" 2>/dev/null
   mkdir -p "$REAL_HOME/trash"
@@ -150,8 +177,9 @@ OLD_SHA="$(tag_sha "$OLD_TAG")" || { echo "CAN'T RUN: no previous tag ($OLD_TAG)
 say "target: $TARGET_REF at ${TARGET_SHA:0:7} (plugin $TARGET_VERSION), installed from $([[ $FROM == published ]] && echo "the published marketplace $MARKET" || echo "a local catalog pinned to it")"
 say "update step: $OLD_TAG -> $TARGET_VERSION by $([[ $SELF_UPDATES == 1 ]] && echo "self-update at session start" || echo "the typed /plugin marketplace update (self-update moves only to the newest tag, $NEWEST_TAG)")"
 say "run: folder ~/code/$FOLDER, tabs $TAB_C (connector) and $TAB_D (datastash command), test account \"$ACCOUNT\""
+say "X: the uninstall's yes on $([[ $DEL_ACCOUNT == skip ]] && echo "no account (E2E_DELETE_ACCOUNT=skip: NOT tested)" || echo "its own throwaway test account \"$DEL_ACCOUNT\" (deleted by the run; uses up one of the server's selftest labels)")"
 
-# --- the code budget: this harness's own code requests of the last hour, before anything asks for one.
+# --- the code ledger: this harness's own code requests of the last hour, for the log line only (no wait).
 codes_last_hour() {
   python3 -I -c 'import sys, time
 n = time.time()
@@ -160,18 +188,7 @@ try:
 except OSError:
     print("")' "$CODE_LEDGER"
 }
-budget_wait() {
-  local ts used wait_s
-  ts="$(codes_last_hour)"; read -r -a ts <<<"$ts"; used=${#ts[@]}
-  if ((used + CODES_NEEDED > CODES_PER_HOUR)); then
-    wait_s=$(( ts[used + CODES_NEEDED - CODES_PER_HOUR - 1] + 3600 - $(date +%s) + 15 ))
-    [[ "${E2E_BUDGET_WAIT:-1}" == 1 ]] || { say "code budget: $used codes asked in the last hour (limit $CODES_PER_HOUR), $CODES_NEEDED needed; E2E_BUDGET_WAIT=0, so no wait"; return 1; }
-    say "code budget: $used codes asked in the last hour (limit $CODES_PER_HOUR), $CODES_NEEDED needed: waiting ${wait_s}s"
-    sleep "$wait_s"
-  fi
-  say "code budget: $CODES_NEEDED codes needed; $(codes_last_hour | wc -w) asked by this harness in the last hour (limit $CODES_PER_HOUR an email)"
-}
-budget_wait || { echo "CAN'T RUN: the code budget (above)"; exit 2; }
+say "codes: $CODES_NEEDED needed; $(codes_last_hour | wc -w) asked by this harness in the last hour (no wait: the per-email limit is off on the server)"
 note_code() { mkdir -p "$(dirname "$CODE_LEDGER")"; date +%s >> "$CODE_LEDGER"; }
 
 # --- catalogs: the published one, or a local copy pinned to a commit (an older tag, a candidate, the update step).
@@ -204,6 +221,7 @@ EOF
 chmod 700 "$WORK/launch.sh"
 
 pane() { tmux capture-pane -t "$T" -p -J -S -3000 2>/dev/null; }
+flat() { pane | tr -s ' \t\n' ' ' | tr -d '*'; }  # the pane as one line, markdown stars dropped
 screen() { tmux capture-pane -t "$T" -p -J 2>/dev/null; }
 # Claude Code puts a line a hook blocked back in the input box: clear it first, as a person would
 type_line() { tmux send-keys -t "$T" C-u; sleep 0.3; tmux send-keys -t "$T" C-u; sleep 0.3; tmux send-keys -t "$T" -l -- "$1"; sleep 0.7; tmux send-keys -t "$T" Enter; }
@@ -295,7 +313,7 @@ start() {  # start <id> [folder]: a fresh interactive session in that computer's
   [[ -n "${2:-}" ]] && d="$2"
   N=$((N + 1)); T="$RUN-$N"
   tmux new-session -d -s "$T" -x 200 -y 50 -c "$d" \
-    "env -i PATH='$(dirname "$CLAUDE_BIN"):/usr/local/bin:/usr/bin:/bin' HOME='$h' USER='$u' LOGNAME='$u' DATASTASH_DEVICE_NAME='$c' TERM=xterm-256color LANG=C.UTF-8 ENABLE_CLAUDEAI_MCP_SERVERS=false CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 E2E_CLAUDE_ENV_FILE='$CLAUDE_ENV' '$WORK/launch.sh' '$CLAUDE_BIN' --permission-mode default ${E2E_MODEL:+--model '$E2E_MODEL'}"
+    "env -i PATH='${XPATH:+$XPATH:}$(dirname "$CLAUDE_BIN"):/usr/local/bin:/usr/bin:/bin' HOME='$h' USER='$u' LOGNAME='$u' DATASTASH_DEVICE_NAME='$c' TERM=xterm-256color LANG=C.UTF-8 ENABLE_CLAUDEAI_MCP_SERVERS=false CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 E2E_CLAUDE_ENV_FILE='$CLAUDE_ENV' '$WORK/launch.sh' '$CLAUDE_BIN' --permission-mode default ${E2E_MODEL:+--model '$E2E_MODEL'}"
   wait_until 'screen | grep -qE "for shortcuts|shift\+tab"' 60 || { fail "$id: session $N did not start"; show_tail; return 1; }
   sleep 12
 }
@@ -376,7 +394,7 @@ signin_typed() {  # signin_typed <id> <step>: "/datastash:install <test email>",
   idle; say "$tag: what the person sees:"; after_typed "$first"
   if pane | grep -qF "datastash did not answer"; then fail "$tag: the stray \"datastash did not answer\" line is shown (XLI-488)"
   else pass "$tag: no \"datastash did not answer\" line after the code request (XLI-488)"; fi
-  if pane | grep -qiE "slow_down|too many codes|too many sign-in codes"; then fail "$tag: datastash refused the code (the 5-codes-an-hour limit; wait and run again)"; return 1; fi
+  if pane | grep -qiE "slow_down|too many codes|too many sign-in codes"; then fail "$tag: datastash refused the code (a sign-in code limit: per email if LEDGER_SIGNIN_PER_EMAIL_LIMIT is on, else per computer or network)"; return 1; fi
   local code; code="$(selftest_code)"
   [[ -n "$code" ]] || { fail "$tag: the selftest door gave no code"; return 1; }
   type_code "$code"; code=""
@@ -583,10 +601,10 @@ d = json.load(open(sys.argv[1])); d.setdefault("projects", {})[sys.argv[2]] = {"
 json.dump(d, open(sys.argv[1], "w"))
 PY
 }
-step_R() {  # the owner's install, uninstall, reinstall gate on computer A, which keeps a second agent ("keep-...") so
-  # the uninstall is not its last one (the last agent's uninstall takes the whole datastash folder, sign-in included)
+step_R() {  # the owner's install, remove, reinstall gate on computer A (the shared test account), which keeps a second
+  # agent ("keep-..."); then the uninstall question answered no. The uninstall's yes is never typed here (X does it).
   STEP=R; local keep="keep-$RS" names
-  say "===== R: computer A: a second agent \"$keep\"; uninstall \"$FOLDER\" by name from a third folder's session; install it again"
+  say "===== R: computer A: a second agent \"$keep\"; \"datastash remove $FOLDER\" from a third folder's session; install it again; the uninstall question answered no"
   [[ -n "${H_A:-}" && -e "$H_A/.config/datastash/login.email.json" ]] || { fail "R: computer A is not signed in"; return 1; }
   trust_folder "$H_A" "$H_A/code/$keep"; trust_folder "$H_A" "$H_A/code/notes-$RS"
   [[ "$FROM" == local ]] && hold_self_update "$H_A"
@@ -596,13 +614,11 @@ step_R() {  # the owner's install, uninstall, reinstall gate on computer A, whic
     || { fail "R: no agent \"$keep\" after /datastash:install in a second folder"; show_tail; }
   idle; stop
   start A "$H_A/code/notes-$RS" || return 1
-  idle; type_line "/datastash:uninstall $FOLDER"
-  wait_until 'pane | grep -qE "type exactly: \"?remove|Datastash is uninstalled from"' 120
-  if pane | grep -qE 'type exactly: "?remove'; then local m; m="$(pane | tr -s ' \t\n' ' ' | grep -oE 'remove [a-z]+ [^ *"]+' | tail -n 1)"; idle; type_line "$m"; fi
-  wait_until "pane | tr -s ' \n' ' ' | grep -qF 'Datastash is uninstalled from $FOLDER.'" 120 \
-    && pass "R: \"/datastash:uninstall $FOLDER\" from another folder's session: \"Datastash is uninstalled from $FOLDER.\"" \
-    || { fail "R: the uninstall by name did not say it was done"; show_tail; }
-  idle; say "R: what the person sees:"; after_typed "/datastash:uninstall $FOLDER" | tail -n 8
+  idle; type_line "datastash remove $FOLDER"
+  removed_line "$FOLDER" 120 \
+    && pass "R: \"datastash remove $FOLDER\" from another folder's session: \"$FOLDER is removed from datastash.\"" \
+    || { fail "R: \"datastash remove $FOLDER\" did not say it was done"; show_tail; }
+  idle; say "R: what the person sees:"; after_typed "datastash remove $FOLDER" | tail -n 8
   stop
   # XLI-493: the new folder's own agent is set up by the plugin itself, its key saved here, with no model step
   wait_until "[[ -e $H_A/.config/datastash/agent-notes-$RS.key ]]" 60 \
@@ -622,6 +638,23 @@ step_R() {  # the owner's install, uninstall, reinstall gate on computer A, whic
   [[ " $names" == *" $FOLDER "* && " $names" != *" $FOLDER-"* ]] && pass "R: \"/datastash:install\" in its folder again: the same name \"$FOLDER\" (no -2)" \
     || fail "R: agent key files on A after the reinstall: \"$names\" (wanted \"$FOLDER\" again)"
   on_account A "$FOLDER" && pass "R: the server lists \"$FOLDER\" again" || fail "R: the server does not list \"$FOLDER\" after the reinstall"
+  # R-no (XLI-511): the owner's question word for word; a typed "no" changes nothing
+  STEP=R-no; local before after
+  before="$(account_names A)"
+  idle; type_line "/datastash:uninstall"
+  if wait_until 'flat | grep -qF "$UNINSTALL_Q"' 90; then pass "R-no: \"/datastash:uninstall\" shows the owner's question, word for word"
+  else fail "R-no: \"/datastash:uninstall\" did not show the owner's question word for word"; show_tail; fi
+  idle; say "R-no: what the person sees:"; after_typed "/datastash:uninstall" | tail -n 8
+  type_line "no"
+  wait_until 'flat | grep -qF "Nothing was deleted."' 90 && pass "R-no: a typed \"no\" shows \"Nothing was deleted.\"" \
+    || { fail "R-no: a typed \"no\" did not show \"Nothing was deleted.\""; show_tail; }
+  idle; sleep 5
+  after="$(account_names A)"; say "R-no: the account's agent list on the server after the no: ${after:-could not be read}"
+  [[ -n "$after" && "$after" == "$before" ]] && pass "R-no: the server's agent list is unchanged" || fail "R-no: the server's agent list changed (before: ${before:-?})"
+  [[ -e "$H_A/.config/datastash/login.email.json" && -e "$H_A/.config/datastash/agent-$FOLDER.key" && -e "$H_A/.config/datastash/agent-$keep.key" ]] \
+    && pass "R-no: the sign-in and the agents' keys are still on this computer" || fail "R-no: the sign-in or an agent's key went"
+  [[ "$(installed "$H_A" version)" == "$TARGET_VERSION" ]] && pass "R-no: the plugin is still installed" || fail "R-no: the plugin is no longer installed"
+  [[ ! -e "$H_A/.config/datastash-uninstall.json" ]] && pass "R-no: no uninstall run was started (no run log)" || fail "R-no: an uninstall run log was written"
   stop
 }
 
@@ -639,29 +672,151 @@ step_E() {
   on_account B "$FOLDER" && on_account B "$FOLDER-2" && pass "E: the server lists both computers' agents" || fail "E: the server does not list both agents"
 }
 
-cleanup_agents() {  # cleanup_agents <id> <label>: the person's typed uninstall of all, so the test account has no agents
-  local id="$1" label="${2:-Z}"; STEP=Z
-  say "===== $label: /datastash:uninstall all from computer $id"
-  start "$id" || return 1
-  idle; type_line "/datastash:uninstall all"
-  if wait_until 'pane | grep -qE "type exactly: \"?remove all [0-9]+"' 90; then
-    local m; m="$(pane | tr -s ' \t\n' ' ' | grep -oE 'remove all [0-9]+' | tail -n 1)"; idle; type_line "$m"
-    wait_until 'pane | grep -qiE "uninstalled|removed [0-9]"' 120 && say "$label: \"$m\" done" || say "$label: no uninstall line seen"
-    idle; say "$label: what the person sees:"; after_typed "$m"
-    pane | tr -s ' \n' ' ' | grep -qF "Auto-update is off for datastash." && pass "$label: the last uninstall says \"Auto-update is off for datastash.\"" \
-      || fail "$label: the last uninstall does not say \"Auto-update is off for datastash.\""
-  else fail "$label: \"/datastash:uninstall all\" never showed its \"remove all N\" step"; show_tail; fi
+removed_line() {  # removed_line <name> <seconds>: the plugin's "NAME is removed from datastash." is on screen
+  wait_until "flat | tr -d '*' | grep -qF '$1 is removed from datastash.'" "$2"
+}
+z_computer() {  # the signed-in computer of the shared account that does the cleanup: A, else B
+  local x; for x in A B; do [[ " $SIGNED " == *" $x "* ]] && eval "[[ -e \$H_$x/.config/datastash/login.email.json ]]" && { echo "$x"; return; }; done
+  echo "${SIGNED##* }"
+}
+cleanup_agents() {  # cleanup_agents <id> <label>: this run's agents out of the SHARED test account, one typed
+  # "datastash remove NAME" each (XLI-511: the uninstall's yes would delete the whole shared account, so never here)
+  local id="$1" label="${2:-Z}" n dir; STEP=Z
+  say "===== $label: this run's agents out of the shared test account, typed \"datastash remove NAME\" on computer $id"
+  eval "dir=\$D_$id"
+  if [[ "$id" == A ]]; then dir="$H_A/code/notes-$RS"; trust_folder "$H_A" "$dir"; fi  # removed last: no session starts after it
+  start "$id" "$dir" || return 1
+  for n in "$FOLDER-2" "keep-$RS" "$FOLDER" "notes-$RS"; do
+    on_account "$id" "$n" || continue
+    idle; type_line "datastash remove $n"
+    if removed_line "$n" 120; then pass "$label: \"datastash remove $n\": \"$n is removed from datastash.\""
+    else fail "$label: \"datastash remove $n\" did not say it was done"; show_tail; fi
+  done
+  idle; stop
   CLEANED=1
+  final_check "$id"
+}
+final_check() {  # final_check <id>: only THIS run's own agent names must be gone; other agents on the shared test account
+  # (another run's, a person's) are noted, never a FAIL
+  local id="$1" label=Z names mine="" n left
+  names="$(account_names "$id")"
+  say "$label: the shared account's agent list on the server after the removes (computer $id's login): ${names:-could not be read}"
+  if [[ -z "$names" ]]; then fail "$label: the account's agent list could not be read from the server"; return; fi
+  for n in "$FOLDER" "$FOLDER-2" "keep-$RS" "notes-$RS"; do on_account "$id" "$n" && mine="$mine $n"; done
+  if [[ -n "$mine" ]]; then fail "$label: this run's agents are still on the test account:$mine"
+  else pass "$label: none of this run's agents is on the test account"; fi
+  left="$(python3 -I -c 'import json,sys; l = json.load(sys.stdin); print(len(l), " ".join(l))' <<<"$names")"
+  ((${left%% *} > 0)) && say "note: ${left%% *} leftover test agents from other runs: ${left#* } (removed later by the test-account purge, not by this harness)"
+  return 0
+}
+
+x_server() {  # x_server ARGS...: test/e2e_server.py on X's throwaway account (its own read-back sign-in, token in the run)
+  E2E_ACCOUNT="$DEL_ACCOUNT" E2E_SELFTEST_SECRET_FILE="$SECRET_FILE" E2E_SERVER_TOKEN_FILE="$WORK/x-server-token.json" \
+    python3 -I "$HERE/e2e_server.py" "$@"
+}
+x_log() {  # x_log <HOME>: the uninstall run log's state, server mark, last step and its result, and whether a secret is
+  # kept ("state server step result secret"); never the secret itself
+  python3 -I -c 'import json,sys
+try:
+    r = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    print("none"); sys.exit()
+st = [s for s in r.get("steps") or [] if isinstance(s, dict)]
+last = st[-1] if st else {}
+print(r.get("state"), r.get("server") or "-", last.get("step") or "-", last.get("result") or "none", "secret" if r.get("secret") else "nosecret")' "$1/.config/datastash-uninstall.json"
+}
+step_X() {
+  STEP=X
+  if [[ "$DEL_ACCOUNT" == skip ]]; then known_gap XLI-511 "X: the uninstall's typed yes (delete everything) was NOT tested (E2E_DELETE_ACCOUNT=skip)"; return 0; fi
+  say "===== X: the uninstall on its own throwaway test account \"$DEL_ACCOUNT\": computers X and X2; yes; the session killed mid-uninstall; the rerun finishes; everything gone"
+  # the throwaway account is made by the selftest sign-in (the email-code door only finds an account, never makes one)
+  x_server signin || { fail "X: the throwaway test account \"$DEL_ACCOUNT\" could not be made (the reason is on the line above)"; return 1; }
+  local acct="$ACCOUNT" email="$EMAIL" rc
+  ACCOUNT="$DEL_ACCOUNT" EMAIL="selftest-oauth-$DEL_ACCOUNT@example.invalid"
+  x_run; rc=$?
+  ACCOUNT="$acct" EMAIL="$email" XPATH=""
+  return $rc
+}
+x_run() {
+  local two="two-$RS" names wb out st x
+  make_computer X tester-x "e2e-laptop-x" "$TARGET_CATALOG" || return 1
+  make_computer X2 tester-x2 "e2e-laptop-x2" "$TARGET_CATALOG" || return 1
+  [[ "$FROM" == local ]] && { hold_self_update "$H_X"; hold_self_update "$H_X2"; }
+  start X || return 1
+  signin_typed X "X install+email" || { stop; return 1; }
   stop
-  # the account itself, read from the server with a login that stays: another computer of this run (its own
-  # datastash folder goes only at its next session start), else this one
-  local r="$id" x; for x in $SIGNED; do [[ "$x" != "$id" ]] && eval "[[ -e \$H_$x/.config/datastash/login.email.json ]]" && r="$x"; done
-  local names; names="$(account_names "$r")"; say "$label: read with computer $r's login"
-  say "$label: the account's agent list on the server after the uninstall: ${names:-could not be read}"
-  if [[ -z "$names" ]]; then fail "$label: the account's agent list could not be read from the server"
-  elif on_account "$r" "$FOLDER" || on_account "$r" "$FOLDER-2" || on_account "$r" "keep-$RS"; then fail "$label: this run's agents are still on the test account: $names"
-  elif [[ "$names" != "[]" ]]; then fail "$label: agents are left on the test account: $names"
-  else pass "$label: the server lists no agent on the test account"; fi
+  trust_folder "$H_X" "$H_X/code/$two"
+  start X "$H_X/code/$two" || return 1
+  wait_until "[[ -e $H_X/.config/datastash/agent-$two.key ]]" 90 && pass "X: a second agent \"$two\" on computer X" \
+    || fail "X: no second agent \"$two\" on computer X"
+  idle; stop
+  start X2 || return 1
+  signin_typed X2 "X2 install+email" || { stop; return 1; }
+  stop
+  # X and X2 are on X's own account: the shared account's cleanup (Z) never touches them
+  x=""; for st in $SIGNED; do [[ "$st" == X || "$st" == X2 ]] || x="$x $st"; done; SIGNED="$x"
+  wb="$(workbook_of X)"
+  out="$(printf '{"workbook_id": "%s", "tab": "%s", "row": {"key": "x-1", "note": "delete-me"}}' "$wb" "x$RS" | ds X api POST /api/v1/agent/rows - 2>&1)"
+  grep -qE '"inserted": ?1' <<<"$out" && pass "X: a row saved to a tab on the throwaway account" || fail "X: the row was not saved"
+  names="$(account_names X)"; say "X: the throwaway account's agents: ${names:-could not be read}"
+  on_account X "$FOLDER" && on_account X "$two" && on_account X "$FOLDER-2" \
+    && pass "X: the throwaway account lists X's two agents and X2's" || fail "X: the throwaway account does not list all three agents"
+
+  # the typed yes, with a `claude` stand-in on this session's PATH that holds the plugin step (Claude Code's own
+  # "claude plugin uninstall"), so the session is killed after the delete on datastash and before the plugin goes
+  mkdir -p "$WORK/shim"
+  cat > "$WORK/shim/claude" <<SHIM
+#!/usr/bin/env bash
+if [[ "\${1:-} \${2:-}" == "plugin uninstall" ]]; then : > "$WORK/shim/reached"; sleep 600; exit 1; fi
+exec "$CLAUDE_BIN" "\$@"
+SHIM
+  chmod 700 "$WORK/shim/claude"
+  STEP=X-kill; XPATH="$WORK/shim"
+  start X || { XPATH=""; return 1; }
+  XPATH=""
+  idle; type_line "/datastash:uninstall"
+  if wait_until 'flat | grep -qF "$UNINSTALL_Q"' 90; then pass "X: \"/datastash:uninstall\" shows the owner's question, word for word"
+  else fail "X: \"/datastash:uninstall\" did not show the owner's question"; show_tail; stop; return 1; fi
+  idle; type_line "yes"
+  if wait_until "[[ -e $WORK/shim/reached ]]" 300; then pass "X: the typed yes ran up to the plugin step (\"claude plugin uninstall\", held here)"
+  else fail "X: the typed yes never reached the plugin step"; show_tail; stop; return 1; fi
+  say "X: what the person saw before the kill:"; after_typed "/datastash:uninstall" | tail -n 10
+  tmux kill-session -t "$T" 2>/dev/null; pkill -f "$H_X/" 2>/dev/null; pkill -f "$WORK/shim/" 2>/dev/null
+  sleep 2; pkill -9 -f "$H_X/" 2>/dev/null; pkill -9 -f "$WORK/shim/" 2>/dev/null
+  say "X: the session is killed in the middle of the uninstall"
+  st="$(x_log "$H_X")"; say "X: the run log after the kill: $st"
+  [[ "$st" == "running deleted plugin_remove none "* ]] \
+    && pass "X: the run log says the delete on datastash is done and the run stopped at the plugin step" \
+    || fail "X: the run log after the kill is not \"running, deleted, stopped at plugin_remove\": $st"
+  out="$(ds X doctor 2>&1)"
+  grep -F "uninstall:" <<<"$out" | sed 's/^/    | /' | head -n 3
+  grep -qF "stopped while uninstalling the plugin" <<<"$out" && pass "X: datastash doctor names the step the uninstall stopped at" \
+    || fail "X: datastash doctor does not name the stopped step"
+
+  # the rerun finishes it
+  STEP=X-resume
+  start X || return 1
+  idle; type_line "/datastash:uninstall"
+  if wait_until 'flat | grep -qF "An uninstall stopped while uninstalling the plugin."' 90 && flat | grep -qF "$UNINSTALL_Q"; then
+    pass "X: the rerun's \"/datastash:uninstall\" names the stopped step, then asks the owner's question"
+  else fail "X: the rerun's \"/datastash:uninstall\" did not name the stopped step before the question"; show_tail; fi
+  idle; type_line "yes"
+  if wait_until 'flat | grep -qF "Everything in datastash is deleted"' 300; then
+    pass "X: the rerun's yes finishes: \"Done. Everything in datastash is deleted: ...\""
+    flat | grep -qF "This computer is signed out and the datastash plugin is uninstalled." \
+      && pass "X: \"This computer is signed out and the datastash plugin is uninstalled.\"" || fail "X: the signed-out and uninstalled line is not shown"
+  else fail "X: the rerun's yes did not say everything is deleted"; show_tail; fi
+  idle; say "X: what the person sees:"; after_typed "/datastash:uninstall" | tail -n 10
+  stop; sleep 3
+  [[ -z "$(installed "$H_X" version)" ]] && pass "X: the datastash plugin is uninstalled from computer X" || fail "X: the plugin is still installed on X ($(installed "$H_X" version))"
+  [[ ! -e "$H_X/.config/datastash" ]] && pass "X: the local datastash folder is gone (sign-in and keys)" || fail "X: the local datastash folder is still there"
+  st="$(x_log "$H_X")"; say "X: the run log at the end: $st"
+  [[ "$st" == "done deleted "*" nosecret" ]] && pass "X: the run log says done, and its secret is gone" || fail "X: the run log at the end: $st"
+  names="$(account_names X2)"
+  [[ -z "$names" ]] && pass "X: computer X2's login no longer reads the account (every computer signed out)" \
+    || fail "X: computer X2's login still reads the account: $names"
+  if out="$(x_server agents 2>&1)"; then fail "X: the harness's own read-back sign-in still reads the account: $out"
+  else pass "X: the throwaway account no longer answers the harness's read-back sign-in ($(tail -n 1 <<<"$out" | cut -c1-120))"; fi
 }
 
 say "===== e2e-real (XLI-487): plugin $TARGET_VERSION against https://getdatastash.com"
@@ -671,7 +826,10 @@ step_D
 step_U
 step_E
 step_R
-if [[ -n "$SIGNED" ]]; then cleanup_agents "${SIGNED##* }" Z || true; else say "Z: no computer of this run signed in, so it made no agent"; CLEANED=1; fi
+if [[ -n "$SIGNED" ]]; then cleanup_agents "$(z_computer)" Z || true
+else say "Z: no computer of this run signed in, so it made no agent"; fi
+CLEANED=1
+step_X
 
 say "===== summary ($(( ($(date +%s) - START_S) / 60 )) min)"
 printf '  %s\n' "${RESULTS[@]}"

@@ -7,7 +7,7 @@
 #  2. refused: `claude -p "datastash implement"` in the same HOME and folder -> the Not done line, no decision written
 #  3. the person types "datastash implement" -> the agent decides every item; `datastash dds list` shows a decision on
 #     every row (none "not decided yet") and the summary ("DDS implementation: NAME", Adopted:) is on screen
-# Then the test account goes back to rest (/datastash:uninstall all). Options: E2E_REF (git ref to install; default the
+# Then this run's agents leave the test account (typed "datastash remove NAME"). Options: E2E_REF (git ref to install; default the
 # working tree), E2E_CLAUDE_ENV (default /home/xpm/handover/claude-e2e.env), E2E_SELFTEST_SECRET_FILE (default
 # /home/xpm/handover/selftest-oauth.secret), E2E_ACCOUNT (default plugin-e2e), E2E_MODEL (default: Claude Code's own).
 # Exit 0 PASS, 1 FAIL, 2 can't run. Cleanup: tmux session ends, the throwaway HOME goes to ~/trash.
@@ -169,11 +169,12 @@ flat | grep -qF "Adopted:" && pass "summary: Adopted group shown" || fail "summa
 
 # cleanup: the test account back at rest
 idle 120
-type_line "/datastash:uninstall all"
-if wait_until 'flat | grep -qE "type exactly: \"?remove all [0-9]+"' 90; then
-  m="$(flat | grep -oE 'remove all [0-9]+' | tail -n 1)"; idle 60; type_line "$m"
-  wait_until 'flat | grep -qiE "uninstalled|removed [0-9]"' 120 && say "cleanup: $m done" || say "cleanup: no uninstall line seen"
-else say "cleanup: no agents listed"; fi
+# (XLI-511, 1.0.79: the uninstall's yes deletes the whole test account; only this run's agents go, by name)
+for m in $(ls "$h"/.config/datastash/ 2>/dev/null | sed -n 's/^agent-\(.*\)\.key$/\1/p'); do
+  type_line "datastash remove $m"
+  wait_until "flat | tr -d '*' | grep -qF '$m is removed from datastash.'" 120 && say "cleanup: $m removed" || say "cleanup: no removed line for $m"
+  idle 60
+done
 
 ((FAILS)) && { say "RESULT: FAIL ($FAILS)"; exit 1; }
 say "RESULT: PASS"

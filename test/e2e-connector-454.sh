@@ -14,7 +14,7 @@
 # Options: E2E_REF (git ref of this repo; default the working tree), E2E_CLAUDE_ENV (default
 #   /home/xpm/handover/claude-e2e.env), E2E_SELFTEST_SECRET_FILE (default /home/xpm/handover/selftest-oauth.secret),
 #   E2E_ACCOUNT (default plugin-e2e).
-# Exit 0 PASS, 1 FAIL, 2 can't run here. Nothing secret is printed. Cleanup: the typed uninstall of the agent made here,
+# Exit 0 PASS, 1 FAIL, 2 can't run here. Nothing secret is printed. Cleanup: the typed "datastash remove NAME" of the agent made here,
 # tmux sessions end, the throwaway HOME goes to ~/trash.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -200,13 +200,15 @@ start with && {
 if python3 -I -c 'import json,sys; sys.exit(1 if "datastash" in (json.load(open(sys.argv[1])).get("mcpServers") or {}) else 0)' "$H/.claude.json"; then
   pass "D: the plugin removed the hand-configured server"; else fail "D: the hand-configured server is still there"; fi
 start with && { connected "D (the next fresh session)"; stop; }
-# cleanup: the agent made by the sign-in, removed with the person's typed uninstall
+# cleanup: the agent made by the sign-in, removed with the person's typed datastash remove
+# (XLI-511, 1.0.79: the uninstall's yes deletes the whole test account, so the cleanup takes out only this run's own
+# agents, one typed "datastash remove NAME" each)
 start without && {
-  idle; type_line "/datastash:uninstall all"
-  if wait_until 'pane | grep -qE "type exactly: \"?remove all [0-9]+"' 90; then
-    m="$(pane | tr -s ' \t\n' ' ' | grep -oE 'remove all [0-9]+' | tail -n 1)"; idle; type_line "$m"
-    wait_until 'pane | grep -qiE "uninstalled|removed [0-9]"' 120 && say "cleanup: $m done" || say "cleanup: no uninstall line seen"
-  else say "cleanup: no agents listed"; fi
+  for m in $(ls "$H"/.config/datastash/ 2>/dev/null | sed -n 's/^agent-\(.*\)\.key$/\1/p'); do
+    idle; type_line "datastash remove $m"
+    wait_until "pane | tr -s ' \n' ' ' | tr -d '*' | grep -qF '$m is removed from datastash.'" 120 && say "cleanup: $m removed" \
+      || say "cleanup: no removed line for $m (remove it by hand: datastash remove $m)"
+  done
   stop; }
 ((FAILS)) && { say "RESULT: FAIL ($FAILS)"; exit 1; }
 say "RESULT: PASS"

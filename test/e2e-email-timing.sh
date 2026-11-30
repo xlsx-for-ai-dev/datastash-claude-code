@@ -194,21 +194,16 @@ idle() {  # the session's turns are over: no "esc to interrupt" for 5 s running
   return 1
 }
 
-remove_all() {  # the test account back at rest (no agents, as test/e2e-real.sh leaves it): the typed uninstall of all
+remove_all() {  # the test account back at rest: this case's own agents out, one typed "datastash remove NAME" each
+  # (XLI-511, 1.0.79: the uninstall's yes deletes the whole test account, so it is never typed here)
   [[ -e "$h/.config/datastash/login.email.json" ]] || return 0
-  local m try
-  for try in 1 2; do
+  local m
+  for m in $(ls "$h"/.config/datastash/ 2>/dev/null | sed -n 's/^agent-\(.*\)\.key$/\1/p'); do
     idle
-    type_line "/datastash:uninstall all"
-    wait_until 'pane | grep -qE "type exactly: \"?remove all [0-9]+"' 60 >/dev/null && break
+    type_line "datastash remove $m"
+    if wait_until "pane | tr -s ' \n' ' ' | tr -d '*' | grep -qF '$m is removed from datastash.'" 120 >/dev/null; then say "$c cleanup: $m removed"
+    else say "$c cleanup: no removed line for $m (remove it by hand: datastash remove $m)"; fi
   done
-  if pane | grep -qE "type exactly: \"?remove all [0-9]+"; then
-    m="$(pane | tr -s ' \t\n' ' ' | grep -oE 'remove all [0-9]+' | tail -n 1)"
-    idle
-    type_line "$m"
-    if wait_until 'pane | grep -qiE "uninstalled|removed [0-9]"' 120 >/dev/null; then say "$c cleanup: $m done"
-    else say "$c cleanup: no uninstall line seen (remove what is left by hand: /datastash:uninstall all)"; fi
-  else say "$c cleanup: no agents listed"; fi
 }
 
 for c in $CASES; do run_case "$c"; done

@@ -66,7 +66,8 @@ def aanswer(n):
 
 
 class Pick(EmailSignIn):
-    """The email login's uninstall, end to end: the hook, the checker, the Stop hook, the next prompt."""
+    """The email login's uninstall pick, end to end. XLI-511 (owner 11-30) replaced the pick list with one question and
+    the typed yes (test/test_xli511.py); what stays here is the pick's own parsing and what reaches the model."""
 
     def setUp(self):
         super().setUp()
@@ -155,133 +156,7 @@ class Pick(EmailSignIn):
         self.assertIn("Datastash is uninstalled from", ctx)
         return note
 
-    def test_the_real_pick_flow_one_agent_on_one_computer(self):
-        self.signed_in_by_code()
-        self.stop()
-        self.server_list([], 0)
-        shown = self.open_pick()
-        self.assertIn("- web-app (public)", shown)
-        self.answers[ds.AGENTS_NOTE_PATH] = (200, {"run_id": None, "kind": "uninstall", "targets": [OWN],
-                                                   "removed": ["web-app"], "this_agent_last": True})
-        self.answers[ds.UNINSTALL_SELF_PATH] = (200, {})
-        _v, pid = self.type_names("web-app")
-        self.assertEqual(self.notes[0]["targets"], [OWN])
-        self.assertTrue(proof_ok(self.notes[0]["typed_proof"], "uninstall", [OWN], pid, "web-app"))
-        self.assertIn("web-app", self.stop()["systemMessage"])
-
-    def test_the_real_pick_flow_about_ten_on_two_computers(self):
-        self.run_range(4, 5)
-
-    def test_the_real_pick_flow_about_ten_on_three_computers(self):
-        self.run_range(3, 7)
-
-    def test_the_real_pick_flow_thirty_on_several_computers(self):
-        self.run_range(9, 21)
-
-    def test_the_real_pick_flow_on_a_computer_already_signed_in(self):
-        self.signed_in_by_code()
-        self.stop()  # an earlier session signed this computer in; a new session uninstalls
-        self.run_range(5, 6, sid=SESSION_TWO, fresh=False)
-
-    def test_the_real_pick_flow_from_the_home_folder(self):
-        self.signed_in_by_code()
-        self.stop()
-        self.folder = ds.HOME  # the person's own session in the home folder (the owner's Mac case)
-        self.run_range(6, 18, fresh=False)
-
-    def test_the_owners_names_line_with_another_computers_names_is_refused_by_name(self):
-        self.signed_in_by_code()
-        self.stop()
-        here = self.here_agents(2)
-        self.server_list(here, 8)
-        self.open_pick()
-        v, _ = self.type_names("here-1, other-3, other-4")  # D1: those are another computer's, so not on this list
-        self.assertEqual(v["decision"], "block")
-        self.assertTrue(v["reason"].startswith('Not done: "other-3" is not on the list'), v["reason"])
-        self.assertEqual(self.notes, [])
-        v, _ = self.type_names("here-1")  # the pick stays open for the line typed again
-        self.assertNotIn("decision", v)
-        self.assertEqual(self.notes[0]["targets"], [aid(1)])
-
-    def test_the_typed_check_tries_the_next_agent_here_when_datastash_refuses_a_signer(self):
-        # the owner's Mac: the first agent picked to sign was keyed through the connector, not this login (no_key)
-        self.signed_in_by_code()
-        self.stop()
-        here = self.here_agents(3)
-        self.server_list(here, 4)
-        self.open_pick()
-        refused = (403, {"code": "not_typed", "message": "Only the person's own typed answer, through the datastash "
-                                                         "plugin, sends agent notes. Nothing changed."})
-        self.note_answers = [refused, (200, {"run_id": None, "kind": "uninstall", "targets": [aid(3)],
-                                             "removed": ["here-3"], "this_agent_last": False})]
-        _v, pid = self.type_names("here-3")
-        self.assertEqual(len(self.notes), 2)
-        first, second = (n["typed_proof"]["agent_id"] for n in self.notes)
-        self.assertNotEqual(first, second)
-        self.assertNotIn(aid(3), (first, second))  # an agent that stays signs, never the one being removed first
-        idx = next(k for k in range(1, 4) if aid(k) == second) if second != OWN else None
-        self.assertTrue(proof_ok(self.notes[1]["typed_proof"], "uninstall", [aid(3)], pid, "here-3", own=second,
-                                 answer=ANSWER if idx is None else aanswer(idx)))
-        out = self.stop()["systemMessage"]
-        self.assertIn("here-3", out)
-        self.assertNotIn("not_typed", out)
-
-    def test_every_signer_refused_is_one_plain_line_and_tries_at_most_five(self):
-        self.signed_in_by_code()
-        self.stop()
-        here = self.here_agents(8)
-        self.server_list(here, 0)
-        self.open_pick()
-        refused = (403, {"code": "not_typed", "message": "Nothing changed."})
-        self.note_answers = [refused] * 20
-        self.type_names("here-8")
-        self.assertEqual(len(self.notes), ds.NOTE_SIGNER_TRIES)
-        self.assertIn("not_typed", self.stop()["systemMessage"])
-
-    def test_model_piped_or_p_text_never_passes(self):
-        self.signed_in_by_code()
-        self.stop()
-        here = self.here_agents(2)
-        self.server_list(here, 3)
-        self.open_pick()
-        for source in ("sdk", "notification"):
-            self.type_names("here-1", source=source)
-        self.assertEqual(self.notes, [])
-
     # ---------------------------------------------------------------- D2: a sentence or "cancel" closes the pick
-    def test_a_sentence_closes_the_pick_and_goes_on(self):
-        self.signed_in_by_code()
-        self.stop()
-        here = self.here_agents(3)
-        self.server_list(here, 5)
-        for text in ("I'll ask here-1 about this after lunch", "cancel", "never mind", "Never mind.", "no",
-                     "what does all this do?", "do this now", "stop"):
-            self.open_pick()
-            v, _ = self.type_names(text)
-            self.assertNotIn("decision", v, text)  # the prompt goes to the model as normal
-            self.assertEqual(v["systemMessage"], ds.PICK_CLOSED_LINE, text)
-            self.assertIn("Nothing was removed.", v["hookSpecificOutput"]["additionalContext"], text)
-            self.assertIsNone(ds.load_cmd(SESSION_ONE), text)  # closed
-            after, _ = self.type_names("here-1")  # a later names line is an ordinary prompt now
-            self.assertNotIn("decision", after or {}, text)
-        self.assertEqual(self.notes, [])
-
-    def test_a_typo_is_refused_by_name_and_the_pick_stays_open(self):
-        self.signed_in_by_code()
-        self.stop()
-        here = self.here_agents(10)
-        self.server_list(here, 15)
-        self.open_pick()
-        v, _ = self.type_names("here-1, hre-2")
-        self.assertEqual(v["decision"], "block")
-        self.assertIn('"hre-2" is not on the list', v["reason"])
-        self.assertIsNotNone(ds.load_cmd(SESSION_ONE))
-        self.answers[ds.AGENTS_NOTE_PATH] = (200, {"run_id": None, "kind": "uninstall", "targets": [aid(1), aid(2)],
-                                                   "removed": ["here-1", "here-2"], "this_agent_last": False})
-        v, _ = self.type_names("here-1, here-2")
-        self.assertNotIn("decision", v)
-        self.assertEqual(sorted(self.notes[0]["targets"]), sorted([aid(1), aid(2)]))
-
     def test_names_line_tells_a_sentence_from_names(self):
         lst = {"list_id": LIST_ID, "agents": [{"id": aid(i), "name": n, "shut": False, "plain": True}
                                               for i, n in enumerate(("shop", "zs", "web-app", "MS"))]}
@@ -295,36 +170,6 @@ class Pick(EmailSignIn):
         self.assertFalse(ds.pick_cancel("cancel shop"))
 
     # ---------------------------------------------------------------- D7: the list reaches the model
-    def test_the_list_reaches_the_model(self):
-        self.signed_in_by_code()
-        self.stop()
-        here = self.here_agents(4)
-        self.server_list(here, 9)
-        self.open_pick()
-        v, _ = self.type_names("which one is the old one?")  # a question about the list the person saw
-        ctx = v["hookSpecificOutput"]["additionalContext"]
-        for n, _ in here:
-            self.assertIn(n, ctx)
-        self.assertNotIn("other-1", ctx)
-        self.open_pick()
-        v, _ = self.type_names("here-1, nobody-9")  # refused: a blocked prompt, so the model hears it next time
-        self.assertEqual(v["decision"], "block")
-        nxt, _ = self.type_names("why?")
-        self.assertIn('"nobody-9" is not on the list', nxt["hookSpecificOutput"]["additionalContext"].replace("'", '"'))
-        self.assertIsNone(ds.take_shown(SESSION_ONE))  # once
-
-    def test_e_g_in_a_sentence_closes_the_pick(self):
-        self.signed_in_by_code()
-        self.stop()
-        here = self.here_agents(2)
-        self.server_list(here, 0)
-        self.open_pick()
-        v, _ = self.type_names("e.g. here-1")
-        self.assertNotIn("decision", v)
-        self.assertEqual(v["systemMessage"], ds.PICK_CLOSED_LINE)
-        self.assertIsNone(ds.load_cmd(SESSION_ONE))
-        self.assertEqual(self.notes, [])
-
     def test_only_pick_lines_reach_the_model(self):
         """r2 H1: another line the plugin shows the person (a sign-in step's) never reaches the model's context."""
         self.signed_in_by_code()
