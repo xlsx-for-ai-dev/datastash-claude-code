@@ -48,6 +48,8 @@ FOLDER="e2eapp-$RS"
 [[ "$DEL_ACCOUNT" != "$ACCOUNT" && "$DEL_ACCOUNT" != plugin-e2e ]] \
   || { echo "CAN'T RUN: E2E_DELETE_ACCOUNT must be a throwaway label, never the shared test account ($ACCOUNT): the uninstall's yes deletes it"; exit 2; }
 UNINSTALL_Q="Do you want to delete everything for all of your agents? If you just want to remove an agent, type datastash remove [agent name]"
+# the same words with the command in quotes: on a plain-text screen (a hook's message) the bold shows as quotes (ruling 11-30)
+UNINSTALL_QQ='Do you want to delete everything for all of your agents? If you just want to remove an agent, type "datastash remove [agent name]"'
 XPATH=""
 RUN="dsunin-$$"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ds-e2e-uninstall.XXXXXX")"
@@ -346,7 +348,7 @@ json.dump(d, open(sys.argv[1], "w"))
 PY
 }
 removed_line() {  # removed_line <name> <seconds>: the plugin's "NAME is removed from datastash." is on screen
-  wait_until "flat | tr -d '*' | grep -qF '$1 is removed from datastash.'" "$2"
+  wait_until "flat | tr -d '*' | grep -qF -e '$1 is removed from datastash.' -e '\"$1\" is removed from datastash.'" "$2"
 }
 x_server() {  # x_server ARGS...: test/e2e_server.py on X's throwaway account (its own read-back sign-in, token in the run)
   E2E_ACCOUNT="$DEL_ACCOUNT" E2E_SELFTEST_SECRET_FILE="$SECRET_FILE" E2E_SERVER_TOKEN_FILE="$WORK/x-server-token.json" \
@@ -429,7 +431,7 @@ SHIM
   start X || { XPATH=""; return 1; }
   XPATH=""
   idle; type_line "/datastash:uninstall"
-  if wait_until 'flat | grep -qF "$UNINSTALL_Q"' 90; then pass "X: \"/datastash:uninstall\" shows the owner's question, word for word"
+  if wait_until 'flat | grep -qF -e "$UNINSTALL_Q" -e "$UNINSTALL_QQ"' 90; then pass "X: \"/datastash:uninstall\" shows the owner's question, word for word"
   else fail "X: \"/datastash:uninstall\" did not show the owner's question"; show_tail; stop; return 1; fi
   idle; type_line "yes"
   if wait_until "[[ -e $WORK/shim/reached ]]" 300; then pass "X: the typed yes ran up to the plugin step (\"claude plugin uninstall\", held here)"
@@ -451,7 +453,7 @@ SHIM
   STEP=X-resume
   start X || return 1
   idle; type_line "/datastash:uninstall"
-  if wait_until 'flat | grep -qF "An uninstall stopped while uninstalling the plugin."' 90 && flat | grep -qF "$UNINSTALL_Q"; then
+  if wait_until 'flat | grep -qF "An uninstall stopped while uninstalling the plugin."' 90 && flat | grep -qF -e "$UNINSTALL_Q" -e "$UNINSTALL_QQ"; then
     pass "X: the rerun's \"/datastash:uninstall\" names the stopped step, then asks the owner's question"
   else fail "X: the rerun's \"/datastash:uninstall\" did not name the stopped step before the question"; show_tail; fi
   idle; type_line "yes"

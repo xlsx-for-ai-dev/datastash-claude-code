@@ -172,7 +172,7 @@ idle 120
 # (XLI-511, 1.0.79: the uninstall's yes deletes the whole test account; only this run's agents go, by name)
 for m in $(ls "$h"/.config/datastash/ 2>/dev/null | sed -n 's/^agent-\(.*\)\.key$/\1/p'); do
   type_line "datastash remove $m"
-  wait_until "flat | tr -d '*' | grep -qF '$m is removed from datastash.'" 120 && say "cleanup: $m removed" || say "cleanup: no removed line for $m"
+  wait_until "flat | tr -d '*' | grep -qF -e '$m is removed from datastash.' -e '\"$m\" is removed from datastash.'" 120 && say "cleanup: $m removed" || say "cleanup: no removed line for $m"
   idle 60
 done
 

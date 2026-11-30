@@ -201,7 +201,7 @@ remove_all() {  # the test account back at rest: this case's own agents out, one
   for m in $(ls "$h"/.config/datastash/ 2>/dev/null | sed -n 's/^agent-\(.*\)\.key$/\1/p'); do
     idle
     type_line "datastash remove $m"
-    if wait_until "pane | tr -s ' \n' ' ' | tr -d '*' | grep -qF '$m is removed from datastash.'" 120 >/dev/null; then say "$c cleanup: $m removed"
+    if wait_until "pane | tr -s ' \n' ' ' | tr -d '*' | grep -qF -e '$m is removed from datastash.' -e '\"$m\" is removed from datastash.'" 120 >/dev/null; then say "$c cleanup: $m removed"
     else say "$c cleanup: no removed line for $m (remove it by hand: datastash remove $m)"; fi
   done
 }

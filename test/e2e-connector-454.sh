@@ -206,7 +206,7 @@ start with && { connected "D (the next fresh session)"; stop; }
 start without && {
   for m in $(ls "$H"/.config/datastash/ 2>/dev/null | sed -n 's/^agent-\(.*\)\.key$/\1/p'); do
     idle; type_line "datastash remove $m"
-    wait_until "pane | tr -s ' \n' ' ' | tr -d '*' | grep -qF '$m is removed from datastash.'" 120 && say "cleanup: $m removed" \
+    wait_until "pane | tr -s ' \n' ' ' | tr -d '*' | grep -qF -e '$m is removed from datastash.' -e '\"$m\" is removed from datastash.'" 120 && say "cleanup: $m removed" \
       || say "cleanup: no removed line for $m (remove it by hand: datastash remove $m)"
   done
   stop; }
