@@ -255,7 +255,9 @@ MAIN_PICKUP_RE = r"dsmk_[A-Za-z0-9_\-]{6,200}"
 MAIN_CODE_TOOL = "mcp__plugin_datastash_datastash__ledger_person_watch"
 MAIN_CODE_INPUT = {"action": "main"}
 MAIN_CODE_KEYS = {"main_pickup_code", "expires_at", "note"}
-WAIT_SECONDS = 25
+# XLI-473: the listener's inbox poll waits up to 60 s (datastash's cap for the listener's own REST read since XLI-473; an
+# older datastash caps it at 25 and answers sooner, which is fine).
+WAIT_SECONDS = 60
 # XLI-374: the listener has no time limit of its own. Its hook timeout in hooks.json is 2,000,000 s (about 23 days;
 # Claude Code honours it, tested 11-21), so an idle session keeps listening for days and never wakes for nothing.
 # A refused or missing key parks the listener: it re-reads the key file here every PARK_CHECK_SECONDS (local only, no
@@ -267,6 +269,14 @@ PARK_CHECK_SECONDS = 5
 # while the listener polls with a key; none while parked. A 404 (an older datastash) waits an hour.
 HEARTBEAT_PATH = "/api/v1/agent/heartbeat"
 BEAT_SECONDS = float(os.environ.get("DATASTASH_BEAT_SECONDS", "600"))
+# XLI-473 (item 9): the listener's main inbox poll also carries beat=1 and the folder name, and datastash counts that read
+# as the presence heartbeat (its answer then carries last_seen). The separate beat above is then not sent: it is only the
+# fallback while no poll beat was confirmed for POLL_BEAT_COVERS_SECONDS (an older datastash answers no last_seen, a
+# braked beat answers none, the listener is backing off or parked). A poll asks for a beat at most every
+# POLL_BEAT_MIN_SECONDS (each beat spends one of the agent's write tokens on datastash), never on a page-through read.
+POLL_BEAT_MIN_SECONDS = 30
+POLL_BEAT_COVERS_SECONDS = 150
+POLL_BEAT_GRACE_SECONDS = 15  # at start: the first poll's beat is waited for this long before the fallback beat goes
 BEAT_NOT_FOUND_SECONDS = 3600
 CHECK_BUDGET_SECONDS = 4
 BACKOFF_START, BACKOFF_MAX = 5, 300
@@ -1553,17 +1563,26 @@ def save_state(agent, st):
     write_private(state_path(agent["slug"]), json.dumps(st))
 
 
-def fetch_page(agent, key, cursor, wait, timeout=None):
+def fetch_page(agent, key, cursor, wait, timeout=None, beat=None):
+    """One page of what the listener watches. beat (XLI-473, an agent's main poll only): {"project": folder name or
+    None}; the read asks datastash to count it as the presence heartbeat, and beat["last_seen"] is set to the answer's
+    last_seen when datastash recorded it (an older datastash, or a braked beat, answers none)."""
     path, params, field = watch_spec(agent)
     q = dict(params)
     if cursor is not None:
         q["after"] = cursor
     if wait:
         q["wait"] = str(wait)
+    if beat is not None and not is_person(agent):
+        q["beat"] = "1"
+        if beat.get("project"):
+            q["project"] = beat["project"]
     out = api_json("GET", path + "?" + urllib.parse.urlencode(q), key, timeout=timeout or (wait or 0) + 20)
     items = out.get(field)
     if not isinstance(items, list) or not isinstance(out.get("cursor"), (str, int)):
         raise ApiError(200, {"error": "unexpected_answer"})
+    if beat is not None and isinstance(out.get("last_seen"), str) and out["last_seen"]:
+        beat["last_seen"] = out["last_seen"]
     if is_person(agent):
         # Asks and alerts the person's filters hide still wake the session, as a count (a filter never hides a blocker).
         hidden = out.get("hidden") if isinstance(out.get("hidden"), dict) else {}
@@ -2132,14 +2151,29 @@ def send_beat(agent, key, project):
     return api_json("POST", HEARTBEAT_PATH, key, body=body, timeout=20)
 
 
+def _poll_beat_covers(live, now=None):
+    """XLI-473: a poll beat datastash confirmed (its answer carried last_seen) recently enough that no separate beat is
+    needed now."""
+    at = live.get("poll_beat")
+    now = time.time() if now is None else now
+    return isinstance(at, (int, float)) and now - at < POLL_BEAT_COVERS_SECONDS
+
+
 def _beat_loop(agent, project, live, stop):
     """The listening heartbeat: about every BEAT_SECONDS while the listener polls with a key (live["key"]); none while
-    parked. Every error is caught here: the heartbeat can never stop or slow the listener."""
+    parked. XLI-473: none either while the listener's own polls count as the beat (live["poll_beat"], confirmed by
+    datastash); it is only the fallback then, looked at again (locally) every POLL_BEAT_COVERS_SECONDS. Every error is
+    caught here: the heartbeat can never stop or slow the listener."""
+    grace = min(POLL_BEAT_GRACE_SECONDS, BEAT_SECONDS)  # the first poll's beat is waited for once, at start
     while True:
         wait = BEAT_SECONDS
         try:
             key = live.get("key")
-            if key and shares_from(agent):  # XLI-328 card 3: a private agent's presence stays on this computer
+            if key and shares_from(agent) and grace > 0 and not _poll_beat_covers(live):
+                wait, grace = grace, 0  # the listener has just started polling: give its first poll's beat a moment
+            elif key and shares_from(agent) and _poll_beat_covers(live):
+                wait = min(BEAT_SECONDS, POLL_BEAT_COVERS_SECONDS)  # the polls are the beat: none sent
+            elif key and shares_from(agent):  # XLI-328 card 3: a private agent's presence stays on this computer
                 send_beat(agent, key, project)
             else:
                 wait = min(BEAT_SECONDS, PARK_CHECK_SECONDS)  # not polling yet, or parked: look again soon, no beat
@@ -3773,8 +3807,17 @@ def _listen_loop(agent, s, session_id, printer, me=None, mine=None, project=None
     # The heartbeat thread reads `live`: the key while the listener polls with it, None while parked (no beat then).
     live = {"key": None}
     fresh_key = True
+    # XLI-473: the main poll is also the presence beat (a shared agent's only). Both beats name the agent's linked folder
+    # that holds this session's folder, the name its status rows carry (save_own_status), so the presence datastash
+    # records shows on that status row (datastash shows presence only on a status row of the same agent and project).
+    try:
+        beat_folder = None if agent.get("via") or not project else linked_folder(agent, project)
+    except (OSError, ValueError, TypeError):
+        beat_folder = project if not agent.get("via") else None
+    poll_beat_project = _project_name(beat_folder) if beat_folder else None
+    paging = False  # the last page answered more: the next read pages through (no beat on it)
     # The fallback's open folder is not the agent's own project: its beat names none.
-    beat = start_beat(agent, None if agent.get("via") else project, live) if not is_person(agent) else None
+    beat = start_beat(agent, beat_folder, live) if not is_person(agent) else None
     if printer is None and not is_person(agent) and not agent.get("via"):
         try:  # XLI-504: a spare the plugin made by mistake goes by itself (this listener holds its agent's lock)
             drop_spares(agent)
@@ -3929,8 +3972,18 @@ def _listen_loop(agent, s, session_id, printer, me=None, mine=None, project=None
                         return 2
                 cur = load_state(agent).get("cursor")
                 t0 = time.time()
+                beat_ask = None
+                if not is_person(agent) and not paging and t0 - live.get("poll_beat_asked", 0) >= POLL_BEAT_MIN_SECONDS \
+                        and shares_from(agent):
+                    beat_ask = {"project": poll_beat_project}
+                    live["poll_beat_asked"] = t0
                 try:
-                    items, nxt, more = fetch_page(agent, key, cur, wait)
+                    if beat_ask is None:
+                        items, nxt, more = fetch_page(agent, key, cur, wait)
+                    else:
+                        items, nxt, more = fetch_page(agent, key, cur, wait, beat=beat_ask)
+                        if beat_ask.get("last_seen"):
+                            live["poll_beat"] = time.time()  # datastash took this read as the beat (else: the fallback)
                 except ApiError as e:
                     code = _code(e)
                     if e.status == 410 and code == "agent_removed" and not is_person(agent):
@@ -4003,6 +4056,7 @@ def _listen_loop(agent, s, session_id, printer, me=None, mine=None, project=None
                     pause(random.uniform(0.2, 1.0))  # another process moved the cursor; read again shortly
                     continue
                 got_new = got_new or bool(arrived)
+                paging = bool(more)
                 if more:
                     if not items:
                         pause(random.uniform(1.0, 2.0))  # "more" with an empty page: keep a floor
@@ -9876,6 +9930,16 @@ STATUS_PATH = "/api/v1/agent/status"
 PERSON_STATUS_PATH = "/api/v1/person/status"
 STATUS_FRESH_SECONDS = 120  # an older local copy is fetched live once before it is shown
 STATUS_REFRESH_SECONDS = float(os.environ.get("DATASTASH_STATUS_REFRESH_SECONDS", "60"))  # 0: the listener never refreshes
+# XLI-473: an agent's listener re-reads the whole list only when something changed (its inbox poll brought items, or the
+# listener started again after a wake), when the person asks for the status on this computer (the poke below), and
+# otherwise every STATUS_IDLE_REFRESH_SECONDS. The person's own listener ("datastash main") keeps STATUS_REFRESH_SECONDS.
+STATUS_IDLE_REFRESH_SECONDS = float(os.environ.get("DATASTASH_STATUS_IDLE_REFRESH_SECONDS", "600"))
+# The person's typed status phrase answered from an older copy (over STATUS_FRESH_SECONDS) pokes the listeners here (a
+# local file, no network): a refresher sees it within STATUS_POKE_CHECK_SECONDS and reads the list at once, and the
+# answer waits up to STATUS_POKE_WAIT_SECONDS for that read (else it shows the copy it has, with its age, as before).
+STATUS_POKE_PATH = os.path.join(STATE, "status-poke")
+STATUS_POKE_CHECK_SECONDS = 1.0
+STATUS_POKE_WAIT_SECONDS = float(os.environ.get("DATASTASH_STATUS_POKE_WAIT_SECONDS", "3"))
 STATUS_NOT_FOUND_PAUSE = 600  # the server has no status door (yet): the listener asks again this much later
 STATUS_SEND_RETRIES = tuple(float(x) for x in os.environ.get("DATASTASH_STATUS_RETRIES", "2,5,15,45").split(",") if x)
 STATUS_RESEND_EVERY = 300  # an unsent status (laptop offline) is tried again at most this often by the listener
@@ -12298,28 +12362,64 @@ def _copy_fresh(workbook_id):
         c.get("failed_at") and c["failed_at"] > c["fetched_at"])
 
 
+def _poke_mtime():
+    try:
+        return os.stat(STATUS_POKE_PATH).st_mtime
+    except OSError:
+        return 0.0
+
+
+def status_poke():
+    """XLI-473: ask this computer's status refreshers to read the list now (local only; never raises)."""
+    try:
+        ensure_dirs()
+        write_private(STATUS_POKE_PATH, str(time.time()))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _refresh_wait(wake, pause, poked):
+    """Waits up to pause for the listener's wake (True) or a new poke (poked[0] moves on; False), else False."""
+    end = time.time() + pause
+    while True:
+        left = end - time.time()
+        if left <= 0:
+            return False
+        if wake.wait(min(left, STATUS_POKE_CHECK_SECONDS)):
+            return True
+        m = _poke_mtime()
+        if m > poked[0]:
+            poked[0] = m
+            return False
+
+
 def status_refresher(sess, wake, stop=None, live=None):
-    """Refresh the local copy every ~STATUS_REFRESH_SECONDS, and at once when wake is set (the listener saw something
-    new). Quiet: one log line per kind of failure, a long pause while the server has no status door. After a good
-    refresh, this agent's status that never got sent (offline) is sent again."""
+    """Refresh the local copy at once when wake is set (the listener saw something new) or the person asked for the
+    status here (a poke), else every ~STATUS_IDLE_REFRESH_SECONDS for an agent (XLI-473; it was every minute) and every
+    ~STATUS_REFRESH_SECONDS for the person's own listener. Quiet: one log line per kind of failure, a long pause while
+    the server has no status door. After a good refresh, this agent's status that never got sent (offline) is sent
+    again."""
     s = sess["slug"]
     last_err = None
     woken = False
+    period = STATUS_REFRESH_SECONDS if is_person(sess) else max(STATUS_REFRESH_SECONDS, STATUS_IDLE_REFRESH_SECONDS)
+    poked = [_poke_mtime()]
     while stop is None or not stop.is_set():
-        pause = STATUS_REFRESH_SECONDS * random.uniform(0.9, 1.1)
+        pause = period * random.uniform(0.9, 1.1)
         if live is not None and not live.get("key"):
             # XLI-374: the listener is parked (key refused or missing) or has not polled yet: no status read and no
             # resend, so a dead key is never sent. It goes on once the listener goes on with a live key.
             woken = False
+            look = min(STATUS_REFRESH_SECONDS * random.uniform(0.9, 1.1), PARK_CHECK_SECONDS)
             if stop is not None:
-                stop.wait(min(pause, PARK_CHECK_SECONDS))
+                stop.wait(look)
             else:
-                time.sleep(min(pause, PARK_CHECK_SECONDS))
+                time.sleep(look)
             continue
         if keep_state() != "yes" or not shares_from(sess) or (not woken and _copy_fresh(sess["workbook_id"])):
             # status off on this computer (nothing is read or sent), a private agent (XLI-328 card 3: its own rows never
             # land in the copy other agents here read), or another session refreshed the shared copy
-            woken = wake.wait(pause)
+            woken = _refresh_wait(wake, pause, poked)
             wake.clear()
             continue
         try:
@@ -12343,7 +12443,7 @@ def status_refresher(sess, wake, stop=None, live=None):
         if err is not None and err != last_err:
             log(s, f"status refresh: {err}")
             last_err = err
-        woken = wake.wait(pause)
+        woken = _refresh_wait(wake, pause, poked)
         wake.clear()
 
 
@@ -12793,6 +12893,7 @@ def load_status(here, me, max_age=STATUS_FRESH_SECONDS, live_timeout=10, live=Tr
             return None, "no agent status on this machine yet"
         if door_missing():
             return c, "agent status isn't available on datastash yet"
+        c = _poked_copy(wb, c)
         return c, "offline" if c.get("failed_at") and c["failed_at"] > c["fetched_at"] else None
     if c is not None and time.time() - c["fetched_at"] <= max_age:
         return c, None
@@ -12812,6 +12913,29 @@ def load_status(here, me, max_age=STATUS_FRESH_SECONDS, live_timeout=10, live=Tr
         why = f"offline: could not reach datastash ({type(e).__name__})"
     c = read_status_cache(wb) or c
     return c, f"{why}; showing the copy on this machine" if c is not None else why
+
+
+def _poked_copy(wb, c):
+    """XLI-473: the person's fast answer (no network here) from a copy older than STATUS_FRESH_SECONDS that a listener on
+    this computer keeps (refreshed or tried within about STATUS_IDLE_REFRESH_SECONDS): pokes the listeners and waits up
+    to STATUS_POKE_WAIT_SECONDS for their read, so a change shows as soon as it did when they read every minute. No
+    listener (an older copy), keeping off, or no read in time: the copy as it is."""
+    try:
+        now = time.time()
+        tried = max(c.get("fetched_at") or 0, c.get("failed_at") or 0)
+        if now - (c.get("fetched_at") or 0) <= STATUS_FRESH_SECONDS or STATUS_POKE_WAIT_SECONDS <= 0 \
+                or now - tried > STATUS_IDLE_REFRESH_SECONDS * 1.5 + 60 or keep_state() != "yes":
+            return c
+        status_poke()
+        end = now + STATUS_POKE_WAIT_SECONDS
+        while time.time() < end:
+            time.sleep(0.1)
+            n = read_status_cache(wb)
+            if n is not None and max(n.get("fetched_at") or 0, n.get("failed_at") or 0) > tried:
+                return n
+    except Exception:  # noqa: BLE001  never in the person's way
+        pass
+    return c
 
 
 def _framed_block(lines, what="Agent status"):

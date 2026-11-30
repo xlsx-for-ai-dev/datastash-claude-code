@@ -485,7 +485,7 @@ class RefusedKey(Base504):
         class Done(BaseException):
             pass
 
-        def fetch(agent, key, cursor, wait, timeout=None):
+        def fetch(agent, key, cursor, wait, timeout=None, beat=None):
             used.append(key)
             if key == KEY:
                 raise ds.ApiError(401, {})
