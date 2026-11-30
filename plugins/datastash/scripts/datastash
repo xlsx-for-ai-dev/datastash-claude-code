@@ -9252,8 +9252,11 @@ def _prompt_hook(_args):
     if isinstance(inp.get("prompt"), str) and UNINSTALL_RE.fullmatch(inp["prompt"]) and not installed_here() \
             and not login_present() and unfinished_uninstall() is None:  # XLI-511: a login, or a run to finish
         # 1.0.16: nothing of datastash on this computer (a second uninstall, say): the owner's line, shown plainly,
-        # before anything else runs (the plugin's folder is gone, so no later step could answer).
-        print(json.dumps({"decision": "block", "reason": NOT_INSTALLED_LINE, "hookSpecificOutput": {
+        # before anything else runs (the plugin's folder is gone, so no later step could answer). XLI-511 (1.0.82): that
+        # line is only for a computer the uninstall just emptied (its tombstone stands); the plugin is here and this
+        # computer is not signed in, so it says so and deletes nothing.
+        why = NOT_INSTALLED_LINE if box_gone() else _plain_typed(UNINSTALL_SIGN_IN_LINE)
+        print(json.dumps({"decision": "block", "reason": why, "hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True}}))
         return 0
     if isinstance(inp.get("prompt"), str) and (INSTALL_RE.fullmatch(inp["prompt"]) or sync_email_of(inp["prompt"])):

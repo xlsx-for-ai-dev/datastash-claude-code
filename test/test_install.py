@@ -1279,8 +1279,8 @@ class UninstallNoKey(Base):
         for s in ("alpha", "beta"):
             ds._drop(ds.key_path(s))  # a record left here with no key: nothing on this computer can sign
         v, _ = self.prompt("/datastash:uninstall")  # 1.0.16: said at once, plainly, before any step
-        self.assertEqual((v["decision"], v["reason"]), ("block", "Datastash isn't installed on this agent. Nothing was "
-                                                                  "removed."))
+        # XLI-511 (1.0.82): the plugin is here but this computer is not signed in: the sign-in line, nothing deleted
+        self.assertEqual((v["decision"], v["reason"]), ("block", ds._plain_typed(ds.UNINSTALL_SIGN_IN_LINE)))
         self.assertEqual(ds.NO_SIGNER_LINE, ds.NOT_INSTALLED_LINE)
         self.assertNotIn("/datastash:install", ds.NO_SIGNER_LINE)
         self.assertFalse(any(c[0] == "POST" for c in self.calls))
@@ -1289,7 +1289,7 @@ class UninstallNoKey(Base):
 class UninstallNoBox(Base):
     def test_a_computer_with_no_agent_at_all_says_what_to_do(self):
         v, _ = self.prompt("/datastash:uninstall")
-        self.assertEqual(v["reason"], ds.NOT_INSTALLED_LINE)
+        self.assertEqual(v["reason"], ds._plain_typed(ds.UNINSTALL_SIGN_IN_LINE))  # XLI-511 (1.0.82): not signed in
         self.assertNotIn("did not answer", v["reason"])
 
 

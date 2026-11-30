@@ -554,5 +554,51 @@ class NotFinished511(Base511):
         self.assertTrue(line.startswith("Not finished yet ("))
 
 
+class NotSignedIn511(Base511):
+    """XLI-511 (1.0.82), found in the 1.0.81 e2e-install step 6: on a computer where the plugin is installed but not
+    signed in, with no agent here, /datastash:uninstall said "Datastash isn't installed on this agent. Nothing was
+    removed." Now it says the sign-in line ("Not done: this computer is not signed in to datastash. ... Nothing was
+    deleted."), sends nothing and deletes nothing. The old line stays only for a computer the uninstall just emptied."""
+
+    def snapshot(self):
+        out = []
+        for root in (ds.CONF, ds.STATE):
+            for d, _dirs, files in os.walk(root):
+                out += [os.path.join(d, f) for f in files]
+        return sorted(out)
+
+    def test_not_signed_in_and_no_agent_gets_the_sign_in_line_and_deletes_nothing(self):
+        self.assertFalse(ds.installed_here() or ds.login_present())
+        os.makedirs(ds.CONF, exist_ok=True)
+        before = self.snapshot()
+        v, _ = self.prompt("/datastash:uninstall")
+        self.assertEqual((v["decision"], v["reason"]), ("block", ds._plain_typed(ds.UNINSTALL_SIGN_IN_LINE)))
+        self.assertIn("Not done: this computer is not signed in to datastash", v["reason"])
+        self.assertTrue(v["reason"].endswith("Nothing was deleted."))
+        self.assertNotIn(ds.NOT_INSTALLED_LINE, v["reason"])
+        self.assertNotIn("Do you want to delete everything", v["reason"])
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.claude, [])
+        self.assertTrue(os.path.isdir(ds.CONF))
+        self.assertFalse(os.path.exists(ds._gone_path()))
+        self.assertEqual([f for f in before if not os.path.exists(f)], [])
+
+    def test_no_config_folder_yet_also_gets_the_sign_in_line(self):
+        ds._mark_gone(False)
+        if os.path.isdir(ds.CONF):
+            self.assertFalse(ds.box_gone())
+        v, _ = self.prompt("/datastash:uninstall")
+        self.assertEqual(v["reason"], ds._plain_typed(ds.UNINSTALL_SIGN_IN_LINE))
+        self.assertEqual(self.calls, [])
+
+    def test_right_after_an_uninstall_the_old_line_stays(self):
+        real = ds.box_gone
+        self.addCleanup(setattr, ds, "box_gone", real)
+        ds.box_gone = lambda: True  # the tombstone stands and the plugin's folder is gone
+        v, _ = self.prompt("/datastash:uninstall")
+        self.assertEqual(v["reason"], ds.NOT_INSTALLED_LINE)
+        self.assertEqual(self.calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()

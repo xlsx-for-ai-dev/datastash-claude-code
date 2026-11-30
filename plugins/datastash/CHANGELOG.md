@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.82**: On a computer where datastash is installed but not signed in, **/datastash:uninstall** now says "Not done: this computer is not signed in to datastash. Type **datastash sync you@email.com**, then **/datastash:uninstall** again. Nothing was deleted." Before, it said "Datastash isn't installed on this agent", which was not true. Nothing is deleted.
 - **1.0.81**: If deleting everything after your typed **yes** to **/datastash:uninstall** takes more than one go on datastash, the plugin now says how far it got ("Not finished yet: 2 workbooks deleted so far; finishing now…") and finishes it by itself. Before, it said "Nothing changed", which was not true. If it still can't finish, it tells you to type **/datastash:uninstall** again.
 - **1.0.80**: After **datastash remove NAME**, typing **/datastash:install** in that agent's folder sets up the same name again as a new agent. Before, the next session in that folder could set it up by itself as NAME-2 or NAME-3.
 - **1.0.79**: **/datastash:uninstall** now asks one question: "Do you want to delete everything for all of your agents?" Only your own typed **yes** deletes everything (every agent and its data, and your workbooks, tabs and rows), signs this computer out and uninstalls the plugin. Anything else changes nothing. To take out just one agent, type **datastash remove NAME**. A run that stops halfway finishes when you type /datastash:uninstall and yes again; **datastash doctor** names the step it stopped at.
