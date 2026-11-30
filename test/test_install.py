@@ -1562,10 +1562,19 @@ class RealSlashShape(Base):
             out = self.note_after(**keep)
             self.assertEqual(out["hookSpecificOutput"].get("permissionDecision"), "deny", chain)
 
-    def test_the_terminal_entry_is_unchanged_on_any_chain(self):
+    def test_the_terminal_entry_is_unchanged_on_a_terminal_chain(self):
+        for chain in ("terminal", None):
+            self.chains(chain)
+            got = self.note_after()["hookSpecificOutput"]
+            self.assertEqual(got["updatedInput"]["targets"], sorted([OWN, ALPHA, BETA]), chain)
+
+    def test_a_headless_chain_is_refused_by_the_person_gate(self):
+        """XLI-489: under `claude -p` (read in the prompt hook) the uninstall is blocked with the fixed line: nothing
+        is saved for the note, so the note call is refused too."""
         self.chains("headless_review_1")
-        got = self.note_after()["hookSpecificOutput"]
-        self.assertEqual(got["updatedInput"]["targets"], sorted([OWN, ALPHA, BETA]))
+        out = self.note_after()
+        self.assertEqual(out["hookSpecificOutput"].get("permissionDecision"), "deny")
+        self.assertIsNone(ds.load_cmd("s1"))
 
     def test_the_desktop_entrypoint_without_the_person_stamp_is_refused(self):
         """XLI-420: on the desktop chain, a desktop-entrypoint entry an agent or tool could make (no human origin, a side

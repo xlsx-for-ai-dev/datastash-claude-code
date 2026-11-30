@@ -39,6 +39,14 @@ def mcp_answer(out, is_error=False):
 
 
 class OffBase(Base):
+    def leave(self, text):
+        """XLI-489: the person's typed "leave <name> off": the prompt goes on (no block), the checker turns it off once
+        it finds the typed line, and the plugin's lines are the turn's outcome. Those lines, joined."""
+        ctx = self.prompt(text)
+        self.assertNotEqual((self.last_hook or {}).get("decision"), "block", text)
+        self.assertIn(ds.CLEAN_CHECKING, ctx or "")
+        return "\n".join(self.outcomes())
+
     def setUp(self):
         super().setUp()
         self.saved.update({k: getattr(ds, k) for k in ("recent_folders", "_login_id", "known_folders")
@@ -88,8 +96,7 @@ class OffBase(Base):
 
 class LeaveOff(OffBase):
     def test_leave_off_is_full_off_and_switches_the_agent_off_with_its_own_key(self):
-        text = self.prompt("leave web-app off")
-        self.assertEqual(self.last_hook["decision"], "block")
+        text = self.leave("leave web-app off")
         self.assertIn('"web-app" is off datastash on this computer', text)
         self.assertTrue(ds.is_off(self.folder))
         self.assertFalse(ds.consent_for(self.folder))
@@ -109,21 +116,21 @@ class LeaveOff(OffBase):
 
     def test_a_refused_switch_off_gets_the_plain_line(self):
         self.switch_answer = (True, {"code": "not_allowed", "message": 'Only the person\'s connection or an agent above "web-app" can switch it off.'})
-        text = self.prompt("leave web-app off")
+        text = self.leave("leave web-app off")
         self.assertIn(REFUSED, text)
         self.assertNotIn("not_allowed", text)
         self.assertTrue(ds.is_off(self.folder))
 
     def test_an_unreachable_datastash_gets_the_plain_line(self):
         self.switch_answer = (False, ds.ApiError(503, {"code": "busy"}))
-        text = self.prompt("leave web-app off")
+        text = self.leave("leave web-app off")
         self.assertIn(REFUSED, text)
         self.assertTrue(ds.is_off(self.folder))
 
     def test_a_waiting_agent_gets_the_dont_allow_line(self):
         other = self.other_folder("docs")
         ds._set_enrolled(other, {"name": "docs", "agent_id": AGENT_ID, "proof": "p" * 43, "login": "login1", "at": 1})
-        text = self.prompt("leave docs off")
+        text = self.leave("leave docs off")
         self.assertIn(WAITING, text)
         self.assertEqual(self.mcp_calls(), [])
         self.assertTrue(ds.is_off(other))
@@ -131,14 +138,14 @@ class LeaveOff(OffBase):
         self.assertIsNone(ds.waiting_record(other))
 
     def test_keep_off_datastash_and_datastash_off_are_the_same(self):
-        self.assertIn("is off datastash", self.prompt("keep web-app off datastash"))
+        self.assertIn("is off datastash", self.leave("keep web-app off datastash"))
         self.assertTrue(ds.is_off(self.folder))
 
     def test_datastash_off_means_this_folder(self):
         sub = os.path.join(self.folder, "src")
         os.makedirs(sub)
         os.environ["CLAUDE_PROJECT_DIR"] = sub
-        text = self.prompt("datastash off")
+        text = self.leave("datastash off")
         self.assertIn('"web-app" is off datastash', text)
         self.assertTrue(ds.is_off(self.folder))  # the agent's linked folder, not just the subfolder
 
@@ -347,13 +354,13 @@ class InstallAnswers(OffBase):
         self.shown_install()
         other = self.other_folder("docs")
         ds._set_enrolled(other, {"name": "docs", "agent_id": AGENT_ID, "proof": "p" * 43, "login": "login1", "at": 1})
-        text = self.prompt("leave docs off")
+        text = self.leave("leave docs off")
         self.assertIn("Your agents on datastash now:", text)
         self.assertIn("web-app", text.split("Your agents on datastash now:")[1])
         self.assertIn("Off datastash on this computer: docs", text)
         third = self.other_folder("notes")
         ds._set_enrolled(third, {"name": "notes", "agent_id": AGENT_ID, "proof": "q" * 43, "login": "login1", "at": 1})
-        self.assertNotIn("Your agents on datastash now:", self.prompt("leave notes off"))
+        self.assertNotIn("Your agents on datastash now:", self.leave("leave notes off"))
 
     def test_keep_private_is_still_coming(self):
         self.shown_install()

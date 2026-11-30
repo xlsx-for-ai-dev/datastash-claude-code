@@ -362,9 +362,9 @@ class OffSwitch(StatusBase):
     """The person's typed phrase, caught and saved like the clean sessions phrases: only the whole typed prompt."""
 
     def prompt(self, text, sid="sess1"):
-        return self.hook(ds.cmd_prompt, {"session_id": sid, "hook_event_name": "UserPromptSubmit", "prompt": text,
-                                         "cwd": harness.tmpdir(self, prefix="su-", dir=TMP), "prompt_id": str(uuid.uuid4()),
-                                         "transcript_path": self.transcript(sid)})
+        """XLI-489: as Claude Code does it (the hook, then the person's typed entry, then the checker); the hook's output."""
+        super().prompt(text, sid=sid)
+        return self.last_hook
 
     @staticmethod
     def ctx(out):
@@ -390,11 +390,12 @@ class OffSwitch(StatusBase):
             self.assertIs(json.load(f)["self_update"]["on"], False)
         ctx = self.ctx(out)
         self.assertIn(ds.SELF_UPDATE_NOTE, ctx)
-        self.assertIn("one line", ctx)
-        self.assertIn(ds.SELF_UPDATE_OFF_SAY, ctx)
+        self.assertIn(ds.CLEAN_CHECKING, ctx)  # XLI-489: the checker saves it, then the plugin's own line shows
+        self.assertNotIn(ds.SELF_UPDATE_OFF_SAY, ctx)
+        self.assertEqual(self.outcomes(), [ds.SELF_UPDATE_OFF_SAY])
         out = self.prompt("turn on self-update")
         self.assertTrue(ds.self_update_on())
-        self.assertIn(ds.SELF_UPDATE_ON_SAY, self.ctx(out))
+        self.assertEqual(self.outcomes(), [ds.SELF_UPDATE_ON_SAY])
 
     def test_kept_beside_the_other_per_person_choices(self):
         ds.set_clean(no_code=True)
