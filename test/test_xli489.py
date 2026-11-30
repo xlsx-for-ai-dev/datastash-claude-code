@@ -9,7 +9,9 @@ a step only the person may, with a prompt the person did not type.
   > Claude.app > its disclaimer helper > the app's own Claude Code in Application Support). VS Code is refused on
   macOS and Linux until a real capture (PM ruling, review M1 + M3); its code path stays behind VSCODE_HOST_PROVEN.
   -p, nested and started stay refused there.
-- macOS lookups: proc_pidpath from libproc, else libc (review M2); arguments whole from KERN_PROCARGS2 (review L1);
+- macOS lookups: proc_pidpath from libproc, else libc (review M2); arguments whole from KERN_PROCARGS2 (review L1),
+  else, for another user's process such as the root-owned login under Terminal, ps's line for option names only
+  (review cycle 2 H1: the owner's captured Terminal chain stays readable);
   `datastash doctor --host-proof` prints what the chain proves for the current session.
 - On a proven host, "do not save my sessions" and "standing yes off" work from that host's own line (review H2); any
   other step there gets one line saying where it works.
@@ -42,7 +44,7 @@ def on_mac():
     exes = {c["pid"]: c["exe"] for k in ("chain", "terminal_contrast") for c in MAC[k]}
     return [mock.patch.object(ds.sys, "platform", "darwin"), mock.patch.object(ds, "HOME", MAC["home"]),
             mock.patch.object(ds, "_darwin_exe", lambda pid: exes.get(pid)),
-            mock.patch.object(ds, "_proc_row", lambda pid: None)]
+            mock.patch.object(ds, "_proc_row_full", lambda pid: None)]
 
 
 def mac_chain(entries):
@@ -89,7 +91,7 @@ CLEAN_ENV = {}  # a start env with nothing of Claude Code's tool calls
 def linux_env(envs):
     """_start_env as Linux reads it, per pid (missing: unread)."""
     return [mock.patch.object(ds.sys, "platform", "linux"), mock.patch.object(ds, "_start_env", lambda pid: envs.get(pid)),
-            mock.patch.object(ds, "_proc_row", lambda pid: None)]
+            mock.patch.object(ds, "_proc_row_full", lambda pid: None)]
 
 
 class Gate(unittest.TestCase):
@@ -142,10 +144,10 @@ class Gate(unittest.TestCase):
                                   (["claude", "-n", "datastash main"], "datastash main", "argv"),
                                   (["claude", "  Turn off  timers "], "turn off timers", "argv"),
                                   (["claude", "--model", "x", "turn off timers"], "turn on timers", None)):
-            rows = {4242: (1, "/usr/local/bin/claude", argv)}
+            rows = {4242: (1, "/usr/local/bin/claude", argv, True)}
             with mock.patch.object(ds.sys, "platform", "linux"), \
                     mock.patch.object(ds, "_start_env", lambda pid: {}), \
-                    mock.patch.object(ds, "_proc_row", lambda pid, rows=rows: rows.get(pid)):
+                    mock.patch.object(ds, "_proc_row_full", lambda pid, rows=rows: rows.get(pid)):
                 self.assertEqual(ds.person_gate(typed, chain=TERMINAL, env={}), want, (argv, typed))
 
 
@@ -241,7 +243,7 @@ class VsCodeOff(unittest.TestCase):
                  12: "/Applications/Visual Studio Code.app/Contents/MacOS/Electron"}
         with mock.patch.object(ds.sys, "platform", "darwin"), mock.patch.object(ds, "HOME", "/Users/person"), \
                 mock.patch.object(ds, "_darwin_exe", lambda pid: fakes.get(pid)), \
-                mock.patch.object(ds, "_proc_row", lambda pid: None):
+                mock.patch.object(ds, "_proc_row_full", lambda pid: None):
             for top in (11, 12):
                 chain = [SH, cc(*STREAM, pid=10), proc("Electron", top, ds._host_tag(top, ""))]
                 self.assertEqual(chain[2]["host"], "vscode")  # the tag is still read; it just proves nothing
@@ -586,33 +588,196 @@ class DarwinLookups(unittest.TestCase):
         for bad in (b"", b"\0\0\0\0", (2).to_bytes(4, sys.byteorder) + b"/x\0a\0", None, "text"):
             self.assertIsNone(ds._parse_procargs2(bad), bad)
 
-    def proc_row_mac(self, argv):
+    def proc_row_mac(self, argv, ps_args="/Users/person/x -p y/claude --model opus"):
         real_isdir = os.path.isdir
         calls = []
 
         def run(cmd, **kw):
             calls.append(cmd)
-            return subprocess.CompletedProcess(cmd, 0, stdout="  77 /Users/person/x -p y/claude\n", stderr="")
+            out = ps_args if any("args=" in c for c in cmd) else "  77 /Users/person/x -p y/claude"
+            return subprocess.CompletedProcess(cmd, 0, stdout=out + "\n", stderr="")
         with mock.patch.object(ds.sys, "platform", "darwin"), \
                 mock.patch.object(ds.os.path, "isdir", lambda p: False if p == "/proc/self" else real_isdir(p)), \
                 mock.patch.object(ds.subprocess, "run", run), mock.patch.object(ds, "_darwin_argv", lambda pid: argv):
-            return ds._proc_row(4242), calls
+            return ds._proc_row_full(4242), ds._proc_row(4242), calls
 
-    def test_proc_row_on_mac_never_splits(self):
+    def test_proc_row_on_mac_reads_the_kernels_arguments_whole(self):
         argv = ["/Users/person/x -p y/claude", "--model", "opus"]
-        row, calls = self.proc_row_mac(argv)
+        full, row, calls = self.proc_row_mac(argv)
+        self.assertEqual(full, (77, "/Users/person/x -p y/claude", argv, True))
         self.assertEqual(row, (77, "/Users/person/x -p y/claude", argv))
-        self.assertFalse(any("args=" in c for c in calls))  # ps's joined args line is never read on macOS
+        self.assertFalse(any("args=" in c for c in calls))  # read whole: ps's joined args line is not read
         flags = [a for a in row[2][1:] if a.startswith("-")]
         self.assertFalse(ds._headless(flags))  # a "-p" inside a path is not a token
-        row, _ = self.proc_row_mac(None)
-        self.assertIsNone(row)  # unread arguments: the row is unread (fail safe), never a split line
+
+    def test_proc_row_on_mac_falls_back_to_ps_when_the_kernel_refuses(self):
+        """Review cycle 2 H1: another user's process (root-owned login, sshd): ps's line, marked split."""
+        full, row, calls = self.proc_row_mac(None, ps_args="login -pf person")
+        self.assertEqual(full, (77, "/Users/person/x -p y/claude", ["login", "-pf", "person"], False))
+        self.assertEqual(row, (77, "/Users/person/x -p y/claude", ["login", "-pf", "person"]))
+        self.assertTrue(any("args=" in c for c in calls))
+        full, row, _ = self.proc_row_mac(None, ps_args="")
+        self.assertIsNone(full)  # neither the kernel nor ps: unread (fail safe)
+        self.assertIsNone(row)
 
     def test_start_arg_on_mac_compares_whole_arguments(self):
-        rows = {4242: (1, "claude", ["claude", "please turn off timers now"])}
-        with mock.patch.object(ds, "_proc_row", lambda pid: rows.get(pid)):
+        rows = {4242: (1, "claude", ["claude", "please turn off timers now"], True)}
+        with mock.patch.object(ds, "_proc_row_full", lambda pid: rows.get(pid)):
             self.assertFalse(ds._is_start_arg(4242, "turn off timers"))
             self.assertTrue(ds._is_start_arg(4242, "please turn off timers now"))
+
+
+class MacTerminal(Base):
+    """Review cycle 2 H1: the owner's captured Terminal chain (launchd > Terminal.app > /usr/bin/login, root-owned >
+    -zsh > claude). The kernel refuses KERN_PROCARGS2 for the root-owned login, so its arguments come from ps (setuid
+    root), split and used for option names only; the chain stays readable. Only the hook's lookups are faked (the
+    process table as macOS gives it); process_chain, the gate and the checker run for real."""
+    TABLE = {  # pid: (ppid, ps comm, KERN_PROCARGS2 argv or None when the kernel refuses, ps args line)
+        50500: (50460, "/bin/sh", ["/bin/sh", "-c", "datastash prompt"], "/bin/sh -c datastash prompt"),
+        50460: (93212, "/Users/person/.local/share/claude/versions/2.1.332", ["claude"], "claude"),
+        93212: (93211, "-zsh", ["-zsh"], "-zsh"),
+        93211: (644, "/usr/bin/login", None, "login -pf person"),  # root-owned: the kernel refuses its arguments
+        644: (1, "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
+              ["/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"],
+              "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"),
+    }
+    EXES = {50500: "/bin/sh", 50460: "/Users/person/.local/share/claude/versions/2.1.332", 93212: "/bin/zsh",
+            93211: "/usr/bin/login", 644: "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"}
+
+    def mac(self, start=50500, table=None):
+        """The macOS lookups for this table, with the chain read from `start` (the hook's parent)."""
+        table = self.TABLE if table is None else table
+        real_isdir, real_run = os.path.isdir, subprocess.run
+
+        def run(cmd, **kw):
+            if cmd[:1] != ["ps"]:
+                return real_run(cmd, **kw)
+            row = table.get(int(cmd[-1]))
+            if row is None:
+                out = ""
+            elif any("args=" in c for c in cmd):
+                out = row[3]
+            else:
+                out = f"{row[0]:>6} {row[1]}"
+            return subprocess.CompletedProcess(cmd, 0 if out else 1, stdout=out + "\n", stderr="")
+        return [mock.patch.object(ds.sys, "platform", "darwin"), mock.patch.object(ds, "HOME", "/Users/person"),
+                mock.patch.object(ds.os.path, "isdir", lambda p: False if p == "/proc/self" else real_isdir(p)),
+                mock.patch.object(ds.os, "getppid", lambda: start), mock.patch.object(ds.subprocess, "run", run),
+                mock.patch.object(ds, "_darwin_argv", lambda pid: (table.get(pid) or (0, "", None))[2]),
+                mock.patch.object(ds, "_darwin_exe", lambda pid: self.EXES.get(pid))]
+
+    REAL_CHAIN = staticmethod(ds.process_chain)
+
+    def chain(self, start=50500, table=None):
+        with Patched(self.mac(start, table)):
+            return self.REAL_CHAIN()
+
+    def live(self, start=50500):
+        """process_chain() as the hook reads it, on this macOS table (the rest of the plugin runs as usual)."""
+        return mock.patch.object(ds, "process_chain", lambda: self.chain(start))
+
+    def test_the_chain_is_readable_with_a_root_owned_login(self):
+        chain = self.chain()
+        self.assertIsNotNone(chain)
+        self.assertEqual([c["name"] for c in chain], ["sh", "2.1.332", "-zsh", "login", "Terminal"])
+        self.assertEqual(chain[3]["flags"], ["-pf"])  # login's option names, from ps's line
+        self.assertEqual(chain[4]["bundle"], "Terminal.app")
+        self.assertTrue(ds.terminal_host_proven(chain))
+        with mock.patch.object(ds.sys, "platform", "darwin"):
+            self.assertIsNone(ds.person_gate("turn off timers", chain=chain, env={"CLAUDE_CODE_ENTRYPOINT": "cli"}))
+
+    def test_without_the_ps_fallback_it_would_be_unread(self):
+        table = dict(self.TABLE)
+        table[93211] = (644, "/usr/bin/login", None, "")  # neither the kernel nor ps
+        self.assertIsNone(self.chain(table=table))  # fail safe, as before
+
+    def test_a_typed_off_mid_tool_call_works(self):
+        """XLI-430 shape: the hook gets the running turn's prompt id; the line is written once the tool call ends."""
+        offs = [x for x in SETTINGS if " off " in f" {x[0]} " or x[0].startswith("do not")]
+        self.assertEqual(len(offs), 5)
+        for text, before, changed in offs:
+            before()
+            running = f"running-{uuid.uuid4().hex[:8]}"
+            self.typed("sess1", "hand this to a subagent", pid=running)
+            n = len(self.spawned)
+            with self.live(), mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "cli"}):
+                self.hook(ds.cmd_prompt, {"session_id": "sess1", "prompt": text, "cwd": self.folder,
+                                          "hook_event_name": "UserPromptSubmit", "prompt_id": running,
+                                          "transcript_path": self.transcript("sess1")})
+            a = {"type": "queued_command", "prompt": text, "source_uuid": f"q-{uuid.uuid4().hex[:8]}",
+                 "commandMode": "prompt", "origin": {"kind": "human"}, "humanTurn": True}
+            self.entry("sess1", {"type": "attachment", "isSidechain": False, "attachment": a, "entrypoint": "cli"})
+            self.run_checks(n)
+            self.assertTrue(changed(), f"mid-turn: {text}")
+            self.outcomes()
+
+    def test_the_hook_records_midturn_on_this_chain(self):
+        with self.live(), mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "cli"}):
+            self.assertTrue(ds.terminal_host_proven())
+            shape = ds._Shape(("sess1", os.path.realpath(self.transcript("sess1")), "turn-0001"), self.folder)
+            self.assertTrue(ds.start_check(shape, "timers_off", "turn off timers", {}))
+        rec = ds.read_json(ds._pending_path("turn-0001"), {})
+        self.assertIs(rec.get("midturn"), True)
+        self.assertIsNone(rec.get("host"))
+
+    def test_the_cli_steps_run_in_the_persons_terminal(self):
+        """`datastash off NAME`, `time-per-card off`, `logout` typed at the -zsh prompt: the chain is -zsh > login >
+        Terminal (no Claude Code), stdin is the terminal."""
+        tty = mock.Mock()
+        tty.isatty = lambda: True
+        env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")}
+        with self.live(start=93212), mock.patch.dict(os.environ, env, clear=True), mock.patch.object(ds.sys, "stdin", tty):
+            self.assertTrue(ds.cli_person_here())
+            rc, out, _ = self.run_cmd(ds.cmd_time_per_card, ["off"])
+            self.assertEqual(rc, 0, out)
+            self.assertEqual(ds.tpc_choice(self.folder), "off")
+            rc, out, _ = self.run_cmd(ds.cmd_logout, [])
+            self.assertIn("signed out", out)
+            rc, out, _ = self.run_cmd(ds.cmd_off, ["web-app"])
+            self.assertEqual(rc, 0, out)
+        self.assertTrue(ds.is_off(self.folder))
+
+    def test_a_start_argument_is_never_matched_on_a_split_line(self):
+        with Patched(self.mac()):
+            self.assertFalse(ds._is_start_arg(93211, "person"))  # ps's split words are never start arguments
+            self.assertFalse(ds._is_start_arg(93211, "login -pf person"))
+            self.assertTrue(ds._is_start_arg(50500, "datastash prompt"))  # a whole kernel argument still counts
+
+    def test_the_env_spoof_on_this_chain_is_refused(self):
+        chain = self.chain()
+        with mock.patch.object(ds.sys, "platform", "darwin"), mock.patch.object(ds, "HOME", "/Users/person"), \
+                mock.patch.object(ds, "_darwin_exe", lambda pid: self.EXES.get(pid)):
+            for ep, route in (("claude-desktop", "unproven"), ("claude-vscode", "vscode")):
+                self.assertEqual(ds.person_gate("standing yes off", chain=chain, env={"CLAUDE_CODE_ENTRYPOINT": ep}),
+                                 route, ep)
+                self.assertIsNone(ds.person_host(chain, {"CLAUDE_CODE_ENTRYPOINT": ep}), ep)
+
+    def test_the_desktop_chain_still_passes(self):
+        exes = {c["pid"]: c["exe"] for c in MAC["chain"]}
+        table = {19100: (18842, "/bin/sh", ["/bin/sh", "-c", "x"], "/bin/sh -c x"),
+                 18842: (18841, exes[18842], [exes[18842], "--output-format", "stream-json", "--verbose",
+                                              "--input-format", "stream-json", "--await-initialize"], "unused"),
+                 18841: (654, exes[18841], [exes[18841], "--pgroup", "--", exes[18842]], "unused"),
+                 654: (1, exes[654], [exes[654]], "unused")}
+        saved = self.EXES
+        self.EXES = exes
+        try:
+            chain = self.chain(start=19100, table=table)
+            with Patched(self.mac(19100, table)):
+                env = {"CLAUDE_CODE_ENTRYPOINT": "claude-desktop"}
+                self.assertEqual(ds.person_host(chain, env), "desktop")
+                self.assertIsNone(ds.person_gate("do not save my sessions", chain=chain, env=env))
+        finally:
+            self.EXES = saved
+
+    def test_doctor_host_proof_shows_where_the_arguments_came_from(self):
+        with Patched(self.mac()), mock.patch.object(ds, "_darwin_exe_via", lambda pid: ("/x", "libproc")):
+            out = "\n".join(ds.host_proof_lines(None, {"CLAUDE_CODE_ENTRYPOINT": "cli"}))
+        self.assertIn("person gate: passes", out)
+        self.assertIn("5 processes", out)
+        self.assertIn("login [-pf] headless /usr/bin/login args: ps (options only)", out)  # (only a Claude Code's own -p counts)
+        self.assertIn("args: kernel", out)
+        self.assertNotIn("can't be read", out)
 
 
 class HostProof(unittest.TestCase):

@@ -13724,6 +13724,13 @@ def _headless(flags):
 
 def _proc_row(pid):
     """(parent pid, executable path, argv) of a process from the real process table (/proc, else ps), or None."""
+    row = _proc_row_full(pid)
+    return row[:3] if row else None
+
+
+def _proc_row_full(pid):
+    """_proc_row plus whether argv holds each argument whole (False: ps's joined args line, split on spaces, so it is
+    good for option names and host checks only, never for the start-argument exact match)."""
     if os.path.isdir("/proc/self"):
         try:
             with open(f"/proc/{pid}/stat") as f:
@@ -13736,7 +13743,7 @@ def _proc_row(pid):
                 exe = exe[:-len(" (deleted)")] if exe.endswith(" (deleted)") else exe  # a binary updated since
             except OSError:
                 exe = argv[0] if argv else ""
-            return ppid, exe, argv
+            return ppid, exe, argv, True
         except (OSError, ValueError, IndexError):
             return None
     try:
@@ -13746,13 +13753,19 @@ def _proc_row(pid):
         if not comm.strip():
             return None
         if sys.platform == "darwin":
-            # XLI-489 review L1: the kernel's own argument list (KERN_PROCARGS2), each argument whole; ps's joined
-            # args line is never split (a space inside a path or a setting would read as its own "-p"). Unread: None.
+            # XLI-489 review L1: the kernel's own argument list (KERN_PROCARGS2), each argument whole. The kernel gives
+            # it only for this user's own processes (review cycle 2 H1: the root-owned /usr/bin/login under Terminal,
+            # iTerm2 or sshd is unread), so for any other process ps's args line is the fallback (ps is setuid root),
+            # marked split: used for option names and host checks only, never for the start-argument match. One
+            # unread process never makes the whole chain unread.
             argv = _darwin_argv(int(pid))
-            return (int(ppid), comm.strip(), argv) if argv is not None else None
+            if argv is not None:
+                return int(ppid), comm.strip(), argv, True
         b = subprocess.run(["ps", "-ww", "-o", "args=", "-p", str(pid)], capture_output=True, text=True,
                            timeout=3).stdout.strip()
-        return int(ppid), comm.strip(), b.split()
+        if not b:
+            return None  # neither the kernel nor ps read its arguments: unread (fail safe)
+        return int(ppid), comm.strip(), b.split(), False
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
 
@@ -14037,8 +14050,9 @@ def _is_start_arg(pid, prompt):
     compared exactly; never a part of one: a first prompt "Finish setup: type datastash sync" never refuses a typed
     "datastash sync")."""
     want = _words(prompt)
-    row = _proc_row(int(pid)) if want and isinstance(pid, int) and not isinstance(pid, bool) and pid > 1 else None
-    return bool(row) and any(_words(a) == want for a in (row[2] or [])[1:])
+    row = _proc_row_full(int(pid)) if want and isinstance(pid, int) and not isinstance(pid, bool) and pid > 1 else None
+    # (an argument list split from ps's line is never compared: its words are not the start arguments; skipped)
+    return bool(row) and row[3] is True and any(_words(a) == want for a in (row[2] or [])[1:])
 
 
 def person_host(chain=None, env=None):
@@ -14226,6 +14240,9 @@ def host_proof_lines(chain=None, env=None):
         if c.get("headless"):
             bits.append("headless")
         bits.append(_path_pattern(_real_exe(c.get("pid"))) or "(path unread)")
+        if sys.platform == "darwin" and isinstance(c.get("pid"), int):
+            row = _proc_row_full(c["pid"])  # review cycle 2 H1: another user's process (login, sshd) reads via ps
+            bits.append("args: " + ("kernel" if row and row[3] else "ps (options only)" if row else "unread"))
         lines.append(f"  {n + 1}. " + " ".join(bits))
     return lines
 
