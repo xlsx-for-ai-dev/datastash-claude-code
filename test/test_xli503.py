@@ -165,6 +165,51 @@ class Implement(Base):
             "  - A3 typed sync: type **datastash sync** in this session",
             "  - A4 signed in: type **datastash sync you@email.com** on every machine you are using"])
 
+    # --- 1.0.78 (XLI-473): a person-only row that can be declined (B9) always has a clear default decision
+    def b9_line(self, row):
+        return ds._implement_item_line("B9", row, next(it for it in ds.dds_items() if it[0] == "B9"))
+
+    def test_b9_not_on_defaults_to_the_person_only_decline_with_the_typed_words(self):
+        reason = "person-only step, the person turns it on by typing **save my sessions**"
+        for row in ({}, {"item": "B9", "decision": "not decided yet"},
+                    {"item": "B9", "status": "not in use", "fix": "type **save my sessions**", "who": "the person"},
+                    {"item": "B9", "status": "blocked", "why": "x", "who": "the person"},
+                    {"item": "B9", "status": "not measured"}):
+            line = self.b9_line(row)
+            self.assertIn(f'Default: decline it with exactly this reason: "{reason}". Never leave it not decided.', line)
+            self.assertNotIn("adopt it", line)
+
+    def test_b9_already_on_defaults_to_adopt(self):
+        line = self.b9_line({"item": "B9", "status": "in use"})
+        self.assertIn("Default: it is already on (in use), so adopt it. Never leave it not decided.", line)
+        self.assertNotIn("decline it", line)
+
+    def test_only_declinable_person_only_rows_get_a_default(self):
+        for it in ds.dds_items():
+            line = ds._implement_item_line(it[0], {}, it)
+            person = ds._fold(it[4]) == "the person"
+            self.assertEqual("Default:" in line, person and it[0] not in ds.DDS_REQUIRED, it[0])
+        self.assertIn("Default:", self.b9_line({}))
+
+    def test_the_implement_run_gives_b9_its_default_and_the_never_undecided_rule(self):
+        self.prompt("datastash implement")
+        rc, out, _e = self.dds("implement")
+        self.assertEqual(rc, 0, out)
+        b9 = next(x for x in out.split("\n") if x.startswith("  - B9 "))
+        self.assertIn("How: type **save my sessions** (the person).", b9)
+        self.assertIn("Default: ", b9)
+        self.assertIn("Every item gets a decision: never leave one not decided", out)
+        others = [x for x in out.split("\n") if x.startswith("  - ") and not x.startswith("  - B9 ")]
+        self.assertFalse([x for x in others if "Default:" in x])
+
+    def test_the_default_decline_reads_plainly_in_the_summary(self):
+        reason = ds._person_only_reason("type **save my sessions**")
+        rows = {"B9": {"item": "B9", "decision": "declined", "reason": reason, "status": "not in use",
+                       "who": "the person"}}
+        self.assertEqual(ds.implement_summary_text(self.agent(), rows, ["B9"]).split("\n"), [
+            "**DDS implementation: web-app**", "Declined:",
+            "  - B9 saved chats: person-only step, the person turns it on by typing **save my sessions**"])
+
     def test_nothing_undecided_is_one_line(self):
         for iid in [it[0] for it in ds.dds_items()]:
             self.srv.rows[f"web-app · {iid}"] = {"key": f"web-app · {iid}", "agent": "web-app", "item": iid,

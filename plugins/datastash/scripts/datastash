@@ -29942,6 +29942,21 @@ def _implement_pending(sid):
     return False
 
 
+def _person_only_reason(fix):
+    """1.0.78 (XLI-473): the one decline reason of a person-only row: the exact words the person types to turn it on."""
+    m = re.search(r"\*\*[^*]+\*\*", fix or "")
+    return f"person-only step, the person turns it on by typing {m.group(0) if m else (fix or '').strip()}"
+
+
+def _person_only_default(iid, st, fix):
+    """1.0.78 (XLI-473): the agent's default for a person-only row that can be declined (B9): never left undecided.
+    Already on (in use): adopt it. Otherwise: decline it with the fixed reason naming what the person types."""
+    if st == "in use":
+        return "Default: it is already on (in use), so adopt it. Never leave it not decided."
+    return (f"Default: decline it with exactly this reason: \"{_person_only_reason(fix)}\". Never leave it not "
+            "decided.")
+
+
 def _implement_item_line(iid, c, fallback):
     """One item for the agent: what it is, can it be declined, its status, and how to do it (the tab's own text)."""
     _id, what, _kind, step, who = fallback
@@ -29958,6 +29973,8 @@ def _implement_item_line(iid, c, fallback):
         line += f" How: {fix}" + (f" ({who})" if who else "") + "."
         if _fold(who) == "the person":
             line += " Only the person can do this step: it goes in the summary; never ask them yourself."
+            if iid not in DDS_REQUIRED:
+                line += " " + _person_only_default(iid, st, fix)
     elif iid[:1] == "C":
         line += " How: make it your habit from now on."
     return line
@@ -30064,7 +30081,8 @@ def cmd_dds_implement(sub, args):
              f"yet (from your own rows in the \"{DDS_TAB}\" tab). For each: do it and adopt it, or decline it with a "
              "one-line reason."]
     lines += [_implement_item_line(i, rows.get(i), full[i]) for i in open_ids]
-    lines += [f"Record each decision: {cmd} dds adopt ID, or {cmd} dds decline ID \"one-line reason\".",
+    lines += [f"Record each decision: {cmd} dds adopt ID, or {cmd} dds decline ID \"one-line reason\". Every item "
+              "gets a decision: never leave one not decided; an item only the person can do takes its Default above.",
               f"When every item is recorded: run {cmd} dds summary and make its output your whole reply, word for word "
               "(keep its bold). Never show this list to the person."]
     print("\n".join(lines))
