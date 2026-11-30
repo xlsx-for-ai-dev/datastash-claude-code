@@ -376,6 +376,33 @@ class RemoveOne(Base511):
         self.assertEqual(ds.read_key("web-app"), KEY)  # the other agent and this computer's login stay
         self.assertTrue(ds.login_present())
 
+    def test_remove_name_clears_its_local_job_files_and_only_its_own(self):
+        """XLI-514 (1.0.84): its jobs file, lock and paths file go to the trash, and 1.0.83's jobs-paths-<name>.json too;
+        another agent's job files stay, and an agent named paths-X never takes X's old paths file (nor X paths-X's)."""
+        self.signed_in_with_two_agents()
+        st = ds.STATE
+        own = {"jobs-old-helper.json": json.dumps({"jobs": {"sub:a1": {"id": "sub:a1"}}}),
+               "jobs-old-helper.json.lock": "", "jobs-old-helper.paths.json": json.dumps({"sub:a1": "/x/a.jsonl"}),
+               "jobs-paths-old-helper.json": json.dumps({"sub:a0": "/x/b.jsonl"})}  # 1.0.83's name for its paths file
+        other = {"jobs-web-app.json": json.dumps({"jobs": {}}), "jobs-web-app.paths.json": json.dumps({}),
+                 "jobs-paths-web-app.json": json.dumps({"jobs": {"sub:p1": {"id": "sub:p1"}}})}  # agent paths-web-app's jobs
+        for n, body in {**own, **other}.items():
+            ds.write_private(os.path.join(st, n), body)
+        self.answer("datastash remove old-helper")
+        self.stop()
+        for n in own:
+            self.assertFalse(os.path.exists(os.path.join(st, n)), n)
+        for n in other:
+            self.assertTrue(os.path.exists(os.path.join(st, n)), n)  # a jobs-shaped file is never taken for a paths file
+        trashed = [f for d, _s, fs in os.walk(ds.spare_trash_dir()) for f in fs]
+        self.assertIn("jobs-old-helper.json", trashed)
+        self.assertIn("jobs-old-helper.paths.json", trashed)  # 1.0.83's entries joined it before the move
+        # an agent named paths-X: X's old paths file moves to X's new name first, so removing paths-X never takes it
+        ds.write_private(os.path.join(st, "jobs-paths-solo.json"), json.dumps({"sub:s1": "/x/s.jsonl"}))
+        ds._jobs_old_paths_here("paths-solo")
+        self.assertFalse(os.path.exists(os.path.join(st, "jobs-paths-solo.json")))
+        self.assertEqual(ds.read_json(os.path.join(st, "jobs-solo.paths.json"), {}), {"sub:s1": "/x/s.jsonl"})
+
     def test_after_a_remove_the_folder_installs_the_same_name_again_never_a_dash_2(self):
         """XLI-511 (1.0.79 e2e R): the removed agent's name record keeps its folder and its folder link goes, so the next
         session there does not set it up under "-2" by itself, and /datastash:install there sends the same name first
