@@ -41,6 +41,12 @@
 #      signed-in computer registers that folder as its own agent "notes-<run>" at session start, so no session here is
 #      agent-less any more; XLI-493: its key file is on A after that first session): done; the server no longer lists it, "<FOLDER>-2" (B) and "keep-<run>" are left alone, its key file on A is gone,
 #      the sign-in stays; then "/datastash:install" in its own folder again: the same name (no "-2"), on the server.
+#   0  cleanup of earlier runs' leftovers, first (test account only): a fresh sign-in on its own throwaway HOME, then the
+#      connector's ledger_agent_switch_off (the person's login; datastash lets only the person approve it on its confirm
+#      page, so an old agent is switched off only where datastash allows it, else it is logged as left on) for every agent named e2eapp-*, keep-*, notes-*, conn-*,
+#      cl-*, a2*, a3*, jk*, used* or tester-* that is more than 2 hours old (E2E_CLEAN_MIN_AGE_MIN; the age is the run time
+#      in the name, rMMDDHHMM UTC; a name without one counts as old). This run's own names are never touched. Its own
+#      agent goes with the HOME's "uninstall all". E2E_CLEAN=0 skips it.
 #   Z  cleanup, pass or fail: "/datastash:uninstall all" and the typed "remove all N" on EVERY signed-in computer of this
 #      run, B first, then A ("all" is per computer since 1.0.71, XLI-509 D1: it takes only that computer's agents;
 #      "Auto-update is off for datastash." on each one's last uninstall); then, once, the account's agent list is read
@@ -53,7 +59,7 @@
 # is pasted into the session from a tmux buffer, never put on a command line. claude.ai connectors are off in
 # the throwaway HOMEs (ENABLE_CLAUDEAI_MCP_SERVERS=false), so no step reaches any account but the test one.
 #
-# The code limit: a run asks for 2 codes (C and E); D reuses C's sign-in and U needs none. The server's per-email
+# The code limit: a run asks for 3 codes (the cleanup's sign-in, C and E); D reuses C's sign-in and U needs none. The server's per-email
 # code limit is switched off for now (x-live LEDGER_SIGNIN_PER_EMAIL_LIMIT=off), so the harness no longer waits on a
 # budget of its own. It still records each code it asks for (E2E_CODE_LEDGER, default
 # ~/.local/state/datastash-e2e/email-codes, one time per line), for the log line only. A refusal anyway ("slow_down")
@@ -85,7 +91,7 @@ SECRET_FILE="${E2E_SELFTEST_SECRET_FILE:-/home/xpm/handover/selftest-oauth.secre
 ACCOUNT="${E2E_ACCOUNT:-plugin-e2e}"
 EMAIL="selftest-oauth-$ACCOUNT@example.invalid"
 CODE_LEDGER="${E2E_CODE_LEDGER:-$REAL_HOME/.local/state/datastash-e2e/email-codes}"
-CODES_NEEDED=2
+CODES_NEEDED=3
 RS="r$(date -u +%m%d%H%M)"
 FOLDER="e2eapp-$RS"
 TAB_C="e2ec$(date -u +%m%d%H%M%S)" TAB_D="e2ed$(date -u +%m%d%H%M%S)"
@@ -645,17 +651,65 @@ cleanup_agents() {  # cleanup_agents <id> <label>: the person's typed uninstall 
   stop
 }
 final_check() {  # XLI-509 D1: "all" is per computer; the list is read once at the end, with a copy of a login taken before the last uninstall
-  local label=Z names
+  # Only THIS run's own agent names must be gone; other agents on the shared test account (another run's, a person's) are noted, never a FAIL.
+  local label=Z names mine="" n left
   names="$(account_names K)"
   say "$label: the account's agent list on the server after every computer's uninstall: ${names:-could not be read}"
-  if [[ -z "$names" ]]; then fail "$label: the account's agent list could not be read from the server"
-  elif on_account K "$FOLDER" || on_account K "$FOLDER-2" || on_account K "keep-$RS" || on_account K "notes-$RS"; then fail "$label: this run's agents are still on the test account: $names"
-  elif [[ "$names" != "[]" ]]; then fail "$label: agents are left on the test account: $names"
-  else pass "$label: the server lists no agent on the test account"; fi
+  if [[ -z "$names" ]]; then fail "$label: the account's agent list could not be read from the server"; return; fi
+  for n in "$FOLDER" "$FOLDER-2" "keep-$RS" "notes-$RS"; do on_account K "$n" && mine="$mine $n"; done
+  if [[ -n "$mine" ]]; then fail "$label: this run's agents are still on the test account:$mine"
+  else pass "$label: none of this run's agents is on the test account"; fi
+  left="$(python3 -I -c 'import json,sys; print(len(json.load(sys.stdin)))' <<<"$names")"
+  ((left > 0)) && say "note: $left leftover test agents from other runs"
+  return 0
+}
+# --- the cleanup of earlier runs' leftovers (test account only): sign in fresh, switch the old test agents off with the connector
+clean_candidates() {  # clean_candidates <id>: the names to switch off, one per line (prefix + older than the minimum age)
+  account_names "$1" | python3 -I -c '
+import json, re, sys, time
+names = json.load(sys.stdin); rs = sys.argv[1]; mins = int(sys.argv[2]); now = time.time()
+pre = re.compile(r"^(e2eapp-|keep-|notes-|conn-|cl-|tester-|a2|a3|jk|used)")
+for n in names:
+    if not pre.match(n) or n.endswith("r" + rs[1:]) or n.endswith("-" + rs):
+        continue
+    m = re.search(r"r(\d{2})(\d{2})(\d{2})(\d{2})(?!\d)", n)
+    if m:
+        t = time.gmtime(now); mo, d, h, mi = map(int, m.groups())
+        try:
+            at = time.mktime(time.struct_time((t.tm_year, mo, d, h, mi, 0, 0, 0, 0))) - time.timezone
+            if at > now + 86400: at = time.mktime(time.struct_time((t.tm_year - 1, mo, d, h, mi, 0, 0, 0, 0))) - time.timezone
+        except (ValueError, OverflowError):
+            at = 0
+        if now - at < mins * 60:
+            continue
+    print(n)' "$RS" "${E2E_CLEAN_MIN_AGE_MIN:-120}"
+}
+step_clean() {
+  local save="$FOLDER" list n out sw=0 need=0 other=0
+  say "===== 0: cleanup of earlier runs' test agents (test account \"$ACCOUNT\", older than ${E2E_CLEAN_MIN_AGE_MIN:-120} min)"
+  FOLDER="cl-$RS"; make_computer CL tester-cl "cleanup-cl" "$TARGET_CATALOG" || { FOLDER="$save"; return 1; }; FOLDER="$save"
+  hold_self_update "$H_CL"
+  start CL || return 1
+  signin_typed CL "0 sign-in" || { stop; return 1; }
+  stop
+  say "0: the account's agents before: $(account_names CL)"
+  list="$(clean_candidates CL | tr '\n' ' ')"
+  for n in $list; do
+    # the connector's switch-off with this fresh person login (no model turn); datastash lets only the person say yes to it
+    out="$(ds_py CL "m.json.dumps(m.mcp_tool(m.login_token(), 'ledger_agent_switch_off', {'name': '$n', 'action': 'off'}, timeout=30))" 2>/dev/null | tail -n 1)"
+    if [[ "$out" == "[false,"* ]] && grep -qF '"switched_off"' <<<"$out"; then sw=$((sw + 1)); say "0: switched off $n"
+    elif grep -qF 'person_approval_needed' <<<"$out"; then need=$((need + 1)); say "0: $n: datastash asks the person's own yes on its confirm page (an AI can't give it); left on"
+    else other=$((other + 1)); say "0: $n: not switched off"; fi
+  done
+  say "0: ${list:+checked: $list}switched off $sw; left on, needs the person's yes: $need; other: $other"
+  say "0: the account's agents after: $(account_names CL)"
+  cleanup_agents CL "0-uninstall" || true
+  SIGNED="${SIGNED/ CL/}"
 }
 
 say "===== e2e-real (XLI-487): plugin $TARGET_VERSION against https://getdatastash.com"
 START_S=$(date +%s)
+[[ "${E2E_CLEAN:-1}" == 0 ]] || step_clean || say "0: the cleanup of earlier runs did not finish (not a FAIL of the release)"
 step_C
 step_D
 step_U
