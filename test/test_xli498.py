@@ -145,16 +145,24 @@ class RefusedOrUnanswered(SelfBindBase):
         self.answer = busy
         self.assertIsNone(ds.self_bind(self.own(), KEY))
         self.assertEqual(self.sent[1][3]["agent_proof"], first)
-        self.answer = lambda body: {"agent_id": OWN_ID.upper()}
+        self.answer = lambda body: {"agent_id": OWN_ID.upper(), "already_registered": True}
         self.assertTrue(ds.self_bind(self.own(), KEY))
         self.assertEqual(self.sent[2][3]["agent_proof"], first)
         self.assertEqual(ds.read_proof("web-app"), first)
 
-    def test_an_answer_for_another_agent_keeps_nothing(self):
-        self.answer = lambda body: {"agent_id": OTHER_ID}
-        self.assertFalse(ds.self_bind(self.own(), KEY))
-        self.assertIsNone(ds.read_proof("web-app"))
-        self.assertFalse(os.path.exists(ds.pending_proof_path("web-app")))
+    def test_anything_but_a_clear_yes_keeps_nothing(self):
+        for ans in ({"agent_id": OTHER_ID, "already_registered": True},
+                    # today's datastash (no self-bind): a plain register that asks the person to tie it
+                    {"agent_id": OWN_ID, "already_registered": True,
+                     "binding": {"state": "waiting_for_person", "session_code": "ABCDEF"}},
+                    {"agent_id": OWN_ID, "already_registered": True, "approval": "waiting_for_person"},
+                    {"agent_id": OWN_ID}, {"agent_id": OWN_ID, "registered": True}, {}, [], None):
+            self.answer = lambda body, ans=ans: ans
+            self.assertFalse(ds.self_bind(self.own(), KEY), ans)
+            self.assertIsNone(ds.read_proof("web-app"), ans)
+            self.assertFalse(os.path.exists(ds.pending_proof_path("web-app")), ans)
+            got = self.hook({"agent_id": OWN_ID})
+            self.assertTrue(got is None or "agent_proof" not in got)
 
 
 class SiblingSession(SelfBindBase):

@@ -3271,10 +3271,14 @@ def self_bind(agent, key):
         return None
     finally:
         tok = None
+    # Only a clear yes binds here: this very agent, answered as the one already registered, with no binding step and no
+    # wait for the person. Anything else (a "binding" to ask the person for, e.g. from a datastash without the self-bind;
+    # an approval wait; another agent; no answer body) is NOT bound: the pending proof is dropped, nothing is kept.
     got = ans.get("agent_id") if isinstance(ans, dict) else None
-    if not isinstance(got, str) or got.lower() != aid.lower():
+    if (not isinstance(got, str) or got.lower() != aid.lower() or ans.get("already_registered") is not True
+            or "binding" in ans or "approval" in ans):
         _drop(pending)
-        log(s, "self-bind: datastash answered another agent; nothing kept")
+        log(s, "self-bind: datastash did not answer a clear yes; nothing kept")
         return False
     os.replace(pending, proof_path(s))
     log(s, "self-bind: bound to this computer's login; connector calls now carry its proof")
