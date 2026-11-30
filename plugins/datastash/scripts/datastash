@@ -22432,6 +22432,16 @@ UNINSTALL_SERVER_DONE = "Everything on datastash is already deleted. "
 UNINSTALL_ALL_DONE_LINE = ("Done. Everything in datastash is deleted: {agents}, {workbooks} and {rows}. This computer is "
                        "signed out and the datastash plugin is uninstalled.")
 UNINSTALL_RESUME_LINE = "An uninstall stopped while {step}. "
+# XLI-511 (1.0.81): a delete that began on datastash but did not finish in one call (not_finished) is never "Nothing
+# changed": the person is told how far it got, and the run's own resume is called again, with a short wait before each
+# try, until datastash says it is all deleted. Only if it still has not finished: one line to type the uninstall again.
+UNINSTALL_FINISHING_LINE = "Not finished yet: {done}; finishing now…"
+UNINSTALL_AGAIN_LINE = ("Not finished yet ({done}): datastash could not finish just now. Type **/datastash:uninstall** "
+                        "again in a minute to finish it.")
+UNINSTALL_NOT_BEGUN_LINE = ("Not finished: datastash could not start deleting just now, so nothing was deleted yet. Type "
+                            "**/datastash:uninstall** again in a minute.")
+UNINSTALL_RESUME_WAITS = (2, 5, 10, 20)  # seconds before each automatic resume (about 40 s in all)
+_un_sleep = time.sleep  # TEST SEAM
 REMOVE_USAGE_LINE = "Not done. Type **datastash remove NAME** with the agent's name, like **datastash remove builder**."
 REMOVE_FAILED_LINE = "Not done: datastash could not be reached. Try again in a minute."
 REMOVE_SIGN_IN_LINE = ("Not done: this computer is not signed in to datastash. Type **datastash sync you@email.com** "
@@ -22521,6 +22531,51 @@ def _un_counts(run, body):
                                                                      "skills") and isinstance(v, int)}
 
 
+def _un_so_far(body, before=None):
+    """How much of the delete datastash says is done ("2 workbooks deleted so far"), from its not_finished answer; else
+    what an earlier answer said; else "still deleting"."""
+    msg = body.get("message") if isinstance(body, dict) and isinstance(body.get("message"), str) else ""
+    m = re.search(r"\b(\d{1,9}) workbooks? (?:was|were) deleted so far", msg)
+    if m:
+        n = int(m.group(1))
+        return f"{n} workbook{'' if n == 1 else 's'} deleted so far"
+    return before or "still deleting"
+
+
+def _un_finish(run, body):
+    """XLI-511 (1.0.81): datastash began the delete (the account is closing) but answered not_finished: the run's own
+    resume (its secret, no login: the closing account's login no longer works) is called again after a short wait, a few
+    times, until datastash says everything is deleted. "ok", or a code with run["why"] set."""
+    run["finishing"] = _un_so_far(body)
+    _un_save(run)
+    for wait in UNINSTALL_RESUME_WAITS:
+        _un_sleep(wait)
+        log("uninstall", f"run {run['run_id']}: resume after {wait}s")
+        try:
+            got = api_json("POST", UNINSTALL_ALL_RESUME_PATH, None,
+                           body={"run_id": run["run_id"], "secret": run["secret"]}, timeout=120)
+        except ApiError as e:
+            b = e.body if isinstance(e.body, dict) else {}
+            code = b.get("code") or b.get("error")
+            if code == "not_finished" or e.status >= 500 or e.status == 429:
+                run["finishing"] = _un_so_far(b, run["finishing"])
+                continue
+            if code == "not_resumable":  # datastash never began this delete (nothing was deleted): no "finishing" line
+                run.pop("finishing", None)
+                run["why"] = UNINSTALL_NOT_BEGUN_LINE
+                return code
+            run["why"] = server_refused(b, UNINSTALL_UNREACHABLE_LINE)  # called off on datastash (a payment arrived)
+            return code if isinstance(code, str) and re.fullmatch(r"[a-z0-9_]{1,48}", code) else "refused"
+        except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
+            continue
+        if isinstance(got, dict) and got.get("deleted") is True:
+            run["server"] = "deleted"
+            _un_counts(run, got)
+            return "ok"
+    run["why"] = UNINSTALL_AGAIN_LINE.format(done=run["finishing"])
+    return "not_finished"
+
+
 def _un_server(run, rec, typed_ms):
     """The delete on datastash: "ok" once datastash says the account is deleted, else why not (a code)."""
     if run.get("server") == "deleted":
@@ -22546,6 +22601,8 @@ def _un_server(run, rec, typed_ms):
                                body={"run_id": run["run_id"], "secret": run["secret"]}, timeout=300)
             except ApiError as e:
                 code = (e.body or {}).get("error") or (e.body or {}).get("code")
+                if code == "not_finished":
+                    return _un_finish(run, e.body)
                 if code != "not_resumable":
                     run["why"] = server_refused(e.body, UNINSTALL_UNREACHABLE_LINE)
                     return code if isinstance(code, str) and re.fullmatch(r"[a-z0-9_]{1,48}", code) else "refused"
@@ -22582,6 +22639,9 @@ def _un_server(run, rec, typed_ms):
             return "unreachable" if e.status >= 500 else "refused"
         if code in ("subscription_active", "checkout_open", "needs_sign_in"):
             run["refused"] = True  # datastash kept everything: nothing to finish
+        if code == "not_finished" and e.status == 409:
+            tok = None
+            return _un_finish(run, e.body)  # the delete began: it is finished here, never reported as "nothing changed"
         return code
     except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
         return "unreachable"  # a hang or a drop: the run's record says how far it got (the next try reads it)
@@ -22644,6 +22704,12 @@ def _un_count_text(n, one, many):
     return f"{n} {one if n == 1 else many}"
 
 
+def _un_finishing_lines(run):
+    """The "Not finished yet: ... finishing now…" line when this try had to finish a delete datastash had begun (once)."""
+    done = run.pop("finishing", None)
+    return [UNINSTALL_FINISHING_LINE.format(done=done)] if isinstance(done, str) and done else []
+
+
 def uninstall_all_step(rec, typed_ms):
     """The person's own typed yes to the uninstall question (the checker found it). The whole run, logged; plain lines
     (the Stop hook's surface shows no markdown)."""
@@ -22658,12 +22724,16 @@ def _uninstall_all_run(rec, typed_ms):
                "steps": [], "counts": {}}
     run.update(state="running", why=None)
     run.pop("refused", None)
+    run.pop("finishing", None)  # only this try's own finishing is shown
     _un_save(run)
     log("uninstall", f"run {run['run_id']}: typed yes, {'going on' if run['steps'] else 'start'}")
     got = _un_step(run, "server_delete", lambda: _un_server(run, rec, typed_ms))
+    lines = _un_finishing_lines(run)
     if got != "ok":
         run["state"] = "refused" if run.get("refused") else "stopped"
         _un_save(run)
+        if lines:  # XLI-511 (1.0.81): the delete began and part of it is done: the truth, then how to finish
+            return lines + [run.get("why") or UNINSTALL_AGAIN_LINE.format(done=_un_so_far(None))]
         if run.get("refused") or got in ("not_signed_in", "fleet_login", "not_typed", "datastash_sync_needed"):
             return [run.get("why") or UNINSTALL_SIGN_IN_LINE]
         if got == "unreachable":
@@ -22677,14 +22747,14 @@ def _uninstall_all_run(rec, typed_ms):
             _un_save(run)
             why = ("Claude Code's `claude` command was not found; run **claude plugin uninstall datastash@datastash**"
                    if got == "no_claude" else got)
-            return [UNINSTALL_STOPPED_LINE.format(step=UNINSTALL_STEP_NAMES[step], why=why, done=UNINSTALL_SERVER_DONE)]
+            return lines + [UNINSTALL_STOPPED_LINE.format(step=UNINSTALL_STEP_NAMES[step], why=why, done=UNINSTALL_SERVER_DONE)]
     _un_step(run, "done", lambda: "ok")
     run["state"] = "done"
     run.pop("secret", None)  # nothing more to tell datastash: the run's secret goes
     run.pop("posted", None)
     _un_save(run)
     c = run.get("counts") or {}
-    return [UNINSTALL_ALL_DONE_LINE.format(agents=_un_count_text(c.get("agents", 0), "agent", "agents"),
+    return lines + [UNINSTALL_ALL_DONE_LINE.format(agents=_un_count_text(c.get("agents", 0), "agent", "agents"),
                                        workbooks=_un_count_text(c.get("workbooks", 0), "workbook", "workbooks"),
                                        rows=_un_count_text(c.get("rows", 0), "row", "rows"))]
 
@@ -23275,6 +23345,8 @@ def server_refused(body, failed=None):
     msg = body.get("message") if isinstance(body.get("message"), str) else ""
     msg = re.sub(r"\s+", " ", "".join(ch for ch in msg if unicodedata.category(ch)[0] != "C")).strip()[:240]
     msg = re.sub(r"\s*Nothing changed\.?$", "", msg).rstrip(" .")
+    if code == "not_finished":  # XLI-511 (1.0.81): something was already done, so never "Nothing changed"
+        return f"Not finished yet ({msg or code}). Try again in a minute."
     return f"Not done: datastash refused it ({code}{': ' + msg if msg else ''}). Nothing changed."
 
 

@@ -431,9 +431,127 @@ class RemoveOne(Base511):
 def load_tests(loader, _tests, _pattern):
     """Only this card's own tests (the email sign-in's are run by test_email_signin.py)."""
     suite = unittest.TestSuite()
-    for cls in (UninstallAll, RemoveOne):
+    for cls in (UninstallAll, RemoveOne, NotFinished511):
         suite.addTests(cls(n) for n in loader.getTestCaseNames(cls) if n in cls.__dict__)
     return suite
+
+
+class NotFinished511(Base511):
+    """XLI-511 (1.0.81): datastash began the delete but answered not_finished (the 1.0.80 e2e: "1 workbook was deleted so
+    far ... Call again to finish"). Never "Nothing changed": how far it got, then the run's own resume until it is done."""
+
+    NF1 = {"code": "not_finished", "error": "not_finished", "run_id": "x",
+           "message": "1 workbook was deleted so far, but the rest could not be finished just now (a workbook was busy "
+                      "with another change, or storage was briefly unavailable). The account is marked for deletion, so "
+                      "nothing new can be saved to it. Call again to finish."}
+    NF3 = dict(NF1, message=NF1["message"].replace("1 workbook was", "3 workbooks were"))
+
+    def setUp(self):
+        super().setUp()
+        self.slept = []
+        self.addCleanup(setattr, ds, "_un_sleep", ds._un_sleep)
+        ds._un_sleep = self.slept.append
+        self.resumes = []  # answers for the resume calls, in order (the last one repeats)
+        inner = ds.http
+
+        def http(method, path, key=None, body=None, form=None, timeout=40, accept=None):
+            if path == ds.UNINSTALL_ALL_RESUME_PATH and self.resumes:
+                self.answers[path] = self.resumes.pop(0) if len(self.resumes) > 1 else self.resumes[0]
+            return inner(method, path, key=key, body=body, form=form, timeout=timeout, accept=accept)
+        ds.http = http
+        self.answers[ds.UNINSTALL_ALL_PATH] = (409, self.NF1)
+
+    def test_not_finished_shows_how_far_it_got_then_finishes_by_itself(self):
+        self.signed_in_with_two_agents()
+        self.resumes = [(409, self.NF3), (200, {"deleted": True, "run_id": "x", "counts": COUNTS})]
+        self.ask()
+        self.answer("yes")
+        msg = self.stop()["systemMessage"]
+        self.assertNotIn("Nothing changed", msg)
+        self.assertNotIn("refused", msg)
+        self.assertIn(ds._plain_typed(ds.UNINSTALL_FINISHING_LINE.format(done="3 workbooks deleted so far")), msg)
+        self.assertIn("Done. Everything in datastash is deleted: 3 agents, 4 workbooks and 1234 rows.", msg)
+        self.assertLess(msg.index("Not finished yet"), msg.index("Done."))
+        self.assertEqual(len(self.sent(ds.UNINSTALL_ALL_PATH)), 1)  # the delete is started once
+        resumed = self.sent(ds.UNINSTALL_ALL_RESUME_PATH)
+        self.assertEqual(len(resumed), 2)
+        self.assertTrue(all(r[2] is None and sorted(r[3]) == ["run_id", "secret"] for r in resumed))  # no login, the run's secret
+        self.assertEqual(self.slept, list(ds.UNINSTALL_RESUME_WAITS[:2]))  # a short wait before each try
+        self.assertEqual(self.run_log()["state"], "done")
+        self.assertFalse(os.path.exists(ds.CONF))
+        self.assertFalse(ds.login_present())
+        self.assertIn(("plugin", "uninstall", "datastash@datastash", "--scope", "user"), self.claude)
+
+    def test_still_not_finished_after_the_tries_one_line_to_type_uninstall_again_and_that_finishes_it(self):
+        self.signed_in_with_two_agents()
+        self.resumes = [(409, self.NF1), (503, {}), (409, self.NF3)]
+        self.ask()
+        self.answer("yes")
+        msg = self.stop()["systemMessage"]
+        self.assertNotIn("Nothing changed", msg)
+        self.assertIn(ds._plain_typed(ds.UNINSTALL_FINISHING_LINE.format(done="3 workbooks deleted so far")), msg)
+        self.assertIn(ds._plain_typed(ds.UNINSTALL_AGAIN_LINE.format(done="3 workbooks deleted so far")), msg)
+        self.assertIn('Type "/datastash:uninstall" again', msg)
+        self.assertEqual(len(self.sent(ds.UNINSTALL_ALL_RESUME_PATH)), len(ds.UNINSTALL_RESUME_WAITS))
+        self.assertEqual(self.slept, list(ds.UNINSTALL_RESUME_WAITS))
+        log = self.run_log()
+        self.assertEqual((log["state"], log["steps"][-1]["step"], log["steps"][-1]["result"]),
+                         ("stopped", "server_delete", "not_finished"))
+        self.assertNotIn("finishing", log)
+        self.assertTrue(os.path.isdir(ds.CONF))  # nothing here goes until datastash is done
+        self.assertEqual(self.claude, [])
+        # the person types /datastash:uninstall again: the same run goes on through its resume, never a second delete
+        self.calls.clear()
+        self.slept.clear()
+        self.answers[ds.UNINSTALL_ALL_STATUS_PATH] = (200, {"run_id": log["run_id"], "state": "stopped", "counts": COUNTS})
+        self.resumes = [(200, {"deleted": True, "run_id": log["run_id"], "counts": COUNTS})]
+        v = self.ask()
+        self.assertTrue(v["reason"].startswith("An uninstall stopped while deleting on datastash. "))
+        self.answer("yes")
+        msg = self.stop()["systemMessage"]
+        self.assertNotIn("Not finished", msg)
+        self.assertIn("Done. Everything in datastash is deleted", msg)
+        self.assertEqual(self.sent(ds.UNINSTALL_ALL_PATH), [])
+        self.assertEqual(len(self.sent(ds.UNINSTALL_ALL_RESUME_PATH)), 1)
+        self.assertEqual(self.run_log()["state"], "done")
+        self.assertFalse(os.path.exists(ds.CONF))
+
+    def test_a_resume_that_is_not_finished_on_the_rerun_also_finishes_by_itself(self):
+        self.signed_in_with_two_agents()
+        self.answers[ds.UNINSTALL_ALL_PATH] = (503, {})
+        self.ask()
+        self.answer("yes")
+        self.stop()
+        run = self.run_log()["run_id"]
+        self.answers[ds.UNINSTALL_ALL_STATUS_PATH] = (200, {"run_id": run, "state": "stopped", "counts": COUNTS})
+        self.resumes = [(409, self.NF1), (200, {"deleted": True, "run_id": run, "counts": COUNTS})]
+        self.ask()
+        self.answer("yes")
+        msg = self.stop()["systemMessage"]
+        self.assertIn(ds._plain_typed(ds.UNINSTALL_FINISHING_LINE.format(done="1 workbook deleted so far")), msg)
+        self.assertIn("Done. Everything in datastash is deleted", msg)
+        self.assertNotIn("Nothing changed", msg)
+        self.assertEqual(len(self.sent(ds.UNINSTALL_ALL_RESUME_PATH)), 2)
+        self.assertEqual(self.run_log()["state"], "done")
+
+    def test_not_finished_before_anything_began_says_nothing_was_deleted(self):
+        self.signed_in_with_two_agents()
+        self.answers[ds.UNINSTALL_ALL_PATH] = (409, {"code": "not_finished", "error": "not_finished", "message":
+                                                     "Skills storage is briefly unavailable, so nothing was deleted yet. "
+                                                     "Call again in a moment."})
+        self.resumes = [(409, {"error": "not_resumable", "message": "This uninstall never began deleting."})]
+        self.ask()
+        self.answer("yes")
+        msg = self.stop()["systemMessage"]
+        self.assertNotIn("finishing now", msg)
+        self.assertIn(ds._plain_typed(ds.UNINSTALL_NOT_BEGUN_LINE), msg)
+        self.assertEqual(len(self.sent(ds.UNINSTALL_ALL_RESUME_PATH)), 1)
+        self.assertTrue(os.path.isdir(ds.CONF) and ds.login_present())
+
+    def test_a_not_finished_refusal_line_never_says_nothing_changed(self):
+        line = ds.server_refused(self.NF1)
+        self.assertNotIn("Nothing changed", line)
+        self.assertTrue(line.startswith("Not finished yet ("))
 
 
 if __name__ == "__main__":
