@@ -159,17 +159,18 @@ class Listening(Base):
 
 
 class StandingYesWords(Base):
-    """The person's typed "turn off the standing yes" is saved at once (agents only ask more); "turn on the standing
-    yes" is saved only once the transcript shows the person typed it (an AI's forged hook input changes nothing)."""
+    """The person's typed "turn off the standing yes" and "turn on the standing yes" are saved only once the transcript
+    shows the person typed them (XLI-489: off too; an AI's forged hook input changes nothing)."""
 
     def setUp(self):
         super().setUp()
         self.addCleanup(lambda: ds.set_standing_yes(True))
 
-    def test_off_at_once_on_once_typed(self):
-        ctx = self.prompt("Turn off the standing yes")
+    def test_off_and_on_once_typed(self):
+        ctx = self.prompt("Turn off the standing yes")  # XLI-489: off is the person's typed line too (the checker)
         self.assertFalse(ds.standing_yes())
-        self.assertIn("standing yes is off", ctx)
+        self.assertIn(ds.CLEAN_CHECKING, ctx)
+        self.assertEqual(self.outcomes(), [ds.STANDING_OFF_SAY])
         ctx = self.prompt("turn on the standing yes.")
         self.assertTrue(ds.standing_yes())
         self.assertIn("standing yes is on", ctx)

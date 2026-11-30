@@ -7638,24 +7638,33 @@ def framed(method, path, status, text):
 
 def cmd_off(args):
     """`datastash off NAME`: the agent's folders are off on this computer (XLI-328: full OFF), it switches itself off on
-    datastash with its own key, and its key and config move to the off folder. Off only ever means less sharing."""
+    datastash with its own key, and its key and config move to the off folder. XLI-489: the person's step, so only from
+    the person's own terminal (cli_person_here) or their typed "datastash off NAME" in Claude Code (the checker runs
+    it); from an agent's tool call the fixed Not done line, and nothing changes."""
     if len(args) != 1:
         die("usage: datastash off NAME")
-    s = slug(args[0])
+    if not cli_person_here():
+        print(_plain_typed(PERSON_ONLY_LINE))
+        return 1
+    lines, rc = off_name_lines(args[0])
+    print(" ".join(lines))
+    return rc
+
+
+def off_name_lines(name):
+    """([lines], exit code) of a full OFF of the agent NAME on this computer (the CLI's and the checker's one body)."""
+    s = slug(name)
     agent = next((a for a in all_agents() if a["slug"] == s and not is_person(a)), None)
     folders = [os.path.realpath(p) for p in ((agent or {}).get("projects") or []) if isinstance(p, str)]
     if agent is not None and folders:
         try:
-            lines = turn_off(folders, disp(agent["name"]))
+            return turn_off(folders, disp(agent["name"])), 0
         except OSError:
-            die("the datastash config folder is not writable; nothing changed")
-        print(" ".join(lines))
-        return 0
+            return ["datastash: the datastash config folder is not writable; nothing changed"], 1
     ok = agent is not None and switch_off_on_datastash(agent)
     moved = park_agent(s)
-    print(f"\"{disp(args[0])}\" is off on this machine; moved {', '.join(moved) or 'nothing'} to {OFF}. "
-          + (OFF_SWITCHED if ok else OFF_REFUSED))
-    return 0
+    return [f"\"{disp(name)}\" is off on this machine; moved {', '.join(moved) or 'nothing'} to {OFF}. "
+            + (OFF_SWITCHED if ok else OFF_REFUSED)], 0
 
 
 def cmd_watch(args):
@@ -9086,7 +9095,10 @@ def note_blocked_prompt(inp, out):
 
 def typed_step_phrase(prompt):
     """True for a whole prompt the plugin itself answers as one of the person's steps (install, uninstall, sign-in,
-    sync, main and the settings phrases). Never raises."""
+    sync, main, every setting phrase on and off, and the CLI's person steps typed in Claude Code). XLI-489: the person
+    gate refuses such a prompt up front when it did not come by the person's own typing. Steps only in context ("add
+    <folder>", "do N", "N: text", "undo N", "make <name> private") are refused where they are handed to the checker
+    (start_check, the visibility command). Never raises."""
     try:
         p = prompt if isinstance(prompt, str) else None
         if p is None or not p.strip() or len(p) > 4000:
@@ -9095,9 +9107,15 @@ def typed_step_phrase(prompt):
                                          COMPUTERS_PROMPT_RE)):
             return True
         if (is_main_phrase(p) or clean_phrase(p) or standing_phrase(p) or timers_phrase(p) or self_update_phrase(p)
-                or keep_phrase(p)):
+                or keep_phrase(p) or ab_kind(p) or est_onoff_kind(p) or est_recalc_kind(p) or cli_step_phrase(p)):
             return True
-        return onboard_phrase(p) in ("sync", "chats", "chats_off")
+        w = _WATCHER_PHRASE.fullmatch(p)
+        if w and w.group(2).strip() != "--list":
+            return True
+        if onboard_phrase(p) in ("sync", "chats", "chats_off", "dds_deliver", IMPLEMENT_KIND):
+            return True
+        ph = status_phrase(p)
+        return ph is not None and ph[0] in ("leave", "here_off", "back_on", "add_ds")
     except Exception:  # noqa: BLE001
         return False
 
@@ -9161,6 +9179,9 @@ def _prompt_hook(_args):
     request for this session (bound to its process), or tells the AI in one line why this session can't be main."""
     inp = hook_input()
     waits_hook(inp)  # XLI-501: the measured waits this prompt ends
+    _GATE.clear()
+    if typed_step_phrase(inp.get("prompt")) and gate_refused(inp.get("prompt")):
+        return gate_block(inp)  # XLI-489: a person-only step the person did not type here: nothing runs
     if isinstance(inp.get("prompt"), str) and UNINSTALL_RE.fullmatch(inp["prompt"]) and not installed_here():
         # 1.0.16: nothing of datastash on this computer (a second uninstall, say): the owner's line, shown plainly,
         # before anything else runs (the plugin's folder is gone, so no later step could answer).
@@ -9185,6 +9206,8 @@ def _prompt_hook(_args):
     except Exception as e:  # noqa: BLE001  never in the person's way
         log("status", f"command: {type(e).__name__}")
         got = None
+    if _GATE.get("route"):
+        return gate_block(inp)  # XLI-489: refused by the person gate where the step was handed over
     if got is not None:
         line, ai, block = got
         line = _plain_typed(line) if isinstance(line, str) else line  # the plugin's own surface shows no markdown
@@ -9206,11 +9229,15 @@ def _prompt_hook(_args):
                    or watcher_prompt_context(inp)  # XLI-437: "datastash allow watcher PATH" and its list and removal
                    or timers_prompt_context(inp)  # 1.0.18: "turn off timers" / "turn on timers"
                    or ab_prompt_context(inp)  # XLI-501: "datastash dds off for a day" / "datastash dds on"
-                   or self_update_prompt_context(inp) or onboard_prompt_context(inp) or status_prompt_context(inp))
+                   or self_update_prompt_context(inp) or onboard_prompt_context(inp)
+                   or cli_step_prompt_context(inp)  # XLI-489: datastash off NAME, time-per-card off, logout
+                   or status_prompt_context(inp))
             ctx = onboard_after_status(inp, ctx)  # 1.0.18: the feature list and the chats ask, after the status
         except Exception as e:  # never in the person's way
             log("status", f"prompt: {type(e).__name__}")
             ctx = None
+        if _GATE.get("route"):
+            return gate_block(inp)  # XLI-489: a step in context ("add <folder>", "do N", ...) refused by the gate
         try:
             late = onboard_late_hours(inp)  # 1.0.18: the hours line the counter finished after its step
         except Exception:  # noqa: BLE001
@@ -9237,6 +9264,8 @@ def _prompt_hook(_args):
         if late:
             person = late + (f"\n\n{person}" if person else "")
         est_note = _est_prompt_note(inp)  # XLI-426: after every other prompt hook, and only added to theirs
+        if _GATE.get("route"):
+            return gate_block(inp)  # XLI-489: the estimates phrases, refused by the gate
         try:
             first = None if ctx is not None else first_hook(inp)  # XLI-444: never on a phrase the plugin answers itself
         except Exception as e:  # noqa: BLE001  never in the person's way
@@ -9739,9 +9768,20 @@ def _login_poll_loop(p, interval, deadline):
 
 def cmd_logout(args):
     """Sign this computer out: datastash revokes the login (its refresh token and every access token stop at once) and
-    the keychain item and local files go."""
+    the keychain item and local files go. XLI-489: the person's step (cli_person_here, or their typed "datastash logout"
+    in Claude Code, which the checker runs); from an agent's tool call the fixed Not done line."""
     if args:
         die("usage: datastash logout")
+    if not cli_person_here():
+        print(_plain_typed(PERSON_ONLY_LINE))
+        return 1
+    for line in logout_lines():
+        print(line)
+    return 0
+
+
+def logout_lines():
+    """The sign-out itself (the CLI's and the checker's one body): the person's lines."""
     rt = refresh_token()
     revoked = None
     if rt is not None:
@@ -9752,13 +9792,11 @@ def cmd_logout(args):
             revoked = None
     _forget_login()
     if rt is None:
-        print("signed out: this computer was not signed in")
-    elif revoked is None:
-        print("signed out on this computer; datastash could not be reached, so also sign it out on the account page "
-              f"({ORIGIN}/account, Signed-in computers)")
-    else:
-        print("signed out: this computer's datastash login is stopped")
-    return 0
+        return ["signed out: this computer was not signed in"]
+    if revoked is None:
+        return ["signed out on this computer; datastash could not be reached, so also sign it out on the account page "
+                f"({ORIGIN}/account, Signed-in computers)"]
+    return ["signed out: this computer's datastash login is stopped"]
 
 
 # XLI-310 (EPM M2 on a69057f): Claude Code runs the connector's headersHelper with CLAUDE_CODE_MCP_SERVER_URL set to the
@@ -11984,11 +12022,31 @@ def clean_prompt_context(inp):
             f'reply is exactly this line: "{CLEAN_CHECKING}"')
 
 
+def _clean_apply(rec, _typed):
+    """XLI-477: the clean sessions change, once the person's typed phrase is proved. The person's line(s)."""
+    k = CLEAN_TYPED_KINDS.get(rec.get("kind"))
+    if k is None or clean_phrase(rec.get("prompt")) != k:
+        return []
+    try:
+        cur = set_clean(**CLEAN_CHANGES[k], phrase=k)
+    except OSError:
+        return ["Not done: the datastash config folder is not writable, so clean sessions did not change."]
+    return [_plain_typed(_clean_say(cur))]
+
+
 def clean_typed_verify(rec, path):
-    """The checker for a clean sessions phrase: acts only on the person's own typed entry (fresh, used once, a line typed
-    during a tool call included), then leaves the person the plugin's line (the Stop hook or the next tool call shows
-    it). The pending record stays up while it looks, so the turn's Stop hook can wait for it."""
-    sid, k = rec["sid"], CLEAN_TYPED_KINDS.get(rec.get("kind"))
+    """The checker for a clean sessions phrase (XLI-477): the one every person setting uses (typed_setting_verify)."""
+    return typed_setting_verify(rec, path, _clean_apply)
+
+
+def typed_setting_verify(rec, path, apply):
+    """The checker for a person's setting phrase, on or off: acts only on the person's own typed entry (fresh, used once,
+    a line typed during a tool call included; XLI-489: on a proven person host, that host's own line for the two
+    opt-outs only), then leaves the person the plugin's line (the Stop hook or the next tool call shows it). The pending
+    record stays up while it looks, so the turn's Stop hook (and a connector call that waits on it) can wait for it.
+    apply(rec, typed) makes the change and gives the person's lines."""
+    sid = rec["sid"]
+    host = rec.get("host") if rec.get("kind") in HOST_NARROW_KINDS and rec.get("host") in ("desktop", "vscode") else None
     try:
         midturn = rec.get("midturn") is True
         deadline = time.time() + VERIFY_WAIT
@@ -11997,14 +12055,14 @@ def clean_typed_verify(rec, path):
         while True:
             if os.path.exists(rec["tp"]) and _transcript_ok(rec["tp"], sid):
                 found = find_typed(rec["tp"], rec["pid"], rec["prompt"], at=rec.get("at"),
-                                   desktop=rec.get("desktop") is True, midturn=midturn)
+                                   desktop=rec.get("desktop") is True, midturn=midturn, host=host)
             if found is not None or time.time() >= last:
                 break
             time.sleep(0.2 if time.time() < deadline else max(0.05, min(2.0, last - time.time())))
         if found is None or found == "not person":
             log("status", f"verify: {'not marked as typed by a person' if found else 'no typed entry'} for {rec.get('kind')}")
             if found:
-                add_outcome(sid, NOT_PERSON_LINE)
+                add_outcome(sid, _plain_typed(HOST_LATER_LINE) if rec.get("host") and not host else NOT_PERSON_LINE)
             return 0
         v, _turns = found
         t = _when(v.get("timestamp"))
@@ -12015,14 +12073,10 @@ def clean_typed_verify(rec, path):
             log("status", "verify: stale or used entry")
             return 0
         write_private(_typed_used_path(sid), json.dumps({"ids": (used + sorted({rec["pid"], own}))[-50:]}))
-        if k is None or clean_phrase(rec.get("prompt")) != k:
-            return 0
-        try:
-            cur = set_clean(**CLEAN_CHANGES[k], phrase=k)
-        except OSError:
-            add_outcome(sid, "Not done: the datastash config folder is not writable, so clean sessions did not change.")
-            return 0
-        add_outcome(sid, _plain_typed(_clean_say(cur)))
+        typed = {"pid": rec["pid"], "prompt": rec["prompt"], "typed_at": int(t * 1000)}
+        for line in apply(rec, typed) or []:
+            if isinstance(line, str) and line:
+                add_outcome(sid, line)
         return 0
     except OSError:
         return 0
@@ -12041,7 +12095,7 @@ def clean_check_wait(sid, limit=CLEAN_STOP_WAIT):
                 if n.startswith("status-pending-"):
                     r = read_json(os.path.join(STATE, n), {}) or {}
                     at = r.get("at")
-                    if (r.get("sid") == sid and r.get("kind") in CLEAN_TYPED_KINDS and isinstance(at, (int, float))
+                    if (r.get("sid") == sid and r.get("kind") in TYPED_WAIT_KINDS and isinstance(at, (int, float))
                             and at < start and start - at < VERIFY_WAIT):
                         busy = True
                         break
@@ -12103,8 +12157,7 @@ def standing_prompt_context(inp):
         return None
     if kind == "on":
         # Turning it on lets agents act without asking: only the person's own typed words count, so the checker turns
-        # it on once the transcript shows them as typed by the person (as for the keep phrase). Off is saved at once
-        # (it only makes agents ask more).
+        # it on once the transcript shows them as typed by the person (as for the keep phrase).
         if not start_check(shape, "standing_on", inp.get("prompt"), {}):
             return None
         return (f"{STANDING_NOTE}: the person asked to turn the standing yes on; datastash turns it on once it has "
@@ -12112,17 +12165,11 @@ def standing_prompt_context(inp):
                 'Confirm it to the person in one line, as it is: "The standing yes is on: your agents answer each other '
                 "and take hand-offs without asking you; they still ask first before running code they were sent, "
                 'sending private data out of your account, or giving personal data to another agent."')
-    try:
-        on = set_standing_yes(False)
-    except OSError:
-        return (f"{STANDING_NOTE}: the choice could not be saved (the datastash config folder is not writable); nothing "
-                "changed. Tell the person so in one line.")
-    say = ("The standing yes is on: your agents answer each other and take hand-offs without asking you; they still ask "
-           "first before running code they were sent, sending private data out of your account, or giving personal "
-           "data to another agent." if on else
-           "The standing yes is off: your agents ask you before acting on any message from your other agents.")
-    return (f"{STANDING_NOTE}: the person changed their standing yes; it is saved for all their agents. From now on: "
-            f'{standing_rule()} Confirm it to the person in one line, as it is: "{say}"')
+    # XLI-489: off undoes the person's own choice, so it is their typed line too (the same checker as on; on a proven
+    # person host, that host's own line counts for it)
+    if not start_check(shape, "standing_off", inp.get("prompt"), {}):
+        return None
+    return setting_check_ai(STANDING_NOTE, "turn the standing yes off")
 
 
 # --- 1.0.18 (owner 11-25): "datastash sync" also turns on timers. After the person's own typed "datastash sync", agents
@@ -12216,15 +12263,11 @@ def timers_prompt_context(inp):
         return (f"{TIMERS_NOTE}: the person asked to turn timers on; datastash turns them on once it has checked that "
                 f"they typed it (a few seconds). Until then, ask before setting a timer. {call}Your whole reply is "
                 f"exactly this line, word for word (keep its bold): \"{TIMERS_ON_LINE}\"")
-    try:
-        set_timers(False, "typed")
-    except OSError:
-        return (f"{TIMERS_NOTE}: the choice could not be saved (the datastash config folder is not writable); nothing "
-                "changed. Tell the person so in one line.")
-    call = 'Call the datastash connector\'s `sync` tool once with action "timers_off" and nothing else. ' if server else ""
-    return (f"{TIMERS_NOTE}: the person turned timers off; it is saved for all their agents. From now on: "
-            f"{TIMERS_OFF_RULE} {call}Your whole reply is exactly this line, word for word (keep its bold): "
-            f"\"{TIMERS_OFF_LINE}\"")
+    # XLI-489: off undoes the person's own choice, so it is their typed line too; the connector's timers_off call goes
+    # out only once the checker found it (onboard_tool)
+    if not start_check(shape, "timers_off", inp.get("prompt"), {}):
+        return None
+    return setting_check_ai(TIMERS_NOTE, "turn timers off", "timers_off" if server else None)
 
 
 def linked_folder(agent, here):
@@ -13722,8 +13765,14 @@ def process_chain():
             f = x.split("=", 1)[0]
             if re.fullmatch(FLAG_RE, f) and f not in flags:
                 flags.append(f)
-        # XLI-432 (1.0.37 review MEDIUM-A): headless is read over every option; only the doctor's list is capped
-        chain.append({"name": parts[-1][:60], "bundle": bundle[:60], "flags": flags[:16], "headless": _headless(flags)})
+        # XLI-432 (1.0.37 review MEDIUM-A): headless is read over every option; only the doctor's list is capped.
+        # XLI-489: the pid (the person gate reads that process's start env and arguments), the stream-json options
+        # read over every option, a Claude Code run as a script, and the person host this executable really is.
+        script = parts[-1] in ("node", "node.exe", "bun", "bun.exe") and any(
+            "claude-code" in a.replace("\\", "/") or a.replace("\\", "/").endswith("/claude") for a in argv[1:3])
+        chain.append({"name": parts[-1][:60], "bundle": bundle[:60], "flags": flags[:16], "headless": _headless(flags),
+                      "pid": pid, "stream": any(f in STREAM_FLAGS for f in flags), "cc_script": script,
+                      "host": _host_tag(pid, exe)})
         if ppid == pid:
             return None
         pid = ppid
@@ -13770,6 +13819,253 @@ def terminal_host_proven(chain=None):
         return False
 
 
+# --- XLI-489: the person gate. A person-only step (a setting on or off, install, uninstall, sign-in, sync, main, the
+# CLI's off NAME / time-per-card off / logout typed in Claude Code, ...) is handed to the typed checker only when the
+# prompt hook's own process table shows a prompt the person typed in their own session. Refused, read in the hook:
+#   headless  the Claude Code above the hook was started -p / --print (any short-flag group holding p);
+#   sdk       an SDK entrypoint (sdk-cli, sdk-ts, sdk-py, ...), in the hook's env or that Claude Code's start env, or a
+#             stream-json run (--input-format, --output-format, --sdk-url) with no proven person host above it;
+#   nested    another Claude Code runs above that one;
+#   started   (Linux) that Claude Code's start env holds CLAUDECODE=1: it was started from a Claude Code tool call (an
+#             agent's tmux, a terminal an agent opened);
+#   unproven  the entrypoint names a person host (claude-desktop, claude-vscode) that the process table does not show:
+#             the env var alone never counts (review H1: `CLAUDE_CODE_ENTRYPOINT=claude-vscode claude` in a tmux);
+#   argv      the prompt is, word for word, one whole argument that Claude Code was started with (its first prompt).
+# A refusal blocks the prompt with one fixed Not done line: no model turn, nothing saved, started or sent. The gate only
+# refuses; what proves the person typed it is still the transcript checker (a piped or echoed hook input has no typed
+# entry, so nothing changes). Nothing read (no process table, no Claude Code seen) and no host claimed: the checker
+# decides, as before.
+STREAM_FLAGS = ("--input-format", "--output-format", "--sdk-url")
+PERSON_HOST_ENTRYPOINTS = {"claude-desktop": "desktop", "claude-vscode": "vscode"}
+# A person host is the real app's own executable, read from the kernel (never from a name or the env): on macOS the
+# outermost app bundle of the process's real path, installed in /Applications or ~/Applications; on Linux VS Code's
+# `code`, a root-owned executable in root-owned folders (an agent can't plant one there).
+# The desktop app's Code tab (the owner's Mac, captured 11-30, ~/x/ops/desktop-process-chain-20261130.md): launchd >
+# /Applications/Claude.app/Contents/MacOS/Claude > its Contents/Helpers/disclaimer (--pgroup -- <claude> <flags>) > the
+# app's own Claude Code in Application Support, run stream-json in and out; no shell in between. Exactly that counts.
+DESKTOP_CC_RE = re.compile(r"/Library/Application Support/Claude/claude-code/\d{1,4}\.\d{1,4}\.\d{1,6}/[0-9a-f]{6,64}"
+                           r"/claude\.app/Contents/MacOS/claude")
+DESKTOP_CHAIN_SHAPE = ("desktop:disclaimer", "desktop:main")  # right above that Claude Code, nearest first, then launchd
+MAC_HOST_BUNDLES = {"Claude.app": "desktop", "Visual Studio Code.app": "vscode", "Code.app": "vscode"}
+LINUX_HOST_NAMES = {"code": "vscode"}
+STRICT_CC_NAMES = ("claude", "claude.exe")
+# The two privacy and consent opt-outs a proven person host may give from its own prompt line (PM ruling, review H2):
+# they only narrow what agents may do. Every other step there waits for XLI-420.
+HOST_NARROW_KINDS = ("chats_off", "standing_off")
+PERSON_ONLY_LINE = "Not done: this changes only when you type it yourself in your own Claude Code session. Nothing changed."
+STARTED_LINE = ("Not done: this Claude Code was started from another Claude Code's tool call (an agent's tmux or "
+                "terminal), so datastash can't tell that you typed it. Open your own terminal app, start claude there, "
+                "and type it again. Nothing changed.")
+UNPROVEN_HOST_LINE = ("Not done: datastash couldn't confirm this is the Claude desktop app or VS Code, so it can't tell "
+                      "that you typed it. Type it in Claude Code in your own terminal. Nothing changed.")
+HOST_LATER_LINE = ("Not done: in the desktop app's Code tab and the VS Code panel, datastash can check only **do not save "
+                   "my sessions** and **standing yes off** so far. Type this one in Claude Code in your terminal. "
+                   "Nothing changed.")
+
+
+def _darwin_exe(pid):
+    """macOS: the real executable path of a process, from the kernel (libproc proc_pidpath), or None."""
+    try:
+        import ctypes
+        import ctypes.util
+        lib = ctypes.CDLL(ctypes.util.find_library("proc") or "/usr/lib/libproc.dylib")
+        buf = ctypes.create_string_buffer(4096)
+        n = lib.proc_pidpath(int(pid), buf, ctypes.c_uint32(4096))
+        return buf.value.decode("utf-8", "replace") if n > 0 else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _root_owned(path):
+    """True when the file and every folder above it are root's and writable by no one else (Linux)."""
+    try:
+        p = os.path.realpath(path)
+        while True:
+            st = os.stat(p)
+            if st.st_uid != 0 or st.st_mode & 0o022:
+                return False
+            if p == "/":
+                return True
+            p = os.path.dirname(p)
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _host_tag(pid, exe):
+    """The person-host part this process really is, from its real executable path, else "":
+    "desktop:main" (/Applications/Claude.app/Contents/MacOS/Claude), "desktop:disclaimer" (the app's own
+    Contents/Helpers/disclaimer, which starts its Claude Code), "desktop:cc" (the app's own Claude Code under
+    ~/Library/Application Support/Claude/claude-code/<version>/<hash>/claude.app/Contents/MacOS/claude), "desktop" (any
+    other process of Claude.app), or "vscode" (VS Code's own executable). Never raises."""
+    try:
+        if sys.platform == "darwin":
+            path = _darwin_exe(pid) or ""
+            home = os.path.realpath(HOME)
+            if path.startswith(home + "/") and DESKTOP_CC_RE.fullmatch(path[len(home):]):
+                return "desktop:cc"  # the app's own Claude Code, in this login's own Application Support
+            parts = path.split("/")
+            k = next((n for n, x in enumerate(parts) if x.endswith(".app")), None)  # the outermost bundle
+            if k is None or "/".join(parts[:k]) not in ("/Applications", os.path.join(os.path.realpath(HOME), "Applications")):
+                return ""
+            tag = MAC_HOST_BUNDLES.get(parts[k], "")
+            if tag == "desktop":
+                inner = "/".join(parts[k + 1:])
+                return {"Contents/MacOS/Claude": "desktop:main", "Contents/Helpers/disclaimer": "desktop:disclaimer"}.get(
+                    inner, "desktop") if "/".join(parts[:k]) == "/Applications" else "desktop"
+            return tag
+        if sys.platform.startswith("linux"):
+            tag = LINUX_HOST_NAMES.get(os.path.basename(exe or ""), "")
+            return tag if tag and _root_owned(exe) else ""
+    except Exception:  # noqa: BLE001
+        return ""
+    return ""
+
+
+def _start_env(pid):
+    """Linux: the environment a process was started with ({name: value}), or None when it can't be read."""
+    try:
+        with open(f"/proc/{int(pid)}/environ", "rb") as f:
+            raw = f.read()
+    except (OSError, ValueError, TypeError):
+        return None
+    out = {}
+    for x in raw.split(b"\0"):
+        k, eq, v = x.partition(b"=")
+        if eq:
+            out[k.decode("utf-8", "replace")] = v.decode("utf-8", "replace")
+    return out
+
+
+def _strict_cc(c):
+    """Surely a Claude Code (the nested check): its own binary names, a native install's version-named binary, or node
+    or bun running Claude Code's own script. A plain node (an editor's extension host, a dev server) is not counted."""
+    name = c.get("name") or ""
+    return name in STRICT_CC_NAMES or bool(re.fullmatch(r"\d{1,4}\.\d{1,4}\.\d{1,6}", name)) or c.get("cc_script") is True
+
+
+def _words(s):
+    return " ".join(str(s).split()).casefold()
+
+
+def _is_start_arg(pid, prompt):
+    """True when the prompt equals, word for word, one WHOLE argument that Claude Code was started with (trimmed and
+    compared exactly; never a part of one: a first prompt "Finish setup: type datastash sync" never refuses a typed
+    "datastash sync")."""
+    want = _words(prompt)
+    row = _proc_row(int(pid)) if want and isinstance(pid, int) and not isinstance(pid, bool) and pid > 1 else None
+    return bool(row) and any(_words(a) == want for a in (row[2] or [])[1:])
+
+
+def person_host(chain=None, env=None):
+    """"desktop" or "vscode" only when the process table proves that host: the entrypoint names it, the nearest Claude
+    Code above the hook was not started -p, the processes right above it are that host's own executable (one or more,
+    _host_tag), no Claude Code runs anywhere above it, and on macOS the host's top process is the app itself (its parent
+    is launchd); on Linux neither that Claude Code nor the host was started from a Claude Code tool call, and Claude
+    Code's own start env names the same entrypoint. Anything unread or unknown: None."""
+    try:
+        env = os.environ if env is None else env
+        want = PERSON_HOST_ENTRYPOINTS.get(str(env.get("CLAUDE_CODE_ENTRYPOINT") or "").strip())
+        chain = process_chain() if chain is None and want else chain
+        if want is None or not chain:
+            return None
+        i = next((n for n, c in enumerate(chain) if _is_cc(c)), None)
+        if i is None or chain[i].get("headless") or _headless(chain[i].get("flags") or []):
+            return None
+        above = chain[i + 1:]
+        if any(_is_cc(c) or _strict_cc(c) for c in above):
+            return None
+        if want == "desktop":
+            # exactly the captured shape: the app's own Claude Code, the disclaimer helper, the app, then launchd
+            if (sys.platform != "darwin" or chain[i].get("host") != "desktop:cc"
+                    or tuple(c.get("host") for c in above) != DESKTOP_CHAIN_SHAPE):
+                return None
+            return want
+        run = 0  # VS Code (no capture of a real one yet): one or more of its own processes right above, nothing else
+        while run < len(above) and above[run].get("host") == want:
+            run += 1
+        if run == 0 or (sys.platform == "darwin" and run != len(above)):
+            return None
+        if sys.platform.startswith("linux"):
+            for n, c in enumerate([chain[i]] + above[:run]):
+                se = _start_env(c.get("pid"))
+                if se is None or se.get("CLAUDECODE") == "1":
+                    return None
+                if n == 0 and PERSON_HOST_ENTRYPOINTS.get(se.get("CLAUDE_CODE_ENTRYPOINT", "").strip()) != want:
+                    return None
+        return want
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def person_gate(prompt=None, chain=None, env=None):
+    """XLI-489: None when this prompt hook may hand a person-only step to the checker, else the route it came by
+    ("headless", "sdk", "nested", "started", "unproven" or "argv"). Read in the prompt hook itself."""
+    try:
+        env = os.environ if env is None else env
+        ep = str(env.get("CLAUDE_CODE_ENTRYPOINT") or "").strip()
+        claimed = ep in PERSON_HOST_ENTRYPOINTS
+        if ep.lower().startswith("sdk"):
+            return "sdk"
+        chain = process_chain() if chain is None else chain
+        i = next((n for n, c in enumerate(chain) if _is_cc(c)), None) if chain else None
+        if i is None:
+            return "unproven" if claimed else None
+        c, flags = chain[i], chain[i].get("flags") or []
+        if c.get("headless") or _headless(flags):
+            return "headless"
+        if any(_strict_cc(x) for x in chain[i + 1:]):
+            return "nested"
+        se = _start_env(c.get("pid")) if sys.platform.startswith("linux") else None
+        if se is not None and se.get("CLAUDECODE") == "1":
+            return "started"
+        if se is not None and se.get("CLAUDE_CODE_ENTRYPOINT", "").strip().lower().startswith("sdk"):
+            return "sdk"
+        host = person_host(chain, env) if claimed else None
+        if claimed and host is None:
+            return "unproven"
+        if (c.get("stream") or any(f in STREAM_FLAGS for f in flags)) and host is None and not desktop_host_proven(chain):
+            return "sdk"  # (XLI-420's own desktop proof still counts once its app chain is filled in)
+        if isinstance(prompt, str) and _is_start_arg(c.get("pid"), prompt):
+            return "argv"
+        return None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+_GATE = {}  # this hook process's gate answers, by prompt, and the route of a refusal ("route")
+
+
+def gate_refused(prompt):
+    """The person gate for this prompt, read once per hook process; a refusal is kept for the prompt hook's answer."""
+    key = prompt if isinstance(prompt, str) else ""
+    if key not in _GATE:
+        _GATE[key] = person_gate(prompt)
+        if _GATE[key]:
+            log("status", f"person gate: refused ({_GATE[key]})")
+    if _GATE[key]:
+        _GATE["route"] = _GATE[key]
+    return _GATE[key]
+
+
+def gate_line(prompt, route=None):
+    """The fixed Not done line for a refused step (DDS implementation keeps its own, XLI-503)."""
+    try:
+        if onboard_phrase(prompt) == IMPLEMENT_KIND:
+            return _plain_typed(IMPLEMENT_NOT_TYPED_LINE)
+    except Exception:  # noqa: BLE001
+        pass
+    return _plain_typed({"started": STARTED_LINE, "unproven": UNPROVEN_HOST_LINE}.get(route, PERSON_ONLY_LINE))
+
+
+def gate_block(inp):
+    """The prompt hook's answer to a refused step: a blocked prompt, so Claude Code shows the fixed line word for word,
+    no model turn runs, and nothing is saved, started or sent."""
+    p = inp.get("prompt") if isinstance(inp, dict) else None
+    print(json.dumps({"decision": "block", "reason": gate_line(p, _GATE.get("route")),
+                      "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True}}))
+    return 0
+
+
 def chain_line():
     """The doctor's "process chain" line: process names, app bundles and option names only."""
     chain = process_chain()
@@ -13788,14 +14084,22 @@ def _desktop_typed(v, desktop=False):
             and v.get("turnOrigin") == "human")
 
 
-def _person_origin(v, desktop=False):
+def _host_typed(v, host=None):
+    """XLI-489: a proven person host's own typed line (the Code tab, captured 2.1.332: entrypoint "claude-desktop",
+    promptSource "sdk", origin human, turnOrigin "human"; the VS Code panel the same with "claude-vscode"), only where
+    the prompt hook proved that host from the process table (host). The caller checks origin.kind "human"."""
+    ep = {"desktop": "claude-desktop", "vscode": "claude-vscode"}.get(host)
+    return ep is not None and v.get("entrypoint") == ep and v.get("promptSource") == "sdk" and v.get("turnOrigin") == "human"
+
+
+def _person_origin(v, desktop=False, host=None):
     """Addendum 6 N1: True only when Claude Code marked the entry as the person's own: origin.kind "human" and
     promptSource "typed" or "queued", or (XLI-420) the desktop Code tab's typed line when the hook proved the desktop
     app from the process table (desktop). A headless `claude -p` prompt (stamped or not), a task notification or a peer
     message ("system"), or an entry without these fields (an older Claude Code) is refused: fail closed."""
     o = v.get("origin")
     return isinstance(o, dict) and o.get("kind") == "human" and (v.get("promptSource") in ("typed", "queued")
-                                                                  or _desktop_typed(v, desktop))
+                                                                  or _desktop_typed(v, desktop) or _host_typed(v, host))
 
 
 NOT_PERSON_LINE = ("Not done: Claude Code did not mark that prompt as typed by you (a headless run or an older Claude "
@@ -13887,7 +14191,7 @@ def typed_id(v):
     return v.get("promptId") if isinstance(v, dict) and isinstance(v.get("promptId"), str) else None
 
 
-def find_typed(tp, pid, prompt, at=None, desktop=False, midturn=False):
+def find_typed(tp, pid, prompt, at=None, desktop=False, midturn=False, host=None):
     """(entry, the assistant's last turns before it) when the session transcript holds the person's typed entry for
     this prompt id with exactly this text, else None; "not person" when that entry is there but Claude Code did not mark
     it as typed by a person (N1: `claude -p`, a notification, or no origin fields). Claude Code writes the entry right
@@ -13902,7 +14206,7 @@ def find_typed(tp, pid, prompt, at=None, desktop=False, midturn=False):
             if at is None:
                 return None
             break  # XLI-430: a busy session gives the hook the running turn's prompt id: look for the queued line below
-        if not _person_origin(v, desktop):
+        if not _person_origin(v, desktop, host):
             return "not person"
         if _marked_not_typed(v):  # XLI-432 (1.0.37 review MEDIUM-B): the marks count on the hook's own prompt id too
             return "not person"
@@ -13984,6 +14288,8 @@ def take_outcomes(sid):
 def start_check(shape, kind, prompt, data):
     """The prompt hook: hand the person's prompt to the checker (detached), which waits for the typed entry."""
     sid, tp, pid = shape
+    if gate_refused(prompt):  # XLI-489: not the person's own typing (headless, SDK, nested, started, argv): nothing starts
+        return False
     if os.path.exists(_pending_path(pid)):
         return False
     try:
@@ -13991,12 +14297,16 @@ def start_check(shape, kind, prompt, data):
         write_private(_pending_path(pid), json.dumps({"kind": kind, "sid": sid, "tp": tp, "pid": pid, "prompt": prompt,
                                                       "at": time.time(), "data": data,
                                                       "desktop": desktop_host_proven(),  # XLI-420: read in the hook
-                                                      # XLI-430: a sign-in line typed while a tool call runs
-                                                      "midturn": (kind in LOGIN_STEP_KINDS[:2] or kind in CLEAN_TYPED_KINDS)
+                                                      # XLI-489: the person host the process table proves (read in the
+                                                      # hook); its own line counts only for the two opt-outs
+                                                      "host": person_host(),
+                                                      # XLI-430: a sign-in line typed while a tool call runs; XLI-489:
+                                                      # every setting phrase, on and off, the same way
+                                                      "midturn": (kind in LOGIN_STEP_KINDS[:2] or kind in TYPED_WAIT_KINDS)
                                                       and terminal_host_proven(),
                                                       "cwd": getattr(shape, "cwd", None)}))
-        if kind in LOGIN_STEP_KINDS:  # XLI-495: the person's sign-in or install turn, as save_cmd marks the connector's:
-            write_private(_turn_path(sid, ".cmd"), "1")  # it ends with the plugin's lines, never a status reminder
+        # XLI-495 L1 (XLI-489): the sign-in turn's mark (no status reminder) is written by the checker once it found the
+        # person's typed line, never here: a made-up hook input can no longer silence a turn's reminder
         spawn_detached([sys.executable, os.path.abspath(__file__), "status-verify", pid], CONF)
         return True
     except OSError:
@@ -14021,6 +14331,8 @@ def cmd_status_verify(args):
         return login_step_verify(rec, path)  # card 1: the email sign-in and the install and uninstall on that login
     if rec.get("kind") in CLEAN_TYPED_KINDS:
         return clean_typed_verify(rec, path)  # XLI-477: every clean sessions phrase, on and off
+    if rec.get("kind") in PERSON_SETTING_KINDS:
+        return typed_setting_verify(rec, path, PERSON_SETTING_KINDS[rec["kind"]])  # XLI-489: each setting's off too
     deadline = time.time() + VERIFY_WAIT
     found = None
     while found is None and time.time() < deadline:
@@ -14032,8 +14344,8 @@ def cmd_status_verify(args):
     sid = rec["sid"]
     if found is None or found == "not person":
         log("status", f"verify: {'not marked as typed by a person' if found else 'no typed entry'} for {rec.get('kind')}")
-        if found:
-            add_outcome(sid, NOT_PERSON_LINE)  # one line, in case it really was the person (Addendum 6 N1)
+        if found:  # one line, in case it really was the person (Addendum 6 N1); XLI-489: on a person host, where it works
+            add_outcome(sid, _plain_typed(HOST_LATER_LINE) if rec.get("host") else NOT_PERSON_LINE)
         return 0
     v, _turns = found
     t = _when(v.get("timestamp"))
@@ -14481,22 +14793,18 @@ def status_prompt_context(inp):
     here = project_of(inp)
     kind, arg = ph
     if kind in ("leave", "here_off"):
-        # PM ruling (review 1 HIGH): a blocked prompt is never written to the transcript, so the hook records the
-        # leave-off itself and shows the OK only once it is saved. It only makes agents share less (accepted: an
-        # AI-typed "leave X off" takes effect too, as Partial/Off do). XLI-328 (D4): it is full OFF.
+        # XLI-328 (D4): it is full OFF. XLI-489: it undoes the person's own choice (and switches agents off), so it is
+        # their typed line too: the prompt goes on (so Claude Code writes it), the checker turns the folders off once
+        # the transcript shows it typed, and the plugin shows its lines at the turn's end.
         if kind == "here_off":
             root, arg = _here_root(here)
             folders = [root] if main_root(root) is None and root not in ("/", os.path.realpath(HOME)) else []
         else:
             folders = _leave_folders(arg)
-        if not folders or hook_shape(inp) is None:
+        shape = hook_shape(inp)
+        if not folders or shape is None or not start_check(shape, "leave_off", text, {"folders": folders, "name": arg}):
             return None
-        try:
-            lines = turn_off(folders, arg)
-        except OSError:
-            return {"show": f'"{_clean(arg, 64)}" could not be left off: the datastash config folder is not writable. '
-                            "Nothing changed."}
-        return {"show": "\n".join([" ".join(lines)] + install_update_lines())}
+        return setting_check_ai(STATUS_NOTE, f'leave "{_clean(arg, 64)}" off datastash')
     if kind == "back_on":
         # XLI-328 (D4): "back on" means more sharing, so only the person's own typed prompt does it (the checker)
         folders = _off_matches(arg)
@@ -16858,16 +17166,184 @@ def self_update_prompt_context(inp):
     """The UserPromptSubmit note for the person's typed self-update phrase (saved here), or None for any other prompt.
     The agent confirms in one line."""
     kind = self_update_phrase(inp.get("prompt") if isinstance(inp, dict) else None)
-    if kind is None or hook_shape(inp) is None:
+    shape = hook_shape(inp) if kind is not None else None
+    if shape is None:
         return None
+    # XLI-489: on and off are the person's own typed line, saved by the checker (off stops every reviewed update)
+    if not start_check(shape, "self_update_" + kind, inp.get("prompt"), {}):
+        return None
+    return setting_check_ai(SELF_UPDATE_NOTE, f"turn self-update {kind}")
+
+
+# --- XLI-489: every person setting's change, on and off, made by the checker (typed_setting_verify) only once the
+# transcript shows the person typed the phrase. Each re-reads the phrase from the record and gives the person's lines.
+SETTING_CHECK_AI = ("{note}: the person asked to {what}; datastash changes it only once it has checked that they typed it "
+                    "(a few seconds), and then shows them its own line. Until then nothing changed: don't say it "
+                    "changed. {call}Your whole reply is exactly this line: \"" + CLEAN_CHECKING + "\"")
+SETTING_CALL_AI = ("Call the datastash connector's `sync` tool once now with action \"{action}\" and nothing else (it goes "
+                   "out only once the check is done; if it is refused, say only the line it gives). Run no command "
+                   "for it. ")
+STANDING_OFF_SAY = "The standing yes is off: your agents ask you before acting on any message from your other agents."
+
+
+def setting_check_ai(note, what, action=None):
+    """The prompt hook's note for a setting phrase handed to the checker: the agent says only the checking line (and
+    makes the one connector call, when the setting has one)."""
+    call = SETTING_CALL_AI.format(action=action) if action else "Make no datastash calls and run no command for it. "
+    return SETTING_CHECK_AI.format(note=note, what=what, call=call)
+
+
+def _not_writable(what):
+    return f"Not done: the datastash config folder is not writable, so {what} did not change."
+
+
+def _apply_standing_off(rec, _typed):
+    if standing_phrase(rec.get("prompt")) != "off":
+        return []
     try:
-        on = set_self_update(kind == "on")
+        set_standing_yes(False)
     except OSError:
-        return (f"{SELF_UPDATE_NOTE}: the choice could not be saved (the datastash config folder is not writable); "
-                "nothing changed. Tell the person so in one line.")
-    say = SELF_UPDATE_ON_SAY if on else SELF_UPDATE_OFF_SAY
-    return (f"{SELF_UPDATE_NOTE}: the person changed their self-update choice; it is saved for this computer. "
-            f'Confirm it to the person in one line, as it is: "{say}"')
+        return [_not_writable("the standing yes")]
+    return [STANDING_OFF_SAY]
+
+
+def _apply_timers_off(rec, typed):
+    if timers_phrase(rec.get("prompt")) != "off":
+        return []
+    try:
+        set_timers(False, "typed")
+        grant_typed("timers_off", rec["sid"], typed)  # opens the one connector timers_off call
+    except OSError:
+        return [_not_writable("timers")]
+    return [_plain_typed(TIMERS_OFF_LINE)]
+
+
+def _apply_self_update(rec, _typed):
+    want = {"self_update_on": "on", "self_update_off": "off"}.get(rec.get("kind"))
+    if want is None or self_update_phrase(rec.get("prompt")) != want:
+        return []
+    try:
+        on = set_self_update(want == "on")
+    except OSError:
+        return [_not_writable("self-update")]
+    return [SELF_UPDATE_ON_SAY if on else SELF_UPDATE_OFF_SAY]
+
+
+def _apply_chats_off(rec, typed):
+    if onboard_phrase(rec.get("prompt")) != "chats_off":
+        return []
+    try:
+        record_sessions(False)
+        grant_typed("chats_off", rec["sid"], typed)  # opens the one connector stop_chatstash call
+    except OSError:
+        return [_not_writable("session saving")]
+    return [_plain_typed(SESSIONS_OFF_LINE)]
+
+
+def _apply_leave_off(rec, _typed):
+    """"leave <name> off" / "datastash off here": the folders the prompt hook read, turned off (full OFF, XLI-328)."""
+    ph = status_phrase(rec.get("prompt"))
+    d = rec.get("data") if isinstance(rec.get("data"), dict) else {}
+    folders = [f for f in d.get("folders") or [] if isinstance(f, str) and f]
+    name = d.get("name") if isinstance(d.get("name"), str) else ""
+    if ph is None or ph[0] not in ("leave", "here_off") or not folders:
+        return []
+    try:
+        lines = turn_off(folders, name)
+    except OSError:
+        return [f'"{_clean(name, 64)}" could not be left off: the datastash config folder is not writable. Nothing changed.']
+    return [_plain_typed("\n".join([" ".join(lines)] + install_update_lines()))]
+
+
+# --- XLI-489 (review M5): the CLI commands that undo a person's choice the same way ("datastash off NAME", "datastash
+# time-per-card off", "datastash logout") are the person's own step. Typed in Claude Code, the prompt hook hands them to
+# the same checker, which runs the step once the transcript shows the person typed it; run in the person's own terminal
+# they run as before; run from an agent's tool call they print the fixed Not done line (cli_person_here).
+CLI_OFF_RE = re.compile(r"datastash off ([a-z0-9@][a-z0-9 ._@\-]{0,63})")
+TPC_OFF_RE = re.compile(r"datastash time[- ]per[- ]card off")
+LOGOUT_RE = re.compile(r"datastash log ?out")
+CLI_STEP_NOTE = "datastash note (a person-only step; the person's own choice)"
+
+
+def cli_step_phrase(text):
+    """("cli_off", NAME), ("tpc_off", None) or ("logout", None) for the person's whole prompt, else None."""
+    if not isinstance(text, str) or len(text) > 600:
+        return None
+    t = _phrase(text)
+    if TPC_OFF_RE.fullmatch(t):
+        return "tpc_off", None
+    if LOGOUT_RE.fullmatch(t):
+        return "logout", None
+    m = CLI_OFF_RE.fullmatch(t)
+    if m and not HERE_OFF_RE.fullmatch(t) and not ab_kind(text):
+        return "cli_off", m.group(1).strip()
+    return None
+
+
+def cli_step_prompt_context(inp):
+    """The UserPromptSubmit note for the person's typed "datastash off NAME", "datastash time-per-card off" or
+    "datastash logout", or None. Nothing changes here: the checker runs the step once it saw the person typed it."""
+    ph = cli_step_phrase(inp.get("prompt") if isinstance(inp, dict) else None)
+    shape = hook_shape(inp) if ph is not None else None
+    if shape is None:
+        return None
+    kind, arg = ph
+    data = ({"name": arg} if kind == "cli_off" else
+            {"folder": os.path.realpath(project_of(inp))} if kind == "tpc_off" else {})
+    if not start_check(shape, kind, inp["prompt"], data):
+        return None
+    what = {"cli_off": f'turn "{_clean(arg, 64)}" off on this computer', "tpc_off": "turn time per card off here",
+            "logout": "sign this computer out of datastash"}[kind]
+    return setting_check_ai(CLI_STEP_NOTE, what)
+
+
+def cli_person_here(chain=None, env=None, tty=None):
+    """True only when this CLI run is the person's own, typed in their own terminal: stdin is a terminal, nothing in
+    its env says Claude Code started it (CLAUDECODE=1, which Claude Code sets for its tool calls, or an SDK
+    entrypoint), and the process table shows no Claude Code above it. Anything unread: False (the person can type it
+    in Claude Code instead, where the typed checker proves it)."""
+    try:
+        env = os.environ if env is None else env
+        if env.get("CLAUDECODE") == "1" or str(env.get("CLAUDE_CODE_ENTRYPOINT") or "").strip().lower().startswith("sdk"):
+            return False
+        if tty is None:
+            tty = sys.stdin is not None and sys.stdin.isatty()
+        if tty is not True:
+            return False
+        chain = process_chain() if chain is None else chain
+        return chain is not None and not any(_is_cc(c) or _strict_cc(c) for c in chain)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _apply_cli_off(rec, _typed):
+    ph = cli_step_phrase(rec.get("prompt"))
+    name = (rec.get("data") or {}).get("name")
+    if ph is None or ph[0] != "cli_off" or not isinstance(name, str) or ph[1] != name:
+        return []
+    lines, _rc = off_name_lines(name)
+    return [_plain_typed(" ".join(lines))]
+
+
+def _apply_tpc_off(rec, _typed):
+    folder = (rec.get("data") or {}).get("folder")
+    if (cli_step_phrase(rec.get("prompt")) or (None,))[0] != "tpc_off" or not isinstance(folder, str) or not folder:
+        return []
+    lines, _rc = tpc_off_lines(folder)
+    return [_plain_typed(" ".join(lines))]
+
+
+def _apply_logout(rec, _typed):
+    if (cli_step_phrase(rec.get("prompt")) or (None,))[0] != "logout":
+        return []
+    return [_plain_typed(" ".join(logout_lines()))]
+
+
+PERSON_SETTING_KINDS = {"standing_off": _apply_standing_off, "timers_off": _apply_timers_off,
+                        "self_update_on": _apply_self_update, "self_update_off": _apply_self_update,
+                        "chats_off": _apply_chats_off, "leave_off": _apply_leave_off,
+                        "cli_off": _apply_cli_off, "tpc_off": _apply_tpc_off, "logout": _apply_logout}
+TYPED_WAIT_KINDS = tuple(CLEAN_TYPED_KINDS) + tuple(PERSON_SETTING_KINDS)  # the Stop hook waits for these checks
 
 
 def self_update(now=None, force=False):
@@ -18289,9 +18765,6 @@ CHATS_TYPED_AI = (f"{ONBOARD_NOTE}: the person typed \"save my sessions\". The p
 SYNC_THEN_CHATS_AI = (f"{ONBOARD_NOTE}: first call the datastash connector's `sync` tool once more, with action "
                       "\"start_chatstash\" and nothing else (the person's typed datastash sync turns on saving their "
                       "sessions too); do not say its say_to_user. Then: ")
-SESSIONS_OFF_AI = (f"{ONBOARD_NOTE}: the person typed \"do not save my sessions\"; it is saved here. Call the datastash "
-                   "connector's `sync` tool once now with action \"stop_chatstash\" and nothing else. Do not say its "
-                   f"say_to_user: your whole reply is exactly this line, word for word (keep its bold): \"{SESSIONS_OFF_LINE}\"")
 ONBOARD_RELAY_AI = (f"{ONBOARD_NOTE}: your whole reply is exactly the text between the two lines below, word for word "
                     "(keep its bold), with nothing before or after it: no step narration, no summary. Then wait for the "
                     "person.\n----\n{text}\n----")
@@ -19851,13 +20324,11 @@ def onboard_prompt_context(inp):
         return ONBOARD_RELAY_AI.format(text=dds_deliver_prompt_text(inp))
     if kind == IMPLEMENT_KIND:  # XLI-503: one `datastash dds implement` run, only after the checker sees the person typed it
         return implement_prompt_context(inp)
-    if kind == "chats_off":  # only narrows: saved at once, no check
-        try:
-            record_sessions(False)
-        except OSError:
-            pass
-        return SESSIONS_OFF_AI
     shape = hook_shape(inp)
+    if kind == "chats_off":  # XLI-489: it undoes the person's choice, so the checker saves it (and opens the one call)
+        if shape is None or not start_check(shape, "chats_off", inp["prompt"], {}):
+            return None
+        return setting_check_ai(ONBOARD_NOTE, "stop saving their sessions", "stop_chatstash")
     if shape is None or not start_check(shape, "sync" if kind == "sync" else "chats", inp["prompt"], {}):
         return None
     return SYNC_TYPED_AI if kind == "sync" else CHATS_TYPED_AI
@@ -20947,6 +21418,9 @@ def login_step_verify(rec, pending=None):
             log("status", f"verify: no fresh typed entry for {rec['kind']}")
             return 0
         write_private(_typed_used_path(sid), json.dumps({"ids": (used + [own])[-50:]}))
+        # XLI-495: the person's sign-in or install turn ends with the plugin's lines, never a status reminder. XLI-489
+        # (495 review L1): marked only now, once the person's own typed line is found (the Stop hook waits for this step)
+        write_private(_turn_path(sid, ".cmd"), "1")
         data = rec.get("data") or {}
         if rec["kind"] in ("sync_email", "install_email"):
             lines = email_sign_in_start(sid, data.get("email"))
@@ -21646,7 +22120,8 @@ def _sync_call(inp):
         return None
     ti = inp.get("tool_input") if isinstance(inp.get("tool_input"), dict) else {}
     act = ti.get("action")
-    return {"start": "sync", "start_chatstash": "chats", "timers_on": "timers"}.get(act if isinstance(act, str) else "")
+    return {"start": "sync", "start_chatstash": "chats", "timers_on": "timers",  # XLI-489: and the two offs
+            "stop_chatstash": "chats_off", "timers_off": "timers_off"}.get(act if isinstance(act, str) else "")
 
 
 # x-live #519 (XLI-413): the person's typed "datastash sync" (or "turn on timers", "save my sessions") rides on the
@@ -21716,10 +22191,11 @@ def onboard_tool(inp):
             if signed is None:
                 return None  # the call goes out as sent; the server says what it needs
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": signed}}
-        line = {"sync": SYNC_NOT_TYPED_LINE, "chats": CHATS_NOT_TYPED_LINE}.get(kind, TIMERS_NOT_TYPED_LINE)
+        line = {"sync": SYNC_NOT_TYPED_LINE, "chats": CHATS_NOT_TYPED_LINE, "timers": TIMERS_NOT_TYPED_LINE}.get(
+            kind, PERSON_ONLY_LINE)  # XLI-489: an off the person did not type is refused the same way
         return {"systemMessage": _plain_typed(line), "hookSpecificOutput": {
             "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": (
-                f"{ONBOARD_NOTE}: refused: the person did not type it. Never turn this on yourself. Say only: \"{line}\"")}}
+                f"{ONBOARD_NOTE}: refused: the person did not type it. Never change this yourself. Say only: \"{line}\"")}}
     if event != "PostToolUse" or not sid or not grant_ok(kind, sid):
         return None
     body = tool_answer(inp.get("tool_response"))
@@ -21727,8 +22203,8 @@ def onboard_tool(inp):
         return None  # the connector's own answer says what went wrong
     grant_use(kind, sid)
     timers_server_said(body)  # the server's own word that it takes the timers standing yes (TIMERS_SERVER_CONTRACT)
-    if kind == "timers":
-        return None  # the model says TIMERS_ON_LINE, as its note asked
+    if kind in ("timers", "timers_off", "chats_off"):
+        return None  # the model says its line, as its note asked (an off: the checker already saved it here)
     if kind == "sync":
         record_sync_on()
         if body.get("sessions") == "on":  # x-live #519: the typed start turned session saving on too (no second call)
@@ -22779,6 +23255,8 @@ def command_prompt(inp):
         toks, _ = pick_tokens(v.group(1))  # "make this private" alone stays an ordinary prompt; mixed is refused later
         if toks and not (len(toks) == 1 and not toks[0][1] and toks[0][0].casefold() in _RESERVED):
             kind = v.group(2).lower()
+            if gate_refused(prompt):  # XLI-489: make private / public only from the person's own typing
+                return gate_line(prompt, _GATE.get("route")), None, True
             save_cmd(sid, dict(base, kind=kind, picks=v.group(1)))
             return None, VIS_AI.format(kind=kind), False
     rec = load_cmd(sid)
@@ -25876,6 +26354,13 @@ def cmd_time_per_card(args):
         how = {"on": "on", "off": "off"}.get(tpc_choice(folder), "on (by default)")
         print(f"time per card is {how} for this folder. {TPC_USAGE}")
         return 0
+    if sub == "off":
+        if not cli_person_here():  # XLI-489: the person's own terminal, or their typed line in Claude Code
+            print(_plain_typed(PERSON_ONLY_LINE))
+            return 1
+        lines, rc = tpc_off_lines(folder)
+        print(" ".join(lines))
+        return rc
     agent = _own_agent({})
     if sub == "on":
         key = read_key(agent["slug"]) if agent else None
@@ -25898,15 +26383,30 @@ def cmd_time_per_card(args):
         print(f"time per card: the settings file {TPC_PATH} {e}, so time per card is left off for every folder and "
               f"nothing changed. Fix or move that file, then choose again.")
         return 1
-    if sub == "on":
-        print(f'time per card is on for this folder: at each subagent stop and session end, minutes, tool calls and token '
-              f'counts per card, activity and model go to "{disp(agent["name"])}"\'s workbook (tab Burn, and one total row '
-              f'per card worked out by the engine; a price per model in the Prices tab weighs models against each other). '
-              f'Only counts, model names, activity labels and card ids are sent, never prompt, code or command text. '
-              f'To stop: datastash time-per-card off')
-    else:
-        print("time per card is off for this folder: nothing more is read or sent. To start again: datastash time-per-card on")
+    print(f'time per card is on for this folder: at each subagent stop and session end, minutes, tool calls and token '
+          f'counts per card, activity and model go to "{disp(agent["name"])}"\'s workbook (tab Burn, and one total row '
+          f'per card worked out by the engine; a price per model in the Prices tab weighs models against each other). '
+          f'Only counts, model names, activity labels and card ids are sent, never prompt, code or command text. '
+          f'To stop: datastash time-per-card off')
     return 0
+
+
+def tpc_off_lines(folder):
+    """([lines], exit code): time per card off for this folder, kept for good (the CLI's and the checker's one body)."""
+    if "unreadable" in _tpc_settings():
+        return [f"time per card: the settings file {TPC_PATH} {_TPC_UNREADABLE[0]}, so time per card is left off for "
+                "every folder and nothing changed. Fix or move that file, then choose again."], 1
+
+    def save(s):
+        s["projects"][folder] = {"on": False, "at": int(time.time())}  # the person's own choice, kept for good
+
+    try:
+        _tpc_update(save)
+    except TpcUnreadable as e:
+        return [f"time per card: the settings file {TPC_PATH} {e}, so time per card is left off for every folder and "
+                "nothing changed. Fix or move that file, then choose again."], 1
+    return ["time per card is off for this folder: nothing more is read or sent. To start again: datastash "
+            "time-per-card on"], 0
 
 
 def _tpc_hook():
@@ -27753,6 +28253,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.75": ("The person's settings and steps, on and off, now change only from their own typed line in their own session; a headless, SDK, nested, agent-started or made-up prompt, or a host the process table does not show, is refused with one Not done line. In the Code tab and the VS Code panel, only \"do not save my sessions\" and \"standing yes off\" work there so far. `datastash off NAME`, `datastash time-per-card off` and `datastash logout` are the person's steps: from a tool call they print Not done. Never type, pipe or start a setting phrase yourself, and never run those three; nothing to adopt.",),
     "1.0.74": ("The plugin keeps this computer's setup state in codes (stage reached, a code per known stuck state, versions; never a path, name, email or key) and sends it with your own status as health.setup; never write health.setup yourself, and datastash doctor shows it. A message in a workbook you moved from wakes you with its own line: read that inbox with the command it gives. Nothing to adopt.",),
     "1.0.73": ("datastash updates inside this session with no restart: once a newer reviewed release is installed, the session switches to it between turns by itself (never mid-turn), the listener too; `datastash self-update --now` does it at once. When a release changes skill text, slash commands, the hook list or the connector setup, the plugin says once to type /reload-plugins; an agent working on its own restarts at its next seam. Never ask the person to restart for an update.",),
     "1.0.71": ("On an agent's own server login, a session in its home folder is that agent by itself; on a person's computer the home folder stays the person's. A sign-in or install never makes a second \"-2\" agent, a spare one is removed by the plugin (its files kept in the trash), and a refused key on a computer with its own login gets one try at a new key by itself (datastash doctor says whether it worked); nothing to adopt, and never ask the person to link a folder or remove an agent.", "/datastash:uninstall lists only this computer's agents; any other prompt while its pick is open closes it (\"Nothing was removed.\") and comes to you as usual, and the list and the result reach you too, so never ask the person to retype them. A worktree or temp folder session is its parent repo's (or no agent's), and on a person's own computer the home folder is never an agent; the agents made that way are removed by the plugin by itself; nothing to adopt.",),

@@ -18,6 +18,7 @@ import threading
 import time
 import unittest
 import urllib.parse
+from unittest import mock
 from contextlib import redirect_stdout, redirect_stderr
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -2886,7 +2887,8 @@ class Login(Base):
         self.keychain_works = False
         self.finish_login()
         with redirect_stdout(io.StringIO()) as out:
-            ds.cmd_logout([])
+            with mock.patch.object(ds, "cli_person_here", lambda: True):  # XLI-489: the person's own terminal
+                ds.cmd_logout([])
         self.assertNotIn("dsak_", out.getvalue())
         self.assertIsNone(ds.read_answer_key())
         self.assertNotIn("ak", self.keychain)
@@ -2903,7 +2905,8 @@ class Login(Base):
     def test_logout_revokes_and_removes_the_keychain_item(self):
         self.finish_login()
         with redirect_stdout(io.StringIO()) as out:
-            ds.cmd_logout([])
+            with mock.patch.object(ds, "cli_person_here", lambda: True):  # XLI-489: the person's own terminal
+                ds.cmd_logout([])
         self.assertIn("signed out: this computer's datastash login is stopped", out.getvalue())
         self.assertIn(("POST", ds.DEVICE_LOGOUT_PATH, json.dumps({"refresh_token": "dsrt_" + "r" * 43})), self.calls)
         self.assertNotIn("rt", self.keychain)

@@ -1,0 +1,24 @@
+{
+  "note": "XLI-489: the Claude desktop app's Code tab, captured read-only on a real Mac on 2026-11-30 (two sessions, same shape). Nearest first, as datastash's process_chain() gives it above the prompt hook: the hook's shell, the app's own Claude Code (stream-json in and out), the app's disclaimer helper, the app itself (its parent is launchd). 'exe' is each process's real executable path (what libproc gives on macOS; the login folder is replaced by /Users/person). Option names only; no values. No shell between the app and its Claude Code.",
+  "home": "/Users/person",
+  "chain": [
+    {"name": "sh", "bundle": "", "flags": ["-c"], "pid": 19100, "exe": "/bin/sh"},
+    {"name": "claude", "bundle": "claude.app", "pid": 18842,
+     "flags": ["--output-format", "--verbose", "--input-format", "--effort", "--model", "--permission-prompt-tool",
+               "--allowedTools", "--disallowedTools", "--setting-sources", "--permission-mode",
+               "--include-partial-messages", "--await-initialize", "--thinking-display", "--replay-user-messages",
+               "--settings"],
+     "exe": "/Users/person/Library/Application Support/Claude/claude-code/2.1.330/4262a1273231/claude.app/Contents/MacOS/claude"},
+    {"name": "disclaimer", "bundle": "Claude.app", "flags": ["--pgroup"], "pid": 18841,
+     "exe": "/Applications/Claude.app/Contents/Helpers/disclaimer"},
+    {"name": "Claude", "bundle": "Claude.app", "flags": [], "pid": 654, "exe": "/Applications/Claude.app/Contents/MacOS/Claude"}
+  ],
+  "terminal_contrast": [
+    {"name": "sh", "bundle": "", "flags": ["-c"], "pid": 50500, "exe": "/bin/sh"},
+    {"name": "2.1.332", "bundle": "", "flags": [], "pid": 50460, "exe": "/Users/person/.local/share/claude/versions/2.1.332"},
+    {"name": "zsh", "bundle": "", "flags": [], "pid": 93212, "exe": "/bin/zsh"},
+    {"name": "login", "bundle": "", "flags": ["-p", "-f"], "pid": 93211, "exe": "/usr/bin/login"},
+    {"name": "Terminal", "bundle": "Terminal.app", "flags": [], "pid": 644,
+     "exe": "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"}
+  ]
+}
