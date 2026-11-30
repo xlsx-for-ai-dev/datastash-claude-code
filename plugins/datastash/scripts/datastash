@@ -20544,7 +20544,8 @@ INSTALL_EMAIL_ONLY_LINE = "Type **/datastash:install you@email.com** to install 
 EMAIL_CODE_LIFE = 600  # the emailed code works for 10 minutes
 LOGIN_STEP_KINDS = ("sync_email", "sync_code", "login_install", "login_uninstall", "fleet_create", "fleet_list",
                     "fleet_revoke", "computers_list", "computer_remove",  # XLI-419: the fleet-key and computers lines too
-                    "install_email")  # XLI-470: the install command with an email: the email sign-in's first step
+                    "install_email",  # XLI-470: the install command with an email: the email sign-in's first step
+                    "login_sync")  # XLI-494: the typed datastash sync on an emailed-code login, done by the plugin
 LOGIN_STEP_WAIT = 25.0  # the Stop hook (30 s) waits this long at most for the plugin's own step to finish (XLI-427)
 SIGN_IN_FIRST_LINE = "Type **datastash sync you@email.com** on every machine you are using."
 # XLI-508 (S45): before this computer signs in, Claude Code shows its own note that a server "needs authentication" (it is
@@ -20701,6 +20702,52 @@ def _pick_up_login(waiting):
         _change_signin(SIGNIN_DEVICE, "email sign-in")
         return True
     return False
+
+
+LOGIN_SYNC_FAILED_LINE = "Not done: datastash could not be reached. Type **datastash sync** again in a minute."
+
+
+def login_sync(sid, here, typed):
+    """XLI-494: the person's own typed `datastash sync` on this computer's emailed-code login (the checker found it). The
+    connector's tools come only with the next session after the code, so the plugin does the connector's sync start
+    itself, on this computer's login, with the typed proof the connector call would carry (x-live #519: door
+    grant:<grant id>, signed with the login's answer key, for this folder's agent): keeping, timers and sync on here,
+    session saving as datastash answers, then the Synced line and the onboarding's next step in the same session. With
+    no agent of this folder here, the login's own sign-in already counted as the typed sync at datastash (x-live #531):
+    keeping and sync turn on here only. typed: {pid, prompt, typed_at (ms)}. Lines for the person."""
+    failed = _plain_typed(LOGIN_SYNC_FAILED_LINE)
+    record_keep_all(True, "typed")
+    set_timers(True, "sync")  # owner 11-25: "the timers should be turned on with datastash sync"
+    own = _keyed_here(here) if isinstance(here, str) and here else None
+    aid = own.get("agent_id") if isinstance(own, dict) else None
+    if isinstance(aid, str) and re.fullmatch(GRANT_ID_RE, aid.lower()):
+        login, tok = read_answer_key(), login_token()
+        if login is None or not tok or not re.fullmatch(GRANT_ID_RE, str(login[1]).lower()):
+            return [failed]
+        iat = int(time.time() * 1000)
+        proof = typed_sync_proof(login[0], f"grant:{str(login[1]).lower()}", aid, "start", typed["pid"],
+                                 typed["prompt"], min(typed["typed_at"], iat), iat)
+        login = None
+        try:
+            err, body = mcp_tool(tok, "sync", {"action": "start", "typed_proof": proof}, timeout=30)
+        except ApiError as e:
+            return [_plain_typed(server_refused(e.body, failed))]
+        except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
+            return [failed]
+        finally:
+            tok = None
+        if err or body.get("error") or body.get("code"):
+            return [_plain_typed(server_refused(body, failed))]
+        record_sync_on()
+        if body.get("sessions") == "on":  # x-live #519: the typed start turned session saving on too
+            record_sessions(True)
+    else:
+        record_sync_on()
+        if sessions_on() is None:
+            record_sessions(True)
+    hours_wait()  # owner 11-25: up to 15 s, less when the counter is done; never longer
+    onboard_set(sid, "status")
+    return [_plain_typed(SYNCED_LINE)]
 
 
 def login_typed_sync():
@@ -21521,6 +21568,11 @@ def login_step_prompt(inp, shape, prompt):
     (line, AI note, block) or None."""
     email, code = sync_email_of(prompt), sync_code_of(prompt)
     if not email and not code:
+        if onboard_phrase(prompt) == "sync" and email_login():
+            # XLI-494: on an emailed-code login the plugin does the typed sync itself (its connector's tools come only
+            # with the next session), so it finishes in this session; the Stop hook shows the Synced line
+            ok = start_check(shape, "login_sync", prompt, {"here": project_of(inp)})
+            return (None, LOGIN_STEP_AI.format(line="Checking."), False) if ok else None
         return None
     if email in EXAMPLE_EMAILS:  # XLI-470: one line, nothing started or sent
         return EXAMPLE_EMAIL_LINE, None, True
@@ -21602,6 +21654,9 @@ def login_step_verify(rec, pending=None):
             lines = email_sign_in_start(sid, data.get("email"))
         elif rec["kind"] == "sync_code":
             lines = email_sign_in_code(sid, data.get("code"), data.get("name"), data.get("here"))
+        elif rec["kind"] == "login_sync":
+            lines = login_sync(sid, data.get("here"), {"pid": rec["pid"], "prompt": rec["prompt"],
+                                                       "typed_at": int(t * 1000)})
         elif rec["kind"] == "login_install":
             line = login_install(data.get("name"), data.get("here"))
             lines = [with_onboarding(line, sid) if _login_done(line) else line]  # XLI-492: the onboarding after Done
@@ -28429,6 +28484,8 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.76": ("The person's typed datastash sync on an emailed-code login now finishes in the same session: the plugin "
+               "turns sync on itself and shows the Synced line; nothing to adopt.",),
     "1.0.75": ("The person's settings and steps, on and off, now change only from their own typed line in their own session; a headless, SDK, nested, agent-started or made-up prompt, or a host the process table does not show, is refused with one Not done line. In the Code tab, only \"do not save my sessions\" and \"standing yes off\" work there so far; in the VS Code panel every person step is typed in a terminal for now. `datastash off NAME`, `datastash time-per-card off` and `datastash logout` are the person's steps: from a tool call they print Not done. Never type, pipe or start a setting phrase yourself, and never run those three; nothing to adopt.",),
     "1.0.74": ("The plugin keeps this computer's setup state in codes (stage reached, a code per known stuck state, versions; never a path, name, email or key) and sends it with your own status as health.setup; never write health.setup yourself, and datastash doctor shows it. A message in a workbook you moved from wakes you with its own line: read that inbox with the command it gives. Nothing to adopt.",),
     "1.0.73": ("datastash updates inside this session with no restart: once a newer reviewed release is installed, the session switches to it between turns by itself (never mid-turn), the listener too; `datastash self-update --now` does it at once. When a release changes skill text, slash commands, the hook list or the connector setup, the plugin says once to type /reload-plugins; an agent working on its own restarts at its next seam. Never ask the person to restart for an update.",),
