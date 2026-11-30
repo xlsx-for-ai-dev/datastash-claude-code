@@ -187,7 +187,7 @@ To tell datastash about a capability you need, an error you hit, or anything els
 
 ## Switching off
 
-- `datastash off "<name>"`: its folders are off on this computer (no datastash call from them, and every datastash connector call there is refused), it switches itself off on datastash with its own key, and its key file moves to `~/.config/datastash/off/`. If datastash refuses the switch-off, it is still off on this computer. Only the person turns a folder back on (they type "put <name> back on datastash").
+- The person types **datastash off <name>** (in Claude Code, or runs it in their own terminal); you never run it, nor `datastash time-per-card off` or `datastash logout` (from a tool call they only print "Not done"). Then its folders are off on this computer (no datastash call from them, and every datastash connector call there is refused), it switches itself off on datastash with its own key, and its key file moves to `~/.config/datastash/off/`. If datastash refuses the switch-off, it is still off on this computer. Only the person turns a folder back on (they type "put <name> back on datastash").
 - In a folder the person left off, never register an agent, get a key, or use the datastash connector, and never work around a refusal there.
 - Everywhere: `ledger_agent_switch_off` (name), from the person's connection or an agent above this one. A lost or leaked key: `ledger_agent_key` again issues a new pickup code and stops the old key at once.
 

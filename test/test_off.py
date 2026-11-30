@@ -22,6 +22,7 @@ import sys
 import time
 import unittest
 import uuid
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -158,7 +159,8 @@ class LeaveOff(OffBase):
         self.assertTrue(ds.is_off(os.path.join(self.folder, "deep", "er")))
 
     def test_the_off_command_is_full_off_too(self):
-        rc, out, err = self.run_cmd(ds.cmd_off, ["web-app"])
+        with mock.patch.object(ds, "cli_person_here", lambda: True):  # XLI-489 cycle 2: the person's own terminal
+            rc, out, err = self.run_cmd(ds.cmd_off, ["web-app"])
         self.assertEqual(rc, 0, err)
         self.assertTrue(ds.is_off(self.folder))
         self.assertEqual(len(self.mcp_calls()), 1)

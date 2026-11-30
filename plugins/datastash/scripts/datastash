@@ -102,7 +102,8 @@ Subcommands (run `datastash help`); `datastash --agent NAME COMMAND ...` runs an
                             (tab T, default "Card steps"; column C, default last_seen) at most once a minute, in the
                             background; a touch never adds a row. DATASTASH_STEP / DATASTASH_STEP_TAB name it too
   off NAME                  turn NAME's folders off on this computer (no datastash calls from them), switch it off on
-                            datastash with its own key, and move its key file to ~/.config/datastash/off/
+                            datastash with its own key, and move its key file to ~/.config/datastash/off/. The
+                            person's step: their own terminal, or typed in Claude Code; never from a tool call
   watch                     print one line each time new messages arrive (for a Monitor loop)
   doctor                    check this machine's setup (hooks firing, Claude Code settings files, plugin enabled, key
                             files, reaching getdatastash.com, the listener) and print each problem with its exact fix;
@@ -145,7 +146,8 @@ This computer's datastash login (XLI-278; the person approves it once in their b
                             sign-in by itself and shows the person the link and code. The refresh token goes in the OS
                             keychain (macOS Keychain, libsecret), or a mode-600 file when there is none. Never printed.
   login --check             signed in: yes, waiting or no
-  logout                    sign this computer out at datastash and remove the keychain item
+  logout                    sign this computer out at datastash and remove the keychain item (the person's step, as
+                            for off NAME; time-per-card off too)
   computers                 typed by the person in their own session ("datastash computers"): this account's computers,
                             each with its OS, last seen, agents, how it signed in, and signed in or out (when and why)
   computer remove NAME      typed by the person ("datastash computer remove NAME"): signs that computer out for good and
@@ -7215,24 +7217,54 @@ def framed(method, path, status, text):
 
 def cmd_off(args):
     """`datastash off NAME`: the agent's folders are off on this computer (XLI-328: full OFF), it switches itself off on
-    datastash with its own key, and its key and config move to the off folder. Off only ever means less sharing."""
+    datastash with its own key, and its key and config move to the off folder. XLI-489 cycle 2: the person's step, so
+    only from the person's own terminal (cli_person_here) or their typed "datastash off NAME" in Claude Code (the
+    checker runs it); from an agent's tool call the fixed Not done line."""
     if len(args) != 1:
         die("usage: datastash off NAME")
-    s = slug(args[0])
+    if not cli_person_here():
+        print(_plain_typed(PERSON_ONLY_LINE))
+        return 1
+    lines, rc = off_name_lines(args[0])
+    print(" ".join(lines))
+    return rc
+
+
+def off_name_lines(name):
+    """([lines], exit code) of a full OFF of the agent NAME on this computer (the CLI's and the checker's one body)."""
+    s = slug(name)
     agent = next((a for a in all_agents() if a["slug"] == s and not is_person(a)), None)
     folders = [os.path.realpath(p) for p in ((agent or {}).get("projects") or []) if isinstance(p, str)]
     if agent is not None and folders:
         try:
-            lines = turn_off(folders, disp(agent["name"]))
+            return turn_off(folders, disp(agent["name"])), 0
         except OSError:
-            die("the datastash config folder is not writable; nothing changed")
-        print(" ".join(lines))
-        return 0
+            return ["datastash: the datastash config folder is not writable; nothing changed"], 1
     ok = agent is not None and switch_off_on_datastash(agent)
     moved = park_agent(s)
-    print(f"\"{disp(args[0])}\" is off on this machine; moved {', '.join(moved) or 'nothing'} to {OFF}. "
-          + (OFF_SWITCHED if ok else OFF_REFUSED))
-    return 0
+    return [f"\"{disp(name)}\" is off on this machine; moved {', '.join(moved) or 'nothing'} to {OFF}. "
+            + (OFF_SWITCHED if ok else OFF_REFUSED)], 0
+
+
+def cli_person_here(chain=None, env=None, tty=None):
+    """XLI-489 cycle 2: True only when this CLI run is the person's own, typed in their own terminal: stdin is a
+    terminal, no Claude Code started it (CLAUDECODE=1, which Claude Code sets for its tool calls, or an SDK
+    entrypoint), and the process table shows no Claude Code above it. Unread: False (the person types it in Claude
+    Code instead, where the typed checker proves it)."""
+    try:
+        env = os.environ if env is None else env
+        if env.get("CLAUDECODE") == "1" or str(env.get("CLAUDE_CODE_ENTRYPOINT") or "").strip().lower().startswith("sdk"):
+            return False
+        if tty is None:
+            tty = sys.stdin is not None and sys.stdin.isatty()
+        if tty is not True:
+            return False
+        chain = process_chain() if chain is None else chain
+        if chain is None:
+            return False
+        return not any(_strict_cc(c) for c in chain)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def cmd_watch(args):
@@ -8650,7 +8682,9 @@ def cmd_prompt(_args):
                    or watcher_prompt_context(inp)  # XLI-437: "datastash allow watcher PATH" and its list and removal
                    or timers_prompt_context(inp)  # 1.0.18: "turn off timers" / "turn on timers"
                    or ab_prompt_context(inp)  # XLI-501: "datastash dds off for a day" / "datastash dds on"
-                   or self_update_prompt_context(inp) or onboard_prompt_context(inp) or status_prompt_context(inp))
+                   or self_update_prompt_context(inp) or onboard_prompt_context(inp)
+                   or cli_step_prompt_context(inp)  # XLI-489 cycle 2: datastash off NAME, time-per-card off, logout
+                   or status_prompt_context(inp))
             ctx = onboard_after_status(inp, ctx)  # 1.0.18: the feature list and the chats ask, after the status
         except Exception as e:  # never in the person's way
             log("status", f"prompt: {type(e).__name__}")
@@ -9187,9 +9221,20 @@ def _login_poll_loop(p, interval, deadline):
 
 def cmd_logout(args):
     """Sign this computer out: datastash revokes the login (its refresh token and every access token stop at once) and
-    the keychain item and local files go."""
+    the keychain item and local files go. XLI-489 cycle 2: the person's step (cli_person_here, or their typed
+    "datastash logout" in Claude Code, which the checker runs); from an agent's tool call the fixed Not done line."""
     if args:
         die("usage: datastash logout")
+    if not cli_person_here():
+        print(_plain_typed(PERSON_ONLY_LINE))
+        return 1
+    for line in logout_lines():
+        print(line)
+    return 0
+
+
+def logout_lines():
+    """The sign-out itself (the CLI's and the checker's one body): the person's lines."""
     rt = refresh_token()
     revoked = None
     if rt is not None:
@@ -9200,13 +9245,11 @@ def cmd_logout(args):
             revoked = None
     _forget_login()
     if rt is None:
-        print("signed out: this computer was not signed in")
-    elif revoked is None:
-        print("signed out on this computer; datastash could not be reached, so also sign it out on the account page "
-              f"({ORIGIN}/account, Signed-in computers)")
-    else:
-        print("signed out: this computer's datastash login is stopped")
-    return 0
+        return ["signed out: this computer was not signed in"]
+    if revoked is None:
+        return ["signed out on this computer; datastash could not be reached, so also sign it out on the account page "
+                f"({ORIGIN}/account, Signed-in computers)"]
+    return ["signed out: this computer's datastash login is stopped"]
 
 
 # XLI-310 (EPM M2 on a69057f): Claude Code runs the connector's headersHelper with CLAUDE_CODE_MCP_SERVER_URL set to the
@@ -13235,6 +13278,15 @@ def terminal_host_proven(chain=None):
 PERSON_ONLY_LINE = ("Not done: this changes only when you type it yourself in your own Claude Code session. "
                     "Nothing changed.")
 SDK_HOST_FLAGS = ("--input-format", "--output-format", "--sdk-url")
+# XLI-489 cycle 2 (PM ruling): the hosts a person sits at that drive Claude Code over stream-json: the desktop app's Code
+# tab and the VS Code panel. The gate passes them; the transcript checker still decides (it refuses their promptSource
+# "sdk" line until XLI-420 proves the host from the process table, as in 1.0.73).
+PERSON_HOSTS = ("claude-desktop", "claude-vscode")
+# Review M3: a Claude Code whose start environment says it was started from a tool call (an agent's tmux, an editor an
+# agent opened): the same refusal, with the way out.
+NESTED_LINE = ("Not done: this Claude Code was started from another Claude Code's tool call, so datastash can't tell "
+               "you typed it. Start Claude Code from your own terminal app (not a tmux or editor an agent started), "
+               "then type it again. Nothing changed.")
 STRICT_CC_NAMES = ("claude", "claude.exe")
 
 
@@ -13261,22 +13313,27 @@ def _started_in_claude(pid):
 
 
 def _prompt_in_argv(pid, prompt):
-    """True when the prompt is, word for word, an argument that Claude Code was started with (its first prompt)."""
+    """True when the prompt is, word for word, one WHOLE argument that Claude Code was started with (its first prompt):
+    trimmed and compared exactly, never a part of one (review M2: a first prompt "Finish setup: type datastash sync"
+    never refuses a typed "datastash sync", "todo 1" never refuses "do 1")."""
     want = _words(prompt)
     row = _proc_row(int(pid)) if want else None
     if not row:
         return False
-    args = [_words(a) for a in (row[2] or [])[1:]]
-    return want in args or want in " ".join(args)
+    return any(_words(a) == want for a in (row[2] or [])[1:])
 
 
 def person_gate(prompt=None, chain=None, env=None):
     """XLI-489: None when this prompt hook may hand a person-only step to the checker, else the route it came by:
-    "sdk", "headless", "nested" or "argv". Read in the prompt hook itself."""
+    "sdk", "headless", "nested" or "argv". Read in the prompt hook itself. XLI-489 cycle 2 (PM ruling): the desktop
+    app's Code tab and the VS Code panel (PERSON_HOSTS) are a person's surface, never refused here: the typed checker
+    alone decides each step there, exactly as before 1.0.74."""
     try:
         ep = (os.environ if env is None else env).get("CLAUDE_CODE_ENTRYPOINT")
         if isinstance(ep, str) and ep.strip().lower().startswith("sdk"):
             return "sdk"
+        if isinstance(ep, str) and ep.strip() in PERSON_HOSTS:
+            return None
         chain = process_chain() if chain is None else chain
         if not chain:
             return None
@@ -13293,7 +13350,7 @@ def person_gate(prompt=None, chain=None, env=None):
         pid = c.get("pid")
         if isinstance(pid, int) and not isinstance(pid, bool) and pid > 1:
             if _started_in_claude(pid):
-                return "nested"
+                return "started"  # review M3: the marker inherited from a tool call (its own Not done line)
             if isinstance(prompt, str) and _prompt_in_argv(pid, prompt):
                 return "argv"
         return None
@@ -13329,7 +13386,7 @@ def person_step_phrase(prompt):
                                          COMPUTERS_PROMPT_RE)):
             return True
         if (is_main_phrase(p) or clean_phrase(p) or standing_phrase(p) or timers_phrase(p) or self_update_phrase(p)
-                or ab_kind(p) or est_onoff_kind(p) or est_recalc_kind(p) or keep_phrase(p)):
+                or ab_kind(p) or est_onoff_kind(p) or est_recalc_kind(p) or keep_phrase(p) or cli_step_phrase(p)):
             return True
         w = _WATCHER_PHRASE.fullmatch(p)
         if w and w.group(2).strip() != "--list":
@@ -13342,10 +13399,12 @@ def person_step_phrase(prompt):
         return False
 
 
-def gate_block_line(prompt):
-    """The fixed Not done line for a refused step (DDS implementation keeps its own, XLI-503)."""
+def gate_block_line(prompt, why=None):
+    """The fixed Not done line for a refused step (DDS implementation keeps its own, XLI-503); a Claude Code started from
+    a tool call (why "started", review M3) gets the line that says how to fix it."""
     try:
-        own = IMPLEMENT_NOT_TYPED_LINE if onboard_phrase(prompt) == IMPLEMENT_KIND else PERSON_ONLY_LINE
+        own = (IMPLEMENT_NOT_TYPED_LINE if onboard_phrase(prompt) == IMPLEMENT_KIND
+               else NESTED_LINE if why == "started" else PERSON_ONLY_LINE)
     except Exception:  # noqa: BLE001
         own = PERSON_ONLY_LINE
     return _plain_typed(own)
@@ -13354,7 +13413,8 @@ def gate_block_line(prompt):
 def gate_block(inp):
     """The prompt hook's answer to a refused step: a blocked prompt, so Claude Code shows the fixed line word for word,
     no model turn runs, and nothing is saved, started or sent."""
-    print(json.dumps({"decision": "block", "reason": gate_block_line(inp.get("prompt") if isinstance(inp, dict) else None),
+    print(json.dumps({"decision": "block", "reason": gate_block_line(inp.get("prompt") if isinstance(inp, dict) else None,
+                                                                     _GATE.get("hit")),
                       "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True}}))
     return 0
 
@@ -16537,9 +16597,76 @@ def _apply_leave_off(rec, _typed):
     return [_plain_typed("\n".join([" ".join(lines)] + install_update_lines()))]
 
 
+# --- XLI-489 cycle 2 (review M5): the CLI commands that change a person setting the same way ("datastash off NAME",
+# "datastash time-per-card off", "datastash logout") are the person's typed line too. Typed in Claude Code, the prompt
+# hook hands them to this same checker, which runs the step itself once the transcript shows the person typed it; run
+# from an agent's tool call, the command prints the fixed Not done line (cli_person_here); in the person's own
+# terminal it runs as before.
+CLI_OFF_RE = re.compile(r"datastash off ([a-z0-9@][a-z0-9 ._@\-]{0,63})")
+TPC_OFF_RE = re.compile(r"datastash time[- ]per[- ]card off")
+LOGOUT_RE = re.compile(r"datastash log ?out")
+CLI_STEP_NOTE = "datastash note (a person-only step; the person's own choice)"
+
+
+def cli_step_phrase(text):
+    """("cli_off", NAME), ("tpc_off", None) or ("logout", None) for the person's whole prompt, else None."""
+    if not isinstance(text, str) or len(text) > 600:
+        return None
+    t = _phrase(text)
+    if TPC_OFF_RE.fullmatch(t):
+        return "tpc_off", None
+    if LOGOUT_RE.fullmatch(t):
+        return "logout", None
+    m = CLI_OFF_RE.fullmatch(t)
+    if m and not HERE_OFF_RE.fullmatch(t):
+        return "cli_off", m.group(1).strip()
+    return None
+
+
+def cli_step_prompt_context(inp):
+    """The UserPromptSubmit note for the person's typed "datastash off NAME", "datastash time-per-card off" or
+    "datastash logout", or None. Nothing changes here: the checker runs the step once it saw the person typed it."""
+    ph = cli_step_phrase(inp.get("prompt") if isinstance(inp, dict) else None)
+    shape = hook_shape(inp) if ph is not None else None
+    if shape is None:
+        return None
+    kind, arg = ph
+    data = ({"name": arg} if kind == "cli_off" else
+            {"folder": os.path.realpath(project_of(inp))} if kind == "tpc_off" else {})
+    if not start_check(shape, kind, inp["prompt"], data):
+        return None
+    what = {"cli_off": f'turn "{_clean(arg, 64)}" off on this computer', "tpc_off": "turn time per card off here",
+            "logout": "sign this computer out of datastash"}[kind]
+    return setting_check_ai(CLI_STEP_NOTE, what)
+
+
+def _apply_cli_off(rec, _typed):
+    ph = cli_step_phrase(rec.get("prompt"))
+    name = (rec.get("data") or {}).get("name")
+    if ph is None or ph[0] != "cli_off" or not isinstance(name, str) or ph[1] != name:
+        return []
+    lines, _rc = off_name_lines(name)
+    return [_plain_typed(" ".join(lines))]
+
+
+def _apply_tpc_off(rec, _typed):
+    folder = (rec.get("data") or {}).get("folder")
+    if (cli_step_phrase(rec.get("prompt")) or (None,))[0] != "tpc_off" or not isinstance(folder, str) or not folder:
+        return []
+    lines, _rc = tpc_off_lines(folder)
+    return [_plain_typed(" ".join(lines))]
+
+
+def _apply_logout(rec, _typed):
+    if (cli_step_phrase(rec.get("prompt")) or (None,))[0] != "logout":
+        return []
+    return [_plain_typed(" ".join(logout_lines()))]
+
+
 PERSON_SETTING_KINDS = {"standing_off": _apply_standing_off, "timers_off": _apply_timers_off,
                         "self_update_on": _apply_self_update, "self_update_off": _apply_self_update,
-                        "chats_off": _apply_chats_off, "leave_off": _apply_leave_off}
+                        "chats_off": _apply_chats_off, "leave_off": _apply_leave_off,
+                        "cli_off": _apply_cli_off, "tpc_off": _apply_tpc_off, "logout": _apply_logout}
 TYPED_WAIT_KINDS = tuple(CLEAN_TYPED_KINDS) + tuple(PERSON_SETTING_KINDS)  # the Stop hook waits for these checks
 
 
@@ -25543,6 +25670,13 @@ def cmd_time_per_card(args):
         how = {"on": "on", "off": "off"}.get(tpc_choice(folder), "on (by default)")
         print(f"time per card is {how} for this folder. {TPC_USAGE}")
         return 0
+    if sub == "off":
+        if not cli_person_here():  # XLI-489 cycle 2: the person's own terminal, or their typed line in Claude Code
+            print(_plain_typed(PERSON_ONLY_LINE))
+            return 1
+        lines, rc = tpc_off_lines(folder)
+        print(" ".join(lines))
+        return rc
     agent = _own_agent({})
     if sub == "on":
         key = read_key(agent["slug"]) if agent else None
@@ -25565,15 +25699,30 @@ def cmd_time_per_card(args):
         print(f"time per card: the settings file {TPC_PATH} {e}, so time per card is left off for every folder and "
               f"nothing changed. Fix or move that file, then choose again.")
         return 1
-    if sub == "on":
-        print(f'time per card is on for this folder: at each subagent stop and session end, minutes, tool calls and token '
-              f'counts per card, activity and model go to "{disp(agent["name"])}"\'s workbook (tab Burn, and one total row '
-              f'per card worked out by the engine; a price per model in the Prices tab weighs models against each other). '
-              f'Only counts, model names, activity labels and card ids are sent, never prompt, code or command text. '
-              f'To stop: datastash time-per-card off')
-    else:
-        print("time per card is off for this folder: nothing more is read or sent. To start again: datastash time-per-card on")
+    print(f'time per card is on for this folder: at each subagent stop and session end, minutes, tool calls and token '
+          f'counts per card, activity and model go to "{disp(agent["name"])}"\'s workbook (tab Burn, and one total row '
+          f'per card worked out by the engine; a price per model in the Prices tab weighs models against each other). '
+          f'Only counts, model names, activity labels and card ids are sent, never prompt, code or command text. '
+          f'To stop: datastash time-per-card off')
     return 0
+
+
+def tpc_off_lines(folder):
+    """([lines], exit code): time per card off for this folder, kept for good (the CLI's and the checker's one body)."""
+    if "unreadable" in _tpc_settings():
+        return [f"time per card: the settings file {TPC_PATH} {_TPC_UNREADABLE[0]}, so time per card is left off for "
+                "every folder and nothing changed. Fix or move that file, then choose again."], 1
+
+    def save(s):
+        s["projects"][folder] = {"on": False, "at": int(time.time())}  # the person's own choice, kept for good
+
+    try:
+        _tpc_update(save)
+    except TpcUnreadable as e:
+        return [f"time per card: the settings file {TPC_PATH} {e}, so time per card is left off for every folder and "
+                "nothing changed. Fix or move that file, then choose again."], 1
+    return ["time per card is off for this folder: nothing more is read or sent. To start again: datastash "
+            "time-per-card on"], 0
 
 
 def _tpc_hook():
@@ -27420,7 +27569,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
-    "1.0.74": ("The person's settings and steps (on and off) now change only from their own typed line in their own interactive session; a headless, SDK, nested or made-up prompt is refused with one Not done line. Never type, pipe or start a setting phrase yourself; nothing to adopt.",),
+    "1.0.74": ("The person's settings and steps (on and off) now change only from their own typed line in their own interactive session; a headless, SDK, nested or made-up prompt is refused with one Not done line. `datastash off NAME`, `datastash time-per-card off` and `datastash logout` are the person's steps too: run from a tool call they print the Not done line. Never type, pipe or start a setting phrase yourself, and never run those three; nothing to adopt.",),
     "1.0.73": ("datastash updates inside this session with no restart: once a newer reviewed release is installed, the session switches to it between turns by itself (never mid-turn), the listener too; `datastash self-update --now` does it at once. When a release changes skill text, slash commands, the hook list or the connector setup, the plugin says once to type /reload-plugins; an agent working on its own restarts at its next seam. Never ask the person to restart for an update.",),
     "1.0.71": ("On an agent's own server login, a session in its home folder is that agent by itself; on a person's computer the home folder stays the person's. A sign-in or install never makes a second \"-2\" agent, a spare one is removed by the plugin (its files kept in the trash), and a refused key on a computer with its own login gets one try at a new key by itself (datastash doctor says whether it worked); nothing to adopt, and never ask the person to link a folder or remove an agent.", "/datastash:uninstall lists only this computer's agents; any other prompt while its pick is open closes it (\"Nothing was removed.\") and comes to you as usual, and the list and the result reach you too, so never ask the person to retype them. A worktree or temp folder session is its parent repo's (or no agent's), and on a person's own computer the home folder is never an agent; the agents made that way are removed by the plugin by itself; nothing to adopt.",),
     "1.0.72": ("Agents set up before session proofs bind themselves to this computer at session start, so their connector hand-offs and tab edits work.",),

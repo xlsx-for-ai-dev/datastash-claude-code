@@ -625,6 +625,8 @@ class OptIn(Base):
         ds.read_key = lambda s: KEY
         self.env = os.environ.get("CLAUDE_PROJECT_DIR")
         os.environ["CLAUDE_PROJECT_DIR"] = self.folder
+        self.saved["cli_person_here"] = ds.cli_person_here
+        ds.cli_person_here = lambda: True  # XLI-489 cycle 2: `time-per-card off` typed in the person's own terminal
         if os.path.exists(ds.TPC_PATH):
             os.unlink(ds.TPC_PATH)
 
