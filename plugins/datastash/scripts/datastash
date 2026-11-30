@@ -23305,7 +23305,8 @@ AGENT_FILES = (
     "{st}/agent-{s}.log.1",
     "{p}/agent-{s}.verifier", "{st}/status-sent-{s}.json", "{st}/status-written-{s}", "{st}/status-out-{s}.json",
     "{st}/status-snap-{s}.json", "{st}/status-reminded-{s}", "{st}/agent-{s}.chatkey",
-    "{st}/outbox-{s}.add.lock", "{st}/outbox-{s}.send.lock", "{st}/outbox-{s}.refused.json")
+    "{st}/outbox-{s}.add.lock", "{st}/outbox-{s}.send.lock", "{st}/outbox-{s}.refused.json",
+    "{st}/jobs-{s}.json", "{st}/jobs-{s}.json.lock", "{st}/jobs-paths-{s}.json")  # 1.0.84 (N4): its local jobs too
 # Plus its offline outbox folder (XLI-408): {st}/outbox-{s}/ with its kept writes (<16 digits>.json) and next.json (_drop_outbox).
 # Plus each session's standby lock for the agent (XLI-374): {st}/agent-{s}.standby-<16 hex>.listener.lock (standby_path).
 AGENT_STANDBY_RE = r"agent-{s}\.standby-[0-9a-f]{{16}}\.listener\.lock"
@@ -27536,6 +27537,11 @@ def _step_bg(args):
 # is off. (M5) Model-written words (a subagent's or a command's description, the to-do in progress) are scrubbed of
 # emails, phone numbers and anything key-shaped and capped at JOBS_SAY_MAX before they are kept. (L3) Every job value
 # in the session start's words is quoted and escaped, and the words say they are data.
+# 1.0.84 (review N1-N5): a job started or changed while keeping is off is marked local for good ("local") and never goes
+# to the tab, not even after keeping is turned on again (N1); `datastash remove NAME` takes the agent's jobs files too
+# (N4); model-written words also lose every path but its last part (N2) and emails written with [at] or (at) (N3); the
+# session start's words never hold a path: each job is named by its job id, and the hook reads a transcript's last step
+# or an output file's last line itself, from this computer's own paths file only (N5).
 JOBS_TAB = "Jobs: {name}"
 JOBS_COLUMNS = ("job", "kind", "what", "card", "computer", "session", "started", "last_seen", "last_step", "ended",
                 "outcome")
@@ -27543,6 +27549,11 @@ JOBS_SAY_MAX = 120
 JOBS_GONE = "[removed]"
 JOBS_PHONE_RE = re.compile(r"(?<![\w+])(?!\d{4}-\d\d-\d\d)\+?\d(?:[\s().\-]{0,2}\d){8,14}(?!\w)")
 JOBS_EMAIL_RE = re.compile(EMAIL_RE)
+JOBS_AT_EMAIL_RE = re.compile(r"[\w.+\-]+\s*[\[({<]\s*at\s*[\])}>]\s*[\w\-]+"
+                              r"(?:\s*(?:[\[({<]\s*dot\s*[\])}>]|\.)\s*[\w\-]+)*", re.I)  # jo [at] x [dot] com (N3)
+JOBS_WORD_RE = re.compile(r"[^\s\"'`<>|()\[\]{},;]+")
+JOBS_ABS_RE = re.compile(r"(?:file:/+|~[\w.\-]*[\\/]|\.{1,2}[\\/]|[\\/]|[A-Za-z]:[\\/])")
+JOBS_OUT_TAIL = 8192  # how much of a background command's output file end is read for its last line
 JOBS_KEYISH_RE = re.compile(r"(?<![A-Za-z0-9])(?:(?i:gh[pousr]_|github_pat_|sk[-_]|pk[-_]|rk[-_]|xox[abprs]-|glpat-|ya29\.|npm_|"
                             r"pypi-|shpat_|sq0|whsec_|ds_|xfa_|ldgr_|dsfk_)[A-Za-z0-9_\-.]{6,}|(?:AKIA|ASIA)[A-Z0-9]{12,}|"
                             r"eyJ[A-Za-z0-9_\-.]{8,}|(?i:bearer)\s+\S+)|"
@@ -27653,11 +27664,29 @@ def _jobs_text(v, n=200):
     return t if len(t) <= n else t[: n - 1].rstrip() + "…"
 
 
+def _jobs_unpath(t):
+    """Review N2: every path in model-written words cut to its last part (/home/<user>/proj/x.py -> x.py): absolute,
+    home (~), relative (./ ../), Windows (C:\\) and file: paths, and any word with two or more separators. A web link,
+    a date or a number like 1/2 stays."""
+    def one(m):
+        w = m.group(0)
+        if "/" not in w and "\\" not in w or re.fullmatch(r"[\d/\\.\-:]+", w):
+            return w
+        if "://" in w and not w.lower().startswith("file:"):
+            return w
+        if not JOBS_ABS_RE.match(w) and len(re.findall(r"[\\/]", w.strip("/\\"))) < 2:
+            return w
+        parts = [p for p in re.split(r"[\\/]+", w) if p]
+        return parts[-1] if parts else w
+    return JOBS_WORD_RE.sub(one, t)
+
+
 def _jobs_say(v):
-    """Review M5: model-written words (a description, the to-do in progress) with every email, phone number and
-    key-shaped word removed, at most JOBS_SAY_MAX characters."""
-    t = _jobs_text(v, 4000)
-    for r in (JOBS_EMAIL_RE, JOBS_KEYISH_RE, JOBS_PHONE_RE):
+    """Review M5: model-written words (a description, the to-do in progress) with every email (N3: also written with
+    [at] or (at)), phone number and key-shaped word removed and every path cut to its last part (N2), at most
+    JOBS_SAY_MAX characters."""
+    t = _jobs_unpath(_jobs_text(v, 4000))
+    for r in (JOBS_AT_EMAIL_RE, JOBS_EMAIL_RE, JOBS_KEYISH_RE, JOBS_PHONE_RE):
         t = r.sub(JOBS_GONE, t)
     return _jobs_text(t, JOBS_SAY_MAX)
 
@@ -27703,25 +27732,30 @@ def _jobs_proc():
 
 def _jobs_change(agent, to_tab, fn, folder=None):
     """fn(jobs) changes jobs and answers the ids it changed; each gets a new version, is marked for the tab when it may
-    go there, and a background send starts for them. Keeping off: every mark is cleared (review M2). The folder is kept
-    so each send round can check keeping again."""
+    go there, and a background send starts for them. Keeping off: every mark is cleared (review M2), and each job
+    started or changed now is local for good: it never goes to the tab, not even once keeping is on again (review N1).
+    The folder is kept so each send round can check keeping again."""
     s = agent["slug"]
     kick = []
 
     def go(st):
         ids = [j for j in (fn(st["jobs"]) or []) if j in st["jobs"]]
+        marked = []
         for j in ids:
             rec = st["jobs"][j]
             rec["v"] = int(rec.get("v") or 0) + 1
-            if to_tab:
+            if not to_tab:
+                rec["local"] = True
+            elif not rec.get("local"):
                 rec["to_tab"] = True
+                marked.append(j)
         unmarked = False
         if not to_tab:
             unmarked = _jobs_unmark(st)
         elif folder and st.get("folder") != folder:
             st["folder"] = folder
             unmarked = True
-        if ids and to_tab and folder and _jobs_kick_due(st):
+        if marked and folder and _jobs_kick_due(st):
             kick.append(True)
         return bool(ids) or bool(kick) or unmarked
     st = _jobs_update(s, go)
@@ -27807,6 +27841,20 @@ def _jobs_last_step_of(path):
         if uses:
             return _jobs_step(uses[-1].get("name"), uses[-1].get("input"))
     return ""
+
+
+def _jobs_last_out_of(path):
+    """Review N5: a background command's last output line (scrubbed like any job words), read here, or ""."""
+    p = _jobs_file_ok(path)
+    if not p:
+        return ""
+    try:
+        with open(p, "rb") as f:
+            f.seek(max(0, os.path.getsize(p) - JOBS_OUT_TAIL))
+            lines = [x for x in f.read().decode("utf-8", "replace").splitlines() if x.strip()]
+    except OSError:
+        return ""
+    return _jobs_say(lines[-1]) if lines else ""
 
 
 def _jobs_sub_start(agent, folder, to_tab, inp, now):
@@ -27997,7 +28045,8 @@ def _jobs_from_row(r):
 def jobs_board(agent, to_tab, mark, now=None, key=None, folder=None):
     """(running, died, finished) open jobs of this agent, each a job record: this computer's file, and (to_tab) the tab's
     open rows of jobs this file does not hold. mark: the died and finished ones are ended now (died: once told). A job's
-    transcript or output file is joined in by job id from this computer's own paths file only (review H1, L4)."""
+    transcript or output file is joined in by job id from this computer's own paths file only (review H1, L4), and is
+    read here for the words; the path itself is never in them (review N5)."""
     now = time.time() if now is None else now
     s = agent["slug"]
     jobs = _jobs_read(s)["jobs"]
@@ -28049,9 +28098,18 @@ def jobs_board(agent, to_tab, mark, now=None, key=None, folder=None):
             return out
         _jobs_change(agent, to_tab, fn, folder)
 
-    def shown(rs):  # this computer's own path, by job id, for the words only
-        return [dict(r, local_path=paths[r["id"]]) if not r.get("from_tab") and r["id"] in paths else r for r in rs]
-    return shown(running), shown(died), finished
+    def shown(rs, live):  # review N5: no path in the words; the hook reads this computer's own files itself
+        out = []
+        for r in rs:
+            r = dict(r)
+            p = paths.get(r["id"], "") if not r.get("from_tab") and r.get("computer") == me else ""
+            if p and r.get("kind") == "shell":
+                r["last_out"] = _jobs_last_out_of(p)
+            elif p and live and r.get("kind") == "subagent":
+                r["last_step"] = _jobs_last_step_of(p) or r.get("last_step") or ""
+            out.append(r)
+        return out
+    return shown(running, True), shown(died, False), finished
 
 
 def _jobs_ago(t, now):
@@ -28070,11 +28128,11 @@ def _jobs_line(rec, n, now, me):
     out += f", started {_jobs_ago(rec.get('started'), now)}, last seen {_jobs_ago(rec.get('last_seen'), now)}"
     if rec.get("last_step"):
         out += f", last step: {_jobs_q(_jobs_say(rec['last_step']))}"
-    if rec.get("local_path"):
-        out += f", {'output file' if rec.get('kind') == 'shell' else 'transcript'} {_jobs_q(rec['local_path'], 1000)}"
+    if rec.get("last_out"):
+        out += f", last output line: {_jobs_q(rec['last_out'])}"
     if rec.get("computer") and rec.get("computer") != me:
         out += f", on computer {_jobs_q(rec['computer'], 60)}"
-    return out
+    return out + f", job id {_jobs_q(rec.get('id'), 90)}"  # review N5: the job id, never a path
 
 
 def jobs_board_text(running, died, now=None):
@@ -28088,15 +28146,15 @@ def jobs_board_text(running, died, now=None):
         for r in running:
             n += 1
             lines.append(_jobs_line(r, n, now, me))
-        parts.append("Still running: keep waiting on each (its result comes back to you; read its transcript or output "
-                     "file to see where it is) and never start a second copy: " + "; ".join(lines) + ".")
+        parts.append("Still running: keep waiting on each (its result comes back to you; its last step is below, by job "
+                     "id) and never start a second copy: " + "; ".join(lines) + ".")
     if died:
         lines = []
         for r in died:
             n += 1
             lines.append(_jobs_line(r, n, now, me))
-        parts.append("Died before it finished (its Claude Code session ended): re-run each from its last step (its "
-                     "transcript or output file shows what was done), unless that work is no longer needed: "
+        parts.append("Died before it finished (its Claude Code session ended): re-run each from its last step (below, "
+                     "by job id), unless that work is no longer needed: "
                      + "; ".join(lines) + ".")
     return " ".join(parts)
 
@@ -28113,7 +28171,8 @@ def _jobs_start(agent, to_tab, now, folder=None):
         def fn(st):
             moved = st.get("folder") != folder
             st["folder"] = folder
-            if any(isinstance(r, dict) and r.get("to_tab") and r.get("v") != r.get("sent") for r in st["jobs"].values()) \
+            if any(isinstance(r, dict) and r.get("to_tab") and not r.get("local") and r.get("v") != r.get("sent")
+                   for r in st["jobs"].values()) \
                     and _jobs_kick_due(st):
                 kick.append(True)
             return bool(kick) or moved
@@ -28168,7 +28227,8 @@ def _jobs_send_once(s):
     st = _jobs_read(s)
     if not _jobs_still_kept(s, agent, st):
         return 0
-    todo = [dict(r) for r in st["jobs"].values() if isinstance(r, dict) and r.get("to_tab") and r.get("v") != r.get("sent")]
+    todo = [dict(r) for r in st["jobs"].values()
+            if isinstance(r, dict) and r.get("to_tab") and not r.get("local") and r.get("v") != r.get("sent")]  # N1
     if not todo:
         return 0
     wb, tab = str(agent["workbook_id"]).lower(), JOBS_TAB.format(name=agent["name"])
@@ -29926,6 +29986,8 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.84": ("The datastash jobs note at the session start now names each job by its job id and shows its last step "
+               "(and a background command's last output line) itself; it no longer gives a file path. Nothing to adopt.",),
     "1.0.83": ("Your subagents and background commands are now written down as they start and end, with no step of yours. "
                "After a restart, a resume, a /clear or a compaction, a datastash jobs note at the session start lists the "
                "ones from before: keep waiting on each one still running (never start a second copy) and re-run each one "

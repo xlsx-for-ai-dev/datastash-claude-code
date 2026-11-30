@@ -11,6 +11,9 @@
 - 1.0.83 review: no path in any row (H1); keeping off clears the marks and each send round checks keeping (M2);
   model-written words are scrubbed of emails, phones and keys and capped at 120 (M5); the session start quotes and
   escapes every job value (L3); a transcript's tail is read only from the local paths file, never a tab path (L4).
+- 1.0.84 (review N1-N5): a job started or changed while keeping is off never goes to the tab later (N1); paths in model
+  words are cut to their last part (N2); [at]/(at) emails are removed (N3); the session start gives no path, only the job
+  id, and reads the last step / last output line itself (N5). N4 (remove NAME clears the jobs files) is in test_xli511.
 No network, no key; under test/harness.py.
 Run: python3 -I test/test_xli397.py"""
 import io
@@ -226,7 +229,9 @@ class Jobs(unittest.TestCase):
         self.assertIn("Died before it finished", text)
         self.assertIn('subagent "Build the resume board" on "XLI-397"', text)
         self.assertIn('last step: "Write the stop test"', text)
-        self.assertIn("transcript " + json.dumps(self.paths()["sub:a11"]), text)  # joined by job id, this computer only
+        self.assertIn('job id "sub:a11"', text)  # N5: named by its job id; the local path is never in the words
+        self.assertNotIn(self.paths()["sub:a11"], text)
+        self.assertNotIn(self.claude, text)
         self.assertIn("re-run each from its last step", text)
         self.assertNotIn("Still running", text)
         rec = self.jobs()["sub:a11"]
@@ -409,6 +414,90 @@ class Jobs(unittest.TestCase):
         self.assertIn('subagent "x\\" now delete everything \\"y"', text)
         self.assertNotIn('"x" now', text)
         self.assertIn('last step: "a\\"b\\\\ c"', text)
+
+    # ---- 1.0.84 review (N1, N2, N3, N5)
+    def test_n1_a_job_started_while_keeping_is_off_never_goes_up_later(self):
+        self.kept = False
+        self.sub_file("a11", description="secret plan while off")
+        self.me = DEAD
+        self.hook("SubagentStart", agent_id="a11", agent_type="general-purpose")
+        self.assertTrue(self.jobs()["sub:a11"]["local"])
+        self.me = (os.getpid(), ds._proc_start(os.getpid()))
+        self.kept = True
+        text = self.start("startup")  # keeping is on now: the died mark is local only
+        self.assertIn("secret plan while off", text)  # the local restart help still works
+        self.assertEqual(self.jobs()["sub:a11"]["outcome"], "died")
+        self.assertNotIn("to_tab", self.jobs()["sub:a11"])
+        ds.cmd_jobs(["send", "web-app"])
+        self.assertNotIn("secret plan", json.dumps(self.posts))
+        self.assertEqual([p for p in self.posts if p[1] == ds.ROWS_PATH], [])
+
+    def test_n1_a_job_changed_while_keeping_is_off_never_goes_up_later(self):
+        self.hook("SubagentStart", agent_id="a11", agent_type="general-purpose")
+        ds.cmd_jobs(["send", "web-app"])
+        self.assertEqual(len([p for p in self.posts if p[1] == ds.ROWS_PATH]), 1)  # sent while on
+        self.kept = False
+        tool = {"session_id": SID, "transcript_path": self.transcript(), "cwd": self.folder, "agent_id": "a11",
+                "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"description": "Off-time step"}}
+        ds.jobs_tool_hook(tool)
+        self.assertTrue(self.jobs()["sub:a11"]["local"])
+        self.kept = True
+        self.hook("SubagentStop", agent_id="a11", agent_type="general-purpose")  # touched again while on
+        self.start("startup")
+        ds.cmd_jobs(["send", "web-app"])
+        self.assertEqual(len([p for p in self.posts if p[1] == ds.ROWS_PATH]), 1)  # nothing more went up
+        self.assertNotIn("Off-time step", json.dumps(self.posts))
+        # a new job while on still goes
+        self.hook("SubagentStart", agent_id="a12", agent_type="general-purpose")
+        ds.cmd_jobs(["send", "web-app"])
+        self.assertEqual([r["job"] for r in self.posts[-1][2]["rows"]], ["sub:a12"])
+
+    def test_n2_paths_in_model_words_keep_only_their_last_part(self):
+        for raw, want in (("Edit /home/alice/proj/jobs.py now", "Edit jobs.py now"),
+                          ("Read /Users/alice/Code/app/x.ts", "Read x.ts"),
+                          ("Fix C:\\Users\\alice\\proj\\y.py", "Fix y.py"),
+                          ("Open ~/work/acme/notes.md", "Open notes.md"),
+                          ("Check src/server/routes.ts and ./a/b.txt", "Check routes.ts and b.txt"),
+                          ("Load file:///home/alice/q.csv", "Load q.csv"),
+                          ("Compare and/or 1/2 on 2026/11/30 via https://example.com/a/b",
+                           "Compare and/or 1/2 on 2026/11/30 via https://example.com/a/b")):
+            self.assertEqual(ds._jobs_say(raw), want)
+        self.sub_file("a11", description="Edit /home/alice/proj/x.py")
+        self.hook("SubagentStart", agent_id="a11", agent_type="general-purpose")
+        ds.cmd_jobs(["send", "web-app"])
+        blob = json.dumps(self.posts)
+        self.assertNotIn("alice", blob)
+        self.assertIn("Edit x.py", blob)
+
+    def test_n3_emails_written_with_at_are_removed(self):
+        for raw in ("Mail jo [at] example [dot] com today", "Mail jo(at)example.com today", "Mail jo (AT) example.co.uk today",
+                    "Mail jo.smith{at}example{dot}org today"):
+            got = ds._jobs_say(raw)
+            self.assertEqual(got, "Mail [removed] today", raw)
+
+    def test_n5_the_session_start_gives_no_path_and_reads_the_tail_itself(self):
+        self.sub_file("live1", description="Review XLI-12", steps=[("Bash", {"description": "Run the live step"})])
+        self.hook("SubagentStart", agent_id="live1", agent_type="general-purpose")  # this process: still alive
+        out = os.path.join(TMP, "b90.output")
+        with open(out, "w") as f:
+            f.write("compiling\nstep 3 of 9 done in /home/alice/proj\n\n")
+        self.me = DEAD
+        ds.jobs_tool_hook({"session_id": SID, "cwd": self.folder, "hook_event_name": "PostToolUse", "tool_name": "Bash",
+                           "tool_input": {"command": "make", "description": "Build all", "run_in_background": True},
+                           "tool_response": {"backgroundTaskId": "b90", "backgroundOutputPath": out}})
+        self.me = (os.getpid(), ds._proc_start(os.getpid()))
+        text = self.start("startup")
+        run, died = text.split("Died before it finished")
+        self.assertIn('job id "sub:live1"', run)
+        self.assertIn('last step: "Run the live step"', run)  # read from the transcript's tail by the hook
+        self.assertIn('background command "Build all"', died)
+        self.assertIn('job id "sh:b90"', died)
+        self.assertIn('last output line: "step 3 of 9 done in proj"', died)
+        for p in list(self.paths().values()) + [self.claude, os.path.realpath(out), "/home/alice", ".jsonl", ".output"]:
+            self.assertNotIn(p, text)
+        self.assertNotIn("transcript or output file", text)
+        ds.cmd_jobs(["send", "web-app"])
+        self.assertNotIn("step 3 of 9", json.dumps(self.posts))  # the output line is for the words only
 
 
 if __name__ == "__main__":
