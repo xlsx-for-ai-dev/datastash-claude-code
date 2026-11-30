@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.80**: After **datastash remove NAME**, typing **/datastash:install** in that agent's folder sets up the same name again as a new agent. Before, the next session in that folder could set it up by itself as NAME-2 or NAME-3.
 - **1.0.79**: **/datastash:uninstall** now asks one question: "Do you want to delete everything for all of your agents?" Only your own typed **yes** deletes everything (every agent and its data, and your workbooks, tabs and rows), signs this computer out and uninstalls the plugin. Anything else changes nothing. To take out just one agent, type **datastash remove NAME**. A run that stops halfway finishes when you type /datastash:uninstall and yes again; **datastash doctor** names the step it stopped at.
 - **1.0.78**: Includes 1.0.77's change (1.0.77 was never published). When you type **datastash implement**, the agent now always records a decision for saved chats: it declines it as a step only you can take (you turn it on by typing **save my sessions**), or adopts it if session saving is already on. Before, it could be left as not decided yet.
 - **1.0.77**: An idle agent now makes about a third of the calls it did: its listener waits up to a minute per inbox check instead of 25 seconds, that check also counts as the agent being online (no separate check-in every 10 minutes), and the agent status list is read again when something changes, when you ask for the status, or every 10 minutes, instead of every minute. What you see is as fresh as before.

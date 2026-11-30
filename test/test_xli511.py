@@ -376,6 +376,32 @@ class RemoveOne(Base511):
         self.assertEqual(ds.read_key("web-app"), KEY)  # the other agent and this computer's login stay
         self.assertTrue(ds.login_present())
 
+    def test_after_a_remove_the_folder_installs_the_same_name_again_never_a_dash_2(self):
+        """XLI-511 (1.0.79 e2e R): the removed agent's name record keeps its folder and its folder link goes, so the next
+        session there does not set it up under "-2" by itself, and /datastash:install there sends the same name first
+        (datastash makes it a new agent: new id, no old key)."""
+        self.signed_in_with_two_agents()
+        old_folder = os.path.realpath(os.path.join(os.path.dirname(self.folder), "old-helper"))
+        self.answer("datastash remove old-helper")
+        self.stop()
+        rows = ds.read_json(ds._last_names_path(), {})["names"]
+        self.assertEqual([(r["name"], r["folders"]) for r in rows if r["name"] == "old-helper"], [("old-helper", [old_folder])])
+        self.assertFalse(os.path.exists(ds.map_local_path(old_folder)))
+        self.assertTrue(ds._folder_uninstalled(old_folder))
+        self.assertIsNone(ds.auto_setup_name(old_folder, None))  # the session start never takes a "-2" there
+        self.assertEqual(ds.auto_name(old_folder, None), ("name", "old-helper"))
+        new = "77777777-0000-0000-0000-0000000000aa"
+        self.answers[ds.AGENT_REGISTER_PATH] = (200, {"agent_id": new, "name": "old-helper", "notes_tabs": [{"workbook_id": WB}]})
+        self.answers[ds.PICKUP_PATH] = (200, {"agent_id": new, "name": "old-helper", "key": KEY, "answer_key": ANSWER})
+        self.calls.clear()
+        self.folder = old_folder
+        _v, pid = self.slash("/datastash:install")
+        self.check(pid)
+        reg = self.sent(ds.AGENT_REGISTER_PATH)
+        self.assertEqual([c[3]["name"] for c in reg], ["old-helper"])
+        self.assertNotIn("agent_id", reg[0][3])  # a new agent: never the removed one's id
+        self.assertEqual(ds.read_key("old-helper"), KEY)
+
     def test_the_question_and_brackets_typed_as_shown(self):
         self.signed_in_with_two_agents()
         self.ask()

@@ -21424,8 +21424,9 @@ def _remove_spare(b, keep_box=False):
             return REFUSED_LINE
     except (urllib.error.URLError, httpclient.HTTPException, OSError, ValueError):
         return REFUSED_LINE
+    c = read_json(conf_path(s), {})  # XLI-511: read before the trash takes it (its name record and folder links need it)
     _trash_agent_files(s)
-    remove_agent_here(s, keep_box=keep_box)  # what is left: the listener stop, the keychain item (its copy is in the trash)
+    remove_agent_here(s, keep_box=keep_box, conf=c)  # what is left: the listener stop, the keychain item (its copy is in the trash)
     return uninstall_line([b["name"]])
 
 
@@ -22783,11 +22784,15 @@ def _agent_remove(rec, typed_ms):
     aid = got.get("agent_id").lower() if isinstance(got.get("agent_id"), str) else None
     for a in all_agents():  # the agent is on this computer: its files go now (on another, it cleans up on its own 410)
         if aid and isinstance(a.get("agent_id"), str) and a["agent_id"].lower() == aid and isinstance(a.get("slug"), str):
+            # XLI-511: its config read before the trash takes it, so its name record keeps its folders (the session start
+            # never sets that folder up under a "-2"; /datastash:install there brings the same name back as a new agent)
+            # and its folder links and waiting records go
+            c = read_json(conf_path(a["slug"]), {})
             try:
                 _trash_agent_files(a["slug"])
             except OSError as e:
                 log("uninstall", f"remove: local files not moved ({type(e).__name__})")
-            remove_agent_here(a["slug"], keep_box=True)  # this computer's login stays
+            remove_agent_here(a["slug"], keep_box=True, conf=c)  # this computer's login stays
     log("uninstall", "remove: done")
     return [REMOVE_DONE_LINE.format(name=show_name(got.get("name") or name))]
 
@@ -23432,13 +23437,14 @@ def _stop_listener(s):
             pass
 
 
-def remove_agent_here(s, keep_box=False):
+def remove_agent_here(s, keep_box=False, conf=None):
     """Uninstall one agent on this computer: stop its listener, drop its keychain items and every fixed path of the
     table (plus its folders' maps and waiting records); the whole box when it was the last agent. True when the box
-    went too. Only local fixed paths: nothing the server says picks a path."""
+    went too. Only local fixed paths: nothing the server says picks a path. conf (XLI-511): its config as read before
+    its files went to the trash (else it is read here)."""
     if not re.fullmatch(r"[a-z0-9][a-z0-9\-]{0,63}", s or ""):
         return False
-    c = read_json(conf_path(s), {})
+    c = conf if isinstance(conf, dict) and conf else read_json(conf_path(s), {})
     _remember_name(s, c)
     _REMOVED_HERE.add(s)
     _stop_listener(s)
