@@ -1016,7 +1016,7 @@ class OptIn(Base):
         end = [h["args"][1:] for g in hooks["hooks"]["SessionEnd"] for h in g["hooks"]]
         self.assertEqual(end, [["end"], ["time-per-card", "hook"]])
         sub = [h for g in hooks["hooks"]["SubagentStop"] for h in g["hooks"]]
-        self.assertEqual([h["args"][1:] for h in sub], [["time-per-card", "hook"]])
+        self.assertEqual([h["args"][1:] for h in sub], [["time-per-card", "hook"], ["jobs", "hook"]])  # XLI-397 A beside it
         self.assertTrue(all(h["timeout"] <= 10 and not h.get("async") for h in sub))
         start = [h for g in hooks["hooks"]["SessionStart"] for h in g["hooks"] if h["args"][1:] == ["time-per-card", "hook"]]
         self.assertEqual(len(start), 1)

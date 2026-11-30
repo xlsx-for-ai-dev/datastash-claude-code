@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""Offline tests for XLI-397 A (V3-20, plugin 1.0.83): background jobs that survive a restart.
+- SubagentStart writes a running job (what, card, started, last seen, the subagent's transcript path on this computer);
+  SubagentStop ends it as finished with its last step; a Bash call moved to the background writes a shell job that a
+  turn end's in-flight list (background_tasks) ends once it is gone.
+- The session start tells the agent (AI-only words) which jobs still run (the Claude Code process that started them
+  lives) and which died (it is gone), with the last step; a died job is ended as died once it was told. Another live
+  session's jobs are left out; another computer's job runs while its last_seen is fresh.
+- Rows go to the agent's own tab "Jobs: <name>" only when the folder is kept: the tab is made private before any row.
+No network, no key; under test/harness.py.
+Run: python3 -I test/test_xli397.py"""
+import io
+import json
+import os
+import sys
+import time
+import unittest
+from contextlib import redirect_stdout
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from test_status import ds, TMP  # noqa: E402  (the same harness and plugin copy)
+import harness  # noqa: E402
+
+WB = "0b6a3f9e-1c2d-4e5f-8a9b-0c1d2e3f4a5b"
+KEY = "ldgr_ag_testkeytestkeytestkey"
+SID = "5b6b3ff3-d567-4579-81fc-a8eedc898995"
+SID2 = "6c7c4004-e678-4680-92ab-b9ffed9a9aa6"
+DEAD = (4194000, "dead-start")  # a Claude Code process that is gone (no such pid)
+
+
+class Jobs(unittest.TestCase):
+    def setUp(self):
+        self.folder = os.path.realpath(harness.tmpdir(self, prefix="proj-", dir=TMP))
+        self.claude = os.path.realpath(harness.tmpdir(self, prefix="cc-", dir=TMP))
+        ds.ensure_dirs()
+        ds.write_private(ds.conf_path("web-app"), json.dumps({"name": "web-app", "workbook_id": WB,
+                                                              "agent_id": "a1b2c3d4-0000-4000-8000-000000000001",
+                                                              "projects": [self.folder]}))
+        for n in os.listdir(ds.STATE):
+            if n.startswith("jobs-"):
+                os.unlink(os.path.join(ds.STATE, n))
+        self.saved, self.spawned, self.posts, self.tools = {}, [], [], []
+        self.kept, self.tab_rows, self.private_ok = True, [], True
+        self.me = (os.getpid(), ds._proc_start(os.getpid()))
+
+        def api(method, path, key, body=None, timeout=40):
+            self.posts.append((method, path, json.loads(json.dumps(body))))
+            if path == ds.ROWS_PATH:
+                return {"row_results": [{"index": i, "outcome": "inserted"} for i in range(len(body["rows"]))]}
+            return {}
+
+        def mcp(key, name, args, timeout=60, path=None):
+            self.tools.append((name, json.loads(json.dumps(args))))
+            if name == "ledger_agent_workbook":
+                return (False, {"private": True}) if self.private_ok else (True, {"code": "not_tab_maker"})
+            if name == "ledger_rows_filter":
+                return False, {"rows": list(self.tab_rows)}
+            return True, {"code": "unexpected"}
+        for name, new in (("spawn_detached", lambda argv, cwd: self.spawned.append((argv, cwd))),
+                          ("read_key", lambda s: KEY), ("api_json", api), ("mcp_tool", mcp),
+                          ("consent_for", lambda f: self.kept), ("_jobs_proc", lambda: self.me),
+                          ("_device_name", lambda: "box-1"), ("project_of", lambda inp: self.folder),
+                          ("_jobs_net_off", lambda: False)):
+            self.saved[name] = getattr(ds, name)
+            setattr(ds, name, new)
+        self.env = {k: os.environ.get(k) for k in ("CLAUDE_PROJECT_DIR", "DATASTASH_CARD")}
+        os.environ["CLAUDE_PROJECT_DIR"] = self.folder
+        os.environ["DATASTASH_CARD"] = "XLI-397"
+
+    def tearDown(self):
+        for k, v in self.saved.items():
+            setattr(ds, k, v)
+        for k, v in self.env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    # ---- helpers
+    def transcript(self, sid=SID):
+        return os.path.join(self.claude, sid + ".jsonl")
+
+    def sub_file(self, aid, sid=SID, description="Build the resume board", steps=(), finished=False):
+        d = os.path.join(self.claude, sid, "subagents")
+        os.makedirs(d, exist_ok=True)
+        meta = {"agentType": "general-purpose", "description": description}
+        if finished:
+            meta["finished"] = True
+        with open(os.path.join(d, f"agent-{aid}.meta.json"), "w") as f:
+            json.dump(meta, f)
+        p = os.path.join(d, f"agent-{aid}.jsonl")
+        with open(p, "w") as f:
+            for name, ti in steps:
+                f.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
+                    {"type": "text", "text": "next"}, {"type": "tool_use", "name": name, "input": ti}]}}) + "\n")
+                f.write(json.dumps({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result"}]}}) + "\n")
+        return os.path.realpath(p)
+
+    def hook(self, event, sid=SID, **kw):
+        inp = {"session_id": sid, "transcript_path": self.transcript(sid), "cwd": self.folder, "hook_event_name": event}
+        inp.update(kw)
+        return ds.jobs_hook(inp)
+
+    def jobs(self):
+        return ds._jobs_read("web-app")["jobs"]
+
+    def start(self, event="startup"):
+        return self.hook("SessionStart", source=event)
+
+    # ---- start
+    def test_a_subagent_start_writes_a_running_job(self):
+        path = self.sub_file("a11")
+        self.hook("SubagentStart", agent_id="a11", agent_type="general-purpose")
+        rec = self.jobs()["sub:a11"]
+        self.assertEqual((rec["kind"], rec["what"], rec["card"], rec["outcome"]),
+                         ("subagent", "Build the resume board", "XLI-397", "running"))
+        self.assertEqual(rec["transcript"], path)
+        self.assertEqual((rec["pid"], rec["pstart"], rec["computer"]), (self.me[0], self.me[1], "box-1"))
+        self.assertFalse(ds._jobs_num(rec.get("ended")))
+        self.assertEqual(len(self.spawned), 1)  # one background send, never a wait in the hook
+        self.assertEqual(self.spawned[0][0][-3:], ["jobs", "send", "web-app"])
+        self.assertEqual(self.posts, [])
+
+    def test_the_send_makes_the_tab_private_before_any_row(self):
+        self.sub_file("a11")
+        self.hook("SubagentStart", agent_id="a11", agent_type="general-purpose")
+        self.assertEqual(ds.cmd_jobs(["send", "web-app"]), 0)
+        self.assertEqual([p[1] for p in self.posts], ["/api/v1/agent/tabs", ds.ROWS_PATH])
+        self.assertEqual(self.posts[0][2]["name"], "Jobs: web-app")
+        self.assertEqual(self.posts[0][2]["key_column"], "job")
+        self.assertEqual(self.tools, [("ledger_agent_workbook", {"action": "private", "workbook_id": WB, "tab": "Jobs: web-app"})])
+        row = self.posts[1][2]["rows"][0]
+        self.assertEqual((row["job"], row["outcome"], row["what"], row["card"]), ("sub:a11", "running", "Build the resume board", "XLI-397"))
+        self.assertTrue(row["started"].endswith("Z") and row["transcript"].endswith("agent-a11.jsonl"))
+        # sent once: a second send sends nothing, and the tab is not made again
+        ds.cmd_jobs(["send", "web-app"])
+        self.assertEqual(len(self.posts), 2)
+
+    def test_a_tab_that_could_not_be_made_private_gets_no_row(self):
+        self.private_ok = False
+        self.hook("SubagentStart", agent_id="a11", agent_type="general-purpose")
+        ds.cmd_jobs(["send", "web-app"])
+        self.assertEqual([p[1] for p in self.posts], ["/api/v1/agent/tabs"])
+        self.assertNotEqual(self.jobs()["sub:a11"].get("sent"), self.jobs()["sub:a11"]["v"])
+
+    def test_a_folder_not_kept_keeps_its_jobs_on_this_computer_only(self):
+        self.kept = False
+        self.hook("SubagentStart", agent_id="a11", agent_type="general-purpose")
+        self.assertIn("sub:a11", self.jobs())
+        self.assertEqual(self.spawned, [])
+        ds.cmd_jobs(["send", "web-app"])
+        self.assertEqual(self.posts, [])
+        self.assertEqual(self.tools, [])
+        self.assertIn("Still running", self.start("clear"))  # the board works all the same
+        self.assertEqual(self.tools, [])  # and reads no tab
+
+    # ---- finish
+    def test_a_subagent_stop_ends_it_as_finished_with_its_last_step(self):
+        path = self.sub_file("a11", steps=[("Bash", {"command": "npm test", "description": "Run the job tests"})])
+        self.hook("SubagentStart", agent_id="a11", agent_type="general-purpose")
+        self.hook("SubagentStop", agent_id="a11", agent_type="general-purpose", agent_transcript_path=path)
+        rec = self.jobs()["sub:a11"]
+        self.assertEqual((rec["outcome"], rec["last_step"]), ("finished", "Run the job tests"))
+        self.assertTrue(ds._jobs_num(rec["ended"]))
+        self.assertEqual(self.start("resume"), "")  # nothing open: the session start says nothing
+
+    def test_a_subagents_tool_calls_move_last_seen_and_its_step_at_most_once_a_minute(self):
+        self.hook("SubagentStart", agent_id="a11", agent_type="general-purpose")
+        first = self.jobs()["sub:a11"]["last_seen"]
+        tool = {"session_id": SID, "transcript_path": self.transcript(), "cwd": self.folder, "agent_id": "a11",
+                "hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_input": {"file_path": "/x/src/jobs.ts"}}
+        time.sleep(0.01)
+        ds.jobs_tool_hook(tool)
+        rec = self.jobs()["sub:a11"]
+        self.assertEqual(rec["last_step"], "Edit jobs.ts")
+        self.assertGreater(rec["last_seen"], first)
+        ds.jobs_tool_hook(dict(tool, tool_input={"file_path": "/x/other.ts"}))
+        self.assertEqual(self.jobs()["sub:a11"]["last_step"], "Edit jobs.ts")  # within the minute: not written
+
+    def test_a_background_command_is_a_job_until_the_in_flight_list_drops_it(self):
+        out = os.path.join(TMP, "b77.output")
+        with open(out, "w") as f:
+            f.write("")
+        ds.jobs_tool_hook({"session_id": SID, "cwd": self.folder, "hook_event_name": "PostToolUse", "tool_name": "Bash",
+                           "tool_input": {"command": "npm test", "description": "Run the full suite",
+                                          "run_in_background": True},
+                           "tool_response": {"stdout": "", "backgroundTaskId": "b77", "backgroundOutputPath": out}})
+        rec = self.jobs()["sh:b77"]
+        self.assertEqual((rec["kind"], rec["what"], rec["transcript"], rec["outcome"]),
+                         ("shell", "Run the full suite", os.path.realpath(out), "running"))
+        self.hook("Stop", background_tasks=[{"id": "b77", "type": "shell", "status": "running", "description": "x"}])
+        self.assertFalse(ds._jobs_num(self.jobs()["sh:b77"].get("ended")))
+        self.hook("Stop", background_tasks=[])
+        self.assertEqual(self.jobs()["sh:b77"]["outcome"], "finished")
+        self.hook("Stop")  # an older Claude Code with no list: nothing is guessed
+        self.assertEqual(self.jobs()["sh:b77"]["outcome"], "finished")
+        # one Claude Code lists that the hook did not see: added, named by its description, never by its command text
+        self.hook("Stop", background_tasks=[{"id": "b78", "type": "shell", "status": "running",
+                                             "description": "curl -H 'x: secret' u", "command": "curl -H 'x: secret' u"}])
+        self.assertEqual((self.jobs()["sh:b78"]["what"], self.jobs()["sh:b78"]["outcome"]), ("a background command", "running"))
+
+    # ---- a crash mid-job
+    def test_a_crash_mid_job_is_told_as_died_with_its_last_step_once(self):
+        self.sub_file("a11", steps=[("Read", {"file_path": "/x/a.ts"}),
+                                    ("TodoWrite", {"todos": [{"content": "Write the stop test", "status": "in_progress"}]})])
+        self.me = DEAD
+        self.hook("SubagentStart", agent_id="a11", agent_type="general-purpose")
+        self.me = (os.getpid(), ds._proc_start(os.getpid()))  # the restart: a new Claude Code process
+        text = self.start("startup")
+        self.assertTrue(text.startswith(ds.JOBS_NOTE))
+        self.assertIn("Died before it finished", text)
+        self.assertIn('subagent "Build the resume board" on XLI-397', text)
+        self.assertIn("last step: Write the stop test", text)
+        self.assertIn("re-run each from its last step", text)
+        self.assertNotIn("Still running", text)
+        rec = self.jobs()["sub:a11"]
+        self.assertEqual(rec["outcome"], "died")
+        self.assertEqual(self.start("startup"), "")  # told once
+
+    # ---- a restart with one live job and one dead job
+    def test_a_restart_with_one_live_job_and_one_dead_job(self):
+        self.sub_file("live1", description="Review XLI-12")
+        self.hook("SubagentStart", agent_id="live1", agent_type="general-purpose")  # this process: still alive
+        self.me = DEAD
+        self.sub_file("dead1", sid=SID2, description="Build XLI-13", steps=[("Bash", {"description": "Push the branch"})])
+        self.hook("SubagentStart", sid=SID2, agent_id="dead1", agent_type="general-purpose")
+        self.me = (os.getpid(), ds._proc_start(os.getpid()))
+        text = self.start("clear")
+        run, died = text.split("Died before it finished")
+        self.assertIn('subagent "Review XLI-12" on XLI-12', run)
+        self.assertIn("keep waiting on each", run)
+        self.assertIn("never start a second copy", run)
+        self.assertIn('subagent "Build XLI-13" on XLI-13', died)
+        self.assertIn("last step: Push the branch", died)
+        self.assertEqual(self.jobs()["sub:live1"]["outcome"], "running")
+        self.assertEqual(self.jobs()["sub:dead1"]["outcome"], "died")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(ds.cmd_jobs([]), 0)  # one call answers the same board (the live one only now)
+        self.assertIn("Review XLI-12", out.getvalue())
+        self.assertNotIn("Build XLI-13", out.getvalue())
+
+    def test_another_live_sessions_jobs_are_left_out_and_a_finished_mark_ends_one(self):
+        other = (os.getppid(), ds._proc_start(os.getppid()))  # a live process that is not this session's
+        self.me = other
+        self.hook("SubagentStart", agent_id="oth1", agent_type="general-purpose")
+        self.me = (os.getpid(), ds._proc_start(os.getpid()))
+        self.sub_file("fin1")
+        self.me = DEAD
+        self.hook("SubagentStart", agent_id="fin1", agent_type="general-purpose")
+        self.sub_file("fin1", finished=True)  # its Claude Code says it finished (its stop hook did not run)
+        self.me = (os.getpid(), ds._proc_start(os.getpid()))
+        self.assertEqual(self.start("startup"), "")
+        self.assertEqual(self.jobs()["sub:fin1"]["outcome"], "finished")
+        self.assertEqual(self.jobs()["sub:oth1"]["outcome"], "running")
+
+    def test_another_computers_job_from_the_tab(self):
+        now = time.time()
+        iso = ds._jobs_iso
+        self.tab_rows = [
+            {"job": "sub:far1", "kind": "subagent", "what": "Load test", "card": "XLI-9", "computer": "box-2",
+             "started": iso(now - 600), "last_seen": iso(now - 60), "last_step": "Run k6", "outcome": "running",
+             "transcript": "/home/w/t.jsonl"},
+            {"job": "sh:far2", "kind": "shell", "what": "Nightly import", "computer": "box-2",
+             "started": iso(now - 9000), "last_seen": iso(now - 7200), "outcome": "running"}]
+        text = self.start("startup")
+        self.assertEqual(self.tools[0][0], "ledger_rows_filter")
+        self.assertEqual(self.tools[0][1]["where"], {"eq": ["outcome", "running"]})
+        run, died = text.split("Died before it finished")
+        self.assertIn('subagent "Load test" on XLI-9', run)
+        self.assertIn("on computer box-2", run)
+        self.assertIn('background command "Nightly import"', died)
+        self.assertEqual(self.jobs()["sh:far2"]["outcome"], "died")
+
+    def test_the_session_start_hook_prints_ai_only_context(self):
+        self.me = DEAD
+        self.hook("SubagentStart", agent_id="a11", agent_type="general-purpose")
+        self.me = (os.getpid(), ds._proc_start(os.getpid()))
+        inp = {"session_id": SID, "transcript_path": self.transcript(), "cwd": self.folder,
+               "hook_event_name": "SessionStart", "source": "startup"}
+        old = ds.hook_input
+        ds.hook_input = lambda: dict(inp)
+        self.addCleanup(setattr, ds, "hook_input", old)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(ds.cmd_jobs(["hook"]), 0)
+        got = json.loads(out.getvalue())
+        self.assertEqual(set(got), {"hookSpecificOutput"})  # nothing for the person (no systemMessage)
+        self.assertIn("Died before it finished", got["hookSpecificOutput"]["additionalContext"])
+
+    def test_off_or_no_agent_of_its_own_writes_nothing(self):
+        old = ds._own_agent
+        ds._own_agent = lambda inp: None
+        self.addCleanup(setattr, ds, "_own_agent", old)
+        self.hook("SubagentStart", agent_id="a11", agent_type="general-purpose")
+        self.assertEqual(self.jobs(), {})
+        self.assertEqual(self.spawned, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
