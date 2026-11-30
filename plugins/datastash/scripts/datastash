@@ -24024,9 +24024,18 @@ def command_prompt(inp):
     """UserPromptSubmit: (line for the person or None, AI context or None, block) for the install or uninstall command,
     or for the person's pick after the uninstall list; None for any other prompt."""
     shape, prompt = hook_shape(inp), inp.get("prompt") if isinstance(inp, dict) else None
-    if shape is None or not isinstance(prompt, str) or len(prompt) > 4000:
+    if shape is None:
         return None
     sid, tp, pid = shape
+    # XLI-511 r2 (L1): the uninstall question is open for the very next prompt only. It is closed here, before anything
+    # else runs, so any other prompt (a datastash command too: sync, fleet-key, computers, install, make private/public)
+    # closes it and a later yes does nothing.
+    open_q = load_cmd(sid)
+    open_q = open_q if isinstance(open_q, dict) and open_q.get("kind") == "uninstall_all" else None
+    if open_q is not None:
+        _drop(_cmd_path(sid))
+    if not isinstance(prompt, str) or len(prompt) > 4000:
+        return None
     base = {"sid": sid, "tp": tp, "pid": pid, "prompt": prompt, "at": time.time()}
     got = login_step_prompt(inp, shape, prompt)  # card 1: `datastash sync <email>` / `datastash sync <code>`
     if got is not None:
@@ -24072,9 +24081,9 @@ def command_prompt(inp):
                 return gate_line(prompt, _GATE.get("route")), None, True
             save_cmd(sid, dict(base, kind=kind, picks=v.group(1)))
             return None, VIS_AI.format(kind=kind), False
+    if open_q is not None:
+        return uninstall_answer(inp, shape, prompt, open_q)  # XLI-511: the person's answer to the uninstall question
     rec = load_cmd(sid)
-    if rec and rec.get("kind") == "uninstall_all":
-        return uninstall_answer(inp, shape, prompt, rec)  # XLI-511: the person's answer to the uninstall question
     if rec and rec.get("kind") == "uninstall" and rec.get("confirm") is not None:
         # 1.0.11 stored-name HIGH: the step "all" opened. Only "remove all N" goes ahead (signed later as the person's
         # own typed prompt, like any pick); any other reply closes the step and removes nothing. No name parsing here.

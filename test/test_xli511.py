@@ -181,6 +181,32 @@ class UninstallAll(Base511):
         self.assertEqual(self.sent(ds.UNINSTALL_ALL_PATH), [])
         self.assertIsNone(self.run_log())
 
+    def test_the_question_is_open_for_the_very_next_prompt_only(self):
+        # XLI-511 r2 (L1): any datastash command typed after the question closes it too; a later yes deletes nothing
+        self.signed_in_with_two_agents()
+        for cmd in ("datastash sync", "datastash sync person@xli511.test", "datastash sync 123456",
+                    "datastash fleet-key list", "datastash computers", "/datastash:install", "datastash install",
+                    "make web-app private", "make web-app public", "datastash remove nobody"):
+            with self.subTest(cmd=cmd):
+                self.ask()
+                self.answer(cmd)
+                rec = ds.load_cmd("s1")
+                self.assertNotEqual((rec or {}).get("kind"), "uninstall_all")
+                self.answer("yes")
+                self.assertEqual(self.sent(ds.UNINSTALL_ALL_PATH), [])
+                self.assertTrue(os.path.isdir(ds.CONF) and ds.login_present())  # (the stub's remove takes old-helper)
+                self.assertIsNone(self.run_log())
+        # an ordinary prompt and then yes: still nothing
+        self.ask()
+        self.answer("what's on my list?")
+        self.answer("y")
+        self.assertEqual(self.sent(ds.UNINSTALL_ALL_PATH), [])
+        # yes as the very next prompt still deletes everything
+        self.ask()
+        self.answer("yes")
+        self.assertEqual(len(self.sent(ds.UNINSTALL_ALL_PATH)), 1)
+        self.assertFalse(ds.login_present())
+
     def test_a_piped_echoed_or_sdk_yes_changes_nothing(self):
         self.signed_in_with_two_agents()
         self.ask()
