@@ -3220,12 +3220,77 @@ def own_id_part(agent):
     return f"agent_id {aid.lower()}, " if isinstance(aid, str) and re.fullmatch(AGENT_ID_RE, aid) else ""
 
 
+def pending_proof_path(s):
+    """XLI-498: a self-bind's proof before datastash answered (kept so a lost answer is retried with the same proof)."""
+    return os.path.join(CONF, f"agent-{s}.pending.proof")
+
+
+SELF_BIND_TIMEOUT = 15
+
+
+def self_bind(agent, key):
+    """XLI-498 (option 2, "EPM self-bind"): THIS session's own agent (the folder's, as resolve says; never one the AI
+    names) holds its key but no proof: it got the key before session proofs (0.9.8) and was never bound, so its connector
+    calls on this computer's login answer agent_not_found (or agent_bound on a register). Mint a proof, keep it as
+    pending (mode 600), and send ONE register on the computer's login carrying the agent's own key, its agent_id and the
+    proof: datastash binds the agent to that proof and moves it to this login only when it has no proof yet. On yes the
+    proof becomes the agent's own (the hook then adds it to its connector calls, XLI-351). A refusal drops the pending
+    proof (nothing was bound); no answer keeps it for the next session start, sent again unchanged. No person step.
+    True: bound now; False: refused; None: nothing to do or try again later. Never prints; the key and proof are never
+    logged."""
+    if not isinstance(agent, dict) or is_person(agent) or not isinstance(key, str) or not key.startswith("ldgr_ag_"):
+        return None
+    s, aid, name = agent.get("slug"), agent.get("agent_id"), agent.get("name")
+    if not (isinstance(s, str) and isinstance(aid, str) and re.fullmatch(AGENT_ID_RE, aid) and isinstance(name, str)
+            and name.strip()):
+        return None
+    pending = pending_proof_path(s)
+    proof = _read_key_file(pending, PROOF_RE, s)
+    if proof is None and read_proof(s) is not None:
+        return None  # bound already (or a proof from the register): nothing to do
+    tok = login_token()
+    if not tok:
+        return None  # not signed in on this computer (or a login outage): the next session start tries again
+    if proof is None:
+        proof = secrets.token_urlsafe(32)
+        ensure_dirs()
+        write_private(pending, proof + "\n")
+    try:
+        ans = api_json("POST", AGENT_REGISTER_PATH, tok, body={"name": name, "agent_id": aid, "agent_proof": proof,
+                                                                "agent_key": key}, timeout=SELF_BIND_TIMEOUT)
+    except ApiError as e:
+        c = re.sub(r"[^A-Za-z0-9_]", "", _body_code(e))[:40]
+        if e.status in (400, 401, 403, 404, 409):
+            _drop(pending)
+            log(s, f"self-bind: refused (HTTP {e.status} {c}); nothing bound")
+            return False
+        log(s, f"self-bind: HTTP {e.status} {c}; tried again at the next session start")
+        return None
+    except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
+        log(s, "self-bind: datastash could not be reached; tried again at the next session start")
+        return None
+    finally:
+        tok = None
+    got = ans.get("agent_id") if isinstance(ans, dict) else None
+    if not isinstance(got, str) or got.lower() != aid.lower():
+        _drop(pending)
+        log(s, "self-bind: datastash answered another agent; nothing kept")
+        return False
+    os.replace(pending, proof_path(s))
+    log(s, "self-bind: bound to this computer's login; connector calls now carry its proof")
+    return True
+
+
 def _check_counts(agent, key, name, out):
     """The SessionStart check's network part (in a helper thread): sets out["ctx"] and, when there are new items,
     out["ids"] (the ids to mark announced after the line is printed)."""
     s = agent["slug"]
     out.setdefault("t0", time.time())
     try:
+        try:
+            self_bind(agent, key)  # XLI-498: an agent keyed before session proofs binds itself to this session first
+        except Exception as e:  # noqa: BLE001  never in the session start's way
+            log(s, f"self-bind: {type(e).__name__}")
         done = catch_up(agent, key, CHECK_BUDGET_SECONDS)
         ids, n = unannounced(agent)
         more = "" if done else " (still counting; there may be more)"
@@ -6384,7 +6449,8 @@ OUTBOX_NEVER = re.compile(r"^/api/v1/agent/(pickup|collect|key|register|hello|wa
 # 1.0.15: a body that carries a sign-in or proof field (anything a person typed or a one-time code) is never kept either: it
 # fails plainly now, so a proof never sits on disk or goes out late.
 OUTBOX_PROOF_FIELDS = frozenset(("agent_proof", "typed_proof", "proof", "code", "pickup_code", "code_verifier",
-                                 "code_challenge", "sender_secret", "token", "refresh_token", "answer_key"))
+                                 "code_challenge", "sender_secret", "token", "refresh_token", "answer_key",
+                                 "agent_key"))  # XLI-498: the self-bind carries the agent's key
 # Paths that take idempotency_key (x-live #502 and XLI-408): the plugin adds one when the caller sent none.
 OUTBOX_KEYED = re.compile(r"^/api/v1/(agent/(rows|inbox|watches|hooks|result)|person/inbox)$")
 OUTBOX_HANDOFF = "/api/v1/agent/handoff"  # a send takes the caller's own handoff_id (a UUID) the same way
@@ -20834,7 +20900,8 @@ NOTE_INSTALL_AI = (f"{CMD_NOTE}: the person installed datastash for all their ag
 # Every file and keychain item the plugin ever writes, in one table. Per agent ({s}: its local slug, never a server
 # name): exactly these. The box (when its last agent goes): these, every per-agent row, and the whole config folder.
 AGENT_FILES = (
-    "{c}/agent-{s}.key", "{c}/agent-{s}.json", "{c}/agent-{s}.proof", "{c}/agent-{s}.answer", "{st}/agent-{s}.json",
+    "{c}/agent-{s}.key", "{c}/agent-{s}.json", "{c}/agent-{s}.proof", "{c}/agent-{s}.pending.proof",
+    "{c}/agent-{s}.answer", "{st}/agent-{s}.json",
     "{st}/agent-{s}.listener.lock", "{st}/agent-{s}.state.lock", "{st}/agent-{s}.mint.lock", "{st}/agent-{s}.log",
     "{st}/agent-{s}.log.1",
     "{p}/agent-{s}.verifier", "{st}/status-sent-{s}.json", "{st}/status-written-{s}", "{st}/status-out-{s}.json",
