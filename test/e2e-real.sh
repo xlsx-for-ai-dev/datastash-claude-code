@@ -41,9 +41,10 @@
 #      signed-in computer registers that folder as its own agent "notes-<run>" at session start, so no session here is
 #      agent-less any more; XLI-493: its key file is on A after that first session): done; the server no longer lists it, "<FOLDER>-2" (B) and "keep-<run>" are left alone, its key file on A is gone,
 #      the sign-in stays; then "/datastash:install" in its own folder again: the same name (no "-2"), on the server.
-#   Z  cleanup, pass or fail: "/datastash:uninstall all" and the typed "remove all N" from a signed-in computer of this
-#      run ("Auto-update is off for datastash." on that last uninstall); then the account's agent list is read from the
-#      server with the other computer's login (A's datastash folder goes only at its next session start): FAIL when the "remove all N" step never
+#   Z  cleanup, pass or fail: "/datastash:uninstall all" and the typed "remove all N" on EVERY signed-in computer of this
+#      run, B first, then A ("all" is per computer since 1.0.71, XLI-509 D1: it takes only that computer's agents;
+#      "Auto-update is off for datastash." on each one's last uninstall); then, once, the account's agent list is read
+#      from the server with a copy of A's login taken before A's uninstall: FAIL when a "remove all N" step never
 #      showed, the list can't be read, or any agent is left. The tmux sessions end, the HOMEs go to ~/trash.
 # A permission dialog is answered Yes only when the dialog itself names a datastash connector tool (they are allowed in
 # the HOMEs' settings as a person's Yes would, so none is expected), or for the skill's own status line (printf '<json>'
@@ -52,10 +53,11 @@
 # is pasted into the session from a tmux buffer, never put on a command line. claude.ai connectors are off in
 # the throwaway HOMEs (ENABLE_CLAUDEAI_MCP_SERVERS=false), so no step reaches any account but the test one.
 #
-# The code limit: the selftest door gives at most 5 codes an hour per email (never loosened here). A run asks for 2
-# (C and E); D reuses C's sign-in and U needs none. The harness records each code it asks for (E2E_CODE_LEDGER, default
-# ~/.local/state/datastash-e2e/email-codes, one time per line) and, before it starts, waits until its 2 fit in the
-# rolling hour (E2E_BUDGET_WAIT=0: stop instead). A refusal anyway ("slow_down") FAILs naming the limit.
+# The code limit: a run asks for 2 codes (C and E); D reuses C's sign-in and U needs none. The server's per-email
+# code limit is switched off for now (x-live LEDGER_SIGNIN_PER_EMAIL_LIMIT=off), so the harness no longer waits on a
+# budget of its own. It still records each code it asks for (E2E_CODE_LEDGER, default
+# ~/.local/state/datastash-e2e/email-codes, one time per line), for the log line only. A refusal anyway ("slow_down")
+# FAILs naming the limit.
 #
 # What to test (default: the published pin in this checkout's .claude-plugin/marketplace.json, installed from the
 # published marketplace as the README says):
@@ -83,7 +85,7 @@ SECRET_FILE="${E2E_SELFTEST_SECRET_FILE:-/home/xpm/handover/selftest-oauth.secre
 ACCOUNT="${E2E_ACCOUNT:-plugin-e2e}"
 EMAIL="selftest-oauth-$ACCOUNT@example.invalid"
 CODE_LEDGER="${E2E_CODE_LEDGER:-$REAL_HOME/.local/state/datastash-e2e/email-codes}"
-CODES_PER_HOUR=5 CODES_NEEDED=2
+CODES_NEEDED=2
 RS="r$(date -u +%m%d%H%M)"
 FOLDER="e2eapp-$RS"
 TAB_C="e2ec$(date -u +%m%d%H%M%S)" TAB_D="e2ed$(date -u +%m%d%H%M%S)"
@@ -151,7 +153,7 @@ say "target: $TARGET_REF at ${TARGET_SHA:0:7} (plugin $TARGET_VERSION), installe
 say "update step: $OLD_TAG -> $TARGET_VERSION by $([[ $SELF_UPDATES == 1 ]] && echo "self-update at session start" || echo "the typed /plugin marketplace update (self-update moves only to the newest tag, $NEWEST_TAG)")"
 say "run: folder ~/code/$FOLDER, tabs $TAB_C (connector) and $TAB_D (datastash command), test account \"$ACCOUNT\""
 
-# --- the code budget: this harness's own code requests of the last hour, before anything asks for one.
+# --- the code ledger: this harness's own code requests of the last hour, for the log line only (no wait).
 codes_last_hour() {
   python3 -I -c 'import sys, time
 n = time.time()
@@ -160,18 +162,7 @@ try:
 except OSError:
     print("")' "$CODE_LEDGER"
 }
-budget_wait() {
-  local ts used wait_s
-  ts="$(codes_last_hour)"; read -r -a ts <<<"$ts"; used=${#ts[@]}
-  if ((used + CODES_NEEDED > CODES_PER_HOUR)); then
-    wait_s=$(( ts[used + CODES_NEEDED - CODES_PER_HOUR - 1] + 3600 - $(date +%s) + 15 ))
-    [[ "${E2E_BUDGET_WAIT:-1}" == 1 ]] || { say "code budget: $used codes asked in the last hour (limit $CODES_PER_HOUR), $CODES_NEEDED needed; E2E_BUDGET_WAIT=0, so no wait"; return 1; }
-    say "code budget: $used codes asked in the last hour (limit $CODES_PER_HOUR), $CODES_NEEDED needed: waiting ${wait_s}s"
-    sleep "$wait_s"
-  fi
-  say "code budget: $CODES_NEEDED codes needed; $(codes_last_hour | wc -w) asked by this harness in the last hour (limit $CODES_PER_HOUR an email)"
-}
-budget_wait || { echo "CAN'T RUN: the code budget (above)"; exit 2; }
+say "codes: $CODES_NEEDED needed; $(codes_last_hour | wc -w) asked by this harness in the last hour (no wait: the per-email limit is off on the server)"
 note_code() { mkdir -p "$(dirname "$CODE_LEDGER")"; date +%s >> "$CODE_LEDGER"; }
 
 # --- catalogs: the published one, or a local copy pinned to a commit (an older tag, a candidate, the update step).
@@ -376,7 +367,7 @@ signin_typed() {  # signin_typed <id> <step>: "/datastash:install <test email>",
   idle; say "$tag: what the person sees:"; after_typed "$first"
   if pane | grep -qF "datastash did not answer"; then fail "$tag: the stray \"datastash did not answer\" line is shown (XLI-488)"
   else pass "$tag: no \"datastash did not answer\" line after the code request (XLI-488)"; fi
-  if pane | grep -qiE "slow_down|too many codes|too many sign-in codes"; then fail "$tag: datastash refused the code (the 5-codes-an-hour limit; wait and run again)"; return 1; fi
+  if pane | grep -qiE "slow_down|too many codes|too many sign-in codes"; then fail "$tag: datastash refused the code (a sign-in code limit: per email if LEDGER_SIGNIN_PER_EMAIL_LIMIT is on, else per computer or network)"; return 1; fi
   local code; code="$(selftest_code)"
   [[ -n "$code" ]] || { fail "$tag: the selftest door gave no code"; return 1; }
   type_code "$code"; code=""
@@ -651,15 +642,14 @@ cleanup_agents() {  # cleanup_agents <id> <label>: the person's typed uninstall 
     pane | tr -s ' \n' ' ' | grep -qF "Auto-update is off for datastash." && pass "$label: the last uninstall says \"Auto-update is off for datastash.\"" \
       || fail "$label: the last uninstall does not say \"Auto-update is off for datastash.\""
   else fail "$label: \"/datastash:uninstall all\" never showed its \"remove all N\" step"; show_tail; fi
-  CLEANED=1
   stop
-  # the account itself, read from the server with a login that stays: another computer of this run (its own
-  # datastash folder goes only at its next session start), else this one
-  local r="$id" x; for x in $SIGNED; do [[ "$x" != "$id" ]] && eval "[[ -e \$H_$x/.config/datastash/login.email.json ]]" && r="$x"; done
-  local names; names="$(account_names "$r")"; say "$label: read with computer $r's login"
-  say "$label: the account's agent list on the server after the uninstall: ${names:-could not be read}"
+}
+final_check() {  # XLI-509 D1: "all" is per computer; the list is read once at the end, with a copy of a login taken before the last uninstall
+  local label=Z names
+  names="$(account_names K)"
+  say "$label: the account's agent list on the server after every computer's uninstall: ${names:-could not be read}"
   if [[ -z "$names" ]]; then fail "$label: the account's agent list could not be read from the server"
-  elif on_account "$r" "$FOLDER" || on_account "$r" "$FOLDER-2" || on_account "$r" "keep-$RS"; then fail "$label: this run's agents are still on the test account: $names"
+  elif on_account K "$FOLDER" || on_account K "$FOLDER-2" || on_account K "keep-$RS" || on_account K "notes-$RS"; then fail "$label: this run's agents are still on the test account: $names"
   elif [[ "$names" != "[]" ]]; then fail "$label: agents are left on the test account: $names"
   else pass "$label: the server lists no agent on the test account"; fi
 }
@@ -671,7 +661,16 @@ step_D
 step_U
 step_E
 step_R
-if [[ -n "$SIGNED" ]]; then cleanup_agents "${SIGNED##* }" Z || true; else say "Z: no computer of this run signed in, so it made no agent"; CLEANED=1; fi
+if [[ -n "$SIGNED" ]]; then
+  # every signed-in computer's own "uninstall all" (D1: it takes only that computer's agents); B first, then A; a copy of A's
+  # HOME (its login) is kept as "K" for the one server read at the end
+  for sid in $(printf '%s\n' $SIGNED | sort -ru); do
+    [[ "$sid" == "A" ]] && { cp -a "$H_A" "$WORK/K-home" && H_K="$WORK/K-home" D_K="$D_A" U_K="$U_A" C_K="$C_A"; }
+    cleanup_agents "$sid" "Z-$sid" || true
+  done
+  CLEANED=1
+  final_check
+else say "Z: no computer of this run signed in, so it made no agent"; CLEANED=1; fi
 
 say "===== summary ($(( ($(date +%s) - START_S) / 60 )) min)"
 printf '  %s\n' "${RESULTS[@]}"
