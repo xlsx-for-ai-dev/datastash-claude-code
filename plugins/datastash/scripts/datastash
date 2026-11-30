@@ -29817,9 +29817,22 @@ WHATS_NEW = {
                "After a restart, a resume, a /clear or a compaction, a datastash jobs note at the session start lists the "
                "ones from before: keep waiting on each one still running (never start a second copy) and re-run each one "
                "that died from its last step. `datastash jobs` shows the same list at any time. Nothing to adopt.",),
+    "1.0.82": ("On a computer where datastash is installed but not signed in, /datastash:uninstall now says the person must "
+               "type datastash sync with their email first, then /datastash:uninstall again; nothing is deleted. Nothing to adopt.",),
+    "1.0.81": ("If deleting everything after the person's typed yes to /datastash:uninstall takes more than one go, the plugin "
+               "says how far it got and finishes it by itself; if it still can't, it tells the person to type "
+               "/datastash:uninstall again. Never type or answer it yourself; nothing to adopt.",),
+    "1.0.80": ("After datastash remove NAME, the person's /datastash:install in that agent's folder sets up the same name again "
+               "as a new agent, never NAME-2 or NAME-3. Nothing to adopt.",),
     "1.0.79": ("/datastash:uninstall now asks the person one question, and only their own typed yes deletes everything for "
                "all of their agents (on datastash and on this computer, plugin included); to take out one agent the person "
                "types datastash remove NAME. Never type, pipe or answer either yourself; nothing to adopt.",),
+    "1.0.78": ("Includes 1.0.77 (never published on its own). On the person's typed datastash implement, always record a "
+               "decision for saved chats: decline it as a step only the person can take (they type save my sessions), or "
+               "adopt it if session saving is already on; never leave it not decided yet.",),
+    "1.0.77": ("An idle agent now makes about a third of the calls: the listener waits up to a minute per inbox check, that "
+               "check counts as being online, and the agent status list is read again only on a change, on request or every "
+               "10 minutes. Nothing to adopt.",),
     "1.0.76": ("The person's typed datastash sync on an emailed-code login now finishes in the same session: the plugin "
                "turns sync on itself and shows the Synced line; nothing to adopt.",),
     "1.0.75": ("The person's settings and steps, on and off, now change only from their own typed line in their own session; a headless, SDK, nested, agent-started or made-up prompt, or a host the process table does not show, is refused with one Not done line. In the Code tab, only \"do not save my sessions\" and \"standing yes off\" work there so far; in the VS Code panel every person step is typed in a terminal for now. `datastash off NAME`, `datastash time-per-card off` and `datastash logout` are the person's steps: from a tool call they print Not done. Never type, pipe or start a setting phrase yourself, and never run those three; nothing to adopt.",),
