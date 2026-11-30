@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Offline tests for XLI-506 (plugin 1.0.73): datastash updates in a running session, with no restart.
-- The copy a session loaded is the launcher: between turns (session start, the person's prompt, the turn's end) it
+- The copy a session loaded is the launcher: between turns (a real session start, the person's prompt) it
   looks at Claude Code's installed_plugins.json and, when the copy a new session in this folder would load is newer and
   usable (same cache folder, its plugin.json says that version, its script a plain file of this user, no link out),
   records that version for the session and runs it in its place: the same process, the same argv, the same hook input.
+  Review 1: a compact SessionStart (mid-turn) only follows; a Stop that ends the turn records for the next turn (no
+  exec), a Stop that blocks records nothing; housekeeping keeps each live session's loaded and running copies; a
+  linked scripts folder never runs.
 - Mid-turn hooks (tool hooks), the listener's start and the datastash command only follow that record, so a turn
   never changes version half-way; nothing switches without the record.
 - The person's "turn off self-update" holds (no switch); a development copy never switches; DATASTASH_NO_SWITCH=1 too.
@@ -132,10 +135,53 @@ class Boundary(Base):
         rec = self.record()
         self.assertEqual((rec["version"], rec["from"], rec["loaded_root"], rec["reload"]), ("1.0.74", "1.0.73", self.old, []))
 
-    def test_session_start_and_stop_are_turn_boundaries_too(self):
-        for cmd in ("check", "status-check"):
-            _p, ran, _o, err = self.run_copy(self.old, [cmd], self.hook_inp())
-            self.assertEqual((ran or {}).get("argv"), [cmd], err)
+    def test_a_real_session_start_is_a_turn_boundary(self):
+        for source in ("startup", "resume", "clear"):
+            _p, ran, _o, err = self.run_copy(self.old, ["check"], self.hook_inp(hook_event_name="SessionStart",
+                                                                                source=source))
+            self.assertEqual((ran or {}).get("argv"), ["check"], err)
+            ds._drop(ds._run_version_path(SID))
+
+    def test_a_compact_session_start_mid_turn_never_switches(self):
+        for source in ("compact", None):
+            _p, ran, _o, _e = self.run_copy(self.old, ["check"], self.hook_inp(hook_event_name="SessionStart",
+                                                                                source=source))
+            self.assertIsNone(ran)
+            self.assertIsNone(self.record())
+        _p, ran, _o, _e = self.run_copy(self.old, ["agent-tool"], self.hook_inp(hook_event_name="PreToolUse",
+                                                                                 tool_name="Read", tool_input={}))
+        self.assertIsNone(ran)  # the rest of that turn stays on the copy it ran
+
+    def test_a_compact_session_start_follows_an_earlier_switch(self):
+        self.write_record()
+        _p, ran, _o, err = self.run_copy(self.old, ["check"], self.hook_inp(hook_event_name="SessionStart",
+                                                                             source="compact"))
+        self.assertEqual((ran or {}).get("argv"), ["check"], err)
+
+    def test_a_stop_that_ends_the_turn_records_for_the_next_turn_without_running_it(self):
+        _p, ran, _o, err = self.run_copy(self.old, ["status-check"], self.hook_inp(hook_event_name="Stop"))
+        self.assertIsNone(ran, err)  # this Stop hook itself still runs the copy the turn ran
+        rec = self.record()
+        self.assertEqual((rec or {}).get("version"), "1.0.74", err)
+        self.assertEqual(rec["loaded_root"], self.old)
+        _p, ran, _o, err = self.run_copy(self.old, ["agent-tool"], self.hook_inp(hook_event_name="PreToolUse",
+                                                                                   tool_name="Read", tool_input={}))
+        self.assertEqual((ran or {}).get("argv"), ["agent-tool"], err)  # the next turn follows it
+
+    def test_a_stop_that_blocks_records_nothing(self):
+        self.as_old()
+        ds._STOP_SWITCH[:] = [SID, {"cwd": self.folder}]
+        self.addCleanup(ds._STOP_SWITCH.clear)
+        tee = ds._StopTee(io.StringIO())
+        tee.write(json.dumps({"decision": "block", "reason": "status"}) + "\n")
+        self.assertTrue(tee.blocked())
+        ds.stop_switch_after(tee.blocked())
+        self.assertIsNone(self.record())
+        tee = ds._StopTee(io.StringIO())
+        tee.write(json.dumps({"systemMessage": "x"}) + "\n")
+        self.assertFalse(tee.blocked())
+        ds.stop_switch_after(False)
+        self.assertEqual(self.record()["version"], "1.0.74")
 
     def test_a_tool_hook_mid_turn_never_switches_without_the_record(self):
         _p, ran, _o, _e = self.run_copy(self.old, ["agent-tool"], self.hook_inp(hook_event_name="PreToolUse",
@@ -189,6 +235,14 @@ class Target(Base):
         self.assertIsNone(ds.switch_target(self.folder))
         set_version(self.new, "1.0.74")
         os.replace(os.path.join(self.new, "scripts", "datastash"), os.path.join(self.top, "moved"))
+        self.assertIsNone(ds.switch_target(self.folder))
+
+    def test_a_linked_scripts_folder_never_runs(self):
+        self.as_old()
+        scripts = os.path.join(self.new, "scripts")
+        elsewhere = os.path.join(self.top, "scripts-elsewhere")
+        os.replace(scripts, elsewhere)
+        os.symlink(elsewhere, scripts)
         self.assertIsNone(ds.switch_target(self.folder))
 
     def test_a_link_out_of_the_cache_never_runs(self):
@@ -258,7 +312,7 @@ class Reload(Base):
             f.write("\n")
         self.assertEqual(ds.reload_parts(self.old, self.new), ["hooks", "skills", "connector"])
 
-    def test_the_switch_records_what_waits_and_says_it_once(self):
+    def test_the_switch_records_what_waits_and_says_it_once(self):  # noqa: D102
         with open(os.path.join(self.new, "commands", "install.md"), "a") as f:
             f.write("\nmore\n")
         _p, ran, _o, err = self.run_copy(self.old, ["prompt"], self.hook_inp())
@@ -371,6 +425,23 @@ class NowAndDoctor(Base):
         self.assertNotIn("1.0.72", moved)
         self.assertTrue(os.path.isdir(older))
         self.assertIn("1.0.73", moved)  # not installed, not loaded by a running session: moved aside as before
+
+    def test_tidy_keeps_the_copy_a_switched_session_runs_now(self):
+        newest = os.path.join(self.base, "1.0.75")
+        shutil.copytree(self.new, newest)
+        set_version(newest, "1.0.75")
+        self.installed("1.0.75")
+        self.write_record(version="1.0.74", loaded_root=self.old)  # loaded 1.0.73, switched to 1.0.74
+        ds.PLUGIN_ROOT, ds.PLUGIN_VERSION = newest, "1.0.75"  # another session's pass, from 1.0.75
+        env = os.environ.pop("CLAUDE_PLUGIN_ROOT", None)
+        try:
+            moved = ds.tidy_old_versions()
+        finally:
+            if env is not None:
+                os.environ["CLAUDE_PLUGIN_ROOT"] = env
+        self.assertEqual(moved, [])
+        for v in ("1.0.73", "1.0.74", "1.0.75"):
+            self.assertTrue(os.path.isdir(os.path.join(self.base, v)), v)
 
 
 if __name__ == "__main__":

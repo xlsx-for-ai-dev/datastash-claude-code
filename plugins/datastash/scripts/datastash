@@ -16415,7 +16415,8 @@ def updated_line():
 # ------------------------------------------------------------------ XLI-506 (owner 11-29): updates in a running session
 # Claude Code keeps a running session on the plugin copy it started with: every hook command names that copy's versioned
 # cache folder (${CLAUDE_PLUGIN_ROOT}), and an old folder stays while a session uses it. So the copy a session loaded is
-# the launcher: between turns (the session start, the person's prompt, the turn's end: never mid-turn) it looks at
+# the launcher: between turns (a real session start or the person's prompt; a Stop that ends the turn records it for the
+# next turn; never mid-turn, so never at the SessionStart of an auto-compaction) it looks at
 # Claude Code's own installed_plugins.json, and when the copy a new session in this folder would load is newer (one
 # Claude Code installed, so the reviewed and pinned release self-update brought; a usable copy in the same cache folder),
 # it records that version for this session and runs it in its place (exec, same process, same input). Every hook of the
@@ -16425,7 +16426,7 @@ def updated_line():
 # hook list itself, skill text, slash commands, subagents and the connector setup are read by Claude Code at the session
 # start (or /reload-plugins). When the new copy changes one of those, the session is told once, and the morning update
 # lists the sessions that still need /reload-plugins (an agent on its own restarts at its next seam) until done.
-SWITCH_BOUNDARY = ("check", "prompt", "status-check")  # SessionStart, UserPromptSubmit, Stop: between turns
+SWITCH_BOUNDARY = ("check", "prompt", "status-check")  # a real SessionStart, UserPromptSubmit, a Stop that ends the turn
 SWITCH_FOLLOW = ("listen", "end", "agent-tool")  # the other hook entry points (and time-per-card hook, self-update)
 RELOAD_PARTS = (("hooks", os.path.join("hooks", "hooks.json"), "hook list"), ("skills", "skills", "skill text"),
                 ("commands", "commands", "slash commands"), ("agents", "agents", "subagents"),
@@ -16449,8 +16450,8 @@ def _usable_copy(version, here):
     copy of that version this user owns (its plugin.json says it, its script is a plain file of this user), else None."""
     root = os.path.join(os.path.dirname(here), version)
     try:
-        if os.path.realpath(root) != root:
-            return None  # a link out of Claude Code's cache folder never runs
+        if os.path.realpath(root) != root or os.path.islink(os.path.join(root, "scripts")):
+            return None  # a link out of Claude Code's cache folder never runs (the folder or its scripts folder)
         st = os.lstat(os.path.join(root, "scripts", "datastash"))
     except OSError:
         return None
@@ -16554,23 +16555,80 @@ def boundary_switch(sid, inp):
             _drop(_run_version_path(sid))  # this session's hooks run that version themselves now: nothing to reload
             return None
         return follow_target(sid)  # switched before self-update was turned off: never back mid-session
+    return t if _record_switch(sid, inp, t, os.path.realpath(PLUGIN_ROOT), rec, folder) else None
+
+
+def _record_switch(sid, inp, t, here, rec, folder):
+    """Writes this session's record: it runs t's version from now on; `here` is the copy Claude Code loaded for it.
+    True when the record says so (written now or already)."""
     version, root = t
-    here = os.path.realpath(PLUGIN_ROOT)
     parts = reload_parts(here, root)
     same = rec is not None and rec.get("version") == version
     if same and rec.get("reload") == parts and rec.get("loaded_root") == here:
-        return t
+        return True
     proc = this_session(inp)["proc"]
-    new = {"version": version, "from": PLUGIN_VERSION, "loaded_root": here, "reload": parts,
+    new = {"version": version, "from": plugin_version(here) or PLUGIN_VERSION, "loaded_root": here, "reload": parts,
            "at": rec.get("at") if same else int(time.time()), "told": bool(same and rec.get("told") and rec.get("reload") == parts),
            "project": folder, "pid": proc[0] if proc else None, "start": proc[1] if proc else None}
     try:
         ensure_dirs()
         write_private(_run_version_path(sid), json.dumps(new))
-        log("status", f"update: session {str(sid)[:8]} runs datastash {version} from now on (loaded {PLUGIN_VERSION})")
+        log("status", f"update: session {str(sid)[:8]} runs datastash {version} from now on (loaded {new['from']})")
     except OSError:
-        return None  # not recorded: stay on this copy, so the session's hooks agree with each other
-    return t
+        return False  # not recorded: stay on this copy, so the session's hooks agree with each other
+    return True
+
+
+# XLI-506 review 1: a SessionStart is a turn boundary only for a real start (a new session, a resume, a /clear); the one
+# after an auto-compaction comes in the middle of a turn, so it only follows the record. Unknown sources never switch.
+REAL_START_SOURCES = ("startup", "resume", "clear")
+_STOP_SWITCH = []  # [sid, inp]: the Stop hook records a switch only after it ended the turn (it did not block)
+
+
+def _starts_a_turn(cmd, inp):
+    if cmd == "check":
+        return isinstance(inp, dict) and inp.get("source") in REAL_START_SOURCES
+    return cmd == "prompt"
+
+
+def stop_switch_after(blocked):
+    """After the Stop hook ran (in whichever copy the session runs): when it did not block, the turn is over, so a newer
+    copy is recorded for the next turn (no exec: this hook is done). A Stop that blocks (the turn goes on) records
+    nothing; the next prompt or real turn end does. Never raises."""
+    try:
+        if not _STOP_SWITCH or blocked:
+            return
+        sid, inp = _STOP_SWITCH
+        folder = os.environ.get("CLAUDE_PROJECT_DIR") or (inp or {}).get("cwd") or os.getcwd()
+        t = switch_target(folder)
+        if t is not None:
+            loaded = os.environ.get("DATASTASH_LOADED_ROOT") or os.path.realpath(PLUGIN_ROOT)
+            _record_switch(sid, inp, t, loaded, read_run_version(sid), folder)
+    except Exception as e:  # noqa: BLE001
+        log("status", f"update: stop switch {type(e).__name__}")
+
+
+class _StopTee:
+    """sys.stdout while the Stop hook runs: written through, and kept to see whether it blocked."""
+
+    def __init__(self, out):
+        self.out, self.seen = out, []
+
+    def write(self, text):
+        self.seen.append(text)
+        return self.out.write(text)
+
+    def flush(self):
+        return self.out.flush()
+
+    def blocked(self):
+        for line in "".join(self.seen).splitlines():
+            try:
+                if json.loads(line).get("decision") == "block":
+                    return True
+            except (ValueError, AttributeError):
+                continue
+        return False
 
 
 def exec_into(root, args, raw=None):
@@ -16614,7 +16672,9 @@ def switch_at_start(cmd, args, argv):
             except ValueError:
                 inp = {}
             sid = inp.get("session_id") if isinstance(inp, dict) else None
-            t = boundary_switch(sid, inp) if cmd in SWITCH_BOUNDARY else follow_target(sid)
+            if cmd == "status-check" and sid and re.fullmatch(SID_RE, str(sid)):
+                _STOP_SWITCH[:] = [sid, inp]
+            t = boundary_switch(sid, inp) if _starts_a_turn(cmd, inp) else follow_target(sid)
             if t:
                 exec_into(t[1], argv, raw)
             return
@@ -16877,7 +16937,8 @@ def tidy_old_versions(base=None):
             return moved  # Claude Code's list of installed versions can't be read: keep every folder
         keep = set(names[-VERSIONS_KEPT:]) | {os.path.basename(root)} | installed
         try:  # XLI-506: the copy each running, switched session loaded: its hooks still start there
-            keep |= {os.path.basename(str(r.get("loaded_root") or "")) for _sid, r in _live_run_records()}
+            for _sid, r in _live_run_records():  # review 1: the copy it loaded and the copy it runs now
+                keep |= {os.path.basename(str(r.get("loaded_root") or "")), str(r.get("version"))}
             keep.add(os.path.basename(os.environ.get("DATASTASH_LOADED_ROOT") or ""))
         except Exception:  # noqa: BLE001
             return moved
@@ -29106,7 +29167,16 @@ def main():
         signin_state(wait=SIGNIN_HELPER_WAIT if cmd == "token" else 2)
     except Exception:
         pass
-    return table[cmd](args)
+    if not _STOP_SWITCH:
+        return table[cmd](args)
+    tee = _StopTee(sys.stdout)  # XLI-506 review 1: the Stop hook records a switch only when it ended the turn
+    sys.stdout = tee
+    try:
+        rc = table[cmd](args)
+    finally:
+        sys.stdout = tee.out
+    stop_switch_after(tee.blocked())
+    return rc
 
 
 if __name__ == "__main__":
