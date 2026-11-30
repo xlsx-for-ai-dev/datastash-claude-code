@@ -6,8 +6,11 @@ a step only the person may, with a prompt the person did not type.
   desktop or VS Code entrypoint the process table does not prove (review H1: the env var alone never counts), and a
   prompt equal to one whole start argument.
 - A person host counts only with the real host executable above Claude Code: the desktop app's captured chain (launchd
-  > Claude.app > its disclaimer helper > the app's own Claude Code in Application Support), or VS Code's root-owned
-  `code` on Linux. -p, nested and started stay refused there.
+  > Claude.app > its disclaimer helper > the app's own Claude Code in Application Support). VS Code is refused on
+  macOS and Linux until a real capture (PM ruling, review M1 + M3); its code path stays behind VSCODE_HOST_PROVEN.
+  -p, nested and started stay refused there.
+- macOS lookups: proc_pidpath from libproc, else libc (review M2); arguments whole from KERN_PROCARGS2 (review L1);
+  `datastash doctor --host-proof` prints what the chain proves for the current session.
 - On a proven host, "do not save my sessions" and "standing yes off" work from that host's own line (review H2); any
   other step there gets one line saying where it works.
 - Every setting change, on and off, goes through the typed checker: a piped hook input changes nothing.
@@ -121,15 +124,15 @@ class Gate(unittest.TestCase):
     def test_review_h1_the_host_entrypoint_alone_never_passes(self):
         """`CLAUDE_CODE_ENTRYPOINT=claude-vscode claude` (or claude-desktop) in a tmux, with or without CLAUDECODE in
         its start env, on a stream-json chain without the host, with -p, nested, or with no chain read: refused."""
-        for ep in ("claude-vscode", "claude-desktop"):
+        for ep, unproven in (("claude-vscode", "vscode"), ("claude-desktop", "unproven")):
             env = {"CLAUDE_CODE_ENTRYPOINT": ep}
-            self.assertEqual(self.gate(TERMINAL, env, {4242: {"CLAUDE_CODE_ENTRYPOINT": ep}}), "unproven", ep)
+            self.assertEqual(self.gate(TERMINAL, env, {4242: {"CLAUDE_CODE_ENTRYPOINT": ep}}), unproven, ep)
             self.assertEqual(self.gate(TERMINAL, env, {4242: {"CLAUDECODE": "1"}}), "started", ep)
-            self.assertEqual(self.gate([SH, cc(*STREAM), BASH], env, {4242: {}}), "unproven", ep)
+            self.assertEqual(self.gate([SH, cc(*STREAM), BASH], env, {4242: {}}), unproven, ep)
             self.assertEqual(self.gate([SH, cc("-p", *STREAM), proc("code", 11, "vscode")], env), "headless", ep)
             self.assertEqual(self.gate([SH, cc(), BASH, cc(pid=4500)], env), "nested", ep)
             for unread in (None, [], [SH]):
-                self.assertEqual(self.gate(unread or [], env), "unproven", (ep, unread))
+                self.assertEqual(self.gate(unread or [], env), unproven, (ep, unread))
 
     def test_a_start_argument_counts_only_whole(self):
         """Only a WHOLE start argument (trimmed, exact) refuses; a part of one never does."""
@@ -199,7 +202,7 @@ class DesktopCapture(unittest.TestCase):
                               ("unproven", "nested"), what)
 
     def test_the_right_chain_with_the_wrong_entrypoint_or_dash_p(self):
-        self.assertEqual(self.host(MAC["chain"], ep="claude-vscode"), (None, "unproven"))
+        self.assertEqual(self.host(MAC["chain"], ep="claude-vscode"), (None, "vscode"))
         self.assertEqual(self.host(MAC["chain"], ep="cli"), (None, "sdk"))  # stream-json, no host claimed
         with Patched(on_mac()):
             chain = mac_chain(MAC["chain"])
@@ -213,21 +216,63 @@ class DesktopCapture(unittest.TestCase):
                                              + chain[2:], {"CLAUDE_CODE_ENTRYPOINT": "claude-desktop"}))
 
 
+def vscode_on():
+    """The VS Code code path, switched on for one test (off in the plugin until a real capture, XLI-420)."""
+    return [mock.patch.object(ds, "VSCODE_HOST_PROVEN", True)]
+
+
+class VsCodeOff(unittest.TestCase):
+    """PM ruling (review M1 + M3): VS Code is not a proven host on macOS or Linux until a real capture exists. Even
+    the exact Linux shape and a real-looking macOS bundle are refused, with the "type this in your own terminal" line."""
+
+    def test_the_constant_is_off(self):
+        self.assertIs(ds.VSCODE_HOST_PROVEN, False)
+
+    def test_linux_shape_is_refused(self):
+        env = {"CLAUDE_CODE_ENTRYPOINT": "claude-vscode"}
+        with Patched(linux_env(VsCodeLinux.ENVS)):
+            self.assertIsNone(ds.person_host(VSCODE, env))
+            for prompt in ("standing yes off", "do not save my sessions", "turn off timers"):
+                self.assertEqual(ds.person_gate(prompt, chain=VSCODE, env=env), "vscode", prompt)
+
+    def test_mac_bundle_is_refused(self):
+        """Review M1's probe: an executable in ~/Applications/Visual Studio Code.app, reparented to launchd."""
+        fakes = {10: "/Users/person/x/claude", 11: "/Users/person/Applications/Visual Studio Code.app/Contents/MacOS/Electron",
+                 12: "/Applications/Visual Studio Code.app/Contents/MacOS/Electron"}
+        with mock.patch.object(ds.sys, "platform", "darwin"), mock.patch.object(ds, "HOME", "/Users/person"), \
+                mock.patch.object(ds, "_darwin_exe", lambda pid: fakes.get(pid)), \
+                mock.patch.object(ds, "_proc_row", lambda pid: None):
+            for top in (11, 12):
+                chain = [SH, cc(*STREAM, pid=10), proc("Electron", top, ds._host_tag(top, ""))]
+                self.assertEqual(chain[2]["host"], "vscode")  # the tag is still read; it just proves nothing
+                env = {"CLAUDE_CODE_ENTRYPOINT": "claude-vscode"}
+                self.assertIsNone(ds.person_host(chain, env))
+                self.assertEqual(ds.person_gate("standing yes off", chain=chain, env=env), "vscode")
+
+    def test_the_line(self):
+        line = ds.gate_line("do not save my sessions", "vscode")
+        self.assertEqual(line, ds._plain_typed(ds.VSCODE_LINE))
+        self.assertIn("Type this in your own terminal", ds.VSCODE_LINE)
+        self.assertNotIn("VS Code panel", ds.HOST_LATER_LINE)
+
+
 class VsCodeLinux(unittest.TestCase):
-    """VS Code (no capture of a real one yet): strict. One or more root-owned `code` processes right above Claude
-    Code, no Claude Code above, and neither started from a tool call; Claude Code's start env names claude-vscode."""
+    """VS Code's code path (kept, off until a real capture, XLI-420): strict. One or more root-owned `code` processes
+    right above Claude Code, no Claude Code above, and neither started from a tool call (nor Electron run as node);
+    Claude Code's start env names claude-vscode."""
     ENVS = {10: {"CLAUDE_CODE_ENTRYPOINT": "claude-vscode"}, 11: {}, 12: {}}
 
     def host(self, chain=VSCODE, envs=None, ep="claude-vscode"):
-        with Patched(linux_env(self.ENVS if envs is None else envs)):
+        with Patched(linux_env(self.ENVS if envs is None else envs) + vscode_on()):
             return ds.person_host(chain, {"CLAUDE_CODE_ENTRYPOINT": ep})
 
     def test_the_host_and_its_refusals(self):
         self.assertEqual(self.host(), "vscode")
-        with Patched(linux_env(self.ENVS)):
+        with Patched(linux_env(self.ENVS) + vscode_on()):
             self.assertIsNone(ds.person_gate("standing yes off", chain=VSCODE, env={"CLAUDE_CODE_ENTRYPOINT": "claude-vscode"}))
         self.assertIsNone(self.host(ep="claude-desktop"))
         self.assertIsNone(self.host(envs={**self.ENVS, 11: {"CLAUDECODE": "1"}}))  # the host from a tool call
+        self.assertIsNone(self.host(envs={**self.ENVS, 12: {"ELECTRON_RUN_AS_NODE": "1"}}))  # review M1: Electron as node
         self.assertIsNone(self.host(envs={**self.ENVS, 10: {"CLAUDE_CODE_ENTRYPOINT": "cli"}}))
         self.assertIsNone(self.host(envs={10: self.ENVS[10]}))  # a host's start env unread
         self.assertIsNone(self.host(chain=[SH, cc(*STREAM, pid=10), BASH, proc("code", 11, "vscode")]))  # a shell between
@@ -308,7 +353,7 @@ class OnAHost(Base):
                            mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "claude-desktop"})]
 
     def on_vscode(self):
-        return linux_env(VsCodeLinux.ENVS) + [mock.patch.object(ds, "process_chain", lambda: VSCODE),
+        return linux_env(VsCodeLinux.ENVS) + vscode_on() + [mock.patch.object(ds, "process_chain", lambda: VSCODE),
                                               mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "claude-vscode"})]
 
     def test_the_real_line_shape_is_the_captured_one(self):
@@ -328,6 +373,21 @@ class OnAHost(Base):
                 self.assertFalse(ds.standing_yes(), where)
                 self.assertEqual(self.outcomes(), [ds.STANDING_OFF_SAY], where)
 
+    def test_the_vscode_panel_is_typed_in_a_terminal_for_now(self):
+        """PM ruling (M1 + M3): with VS Code off, the two opt-outs from the panel's own line change nothing and say to
+        type it in a terminal."""
+        patches = linux_env(VsCodeLinux.ENVS) + [mock.patch.object(ds, "process_chain", lambda: VSCODE),
+                                                 mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "claude-vscode"})]
+        with Patched(patches):
+            ds.record_sessions(True)
+            self.prompt("do not save my sessions", writer=self.host_line("claude-vscode"))
+            self.assertTrue(ds.sessions_on())
+            self.assertEqual(self.last_hook["reason"], ds._plain_typed(ds.VSCODE_LINE))
+            ds.set_standing_yes(True)
+            self.prompt("standing yes off", writer=self.host_line("claude-vscode"))
+            self.assertTrue(ds.standing_yes())
+            self.assertEqual(self.last_hook["reason"], ds._plain_typed(ds.VSCODE_LINE))
+
     def test_other_steps_there_say_where_they_work(self):
         with Patched(self.on_desktop()):
             for text, before, changed in SETTINGS:
@@ -340,14 +400,14 @@ class OnAHost(Base):
 
     def test_the_host_line_without_the_host_does_nothing(self):
         """The same transcript line, with the env var but a chain that does not prove the host (review H1)."""
-        for ep in ("claude-desktop", "claude-vscode"):
+        for ep, line in (("claude-desktop", ds.UNPROVEN_HOST_LINE), ("claude-vscode", ds.VSCODE_LINE)):
             with mock.patch.object(ds, "process_chain", lambda: TERMINAL), \
                     mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": ep}), Patched(linux_env({4242: {}})):
                 ds.record_sessions(True)
                 self.prompt("do not save my sessions", writer=self.host_line(ep))
                 self.assertFalse(ds.sessions_on() is False, ep)
                 self.assertEqual(self.last_hook.get("decision"), "block", ep)
-                self.assertEqual(self.last_hook["reason"], ds._plain_typed(ds.UNPROVEN_HOST_LINE), ep)
+                self.assertEqual(self.last_hook["reason"], ds._plain_typed(line), ep)
         with mock.patch.object(ds, "process_chain", lambda: TERMINAL), Patched(linux_env({4242: {}})):
             ds.record_sessions(True)  # a terminal session: the host's sdk line is not the person's
             self.prompt("do not save my sessions", writer=self.host_line("claude-desktop"))
@@ -461,13 +521,138 @@ class SpoofProbe(unittest.TestCase):
 
     def test_without_claudecode_the_spoofed_host_is_refused(self):
         got = self.run_probe({})
-        self.assertEqual(got, {"route": "unproven", "host": None})
+        self.assertEqual(got, {"route": "vscode", "host": None})
 
     def test_the_lines(self):
         self.assertEqual(ds.gate_line("turn off timers", "started"), ds._plain_typed(ds.STARTED_LINE))
         self.assertIn("Open your own terminal app", ds.STARTED_LINE)
         self.assertEqual(ds.gate_line("turn off timers", "headless"), ds._plain_typed(ds.PERSON_ONLY_LINE))
         self.assertEqual(ds.gate_line("turn off timers", "unproven"), ds._plain_typed(ds.UNPROVEN_HOST_LINE))
+
+
+
+class DarwinLookups(unittest.TestCase):
+    """Review M2: proc_pidpath from libproc, else the system C library; refused only when both fail. Review L1: macOS
+    arguments read whole from KERN_PROCARGS2, never a split ps line."""
+
+    def libs(self, loaded):
+        def cdll(name):
+            if name not in loaded:
+                raise OSError(f"no {name}")
+            return loaded[name]
+        return [mock.patch.object(ds, "_pidpath_libs", lambda: [("libproc", "PROC"), ("libc", "C")]),
+                mock.patch.object(ds, "_cdll", cdll)]
+
+    @staticmethod
+    def fake_lib(path):
+        class Lib:
+            @staticmethod
+            def proc_pidpath(pid, buf, size):
+                buf.value = path.encode()
+                return len(path)
+        return Lib()
+
+    def test_libproc_fails_and_libc_works(self):
+        want = "/Applications/Claude.app/Contents/MacOS/Claude"
+        with Patched(self.libs({"C": self.fake_lib(want)})):
+            self.assertEqual(ds._darwin_exe_via(123), (want, "libc"))
+            self.assertEqual(ds._darwin_exe(123), want)
+
+    def test_libproc_first(self):
+        with Patched(self.libs({"PROC": self.fake_lib("/a"), "C": self.fake_lib("/b")})):
+            self.assertEqual(ds._darwin_exe_via(1), ("/a", "libproc"))
+
+    def test_both_fail_is_refused(self):
+        with Patched(self.libs({})):
+            self.assertEqual(ds._darwin_exe_via(1), (None, None))
+            with mock.patch.object(ds.sys, "platform", "darwin"):
+                self.assertEqual(ds._host_tag(1, "/Applications/Claude.app/Contents/MacOS/Claude"), "")
+
+    def test_the_real_libs_are_libproc_then_libc(self):
+        import ctypes.util
+        with mock.patch.object(ctypes.util, "find_library", lambda name: None):
+            self.assertEqual(ds._pidpath_libs(), [("libproc", "/usr/lib/libproc.dylib"),
+                                                  ("libc", "/usr/lib/libSystem.B.dylib")])
+
+    @staticmethod
+    def procargs(argv, exec_path=None):
+        raw = len(argv).to_bytes(4, sys.byteorder) + (exec_path or argv[0]).encode() + b"\0\0\0\0"
+        return raw + b"".join(a.encode() + b"\0" for a in argv) + b"PATH=/usr/bin\0HOME=/Users/person\0"
+
+    def test_procargs2_keeps_spaces_whole(self):
+        argv = ["/Users/person/Library/Application Support/Claude/claude-code/2.1.332/abc123/claude.app/Contents/MacOS/claude",
+                "--settings", '{"note": "a -p b"}', "--allowedTools", "Bash(git log -p)", "--input-format", "stream-json"]
+        self.assertEqual(ds._parse_procargs2(self.procargs(argv)), argv)
+        for bad in (b"", b"\0\0\0\0", (2).to_bytes(4, sys.byteorder) + b"/x\0a\0", None, "text"):
+            self.assertIsNone(ds._parse_procargs2(bad), bad)
+
+    def proc_row_mac(self, argv):
+        real_isdir = os.path.isdir
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, stdout="  77 /Users/person/x -p y/claude\n", stderr="")
+        with mock.patch.object(ds.sys, "platform", "darwin"), \
+                mock.patch.object(ds.os.path, "isdir", lambda p: False if p == "/proc/self" else real_isdir(p)), \
+                mock.patch.object(ds.subprocess, "run", run), mock.patch.object(ds, "_darwin_argv", lambda pid: argv):
+            return ds._proc_row(4242), calls
+
+    def test_proc_row_on_mac_never_splits(self):
+        argv = ["/Users/person/x -p y/claude", "--model", "opus"]
+        row, calls = self.proc_row_mac(argv)
+        self.assertEqual(row, (77, "/Users/person/x -p y/claude", argv))
+        self.assertFalse(any("args=" in c for c in calls))  # ps's joined args line is never read on macOS
+        flags = [a for a in row[2][1:] if a.startswith("-")]
+        self.assertFalse(ds._headless(flags))  # a "-p" inside a path is not a token
+        row, _ = self.proc_row_mac(None)
+        self.assertIsNone(row)  # unread arguments: the row is unread (fail safe), never a split line
+
+    def test_start_arg_on_mac_compares_whole_arguments(self):
+        rows = {4242: (1, "claude", ["claude", "please turn off timers now"])}
+        with mock.patch.object(ds, "_proc_row", lambda pid: rows.get(pid)):
+            self.assertFalse(ds._is_start_arg(4242, "turn off timers"))
+            self.assertTrue(ds._is_start_arg(4242, "please turn off timers now"))
+
+
+class HostProof(unittest.TestCase):
+    """`datastash doctor --host-proof`: host, proven yes or no, and the chain's shape; paths as patterns, no names."""
+
+    def test_the_desktop_capture(self):
+        with Patched(on_mac()), mock.patch.object(ds, "_darwin_exe_via", lambda pid: ("/x", "libc")):
+            chain = mac_chain(MAC["chain"])
+            exes = {c["pid"]: c["exe"] for c in MAC["chain"]}
+            with mock.patch.object(ds, "_real_exe", lambda pid: exes.get(pid, "")):
+                out = "\n".join(ds.host_proof_lines(chain, {"CLAUDE_CODE_ENTRYPOINT": "claude-desktop"}))
+        self.assertIn("host claimed: desktop", out)
+        self.assertIn("host proven: yes (desktop)", out)
+        self.assertIn("person gate: passes", out)
+        self.assertIn("macOS real-path lookup: works (libc)", out)
+        self.assertIn("~/Library/Application Support/Claude/claude-code/<version>/<hash>/claude.app", out)
+        self.assertIn("host=desktop:disclaimer", out)
+        user = os.path.basename(MAC["home"].rstrip("/"))
+        self.assertNotIn(MAC["home"], out)
+        self.assertNotIn("/" + user + "/", out)
+
+    def test_vscode_and_terminal(self):
+        with Patched(linux_env(VsCodeLinux.ENVS)), mock.patch.object(ds, "_real_exe", lambda pid: "/home/someone/bin/x"):
+            out = "\n".join(ds.host_proof_lines(VSCODE, {"CLAUDE_CODE_ENTRYPOINT": "claude-vscode"}))
+            self.assertIn("host proven: no", out)
+            self.assertIn("person gate: refused (vscode)", out)
+            self.assertIn("/home/<user>/bin/x", out)
+            self.assertNotIn("someone", out)
+            out = "\n".join(ds.host_proof_lines(TERMINAL, {"CLAUDE_CODE_ENTRYPOINT": "cli"}))
+            self.assertIn("host claimed: none", out)
+            self.assertIn("person gate: passes", out)
+        with mock.patch.object(ds, "process_chain", lambda: None):
+            self.assertIn("chain: can't be read here", ds.host_proof_lines(None, {}))
+
+    def test_the_command_runs(self):
+        rc = subprocess.run([sys.executable, "-I", BIN, "doctor", "--host-proof"], capture_output=True, text=True,
+                            timeout=30, env=dict(os.environ, DATASTASH_NO_NETWORK="1"))
+        self.assertEqual(rc.returncode, 0, rc.stderr)
+        self.assertIn("host proven:", rc.stdout)
+        self.assertIn("chain", rc.stdout)
 
 
 if __name__ == "__main__":
