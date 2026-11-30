@@ -90,7 +90,7 @@ class Standby(WakeBase):
         ds._sleep = sl
         polled = []
 
-        def fetch(agent, key, cursor, wait, timeout=None):
+        def fetch(agent, key, cursor, wait, timeout=None, beat=None):
             polled.append(ds.read_json(ds.lock_path(S), {}).get("session_id"))
             raise Stop()
         ds.fetch_page = fetch
@@ -170,7 +170,7 @@ class Standby(WakeBase):
         ds._sleep = sl
         took = []
 
-        def fetch(agent, key, cursor, wait, timeout=None):
+        def fetch(agent, key, cursor, wait, timeout=None, beat=None):
             took.append(time.time() - t0[0])
             raise Stop()
         ds.fetch_page = fetch
@@ -225,7 +225,7 @@ class Heals(WakeBase):
     def test_an_unexpected_error_in_the_loop_is_retried_not_the_end(self):
         n = []
 
-        def fetch(agent, key, cursor, wait, timeout=None):
+        def fetch(agent, key, cursor, wait, timeout=None, beat=None):
             n.append(1)
             if len(n) == 1:
                 raise RuntimeError("a fault the loop does not know")
@@ -244,7 +244,7 @@ class Heals(WakeBase):
         self.saved.setdefault("apply_page", ds.apply_page)
         polls = []
 
-        def fetch(agent, key, cursor, wait, timeout=None):
+        def fetch(agent, key, cursor, wait, timeout=None, beat=None):
             polls.append(wait)
             if len(polls) > 4:
                 raise Stop()
@@ -262,7 +262,7 @@ class Heals(WakeBase):
         self.saved.setdefault("apply_page", ds.apply_page)
         n = []
 
-        def fetch(agent, key, cursor, wait, timeout=None):
+        def fetch(agent, key, cursor, wait, timeout=None, beat=None):
             n.append(1)
             if len(n) in (1, 2, 4):
                 raise RuntimeError("a fault the loop does not know")

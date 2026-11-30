@@ -106,7 +106,7 @@ class HelloOnEveryStart(HelloBase):
     def listen_once(self):
         polls = []
 
-        def fetch(agent, key, cursor, wait, timeout=None):
+        def fetch(agent, key, cursor, wait, timeout=None, beat=None):
             polls.append(key)
             if len(polls) > 1:
                 raise Stop()
@@ -139,7 +139,7 @@ class HelloOnEveryStart(HelloBase):
         server = Hello()
         ds.http = server
 
-        def fetch(agent, key, cursor, wait, timeout=None):
+        def fetch(agent, key, cursor, wait, timeout=None, beat=None):
             raise Stop()  # the listener ends before its first poll answered
         ds.fetch_page = fetch
         with self.assertRaises(Stop):
@@ -281,7 +281,7 @@ class Causes(HelloBase):
 
         polls = []
 
-        def fetch(agent, key, cursor, wait, timeout=None):
+        def fetch(agent, key, cursor, wait, timeout=None, beat=None):
             polls.append(key)
             if len(polls) > 1:
                 raise Stop()

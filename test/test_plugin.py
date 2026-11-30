@@ -82,7 +82,7 @@ class FakeInbox:
         with self.lock:
             return [(i + 1, e) for i, e in enumerate(self.events) if e[0] <= now]
 
-    def fetch_page(self, agent, key, cursor, wait, timeout=None):
+    def fetch_page(self, agent, key, cursor, wait, timeout=None, beat=None):
         self.calls += 1
         if time.time() - self.t0 > self.end_after:
             raise Stop()
@@ -238,7 +238,7 @@ class Backoff(Base):
     def test_fast_empty_poll_gets_a_floor(self):
         sleeps, waits = [], []
 
-        def fake(agent, key, cursor, wait, timeout=None):
+        def fake(agent, key, cursor, wait, timeout=None, beat=None):
             waits.append(wait)
             return [], "0", False
 
@@ -273,7 +273,7 @@ class CatchUpRace(Base):
         """EPM review item 6: the cursor race (apply_page not applied) pauses before reading again; it never spins."""
         n = []
 
-        def fake(agent, key, cursor, wait, timeout=None):
+        def fake(agent, key, cursor, wait, timeout=None, beat=None):
             n.append(1)
             ds.set_flag(AGENT, "cursor", str(len(n) + 1000))  # someone else moves the cursor each time
             return [{"message_id": 1, "status": "new"}], str(len(n)), True
@@ -3584,7 +3584,7 @@ class Xli374(Base):
         real_time = ds.time.time
         polls = []
 
-        def fetch(agent, key, cursor, wait, timeout=None):
+        def fetch(agent, key, cursor, wait, timeout=None, beat=None):
             polls.append(wait)
             if len(polls) >= 3:
                 raise Stop()
@@ -3605,7 +3605,7 @@ class Xli374(Base):
         ds.read_key = lambda s: "ldgr_ag_refused"
         fetches = []
 
-        def fetch(agent, key, cursor, wait, timeout=None):
+        def fetch(agent, key, cursor, wait, timeout=None, beat=None):
             fetches.append(key)
             raise ds.ApiError(401, {"error": "invalid_key"})
         ds.fetch_page = fetch
@@ -3665,7 +3665,7 @@ class Xli374(Base):
         ds.read_key = lambda s: keys["v"]
         fetches = []
 
-        def fetch(agent, key, cursor, wait, timeout=None):
+        def fetch(agent, key, cursor, wait, timeout=None, beat=None):
             fetches.append(key)
             if key == "ldgr_ag_old":
                 raise ds.ApiError(401, {})
@@ -3687,7 +3687,7 @@ class Xli374(Base):
         ds.read_key = lambda s: "ldgr_ag_same"
         n = []
 
-        def fetch(agent, key, cursor, wait, timeout=None):
+        def fetch(agent, key, cursor, wait, timeout=None, beat=None):
             n.append(1)
             if len(n) == 1:
                 raise ds.ApiError(403, {"error": "agent_switched_off"})
@@ -3709,7 +3709,7 @@ class Xli374(Base):
         ds.read_key = lambda s: keys["v"]
         got = []
 
-        def fetch(agent, key, cursor, wait, timeout=None):
+        def fetch(agent, key, cursor, wait, timeout=None, beat=None):
             got.append(key)
             raise Stop()
         ds.fetch_page = fetch
@@ -3727,7 +3727,7 @@ class Xli374(Base):
         a_key = "ldgr_ag_machine_a"
         ds.read_key = lambda s: a_key
 
-        def fetch(agent, key, cursor, wait, timeout=None):
+        def fetch(agent, key, cursor, wait, timeout=None, beat=None):
             if key != server["live"]:
                 raise ds.ApiError(401, {})
             return [], "0", False
@@ -3866,7 +3866,7 @@ class Xli374(Base):
         self.agent("Free", key="ldgr_ag_f")
         n = []
 
-        def fetch(agent, key, cursor, wait, timeout=None):
+        def fetch(agent, key, cursor, wait, timeout=None, beat=None):
             n.append(1)
             if len(n) == 3:
                 self.agent("Free", projects=[os.path.join(ROOT, "its-own")], key="ldgr_ag_f")
@@ -3883,7 +3883,7 @@ class Xli374(Base):
         self.agent("Free", key="ldgr_ag_f")
         n = []
 
-        def fetch(agent, key, cursor, wait, timeout=None):
+        def fetch(agent, key, cursor, wait, timeout=None, beat=None):
             n.append(1)
             if len(n) == 2:
                 self.agent("Free", projects=[self.proj], key="ldgr_ag_f")
@@ -3910,7 +3910,7 @@ class Xli374(Base):
         real = ds._proc_start
         n = []
 
-        def fetch(agent, key, cursor, wait, timeout=None):
+        def fetch(agent, key, cursor, wait, timeout=None, beat=None):
             n.append(1)
             if len(n) == 2:
                 ds._proc_start = lambda pid: "someone-else" if pid == os.getpid() else real(pid)
@@ -3931,7 +3931,7 @@ class Xli374(Base):
         ds.send_beat = lambda agent, key, project: beats.append(project)
         t0 = time.time()
 
-        def fetch(agent, key, cursor, wait, timeout=None):
+        def fetch(agent, key, cursor, wait, timeout=None, beat=None):
             if time.time() - t0 > 0.3:
                 raise Stop()
             time.sleep(0.02)
@@ -3964,7 +3964,7 @@ class Xli374(Base):
         ds.read_key = lambda s: "ldgr_ag_live"
         t0 = time.time()
 
-        def fetch(agent, key, cursor, wait, timeout=None):
+        def fetch(agent, key, cursor, wait, timeout=None, beat=None):
             if time.time() - t0 > 0.6:
                 raise Stop()
             time.sleep(0.02)
@@ -4033,7 +4033,7 @@ class Xli374(Base):
         t0 = time.time()
         polls = []
 
-        def fetch(agent, key, cursor, wait, timeout=None):
+        def fetch(agent, key, cursor, wait, timeout=None, beat=None):
             polls.append(1)
             if time.time() - t0 > 0.8:
                 raise Stop()
@@ -4048,6 +4048,8 @@ class Xli374(Base):
         self.assertGreater(len(polls), 10)
 
     def test_the_heartbeat_waits_an_hour_on_404_and_never_beats_while_parked(self):
+        self.saved["POLL_BEAT_GRACE_SECONDS"] = ds.POLL_BEAT_GRACE_SECONDS
+        ds.POLL_BEAT_GRACE_SECONDS = 0  # XLI-473: no wait for a first poll beat here (test_xli473.py covers it)
         waits = []
 
         class Ev:
@@ -4478,7 +4480,7 @@ class Xli375(Base):
         ds._sleep = sl
         polls = []
 
-        def fetch(agent, key, cursor, wait, timeout=None):
+        def fetch(agent, key, cursor, wait, timeout=None, beat=None):
             polls.append((agent["slug"], key))
             if len(polls) > 1:
                 raise Stop()
