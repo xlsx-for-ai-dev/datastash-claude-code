@@ -93,6 +93,8 @@ CODES_NEEDED=2
 RS="r$(date -u +%m%d%H%M)"
 FOLDER="e2eapp-$RS"
 UNINSTALL_Q="Do you want to delete everything for all of your agents? If you just want to remove an agent, type datastash remove [agent name]"
+# the same words with the command in quotes: on a plain-text screen (a hook's message) the bold shows as quotes (ruling 11-30)
+UNINSTALL_QQ='Do you want to delete everything for all of your agents? If you just want to remove an agent, type "datastash remove [agent name]"'
 TAB_C="e2ec$(date -u +%m%d%H%M%S)" TAB_D="e2ed$(date -u +%m%d%H%M%S)"
 RUN="dsreal-$$"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ds-e2e-real.XXXXXX")"
@@ -621,7 +623,7 @@ step_R() {  # the owner's install, remove, reinstall gate on computer A (the sha
   STEP=R-no; local before after
   before="$(account_names A)"
   idle; type_line "/datastash:uninstall"
-  if wait_until 'flat | grep -qF "$UNINSTALL_Q"' 90; then pass "R-no: \"/datastash:uninstall\" shows the owner's question, word for word"
+  if wait_until 'flat | grep -qF -e "$UNINSTALL_Q" -e "$UNINSTALL_QQ"' 90; then pass "R-no: \"/datastash:uninstall\" shows the owner's question, word for word"
   else fail "R-no: \"/datastash:uninstall\" did not show the owner's question word for word"; show_tail; fi
   idle; say "R-no: what the person sees:"; after_typed "/datastash:uninstall" | tail -n 8
   type_line "no"
@@ -652,7 +654,7 @@ step_E() {
 }
 
 removed_line() {  # removed_line <name> <seconds>: the plugin's "NAME is removed from datastash." is on screen
-  wait_until "flat | tr -d '*' | grep -qF '$1 is removed from datastash.'" "$2"
+  wait_until "flat | tr -d '*' | grep -qF -e '$1 is removed from datastash.' -e '\"$1\" is removed from datastash.'" "$2"
 }
 z_computer() {  # the signed-in computer of the shared account that does the cleanup: A, else B
   local x; for x in A B; do [[ " $SIGNED " == *" $x "* ]] && eval "[[ -e \$H_$x/.config/datastash/login.email.json ]]" && { echo "$x"; return; }; done
