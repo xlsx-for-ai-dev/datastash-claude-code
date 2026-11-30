@@ -111,7 +111,9 @@ Subcommands (run `datastash help`); `datastash --agent NAME COMMAND ...` runs an
   skills-sync               copy the person's own kept skills onto this computer (the session start runs it)
   self-check                the full-DDS checklist for this folder's agent and what is missing here
   setup-row [--retry]       write this agent's own row in its Setup tab now
-  self-update [--here]      check for a newer datastash and update it (the session start runs it); --here: in this process
+  self-update [--here|--now] check for a newer datastash and update it (the session start runs it); --here: in this
+                            process; --now: at once (not the hourly wait), and say what this session gets: the new
+                            version from the end of this turn with no restart, and anything that waits for /reload-plugins
   dds-update [--auto]       this agent's open list and every agent's together (the person's typed "DDS update")
   dds [list|adopt ITEM|decline ITEM REASON]
                             this agent's own rows in the "DDS implementation" tab: its decision per checklist item
@@ -1727,8 +1729,15 @@ def catch_up(agent, key, budget):
 
 # ------------------------------------------------------------------ hook input
 
+_HOOK_RAW = [None, None]  # XLI-506: [the hook input main() read first (taken once), the same text kept for a listener's switch]
+
+
 def hook_input():
     try:
+        if _HOOK_RAW[0] is not None:  # XLI-506: main() read it to choose the version; later calls see an empty stdin
+            raw, _HOOK_RAW[0] = _HOOK_RAW[0], ""
+            v = json.loads(raw) if raw.strip() else {}
+            return v if isinstance(v, dict) else {}
         if sys.stdin.isatty():
             return {}
         raw = sys.stdin.read()
@@ -3047,8 +3056,16 @@ def cmd_check(_args):
             upd = " ".join(x for x in (upd, older) if x)
     except Exception:  # noqa: BLE001
         pass
+    try:  # XLI-506: this session switched to a newer copy that changes a part only /reload-plugins loads (said once)
+        reload_note = reload_told(_sid(inp))
+    except Exception:  # noqa: BLE001
+        reload_note = None
+    if reload_note:
+        upd = " ".join(x for x in (upd, reload_note[0]) if x)
     project = project_of(inp)
     agent, warn = resolve(project, me=me)
+    if reload_note:
+        warn = list(warn) + [reload_note[1]]
     put_on_path()
     dup = None
     try:  # XLI-454: a hand-configured server at the connector's URL makes Claude Code drop the plugin's connector
@@ -3505,7 +3522,11 @@ def cmd_listen(_args, printer=None, forced=None):
     wait = CRASH_BACKOFF_START
     while True:
         try:
-            return _listen_start(inp, printer, forced)
+            r = _listen_start(inp, printer, forced)
+            if r != LISTEN_SWITCH:
+                return r
+            listener_switch(str(inp.get("session_id") or ""), sys.argv[1:])  # XLI-506: returns only when it failed
+            continue
         except Exception as e:  # noqa: BLE001
             log("listen", f"listen: unexpected {type(e).__name__} at start; starts over in {wait}s")
         _sleep(wait * random.uniform(0.8, 1.2), parent)
@@ -3670,6 +3691,11 @@ def _listen_loop(agent, s, session_id, printer, me=None, mine=None, project=None
                 if mine is not None and not mine():
                     log(s, "listen: this folder's agent changed (linked elsewhere, or no longer the only agent); lets go")
                     return 0
+                if printer is None and listener_switch_due(session_id):
+                    # XLI-506: between two polls (a safe point): this session runs a newer datastash now; the listener
+                    # lets go of its lock and threads and starts again on that copy, in this same process
+                    log(s, "listen: this session runs a newer datastash now; starts again on it")
+                    return LISTEN_SWITCH
                 key = read_key(s)
                 if key is None and person_slug(s) and signed_in():
                     fail("datastash login token not refreshed (network?)")  # XLI-290: a refresh blip backs off, never stops
@@ -3895,6 +3921,7 @@ def cmd_end(_args):
         _drop(_request_path(me["sid"]))
         if re.fullmatch(SID_RE, str(me["sid"])):
             _drop(os.path.join(STATE, f"new-session-told-{me['sid']}"))  # XLI-435: told once; the session ended
+            _drop(_run_version_path(me["sid"]))  # XLI-506: the version this session switched to ends with it
         _drop(_seen_path(me["sid"]))
         _drop(os.path.join(STATE, f"setup-checked-sid-{me['sid']}"))
         for part in ("", ".tools", ".asked", ".tests", ".work"):
@@ -6387,7 +6414,10 @@ def cmd_doctor(_args):
         print(f"{kind}: {text}")
     try:
         loaded, how = session_loaded_version(me)
-        vlines = version_lines(published_version(), loaded, project)  # XLI-475: every scope, fixed first
+        switched = switched_doctor_lines(me.get("sid"))  # XLI-506: this session runs the newer copy it switched to
+        if switched:
+            loaded = PLUGIN_VERSION
+        vlines = version_lines(published_version(), loaded, project) + switched  # XLI-475: every scope, fixed first
         if loaded is None and os.environ.get("CLAUDE_CODE_SESSION_ID"):
             vlines = [(k, t.replace(f"this session runs datastash {PLUGIN_VERSION or 'unknown'}",
                                     f"this copy is datastash {PLUGIN_VERSION or 'unknown'} (the session's own version is "
@@ -8659,6 +8689,13 @@ def cmd_prompt(_args):
             shown_note = take_shown(sid)
         except Exception:  # noqa: BLE001
             shown_note = None
+        try:  # XLI-506: the newer copy this session switched to changes a part only /reload-plugins loads (said once)
+            reload_note = reload_told(sid) if ctx is None else None
+        except Exception:  # noqa: BLE001
+            reload_note = None
+        if reload_note:
+            person = (person + "\n\n" if person else "") + reload_note[0]
+            told = told + [reload_note[1]]
         ctx = " ".join(x for x in [shown_note, ai, ctx if isinstance(ctx, str) else None] + told + [est_note, first] if x)
         if person or ctx:
             out = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ctx}}
@@ -16266,9 +16303,9 @@ def self_update_prompt_context(inp):
             f'Confirm it to the person in one line, as it is: "{say}"')
 
 
-def self_update(now=None):
-    """One self-update pass; returns what happened (one word, also recorded). At most once an hour; never while the
-    person has turned self-update off."""
+def self_update(now=None, force=False):
+    """One self-update pass; returns what happened (one word, also recorded). At most once an hour (XLI-506: force, the
+    in-session `datastash self-update --now`, skips only the hour); never while the person has turned self-update off."""
     now = time.time() if now is None else now
     if not self_update_on():
         return "off"  # the person's choice: no check, no network, no Claude Code run
@@ -16280,7 +16317,7 @@ def self_update(now=None):
     # pre-1.0.60 pass left) are healed at this session start, not an hour later; the same split is tried again only
     # after the hour, so a copy the plugin may not change costs no check at every start.
     split = scopes_signature()
-    if isinstance(last, (int, float)) and 0 <= now - last < wait and not (
+    if not force and isinstance(last, (int, float)) and 0 <= now - last < wait and not (
             st.get("result") != "checking" and split and split != st.get("split")):
         return "recent"
     if not installed_from_marketplace():
@@ -16375,11 +16412,356 @@ def updated_line():
     return UPDATED_LINE.format(version=cur) if old is not None and version_tuple(cur) > old else None
 
 
+# ------------------------------------------------------------------ XLI-506 (owner 11-29): updates in a running session
+# Claude Code keeps a running session on the plugin copy it started with: every hook command names that copy's versioned
+# cache folder (${CLAUDE_PLUGIN_ROOT}), and an old folder stays while a session uses it. So the copy a session loaded is
+# the launcher: between turns (the session start, the person's prompt, the turn's end: never mid-turn) it looks at
+# Claude Code's own installed_plugins.json, and when the copy a new session in this folder would load is newer (one
+# Claude Code installed, so the reviewed and pinned release self-update brought; a usable copy in the same cache folder),
+# it records that version for this session and runs it in its place (exec, same process, same input). Every hook of the
+# session (tool hooks and subagent stops mid-turn too) and the datastash command then follow that record, so a turn
+# never changes version half-way, and the background listener restarts itself on it between two polls. No person step,
+# no restart. The person's "turn off self-update" holds: no new switch while it is off. What a hook can't change: the
+# hook list itself, skill text, slash commands, subagents and the connector setup are read by Claude Code at the session
+# start (or /reload-plugins). When the new copy changes one of those, the session is told once, and the morning update
+# lists the sessions that still need /reload-plugins (an agent on its own restarts at its next seam) until done.
+SWITCH_BOUNDARY = ("check", "prompt", "status-check")  # SessionStart, UserPromptSubmit, Stop: between turns
+SWITCH_FOLLOW = ("listen", "end", "agent-tool")  # the other hook entry points (and time-per-card hook, self-update)
+RELOAD_PARTS = (("hooks", os.path.join("hooks", "hooks.json"), "hook list"), ("skills", "skills", "skill text"),
+                ("commands", "commands", "slash commands"), ("agents", "agents", "subagents"),
+                ("connector", ".mcp.json", "connector setup"))
+RELOAD_LINE = ("datastash updated to v{version} in this session, with no restart. Its new {parts} load with "
+               "/reload-plugins: type /reload-plugins here (or start a new session).")
+RELOAD_AI = ("datastash note (update): datastash v{version} now runs in this session with no restart, but its new {parts} "
+             "load only when the person types /reload-plugins or in a new session. If you work on your own with no "
+             "person here, restart at your next seam (between cards or tasks, never mid-work); otherwise do nothing: "
+             "the person was told.")
+LISTEN_SWITCH = "switch"  # _listen_start's result when the listener should start again on the newer copy
+_SWITCH_FAILED = []  # an exec that failed in this process: no second try
+
+
+def _run_version_path(sid):
+    return os.path.join(STATE, f"run-version-{sid}.json")
+
+
+def _usable_copy(version, here):
+    """The cache folder of `version` beside this copy (<plugins>/cache/datastash/datastash/<version>) when it is a whole
+    copy of that version this user owns (its plugin.json says it, its script is a plain file of this user), else None."""
+    root = os.path.join(os.path.dirname(here), version)
+    try:
+        if os.path.realpath(root) != root:
+            return None  # a link out of Claude Code's cache folder never runs
+        st = os.lstat(os.path.join(root, "scripts", "datastash"))
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or plugin_version(root) != version:
+        return None
+    return root
+
+
+def _switch_allowed():
+    here = os.path.realpath(PLUGIN_ROOT)
+    if _SWITCH_FAILED or os.environ.get("DATASTASH_NO_SWITCH") == "1" or version_tuple(PLUGIN_VERSION) is None \
+            or not installed_from_marketplace(here):
+        return None
+    return here
+
+
+def switch_target(folder):
+    """(version, root) of the newer copy a new session in `folder` would load, when this session may switch to it now;
+    else None. Never while the person has self-update off, never for a development copy."""
+    here = _switch_allowed()
+    if here is None or not self_update_on():
+        return None
+    _plugins, entries = installed_entries(here)
+    e = next((e for e in entries or [] if _entry_applies(e, folder)), None)
+    if e is None or version_tuple(e["version"]) <= version_tuple(PLUGIN_VERSION):
+        return None
+    root = _usable_copy(e["version"], here)
+    return (e["version"], root) if root else None
+
+
+def read_run_version(sid):
+    rec = read_json(_run_version_path(sid), None) if sid and re.fullmatch(SID_RE, str(sid)) else None
+    return rec if isinstance(rec, dict) and version_tuple(rec.get("version")) else None
+
+
+def follow_target(sid):
+    """(version, root) this session's record names, when it is newer than this copy and still usable; else None."""
+    here = _switch_allowed()
+    rec = read_run_version(sid) if here else None
+    if rec is None or version_tuple(rec["version"]) <= version_tuple(PLUGIN_VERSION):
+        return None
+    root = _usable_copy(rec["version"], here)
+    return (rec["version"], root) if root else None
+
+
+def _part_digest(root, rel):
+    """What Claude Code reads of one part at a session start: the hooks of hooks.json (its description text is not a
+    hook), or every file of a folder or the file itself, by path and bytes; None when it is not there."""
+    p = os.path.join(root, rel)
+    if rel.endswith("hooks.json"):
+        d = read_json(p, None)
+        return json.dumps(d.get("hooks"), sort_keys=True) if isinstance(d, dict) else None
+    h = hashlib.sha256()
+    if os.path.isfile(p):
+        with open(p, "rb") as f:
+            h.update(f.read())
+        return h.hexdigest()
+    if not os.path.isdir(p):
+        return None
+    for d, dirs, names in os.walk(p):
+        dirs[:] = sorted(x for x in dirs if x != "__pycache__")
+        for n in sorted(names):
+            q = os.path.join(d, n)
+            h.update(os.path.relpath(q, p).encode() + b"\0")
+            try:
+                with open(q, "rb") as f:
+                    h.update(hashlib.sha256(f.read()).digest())
+            except OSError:
+                h.update(b"?")
+    return h.hexdigest()
+
+
+def reload_parts(old_root, new_root):
+    """The parts (names of RELOAD_PARTS) that differ between the copy the session loaded and the newer one."""
+    out = []
+    for name, rel, _say in RELOAD_PARTS:
+        try:
+            if _part_digest(old_root, rel) != _part_digest(new_root, rel):
+                out.append(name)
+        except (OSError, ValueError):
+            out.append(name)
+    return out
+
+
+def _parts_text(parts):
+    says = [say for name, _rel, say in RELOAD_PARTS if name in (parts or [])]
+    return says[0] if len(says) == 1 else ", ".join(says[:-1]) + " and " + says[-1] if says else ""
+
+
+def boundary_switch(sid, inp):
+    """Between turns, in the copy the session loaded: the version this session runs from now on, recorded; (version,
+    root) to run instead of this copy, or None. A session whose own hooks run the recorded version (a /reload-plugins, a
+    new session) drops the record."""
+    if not sid or not re.fullmatch(SID_RE, str(sid)) or os.environ.get("DATASTASH_LOADED_ROOT"):
+        return None
+    folder = os.environ.get("CLAUDE_PROJECT_DIR") or (inp or {}).get("cwd") or os.getcwd()
+    rec = read_run_version(sid)
+    t = switch_target(folder)
+    if t is None:
+        if rec is not None and version_tuple(rec["version"]) <= version_tuple(PLUGIN_VERSION):
+            _drop(_run_version_path(sid))  # this session's hooks run that version themselves now: nothing to reload
+            return None
+        return follow_target(sid)  # switched before self-update was turned off: never back mid-session
+    version, root = t
+    here = os.path.realpath(PLUGIN_ROOT)
+    parts = reload_parts(here, root)
+    same = rec is not None and rec.get("version") == version
+    if same and rec.get("reload") == parts and rec.get("loaded_root") == here:
+        return t
+    proc = this_session(inp)["proc"]
+    new = {"version": version, "from": PLUGIN_VERSION, "loaded_root": here, "reload": parts,
+           "at": rec.get("at") if same else int(time.time()), "told": bool(same and rec.get("told") and rec.get("reload") == parts),
+           "project": folder, "pid": proc[0] if proc else None, "start": proc[1] if proc else None}
+    try:
+        ensure_dirs()
+        write_private(_run_version_path(sid), json.dumps(new))
+        log("status", f"update: session {str(sid)[:8]} runs datastash {version} from now on (loaded {PLUGIN_VERSION})")
+    except OSError:
+        return None  # not recorded: stay on this copy, so the session's hooks agree with each other
+    return t
+
+
+def exec_into(root, args, raw=None):
+    """Runs the newer copy's script in this process (same pid, same hook input); returns only when that failed."""
+    script = os.path.join(root, "scripts", "datastash")
+    env = dict(os.environ, CLAUDE_PLUGIN_ROOT=root, DATASTASH_SWITCHED_FROM=PLUGIN_VERSION or "",
+               DATASTASH_LOADED_ROOT=os.environ.get("DATASTASH_LOADED_ROOT") or os.path.realpath(PLUGIN_ROOT))
+    try:
+        if raw is not None:
+            f = tempfile.TemporaryFile()
+            f.write(raw.encode("utf-8"))
+            f.flush()
+            f.seek(0)
+            os.dup2(f.fileno(), 0)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.execve(sys.executable, [sys.executable, script] + list(args), env)
+    except (OSError, ValueError) as e:
+        _SWITCH_FAILED.append(1)
+        log("status", f"update: could not run datastash from {_tilde(root)} ({type(e).__name__}); stays on {PLUGIN_VERSION}")
+
+
+def _is_hook_call(cmd, args):
+    return cmd in SWITCH_BOUNDARY + SWITCH_FOLLOW and not args or (cmd, args) in (
+        ("time-per-card", ["hook"]), ("self-update", []))
+
+
+def switch_at_start(cmd, args, argv):
+    """main(): a hook reads its input here and runs on the version its session runs (choosing it between turns); the
+    datastash command follows its session's record. Returns only when this copy runs the command. Never raises."""
+    try:
+        if _switch_allowed() is None:
+            return
+        if _is_hook_call(cmd, args):
+            if sys.stdin is None or sys.stdin.isatty():
+                return
+            raw = sys.stdin.read()
+            _HOOK_RAW[0] = _HOOK_RAW[1] = raw
+            try:
+                inp = json.loads(raw) if raw.strip() else {}
+            except ValueError:
+                inp = {}
+            sid = inp.get("session_id") if isinstance(inp, dict) else None
+            t = boundary_switch(sid, inp) if cmd in SWITCH_BOUNDARY else follow_target(sid)
+            if t:
+                exec_into(t[1], argv, raw)
+            return
+        t = follow_target(os.environ.get("CLAUDE_CODE_SESSION_ID"))
+        if t:
+            exec_into(t[1], argv)
+    except Exception as e:  # noqa: BLE001  never in the session's way: this copy runs it
+        log("status", f"update: switch check {type(e).__name__}")
+
+
+def listener_switch_due(session_id):
+    """The listener, between two polls: its session runs a newer copy now (it then starts again on that copy)."""
+    try:
+        return bool(session_id) and not _SWITCH_FAILED and follow_target(session_id) is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def listener_switch(session_id, argv):
+    """After the listener let go of everything: the same listen hook, on the newer copy, with its own input."""
+    t = follow_target(session_id)
+    if t and _HOOK_RAW[1] is not None:
+        exec_into(t[1], argv, _HOOK_RAW[1])
+
+
+def reload_told(sid):
+    """(person line, AI note) once per session and version, when the copy this session switched to changes a part only
+    /reload-plugins or a new session loads; else None."""
+    rec = read_run_version(sid)
+    if rec is None or rec.get("version") != PLUGIN_VERSION or not rec.get("reload") or rec.get("told"):
+        return None
+    rec["told"] = True
+    try:
+        write_private(_run_version_path(sid), json.dumps(rec))
+    except OSError:
+        return None  # not recorded: say nothing rather than say it at every prompt
+    parts = _parts_text(rec["reload"])
+    return RELOAD_LINE.format(version=PLUGIN_VERSION, parts=parts), RELOAD_AI.format(version=PLUGIN_VERSION, parts=parts)
+
+
+def _live_run_records():
+    """[(sid, record)] of this computer's sessions that switched and still run; records of ended sessions go."""
+    out = []
+    try:
+        names = os.listdir(STATE)
+    except OSError:
+        return out
+    for n in names:
+        m = re.fullmatch(r"run-version-(" + SID_RE + r")\.json", n)
+        if not m:
+            continue
+        rec = read_run_version(m.group(1))
+        pid = rec.get("pid") if rec else None
+        if rec is None or not isinstance(pid, int) or not _alive(pid) or (
+                rec.get("start") is not None and _proc_start(pid) != rec.get("start")):
+            _drop(os.path.join(STATE, n))
+            continue
+        out.append((m.group(1), rec))
+    return out
+
+
+def _session_label(folder):
+    try:
+        agent, _warn = resolve(folder)
+        if agent is not None and agent.get("name"):
+            return disp(agent["name"])
+    except (Exception, SystemExit):  # noqa: BLE001
+        pass
+    return os.path.basename(str(folder or "").rstrip("/")) or "a session"
+
+
+def reload_report_lines():
+    """The morning update's lines: per release, the sessions on this computer that still run its older skill text,
+    commands, hook list or connector setup, and what to type. Nothing when no session needs it."""
+    by = {}
+    for _sid, rec in _live_run_records():
+        if rec.get("reload"):
+            v = by.setdefault(rec["version"], {"names": [], "parts": set()})
+            name = _session_label(rec.get("project"))
+            if name not in v["names"]:
+                v["names"].append(name)
+            v["parts"].update(rec["reload"])
+    lines = []
+    for version in sorted(by, key=version_tuple):
+        names = by[version]["names"]
+        where = f"{names[0]}'s session" if len(names) == 1 else "the sessions of " + ", ".join(names)
+        lines.append(f"  - **datastash {version}:** runs with no restart; to load its new "
+                     f"{_parts_text(sorted(by[version]['parts']))}, type **/reload-plugins** in {where} (or start a new "
+                     "session there).")
+    return lines
+
+
+def switched_doctor_lines(sid):
+    """doctor: this session runs the version it switched to (from which one, when), and what still waits for a reload."""
+    rec = read_run_version(sid)
+    if rec is None or rec.get("version") != PLUGIN_VERSION:
+        return []
+    at = time.strftime("%Y-%m-%d %H:%M", time.localtime(rec.get("at") or time.time()))
+    out = [("ok", f"update: this session runs datastash {PLUGIN_VERSION}; switched from {rec.get('from')} at {at}, with "
+                  "no restart.")]
+    if rec.get("reload"):
+        out.append(("note", f"update: its new {_parts_text(rec['reload'])} load with /reload-plugins (typed by the person) "
+                            "or in a new session."))
+    return out
+
+
+def self_update_now():
+    """`datastash self-update --now`: the self-update pass at once (the same lock, pin and off rules; not the hour), then
+    what this session gets: the new version at the end of this turn with no restart, and whether a part of it waits for
+    /reload-plugins."""
+    if not self_update_on():
+        print(f"datastash: {SELF_UPDATE_OFF_SAY} Nothing was changed.")
+        return 0
+    res = self_update_locked(force=True)
+    folder = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    t = switch_target(folder)
+    if t is not None:
+        parts = reload_parts(os.environ.get("DATASTASH_LOADED_ROOT") or os.path.realpath(PLUGIN_ROOT), t[1])
+        print(f"datastash: v{t[0]} is installed. This session runs it from the end of this turn, with no restart."
+              + (f" Its new {_parts_text(parts)} load with /reload-plugins (typed by the person) or in a new session."
+                 if parts else ""))
+        return 0
+    if res in ("current", "updated", "partial", "recent", "busy", None) or not installed_from_marketplace():
+        if not installed_from_marketplace():
+            print(f"datastash: this copy ({PLUGIN_VERSION}) is not one Claude Code installed from the datastash "
+                  "marketplace, so it does not update itself. Nothing was changed.")
+        elif res == "busy":
+            print("datastash: another session is updating datastash right now; this session runs the new version from "
+                  "its next turn, with no restart.")
+        else:
+            print(f"datastash: this session runs datastash {PLUGIN_VERSION}, the newest reviewed release.")
+        return 0
+    why = {"pin-mismatch": "a newer release is tagged but the catalog does not pin it yet",
+           "no-release": "the release list could not be read right now",
+           "marketplace-failed": "Claude Code could not refresh the datastash catalog"}.get(
+               res, f"the update could not finish ({_clean(res, 40)})")
+    print(f"datastash: {why}; nothing was changed. datastash tries again by itself within the hour.")
+    return 0
+
+
 def cmd_self_update(args):
     """SessionStart hook (async): one self_update pass under a lock; prints nothing, always exits 0.
     XLI-429: Claude Code stops an async hook when the session ends, and a `claude -p` run ends in seconds, before the
     check is done (it stayed at "checking" and the day was used up). So the hook starts the pass on its own (a new
     session, no terminal) and returns at once; `self-update --here` runs it in this process."""
+    if "--now" in (args or []):  # XLI-506: the in-session command, run by the person or the agent
+        return self_update_now()
     hook_input()
     if "--here" not in (args or []):
         try:
@@ -16403,7 +16785,7 @@ def one_copy_kick():
         pass
 
 
-def self_update_locked(tidy=True):
+def self_update_locked(tidy=True, force=False):
     """One self_update pass under the self-update lock (another session checking: "busy"); its result, or None after a
     fault. XLI-475: doctor runs the same pass (the same hour, pin and off rules)."""
     lock, res = None, None
@@ -16416,7 +16798,7 @@ def self_update_locked(tidy=True):
             except OSError:
                 return "busy"
         try:
-            res = self_update()  # its result is recorded in SELF_UPDATE_FILE
+            res = self_update(force=True) if force else self_update()  # its result is recorded in SELF_UPDATE_FILE
         finally:
             moved = tidy_old_versions() if tidy else []  # XLI-435 #4: under the same lock, so one session moves them
             if moved:
@@ -16494,6 +16876,11 @@ def tidy_old_versions(base=None):
         if installed is None:
             return moved  # Claude Code's list of installed versions can't be read: keep every folder
         keep = set(names[-VERSIONS_KEPT:]) | {os.path.basename(root)} | installed
+        try:  # XLI-506: the copy each running, switched session loaded: its hooks still start there
+            keep |= {os.path.basename(str(r.get("loaded_root") or "")) for _sid, r in _live_run_records()}
+            keep.add(os.path.basename(os.environ.get("DATASTASH_LOADED_ROOT") or ""))
+        except Exception:  # noqa: BLE001
+            return moved
         for n in names:
             folder = os.path.join(base, n)
             if n in keep or _folder_in_use(folder):
@@ -18480,6 +18867,10 @@ def dds_update_text(d, auto=False):
     for p in d.get("person_steps") or [] if isinstance(d.get("person_steps"), list) else []:
         if isinstance(p, dict) and _clean(p.get("step"), 300):
             lines.append(f"  - **For you ({_clean(p.get('agent'), 64) or 'an agent'}):** {_clean(p.get('step'), 300)}.")
+    try:  # XLI-506: per release, the sessions here that still need /reload-plugins (none: no line)
+        lines += reload_report_lines()
+    except Exception:  # noqa: BLE001
+        pass
     own = d.get("own") if isinstance(d.get("own"), dict) else {}
     lines += _dds_list_lines(own, mine=True)
     others = [x for x in d.get("agents") or [] if isinstance(x, dict) and _fold(str(x.get("agent") or "")) != _fold(str(own.get("agent") or ""))]
@@ -26726,6 +27117,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.73": ("datastash updates inside this session with no restart: once a newer reviewed release is installed, the session switches to it between turns by itself (never mid-turn), the listener too; `datastash self-update --now` does it at once. When a release changes skill text, slash commands, the hook list or the connector setup, the plugin says once to type /reload-plugins; an agent working on its own restarts at its next seam. Never ask the person to restart for an update.",),
     "1.0.71": ("On an agent's own server login, a session in its home folder is that agent by itself; on a person's computer the home folder stays the person's. A sign-in or install never makes a second \"-2\" agent, a spare one is removed by the plugin (its files kept in the trash), and a refused key on a computer with its own login gets one try at a new key by itself (datastash doctor says whether it worked); nothing to adopt, and never ask the person to link a folder or remove an agent.", "/datastash:uninstall lists only this computer's agents; any other prompt while its pick is open closes it (\"Nothing was removed.\") and comes to you as usual, and the list and the result reach you too, so never ask the person to retype them. A worktree or temp folder session is its parent repo's (or no agent's), and on a person's own computer the home folder is never an agent; the agents made that way are removed by the plugin by itself; nothing to adopt.",),
     "1.0.70": ("A headless run's **datastash implement** is answered by the plugin itself with its Not done line, with no model turn; nothing to adopt.",),
     "1.0.69": ("When the person types **datastash implement** (or **dds implement**), the plugin gives you a note: run **datastash dds implement**, adopt or decline each item it lists, then show **datastash dds summary** word for word.",),
@@ -28706,6 +29098,7 @@ def main():
     elif asks_help(args):  # XLI-435 #6: every other command too: its usage, nothing written or sent
         print(command_usage(cmd))
         return 0
+    switch_at_start(cmd, args, argv)  # XLI-506: a newer installed copy runs this instead (between turns), no restart
     try:
         # Decided before anything of this run writes into the plugin's folder (fresh vs updated); the connector's
         # helper waits only briefly on the decision's lock.
