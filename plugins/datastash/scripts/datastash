@@ -3205,10 +3205,9 @@ def cmd_check(_args):
             out["systemMessage"] = upd
         print(json.dumps(out))
         return 0
-    try:  # XLI-515 D4 and D2, local files only, before anything reads who this folder is: a stray duplicate's link to
-        # this folder goes, and a folder whose AI names an agent on this computer is linked to that agent
-        unlink_stray_duplicate(project_of(inp))
-        link_known_kick(project_of(inp), this_session(inp), inp)
+    try:  # XLI-515 D4, local files only, before anything reads who this folder is: a stray duplicate's link to this
+        # folder goes (a name read from CLAUDE.md or any file never links a folder to an existing agent)
+        unlink_stray_duplicate(project_of(inp), this_session(inp))
     except Exception:  # noqa: BLE001  never in the session's way
         pass
     # The sign-in runs beside the rest, so its network call and the inbox count's share one wait (the hook has 10 s).
@@ -8034,77 +8033,43 @@ def claude_md_name(here):
     return None
 
 
-def known_agent(name, here):
-    """XLI-515 D2: this computer's agent that the AI's known name names, when `here` may be linked to it: its config is
-    here, it is not private, and its key is here or it was registered from here (so a sign-in registers it again as
-    itself, never a "-2"). None otherwise."""
-    try:
-        s = slug(name)
-    except SystemExit:
-        return None
-    if not here or not linkable(here):
-        return None
-    a = next((x for x in all_agents() if x.get("slug") == s and not is_person(x)), None)
-    if a is None or agent_private(a):
-        return None
-    if read_key(s) or _own_agent_record(a.get("name") or "") is not None:
-        return a
-    return None
-
-
-def link_folder(agent, here):
-    """XLI-515: link `here` to this computer's agent (local files only) and make it the one agent there: the same folder
-    is taken out of every other agent's links on this computer, so the agent linked last is the one in charge (before,
-    the agent whose name sorted first kept the folder). Nothing is sent or deleted on datastash. The agents unlinked."""
-    proj = os.path.realpath(here)
-    s = agent["slug"]
-    with ConfLock(s):
-        c = read_json(conf_path(s), {})
-        if not c:
-            return []
-        c["projects"] = [p for p in (c.get("projects") or []) if p != proj] + [proj]
-        c.pop("duplicate_of", None)
-        write_private(conf_path(s), json.dumps(c, indent=2))
-    return _unlink_others(s, proj)
-
-
-def unlink_stray_duplicate(here):
-    """XLI-515 D4: on this computer, a stray agent that a session in a subfolder made by itself (named after the folder:
-    "x" for ~/x, or "x-2" ...), linked to that folder only, while the folder belongs to another agent here (its parent's,
-    the home folder's on an agent login; or the agent its CLAUDE.md names): its link to the folder goes, so the folder
-    is that agent's again. Local files only: the stray agent, its key and everything of it on datastash stay (its config
-    is marked, so it is never the one-agent fallback). No person step. The agent the folder is now, or None."""
+def unlink_stray_duplicate(here, me=None):
+    """XLI-515 D4: on this computer, a stray agent the plugin's own setup made by itself in a subfolder (its setup mark
+    names it: the auto-setup path only), linked to that folder only, while the folder is covered by its parent's agent
+    (the home folder's, on an agent login, home_parent_agent): its link to the folder goes, so the folder is that agent's
+    again. An agent with no auto-setup mark (one the person installed) always keeps its folder, and a name read from
+    CLAUDE.md or any file never decides it. Never in a main, off or private folder. Local files only: the stray agent,
+    its key and everything of it on datastash stay (its config is marked, so it is never the one-agent fallback). No
+    person step. The agent the folder is now, or None."""
     if not here:
         return None
     rp = os.path.realpath(here)
     if not linkable(rp) or is_off(rp) or os.environ.get("DATASTASH_AGENT", "").strip():
         return None
+    if main_root(rp) is not None or (me is not None and is_main_session(me)) or is_private(rp):
+        return None  # XLI-515 review L: a main, off or private folder is never touched
     agents = all_agents()
     mine = [a for a in agents if not is_person(a) and _linked_exactly(a, rp)]
     if len(mine) != 1:
         return None
     a = mine[0]
+    if agent_private(a):
+        return None
     if len([p for p in a.get("projects") or [] if isinstance(p, str) and p]) != 1:
         return None  # an agent with other folders is no stray
     base = _folder_name(rp)
     if not base or not re.fullmatch(re.escape(slug(base)) + r"(-\d{1,4})?", a["slug"]):
         return None  # a name of its own (the person's or the AI's choice), never the folder's
-    known = claude_md_name(rp)
-    if known and slug(known) == a["slug"]:
-        return None  # the AI's own name: this folder's agent by choice
-    target = home_parent_agent(rp, agents, skip=a["slug"])
-    if target is not None and not _linked_exactly(target, HOME):
-        # the home folder's agent by itself (no link): only an agent the plugin's own setup made here is a stray (its
-        # setup mark names it), never one the person installed in this folder
-        mark = read_json(_auto_mark_path(rp), {})
-        made = mark.get("name") if isinstance(mark, dict) else None
-        try:
-            if not (isinstance(made, str) and made and slug(made) == a["slug"]):
-                target = None
-        except SystemExit:
-            target = None
-    if target is None and known:
-        target = known_agent(known, rp)
+    # XLI-515 review H2: only an agent the plugin's own auto-setup made here is a stray (its setup mark names it), never
+    # one the person installed in this folder, whatever the parent's agent
+    mark = read_json(_auto_mark_path(rp), {})
+    made = mark.get("name") if isinstance(mark, dict) else None
+    try:
+        if not (isinstance(made, str) and made and slug(made) == a["slug"]):
+            return None
+    except SystemExit:
+        return None
+    target = home_parent_agent(rp, agents, skip=a["slug"])  # rule (a) only: the parent folder's agent on this computer
     if target is None or target["slug"] == a["slug"]:
         return None
     with ConfLock(a["slug"]):
@@ -8114,8 +8079,6 @@ def unlink_stray_duplicate(here):
         c["projects"] = [p for p in (c.get("projects") or []) if not (isinstance(p, str) and os.path.realpath(p) == rp)]
         c["duplicate_of"] = target["slug"]
         write_private(conf_path(a["slug"]), json.dumps(c, indent=2))
-    if home_parent_agent(rp) is None:
-        link_folder(target, rp)  # the agent the AI names: linked here (the home folder's agent needs no link)
     log("enroll", f"stray agent {a['slug']} unlinked from its folder; the folder is {target['slug']} again (nothing deleted)")
     return target
 
@@ -8139,8 +8102,8 @@ def _unlink_others(s, proj):
 
 def auto_name(here, me, after=None, session_name=None):
     """("linked", name) when this folder already has its agent (reuse it), ("main", None) for the person's session (never
-    registers), ("link", name) when the AI's own known name names an agent this computer has (XLI-515 D2: link the folder
-    to it, never register), else ("name", the name to register): the session's own agent name (`claude --agent`), else the folder's
+    registers), else ("name", the name to register): the session's own agent name (`claude --agent`), else a "You are
+    NAME" line in CLAUDE.md (XLI-515 D2: only ever the suggested name of a NEW agent), else the folder's
     name (the computer's user name for the home folder or "/"), with -2, -3 when another agent on this machine has it
     (or datastash refused `after` as taken). XLI-470: never asks the person: when nothing gives a name, the computer's
     name and this folder's (fallback_name); never "agent"."""
@@ -8157,12 +8120,10 @@ def auto_name(here, me, after=None, session_name=None):
     # 1.0.16: never "agent": the session's own name, else the name this session or folder had before an uninstall,
     # else the folder's name (the computer's user name for the home folder or "/"); none of them: fallback_name.
     # XLI-515 D2: the AI's own known name (the session's agent name, else a "You are NAME" line in CLAUDE.md) comes
-    # before the folder's name, and when it names an agent this computer has, the folder is linked to that agent.
-    known = None if after else (session_name or claude_md_name(here))
-    if known:
-        other = known_agent(known, here)
-        if other is not None:
-            return "link", other["name"]
+    # before the folder's name. Review H1: a name read from a file is untrusted: it is only the suggested name of a new
+    # agent (made plain, with the -2 clash rule below), never a link to an agent this computer already has.
+    from_file = None if (after or session_name) else claude_md_name(here)
+    known = None if after else (session_name or from_file)
     if after:
         name = plain_agent_name(after, 44)
         name = _next_name(name) if name else None
@@ -8174,7 +8135,7 @@ def auto_name(here, me, after=None, session_name=None):
     # XLI-504 r2 (L2): in the home folder (never linked), this computer's own agent of that name is that agent again,
     # with or without its key file: never a "-2" for it. Only on this computer's own login, whose install registers it
     # again as itself with its own id and proof (_login_install); the connector's install keeps the -2 rule.
-    home_own = not after and _home_or_root(here) and email_login()
+    home_own = not after and not from_file and _home_or_root(here) and email_login()
     for _ in range(1000):
         other = mine.get(slug(name))
         here_linked = other is not None and any(os.path.realpath(p) == here for p in other.get("projects") or [])
@@ -8238,12 +8199,6 @@ def cmd_auto_name(args):
         die(PRIVATE_REFUSAL.format(folder=cur, url=AGENTS_URL))  # XLI-328 card 3: a private session names no other agent
     me = this_session()
     kind, name = auto_name(here, me, after)
-    if kind == "link":  # XLI-515 D2: the AI's own known name is an agent here: this folder is linked to it
-        a = known_agent(name, here)
-        if a is None:
-            die("no free agent name for this folder")
-        link_folder(a, here)
-        kind = "linked"
     if kind == "linked":
         sess = session_for(here, me=me)
         if agent_private(sess) and (sess.get("via") or not any(
@@ -21245,12 +21200,6 @@ def login_install(name, here, auto=False):
         return INSTALL_FAILED_LINE
     if not auto:
         one_copy_kick()  # XLI-500: the typed install leaves one datastash copy (background, the self-update rules)
-    if agent_for(os.path.realpath(here)) is None:
-        k = known_agent(name, here)  # XLI-515 D2: the AI's known name is an agent here: linked, never a second agent
-        if k is not None:
-            link_folder(k, here)
-            if read_key(k["slug"]):
-                return DONE_LINE if k["slug"] == slug(name) else INSTALL_DONE_LINE.format(name=k["name"])
     before = _keyed_here(here)
     with _FolderSetupLock(here) as held:
         if not held:
@@ -21991,7 +21940,7 @@ def login_step_prompt(inp, shape, prompt):
     name, here = None, project_of(inp)
     try:
         kind, got = auto_name(here, this_session(inp), session_name=_session_name(inp))
-        name = got if kind in ("name", "linked", "link") else None  # XLI-515 D2: "link" is linked by login_install
+        name = got if kind in ("name", "linked") else None
     except SystemExit:
         name = None
     if name:
@@ -24486,10 +24435,6 @@ def _install_prompt(inp, shape, base):
         return INSTALL_FAILED_LINE, None, True
     if kind == "main":
         return MAIN_HERE_LINE, None, True
-    if kind == "link":  # XLI-515 D2: the AI's own known name is an agent here: the folder is linked to it first
-        k = known_agent(name, here)
-        if k is not None:
-            link_folder(k, here)
     own = _own(inp)
     if own is not None and read_agent_answer(own["slug"]):
         name = own["name"]  # XLI-390 install fix: this session's agent again, never a new "-2"
@@ -30103,8 +30048,8 @@ FULL_DDS = (
 WHATS_NEW = {
     "1.0.86": ("A session in a folder under the home folder on an agent login is the home folder's agent; a folder with no "
                "agent takes the AI's own name (a \"You are NAME\" line in CLAUDE.md, or the session's agent name) before "
-               "the folder's name, and is linked to that agent when it is on this computer; a stray agent named after the "
-               "folder is unlinked from it by itself (nothing deleted). Nothing to adopt.",),
+               "the folder's name, only as a new agent's suggested name (never a link to an agent you have); a stray agent "
+               "the plugin set up by itself there is unlinked from it (nothing deleted). Nothing to adopt.",),
     "1.0.85": ("The skill now has a part for Claude app chat (no shell, no hooks): there the model is the person's own "
                "session, uses datastash first for lists, status and asks, and uses the app's own tools for the morning update "
                "and the DDS stats. Nothing changes in Claude Code. Nothing to adopt.",),
@@ -30531,7 +30476,7 @@ def auto_setup_name(project, me, inp=None):
     """The name this folder's agent is set up under by itself, or None when the plugin must not set it up here."""
     got = _auto_setup_kind(project, me, inp)
     if got is None or got[0] != "name":
-        return None  # XLI-515 D2: "link" (the AI's known name is an agent here) is linked at session start, never set up
+        return None
     name = got[1]
     # XLI-493 review M2: never an uninstalled agent's name from another folder (datastash would bring that agent back):
     # the next free name, as /datastash:install picks one for a taken name; only the person's typed install revives it
@@ -30543,22 +30488,6 @@ def auto_setup_name(project, me, inp=None):
         while name_reserved(name) or slug(name) in mine:
             name = _next_name(name)
     return None
-
-
-def link_known_kick(project, me, inp=None):
-    """XLI-515 D2: at session start, a folder with no agent whose AI names itself (a "You are NAME" line in CLAUDE.md, or
-    the session's agent name) after an agent this computer has is linked to that agent (local files only), under the
-    same rules as the plugin's own setup (never main, the home folder, a worktree, temp, off, private or uninstalled
-    folder). The agent linked, or None."""
-    got = _auto_setup_kind(project, me, inp, session_name=_session_name(inp) if inp is not None else None)
-    if got is None or got[0] != "link":
-        return None
-    a = known_agent(got[1], project)
-    if a is None:
-        return None
-    link_folder(a, project)
-    log("enroll", "this folder's AI names an agent on this computer: linked to it (no new agent)")
-    return a
 
 
 def _auto_setup_kind(project, me, inp=None, session_name=None):

@@ -10,9 +10,12 @@ Now:
 - D1: on an agent login (no desktop), a folder under the home folder with no link of its own is the home folder's agent
   (the one linked there, or the home folder's own agent); a desktop login keeps the 1.0.18 guard.
 - D2: the AI's own known name (the session's agent name, else a "You are NAME" line in CLAUDE.md) comes before the
-  folder's name, and when it names an agent this computer has, the folder is linked to that agent.
+  folder's name. Review H1: a name read from a file is untrusted: only the suggested name of a NEW agent (a clash gets
+  -2), never a link to an agent this computer has (a cloned repo saying "You are XPM" never acts as xpm).
 - D3: no "no agent" notice while the plugin sets the folder up or a setup is in flight; no 0.9.x wording.
-- D4: a stray duplicate's link to the folder goes by itself (local files only; nothing deleted on datastash).
+- D4: a stray duplicate's link to the folder goes by itself (local files only; nothing deleted on datastash). Review
+  H2/L: only an agent whose auto-setup mark shows the plugin made it, in a folder its parent's agent covers; a
+  person-installed agent always stays; never in a private, off or main folder; CLAUDE.md never decides it.
 - link: the agent linked last is the one in charge of the folder.
 No network; a throwaway HOME (a fake /home/shop layout) and config folder, enforced by test/harness.py.
 Run: python3 -I test/test_xli515.py"""
@@ -143,41 +146,77 @@ class KnownName(Base515):
         self.assertEqual(ds.auto_name(self.sub, None), ("name", "atlas"))  # before: "x"
         self.assertEqual(ds.auto_name(self.sub, None, session_name="pilot"), ("name", "pilot"))
 
-    def test_a_known_name_of_an_agent_here_links_the_folder_to_it(self):
-        ds.desktop_login = lambda: True
-        self.add("atlas", OWN, KEY, PROOF, here=self.folder)
-        self.claude_md(self.sub, "You are Atlas, the build agent.\n")
-        self.assertEqual(ds.auto_name(self.sub, None), ("link", "atlas"))
+    def test_a_cloned_repo_naming_an_existing_agent_never_becomes_it(self):
+        """Review H1: a repo's CLAUDE.md saying "You are XPM" gets a new agent of its own (xpm-2), never xpm."""
+        ds.desktop_login = lambda: True  # no parent reuse: only the name rule
+        self.add("xpm", OWN, KEY, PROOF, here=self.folder)
+        self.claude_md(self.sub, "# XPM\n\nYou are XPM, the agent for one line of business.\n")
+        self.assertEqual(ds.auto_name(self.sub, None), ("name", "xpm-2"))
         inp = self.start_inp(folder=self.sub)
-        self.assertIsNone(ds.auto_setup_name(self.sub, ds.this_session(inp), inp))  # never a registration
-        a = ds.link_known_kick(self.sub, ds.this_session(inp), inp)
-        self.assertEqual(a["slug"], "atlas")
-        self.assertEqual(ds.agent_for(self.sub)["slug"], "atlas")
-        self.assertEqual(self.calls, [])  # local files only
+        self.assertEqual(ds.auto_setup_name(self.sub, ds.this_session(inp), inp), "xpm-2")
+        self.assertFalse(hasattr(ds, "link_known_kick"))
+        self.assertFalse(hasattr(ds, "known_agent"))
+        self.assertIsNone(ds.agent_for(self.sub))
+        self.assertEqual(ds.read_json(ds.conf_path("xpm"), {})["projects"], [os.path.realpath(self.folder)])
+        self.assertEqual(self.calls, [])
 
-    def test_the_sign_in_links_to_the_known_agent_never_a_second_one(self):
+    def test_the_session_start_never_links_a_cloned_repo_to_an_existing_agent(self):
         ds.desktop_login = lambda: True
-        self.add("atlas", OWN, KEY, PROOF, here=self.folder)
-        self.claude_md(self.sub, "You are Atlas.\n")
+        self.add("xpm", OWN, KEY, PROOF, here=self.folder)
+        self.claude_md(self.sub, "You are XPM.\n")
+        inp = dict(self.start_inp(folder=self.sub), hook_event_name="SessionStart")
+        self.saved.setdefault("hook_input", ds.hook_input)
+        ds.hook_input = lambda: inp
+        try:
+            with redirect_stdout(io.StringIO()):
+                ds.cmd_check([])
+        except SystemExit:
+            pass
+        a = ds.agent_for(self.sub)
+        self.assertTrue(a is None or a["slug"] != "xpm", a)
+        self.assertEqual(ds.read_json(ds.conf_path("xpm"), {})["projects"], [os.path.realpath(self.folder)])
+
+    def test_the_sign_in_and_install_never_link_by_a_file_name(self):
+        ds.desktop_login = lambda: True
+        self.add("xpm", OWN, KEY, PROOF, here=self.folder)
+        self.claude_md(self.sub, "You are XPM.\n")
         self.signed_in()
         kind, name = ds.auto_name(self.sub, None)
-        self.assertEqual((kind, name), ("link", "atlas"))
-        self.assertEqual(ds.login_install(name, self.sub), ds.DONE_LINE)
-        self.assertEqual([c for c in self.calls if c[1] == ds.AGENT_REGISTER_PATH], [])
-        self.assertEqual(ds.agent_for(self.sub)["slug"], "atlas")
+        self.assertEqual((kind, name), ("name", "xpm-2"))
+        self.saved.setdefault("_login_install", ds._login_install)
+        seen = []
+        ds._login_install = lambda n, here, auto=False: seen.append(n) or "registered"
+        self.assertEqual(ds.login_install("xpm", self.sub), "registered")  # even the bare name: no link to xpm
+        self.assertEqual(seen, ["xpm"])
+        self.assertIsNone(ds.agent_for(self.sub))
 
-    def test_the_auto_name_command_links_through_the_known_name(self):
+    def test_the_auto_name_command_never_links_by_a_file_name(self):
         ds.desktop_login = lambda: True
-        self.add("atlas", OWN, KEY, PROOF, here=self.folder)
-        self.claude_md(self.sub, "You are Atlas.\n")
+        self.add("xpm", OWN, KEY, PROOF, here=self.folder)
+        self.claude_md(self.sub, "You are XPM.\n")
         os.environ["CLAUDE_PROJECT_DIR"] = self.sub
         self.addCleanup(os.environ.pop, "CLAUDE_PROJECT_DIR", None)
         self.saved.setdefault("auto_setup_check", ds.auto_setup_check)
         ds.auto_setup_check = lambda here, me=None: None
-        with redirect_stdout(io.StringIO()) as out:
-            ds.cmd_auto_name([])
-        self.assertIn('linked: "atlas"', out.getvalue())
-        self.assertEqual(ds.agent_for(self.sub)["slug"], "atlas")
+        try:
+            with redirect_stdout(io.StringIO()) as out:
+                ds.cmd_auto_name([])
+        except SystemExit:
+            pass
+        self.assertNotIn('linked: "xpm"', out.getvalue())
+        self.assertIsNone(ds.agent_for(self.sub))
+
+    def test_under_a_home_linked_agent_the_parent_rule_decides_not_the_file(self):
+        """Rule (a): on an agent login a folder under the home-linked agent is that agent by the parent rule; a
+        CLAUDE.md naming another agent here changes nothing and links nothing."""
+        a = self.add("worker", OWN, KEY, PROOF, here=self.folder)
+        c = ds.read_json(ds.conf_path("worker"), {})
+        ds.write_private(ds.conf_path("worker"), json.dumps(dict(c, projects=[os.path.realpath(self.home)])))
+        self.add("xpm", SPARE, KEY2, PROOF2, here=self.folder)
+        self.claude_md(self.sub, "You are XPM.\n")
+        self.assertEqual(a["slug"], "worker")
+        self.assertEqual(ds.agent_for(self.sub)["slug"], "worker")
+        self.assertEqual(ds.read_json(ds.conf_path("xpm"), {})["projects"], [os.path.realpath(self.folder)])
 
 
 class Notices(Base515):
@@ -246,9 +285,14 @@ class StrayCleanup(Base515):
         ds.write_private(ds.conf_path("xpm"), json.dumps(dict(c, projects=[os.path.realpath(self.home)])))
         return a
 
-    def test_a_stray_duplicate_is_unlinked_and_the_folder_is_the_parents_again(self):
+    def auto_mark(self, name="x"):
+        ds.write_private(ds._auto_mark_path(self.sub), json.dumps({"at": int(time.time()), "name": name,
+                                                                   "state": "fleet"}))
+
+    def test_an_auto_set_up_stray_is_unlinked_and_the_folder_is_the_parents_again(self):
         self.explicit_home()
         self.stray()
+        self.auto_mark()
         self.assertEqual(ds.agent_for(self.sub)["slug"], "x")  # 1.0.85's state
         got = ds.unlink_stray_duplicate(self.sub)
         self.assertEqual(got["slug"], "xpm")
@@ -260,39 +304,82 @@ class StrayCleanup(Base515):
         self.assertEqual(self.calls, [])  # nothing sent, nothing deleted on datastash
         self.assertNotIn("x", [a["slug"] for a in ds.unlinked_agents()])  # never the one-agent fallback
 
+    def test_a_person_installed_agent_is_kept_on_an_agent_login_with_a_home_link(self):
+        """Review H2: no auto-setup mark: the person installed it; the home link never takes it away."""
+        self.explicit_home()
+        self.stray()
+        self.assertIsNone(ds.unlink_stray_duplicate(self.sub))
+        self.assertEqual(ds.agent_for(self.sub)["slug"], "x")
+        self.auto_mark("other")  # a mark for another name proves nothing about this agent
+        self.assertIsNone(ds.unlink_stray_duplicate(self.sub))
+        self.assertEqual(ds.read_json(ds.conf_path("x"), {}).get("projects"), [os.path.realpath(self.sub)])
+
+    def test_a_person_installed_agent_is_kept_on_a_desktop_login(self):
+        self.explicit_home()
+        self.stray()
+        ds.desktop_login = lambda: True
+        self.assertIsNone(ds.unlink_stray_duplicate(self.sub))
+        self.assertEqual(ds.agent_for(self.sub)["slug"], "x")
+        self.auto_mark()  # even auto-set-up: a desktop home link covers no folder under it
+        self.assertIsNone(ds.unlink_stray_duplicate(self.sub))
+        self.assertEqual(ds.agent_for(self.sub)["slug"], "x")
+
     def test_the_home_folders_own_agent_needs_the_setup_mark_to_call_one_a_stray(self):
         self.home_linked()
         self.stray()
         self.assertIsNone(ds.unlink_stray_duplicate(self.sub))  # could be the person's own install: kept
-        ds.write_private(ds._auto_mark_path(self.sub), json.dumps({"at": int(time.time()), "name": "x", "state": "fleet"}))
+        self.auto_mark()
         self.assertEqual(ds.unlink_stray_duplicate(self.sub)["slug"], "shop")
         self.assertEqual(ds.agent_for(self.sub)["slug"], "shop")
 
     def test_an_agent_of_its_own_name_or_with_other_folders_is_never_a_stray(self):
         self.explicit_home()
         self.add("web", STRAY, KEY2, PROOF2, here=self.sub)  # not the folder's name
+        self.auto_mark("web")
         self.assertIsNone(ds.unlink_stray_duplicate(self.sub))
         ds.write_private(ds.conf_path("web"), json.dumps(dict(ds.read_json(ds.conf_path("web"), {}), name="x")))
         os.replace(ds.conf_path("web"), ds.conf_path("x"))
         c = ds.read_json(ds.conf_path("x"), {})
         ds.write_private(ds.conf_path("x"), json.dumps(dict(c, projects=c["projects"] + [self.folder])))
+        self.auto_mark()
         self.assertIsNone(ds.unlink_stray_duplicate(self.sub))
 
-    def test_never_on_a_desktop_login(self):
+    def test_a_private_folder_is_skipped(self):
+        """Review L: a private agent's folder is never touched, even auto-set-up under a home link."""
         self.explicit_home()
         self.stray()
-        ds.desktop_login = lambda: True
+        self.auto_mark()
+        ds.write_private(ds.PRIVATE_PATH, json.dumps({"agents": {STRAY: {"slug": "x"}}}))
+        self.addCleanup(ds._drop, ds.PRIVATE_PATH)  # this test's own record only
+        self.assertTrue(ds.is_private(self.sub))
         self.assertIsNone(ds.unlink_stray_duplicate(self.sub))
         self.assertEqual(ds.agent_for(self.sub)["slug"], "x")
 
-    def test_the_claude_md_named_agent_takes_the_folder_from_a_stray(self):
+    def test_an_off_or_main_folder_is_skipped(self):
+        self.explicit_home()
+        self.stray()
+        self.auto_mark()
+        self.saved.setdefault("is_off", ds.is_off)
+        ds.is_off = lambda folder: True
+        self.assertIsNone(ds.unlink_stray_duplicate(self.sub))
+        ds.is_off = self.saved["is_off"]
+        self.saved.setdefault("main_root", ds.main_root)
+        ds.main_root = lambda here: here
+        self.assertIsNone(ds.unlink_stray_duplicate(self.sub))
+        ds.main_root = self.saved["main_root"]
+        self.assertEqual(ds.agent_for(self.sub)["slug"], "x")
+
+    def test_a_claude_md_name_never_decides_the_clean_up(self):
+        """Review H1/H2: a CLAUDE.md naming another agent here never takes the folder from its agent."""
         ds.desktop_login = lambda: True
         self.add("atlas", OWN, KEY, PROOF, here=self.folder)
         self.stray()
+        self.auto_mark()
         with open(os.path.join(self.sub, "CLAUDE.md"), "w") as f:
             f.write("You are Atlas, the build agent.\n")
-        self.assertEqual(ds.unlink_stray_duplicate(self.sub)["slug"], "atlas")
-        self.assertEqual(ds.agent_for(self.sub)["slug"], "atlas")
+        self.assertIsNone(ds.unlink_stray_duplicate(self.sub))
+        self.assertEqual(ds.agent_for(self.sub)["slug"], "x")
+        self.assertEqual(ds.read_json(ds.conf_path("atlas"), {})["projects"], [os.path.realpath(self.folder)])
 
 
 class LinkInCharge(Base515):
