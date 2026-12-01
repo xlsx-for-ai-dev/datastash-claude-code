@@ -1402,6 +1402,10 @@ class HomeFolderInstall(Base):
         ds.write_private(ds.conf_path("home-user"), json.dumps(c))
         self.folder = os.path.join(home, "code", "web-app")
         os.makedirs(self.folder)
+        # XLI-515 D1: the 1.0.18 guard is for a person's own computer (a desktop login); on an agent login a folder under
+        # the home folder is the home folder's agent (test/test_xli515.py)
+        self.addCleanup(setattr, ds, "desktop_login", ds.desktop_login)
+        ds.desktop_login = lambda: True
         self.assertIsNone(ds.session_for(self.folder))  # never the home agent
         self.install("s2", register="web-app", own=ALPHA)  # its own agent, as a repo beside home would get
         self.assertEqual(self.agents(), {"home-user": ["home-user"], "web-app": ["web-app"]})

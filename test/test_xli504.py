@@ -70,7 +70,9 @@ class HomeFolder(Base504):
         self.assertIn('"shop" (the home folder: its own agent, linked by itself)', ds.doctor_agent_line(self.home, None))
         sub = os.path.join(self.home, "repo")
         os.makedirs(sub)
-        self.assertIsNone(ds.resolve(sub)[0])  # never every folder under the home folder
+        self.assertEqual(ds.resolve(sub)[0]["slug"], "shop")  # XLI-515 D1: a folder under it, on this agent login
+        ds.desktop_login = lambda: True
+        self.assertIsNone(ds.resolve(sub)[0])  # a person's computer: never every folder under the home folder
 
     def test_an_agent_not_named_as_the_login_is_never_the_home_folders(self):
         """r2 (H1): the one agent with no folder is no longer taken: only the login's own name is an agent login."""
