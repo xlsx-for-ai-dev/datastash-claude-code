@@ -8,7 +8,8 @@
 #   test/setup-matrix.sh                  every row (Linux rows here; the Mac rows only with SM_MAC_SSH, else NOT RUN)
 #   test/setup-matrix.sh --row NAME ...   only those rows (the builders' fast check: one row is 2 to 5 minutes)
 #   test/setup-matrix.sh --list           the rows
-#   test/setup-matrix.sh --cleanup        delete the lane accounts (after a killed run; a normal run does it itself)
+#   test/setup-matrix.sh --cleanup        delete this runner's own leftover accounts (after a killed run; a normal run
+#                                         does it itself, at its start and at each lane's end); never anyone else's
 # Exit 0 every row run PASSES, 1 a row FAILS or the secret scan found something, 2 can't run here.
 #
 # What it reuses from test/e2e-real.sh (helpers copied, as test/e2e-uninstall.sh does): the launcher (the Claude login
@@ -21,12 +22,19 @@
 # the review A state of a FAIL, the table and proof file, the secret scan, and the account cleanup by the product's own
 # typed uninstall.
 #
-# Accounts: one selftest test account per lane, label "${SM_ACCOUNT_PREFIX:-setup-matrix}-<lane>" (made by the selftest
-# sign-in, test/e2e_server.py signin; the email-code door only finds an account). Lanes a to e run side by side, the
-# rows of one lane one after another. Each lane ends by deleting its account with the product's own typed
-# "/datastash:uninstall" + "yes" from one of its signed-in throwaway computers (every agent, workbook, login and fleet key
-# of that account goes with it); lane e's last row IS that delete. The labels are fixed, so a killed run's leftovers are
-# deleted by the next run's end (or --cleanup); a deleted label is made again fresh at the next run (x-live XLI-511).
+# Accounts: one selftest test account per lane, made new for this run: label "sm-<run stamp>-<lane><n>" (made by the
+# selftest sign-in, test/e2e_server.py signin; the email-code door only finds an account). The server keeps at most 10
+# live selftest accounts for everyone on this box (other harnesses and agents use them at the same time), and has no
+# list of them. So the run counts its free slots by making its lane accounts one at a time until the server answers
+# too_many_accounts: the lanes run side by side within the slots it got, and the rows of a lane with no slot wait and
+# run in sequence on a slot a finished lane freed (never on anyone else's account). Each lane ends by deleting its own
+# account with the product's own typed "/datastash:uninstall" + "yes" from one of its signed-in throwaway computers
+# (every agent, workbook, login and fleet key of that account goes with it); lane e's last row IS that delete. That
+# happens always: pass, fail, or a stopped lane (TERM). The runner deletes ONLY accounts it made: each account it makes
+# is noted in a local ledger (SM_OWNED, default ~/.local/state/datastash-e2e/setup-matrix-owned.tsv) the moment the
+# server made it, and its delete is noted there too; a delete is refused for any label the ledger does not show as made
+# and not yet deleted. A killed run's leftovers (made, not deleted) are deleted at the start of the next run, or with
+# --cleanup. The cap of 10 is never changed and no other account is ever touched.
 # The temp HOMEs (one folder per run) move to ~/trash at the end, pass or fail or killed (never rm).
 #
 # A computer: one throwaway HOME, its own OS user name (USER/LOGNAME) and computer name (DATASTASH_DEVICE_NAME), its own
@@ -72,10 +80,9 @@
 # after the wake). Run them with: SM_MAC_SSH=test3@<mac> test/setup-matrix.sh --row fresh-mac --row laptop-sleep
 #
 # Inputs (files, never printed): E2E_CLAUDE_ENV, E2E_SELFTEST_SECRET_FILE (as test/e2e-real.sh). Options: E2E_TAG,
-# E2E_CANDIDATE, E2E_MODEL (as test/e2e-real.sh), SM_ACCOUNT_PREFIX, SM_LABEL_<lane> (one lane's selftest label, e.g.
-# SM_LABEL_a=old-throwaway-label: the server keeps at most 10 live selftest accounts, so a full server needs existing
-# throwaway labels named here; never the shared plugin-e2e, default or probe labels: the lane DELETES its account at
-# the end), SM_DEADLINE_MIN (default 25: lanes still running
+# E2E_CANDIDATE, E2E_MODEL (as test/e2e-real.sh), SM_OWNED (the ledger of accounts this runner made), SM_SLOT_WAIT_MIN
+# (default 20: how long rows wait for a free account slot before they FAIL "no free selftest account slot"),
+# SM_DEADLINE_MIN (default 25: lanes still running
 # then are stopped and their rows FAIL "did not finish"), SM_CODES_PER_10MIN (default 16: code requests this box makes in
 # any 10 minutes, all harnesses together, under the server's 20 per network), SM_PROOFS (default ~/x/ops/proofs).
 # Output: the table at the end, ~/x/ops/proofs/setup-matrix-<UTC stamp>.md, and the lanes' logs in
@@ -91,11 +98,10 @@ REAL_HOME="$HOME"
 CLAUDE_ENV="${E2E_CLAUDE_ENV:-/home/xpm/handover/claude-e2e.env}"
 SECRET_FILE="${E2E_SELFTEST_SECRET_FILE:-/home/xpm/handover/selftest-oauth.secret}"
 CODE_LEDGER="${E2E_CODE_LEDGER:-$REAL_HOME/.local/state/datastash-e2e/email-codes}"
-PREFIX="${SM_ACCOUNT_PREFIX:-setup-matrix}"
+OWNED="${SM_OWNED:-$REAL_HOME/.local/state/datastash-e2e/setup-matrix-owned.tsv}"
 PROOFS="${SM_PROOFS:-$REAL_HOME/x/ops/proofs}"
 SMPY=(python3 -I "$HERE/setup_matrix.py")
 UNINSTALL_Q="Do you want to delete everything for all of your agents?"
-LANES="a b c d e"
 
 say() { printf '[%s] %s%s\n' "$(date -u +%H:%M:%SZ)" "${LANE:+[$LANE] }" "$*"; }
 mask() { sed -uE 's/(sync[[:space:]]+)[0-9]{6}([^0-9]|$)/\1<code>\2/g; s/selftest-oauth-[A-Za-z0-9._-]*@example\.invalid/<test email>/g; s/\b(ds(at|rt|ak|fk|mk)_|ldgr_[a-z]{1,8}_)[A-Za-z0-9_-]{8,}/<secret>/g' | "${SMPY[@]}" mask; }
@@ -153,10 +159,9 @@ EOF
 # ================================================================ one lane (its own process, its own account)
 lane_setup() {  # lane_setup <lane>: the lane's globals
   LANE="$1"; WORK="$RUNDIR/$LANE"; RESULTS="$RUNDIR/results"; mkdir -p "$WORK" "$RESULTS"
-  local over="SM_LABEL_$1"
-  ACCOUNT="${!over:-$PREFIX-$LANE}"; EMAIL="selftest-oauth-$ACCOUNT@example.invalid"
-  if [[ ! "$ACCOUNT" =~ ^[a-z0-9-]{1,32}$ || "$ACCOUNT" == plugin-e2e || "$ACCOUNT" == default || "$ACCOUNT" == probe* ]]; then
-    echo "CAN'T RUN: lane $1's label \"$ACCOUNT\" is not a throwaway label (each lane deletes its account at the end)"; exit 2
+  ACCOUNT="${SM_LANE_LABEL:-}"; EMAIL="selftest-oauth-$ACCOUNT@example.invalid"
+  if [[ ! "$ACCOUNT" =~ ^sm-[0-9]{12}-[a-z][0-9]{1,3}$ ]] || ! owned_mine "$ACCOUNT"; then
+    echo "CAN'T RUN: lane $1's label \"$ACCOUNT\" is not an account this runner made (it deletes its account at the end)"; exit 2
   fi
   RS="$(date -u +%m%d%H%M)$LANE"; RUN="sm$RUNSTAMP$LANE"
   T="" N=0 SIGNED="" DELETED=0
@@ -169,23 +174,34 @@ lane_main() {
   lane_setup "$1"; shift
   trap lane_cleanup EXIT
   trap 'exit 130' INT TERM
-  say "lane $LANE: account label \"$ACCOUNT\", rows: $*"
-  if ! ensure_account; then
-    local r; for r in "$@"; do result "$r" FAIL - - "?" "can't run: the lane's throwaway account could not be made (see the lane log)"; done
-    DELETED=1
-    return 1
-  fi
+  say "lane $LANE: account label \"$ACCOUNT\" (made for this run), rows: $*"
   local r
   for r in "$@"; do run_row "$r"; done
   return 0
 }
 
-ensure_account() {  # the lane's selftest account exists (made, or made again fresh after a delete; waits out "closing")
+owned_mine() { "${SMPY[@]}" owned "$OWNED" mine "$1"; }  # owned_mine LABEL: an account this runner made, not yet deleted
+owned_note() { "${SMPY[@]}" owned "$OWNED" "$1" "$2" >/dev/null; }  # owned_note made|deleted LABEL
+acquire() {  # acquire LABEL: make this run's account LABEL (one selftest sign-in). 0 made (noted in the ledger);
+  # 1 no free slot (too_many_accounts); 2 try again later (rate_limited, closing, no answer); 3 refused otherwise
+  local out rc
+  out="$(E2E_ACCOUNT="$1" E2E_SELFTEST_SECRET_FILE="$SECRET_FILE" E2E_SERVER_TOKEN_FILE="$RUNDIR/acquire-token.json" python3 -I "$HERE/e2e_server.py" signin 2>&1)"
+  rc=$?
+  if ((rc == 0)); then owned_note made "$1"; return 0; fi
+  ACQ_WHY="$(tail -n 1 <<<"$out" | mask | cut -c1-200)"
+  grep -q "too_many_accounts" <<<"$out" && return 1
+  grep -qE "rate_limited|closing|timed out|URLError|Connection" <<<"$out" && return 2
+  return 3
+}
+ensure_account() {  # a leftover account of this runner exists to be deleted (made again fresh after a delete, which is
+  # this runner's own label all the same); 1 when it can't be signed in (then it is not live: closed, or no slot for it)
   local i out
-  for ((i = 0; i < 40; i++)); do
+  owned_mine "$ACCOUNT" || { say "account \"$ACCOUNT\": not an account this runner made; left alone"; return 1; }
+  for ((i = 0; i < 20; i++)); do
     out="$(E2E_ACCOUNT="$ACCOUNT" E2E_SELFTEST_SECRET_FILE="$SECRET_FILE" E2E_SERVER_TOKEN_FILE="$WORK/server-token.json" python3 -I "$HERE/e2e_server.py" signin 2>&1)"
     if [[ $? -eq 0 ]]; then say "account \"$ACCOUNT\": ready"; return 0; fi
     say "account \"$ACCOUNT\": $(tail -n 1 <<<"$out" | mask | cut -c1-200)"
+    grep -q "too_many_accounts" <<<"$out" && { say "account \"$ACCOUNT\" is not live (no slot would be needed for a live one): noted as deleted"; owned_note deleted "$ACCOUNT"; return 1; }
     grep -qE "closing|rate_limited" <<<"$out" || return 1
     sleep 15
   done
@@ -882,7 +898,7 @@ row_uninstall_reinstall() {  # setup: signed in, a working agent; the person's "
     else bad "the sign-in after the reinstall did not finish" "$(state_of 12 <<<"$SIGNIN_SAW")"; fi
   else
     works ui "$d" 120 || bad "no working agent after the reinstall: $W_WHY" "$(state_of "?" <<<"$W_WHY")"
-    DELETED=0  # a new account was made after all: the lane deletes it
+    DELETED=0; owned_note made "$ACCOUNT"  # a new account was made after all (this run's label): the lane deletes it
   fi
   check_target 2 30 "$(secs "$T0")" 12
   stop; verdict uninstall-reinstall "$LINES" "$(secs "$T0")"
@@ -894,12 +910,14 @@ typed_uninstall() {  # typed_uninstall <id>: in that computer's session (already
   idle; type_raw "yes"; say "typed: yes"
   wait_until 'flat | grep -qF "Everything in datastash is deleted"' 400 || { say "the uninstall did not say everything is deleted"; show_tail; return 1; }
   say "the account \"$ACCOUNT\" is deleted (the typed uninstall's yes)"
+  owned_note deleted "$ACCOUNT"
   return 0
 }
 delete_account() {  # the lane's account goes: from a signed-in computer of the lane whose login still reads the account,
   # else a fresh one signed in for it (one code), the typed "/datastash:uninstall" + "yes"
   local id="" x dir="" h
-  say "===== cleanup: delete the account \"$ACCOUNT\" (typed uninstall + yes)"
+  owned_mine "$ACCOUNT" || { say "cleanup: \"$ACCOUNT\" is not an account this runner made (or it is deleted already): never deleted here"; return 0; }
+  say "===== cleanup: delete the account \"$ACCOUNT\" (made by this runner; typed uninstall + yes)"
   for x in $SIGNED; do
     eval "h=\${H_$x:-}"
     [[ -n "$h" ]] && signed_in "$x" && [[ -n "$(account_names "$x" "$h")" ]] && { id="$x"; dir="$h/code/janitor-$RS"; trust_folder "$h" "$dir"; break; }
@@ -990,7 +1008,7 @@ main() {
   [[ -r "$SECRET_FILE" ]] || { echo "CAN'T RUN: no selftest secret file"; exit 2; }
   [[ -r "$CLAUDE_ENV" ]] && grep -q '^CLAUDE_CODE_OAUTH_TOKEN=.' "$CLAUDE_ENV" || { echo "CAN'T RUN: no Claude login file"; exit 2; }
   resolve_target
-  STAMP="$(date -u +%Y%m%d-%H%M%SZ)"; export RUNSTAMP; RUNSTAMP="$(date -u +%H%M%S)"
+  STAMP="$(date -u +%Y%m%d-%H%M%SZ)"; export RUNSTAMP; RUNSTAMP="$(date -u +%H%M%S)"; LABELSTAMP="$(date -u +%y%m%d%H%M%S)"
   export RUNDIR; RUNDIR="$(mktemp -d "${TMPDIR:-/tmp}/ds-setup-matrix.XXXXXX")"
   LOGDIR="$PROOFS/setup-matrix-$STAMP-logs"; PROOF="$PROOFS/setup-matrix-$STAMP.md"
   mkdir -p "$LOGDIR" "$RUNDIR/results" || { echo "CAN'T RUN: $LOGDIR can't be made"; exit 2; }
@@ -1000,32 +1018,63 @@ main() {
   local t0; t0=$(date +%s)
   say "===== setup matrix (XLI-529): plugin $TARGET_VERSION ($TARGET_REF at ${TARGET_SHA:0:7}, from the $([[ $FROM == published ]] && echo "published marketplace" || echo "a local catalog pinned to it")) against https://getdatastash.com"
   say "Claude Code $("$CLAUDE_BIN" --version 2>/dev/null | head -n 1); Claude login from $CLAUDE_ENV (env only, never printed); logs: $LOGDIR"
-  local l lane line p alive pids=() deadline=$(( t0 + ${SM_DEADLINE_MIN:-25} * 60 ))
-  if ((cleanup)); then
-    PROOF=""
-    for l in $LANES; do ( exec "$0" --lane-cleanup "$l" ) > >(mask > "$LOGDIR/cleanup-$l.log") 2>&1 & done
-    wait; say "cleanup done: see $LOGDIR"; return 0
+  local l lane line p alive pids=() deadline=$(( t0 + ${SM_DEADLINE_MIN:-25} * 60 )) left k=0 queue=() label rc
+  local slot_wait=$(( ${SM_SLOT_WAIT_MIN:-20} * 60 )) waiting_since="" got=0 still=() last_try=0
+  # this runner's own leftovers first (a killed run's accounts: made, never deleted): they hold slots
+  left="$("${SMPY[@]}" owned "$OWNED" left)"
+  if [[ -n "$left" ]]; then
+    say "this runner's own leftover accounts (made by an earlier run, not deleted): $(tr '\n' ' ' <<<"$left")- deleting them"
+    for label in $left; do k=$((k + 1)); ( SM_LANE_LABEL="$label" exec "$0" --lane-cleanup "x$k" ) > >(mask > "$LOGDIR/cleanup-$label.log") 2>&1 & pids+=($!); done
+    wait "${pids[@]}" 2>/dev/null; pids=()
+    left="$("${SMPY[@]}" owned "$OWNED" left)"
+    [[ -n "$left" ]] && say "still not deleted (the logs say why): $(tr '\n' ' ' <<<"$left")"
   fi
+  if ((cleanup)); then PROOF=""; say "cleanup done: see $LOGDIR"; return 0; fi
   while read -r line; do
     lane="${line%% *}"
     [[ "$lane" == m && -z "${SM_MAC_SSH:-}" ]] && { say "lane m (the Mac rows):${line#m} NOT RUN (no SM_MAC_SSH)"; continue; }
-    say "lane $lane:${line#"$lane"}"
-    # shellcheck disable=SC2086
-    ( exec "$0" --lane $line ) > >(mask > "$LOGDIR/lane-$lane.log") 2>&1 &
-    pids+=($!)
+    queue+=("$line")
   done < <(lanes_of "${rows[@]}")
-  while :; do
-    alive=0; for p in "${pids[@]}"; do kill -0 "$p" 2>/dev/null && alive=1; done
-    ((alive)) || break
-    if (( $(date +%s) > deadline )); then
-      say "the deadline (${SM_DEADLINE_MIN:-25} min) passed: the lanes still running are stopped (each still deletes its account)"
+  # the lanes start while the server has a free slot for a new account of this run; the rest wait for a lane of this run
+  # to end (its account deleted, its slot free) and run then, in sequence; nobody else's account is touched
+  k=0
+  while ((${#queue[@]})) || ((${#pids[@]})); do
+    still=(); for p in "${pids[@]}"; do kill -0 "$p" 2>/dev/null && still+=("$p"); done; pids=("${still[@]}")
+    if ((${#queue[@]})) && (( $(date +%s) <= deadline )) && [[ -n "$waiting_since" ]] && (( $(date +%s) - last_try < 60 )); then
+      :  # waiting for a slot: one try a minute
+    elif ((${#queue[@]})) && (( $(date +%s) <= deadline )); then
+      line="${queue[0]}"; last_try=$(date +%s); lane="${line%% *}"; k=$((k + 1))
+      label="$("${SMPY[@]}" label "$LABELSTAMP" "$lane" "$k")"
+      acquire "$label"; rc=$?
+      if ((rc == 0)); then
+        got=$((got + 1)); waiting_since=""
+        say "lane $lane:${line#"$lane"} (account \"$label\", made now; this run holds ${#pids[@]}+1 slot(s))"
+        # shellcheck disable=SC2086
+        ( SM_LANE_LABEL="$label" exec "$0" --lane $line ) > >(mask > "$LOGDIR/lane-$lane.log") 2>&1 &
+        pids+=($!); queue=("${queue[@]:1}")
+        continue
+      fi
+      [[ -n "$waiting_since" ]] || { waiting_since=$(date +%s); say "no new account for lane $lane now: $ACQ_WHY (this run holds ${#pids[@]} slot(s)); its rows wait for a free slot"; }
+      if ((rc == 3)) || { ((${#pids[@]} == 0)) && (( $(date +%s) - waiting_since > slot_wait )); }; then
+        for l in ${line#"$lane"}; do
+          printf '%s\tFAIL\t-\t-\t?\t%s\n' "$l" "can't run: no throwaway account (${ACQ_WHY:-no answer}); the server keeps at most 10 live selftest accounts for everyone and this runner never touches an account it did not make" | mask > "$RUNDIR/results/$l.tsv"
+        done
+        say "lane $lane: no account; its rows FAIL \"can't run\""; queue=("${queue[@]:1}"); waiting_since=""
+        continue
+      fi
+    elif ((${#queue[@]})); then
+      for line in "${queue[@]}"; do lane="${line%% *}"; for l in ${line#"$lane"}; do
+        printf '%s\tFAIL\t-\t-\t?\t%s\n' "$l" "did not run before the deadline: no free throwaway account slot in time" > "$RUNDIR/results/$l.tsv"; done; done
+      queue=()
+    fi
+    if (( $(date +%s) > deadline )) && ((${#pids[@]})); then
+      say "the deadline (${SM_DEADLINE_MIN:-25} min) passed: the lanes still running are stopped (each still deletes its own account)"
       for p in "${pids[@]}"; do kill -TERM "$p" 2>/dev/null; done
       wait_until '! { for p in "${pids[@]}"; do kill -0 "$p" 2>/dev/null && exit 0; done; exit 1; }' 600
-      break
+      pids=(); continue
     fi
-    sleep 5
+    sleep 10
   done
-  wait "${pids[@]}" 2>/dev/null  # only the lanes: a bare wait would also wait on this run's own output pipe
   RUN_SECONDS=$(( $(date +%s) - t0 ))
   say "===== the setup matrix ($((RUN_SECONDS / 60)) min $((RUN_SECONDS % 60)) s; the lanes' logs: $LOGDIR)"
   "${SMPY[@]}" report "$RUNDIR/results" "$PROOF" "$STAMP" "$RUN_SECONDS" "${rows[@]}"
@@ -1051,9 +1100,12 @@ main_cleanup() {
 }
 
 if [[ "${1:-}" == --lane ]]; then shift; resolve_target >/dev/null 2>&1 || true; lane_main "$@"; exit $?; fi
-if [[ "${1:-}" == --lane-cleanup ]]; then
+if [[ "${1:-}" == --lane-cleanup ]]; then  # SM_LANE_LABEL: a leftover account of this runner (lane_setup refuses any other)
   resolve_target >/dev/null 2>&1 || true
   lane_setup "$2"; trap 'exit 130' INT TERM
-  ensure_account && delete_account; exit $?
+  if ensure_account; then delete_account; else exit 0; fi
+  for s in $(tmux ls -F '#{session_name}' 2>/dev/null | grep "^$RUN-"); do tmux kill-session -t "$s" 2>/dev/null; done
+  pkill -f "$WORK/" 2>/dev/null
+  exit 0
 fi
 main "$@"
