@@ -3,14 +3,20 @@
 unmistakable.
 - Item 1: a sign-in typed on a computer already signed in with the same email changes nothing (no request, no code, no
   new login, no _save_login) and says "Already signed in as <agent> on <computer>"; the exact 12-01 sequence (three
-  sign-ins on one computer) ends with one agent and one login. Another email, or a login that can't tell (before 1.0.94),
-  asks one fixed question; only the same line typed again within 10 minutes signs in anew. A login datastash ended
-  (401) signs in again as before.
+  sign-ins on one computer) ends with one agent and one login. Review ruling 1: datastash itself says same account or
+  not (POST /api/v1/device/email/same, with this computer's own sign-in), so a sign-in from before 1.0.94 and a
+  fleet-key login with no local note end the same way, also with the second and third sign-ins 2 minutes apart. On an
+  older datastash with no such check: the local note, else the one fixed question, and a retype that turns out to be
+  the same account keeps the existing sign-in (the new grant is signed out again). Another account asks one fixed
+  question; only the same line typed again within 10 minutes signs in anew. Not reached, or the sign-in not taken: one
+  fixed line, nothing changed. A login datastash ended (its refresh refused) signs in again as before.
 - Item 2: after an accepted code one success block (Signed in, the computer, the agent, nothing more to do); a success
-  is never a blocked prompt; every line the prompt hook still answers by blocking starts with "This is not an error.";
+  is never a blocked prompt; every success or information line the prompt hook still answers by blocking starts with
+  "This is not an error.", and a refusal never does (review ruling 3);
   a step still running at the turn's end, or a line the checker could not confirm, says so in a fixed line.
 - Item 3: on a computer not signed in, just the email, then just the code, sign in (the typed-proof check as always);
-  on a signed-in computer an email alone is an ordinary prompt. "datastash:install" without its slash and "dds install"
+  on a signed-in computer an email alone is an ordinary prompt. Review ruling 2: a bare email or code counts only
+  within 10 minutes after the plugin asked this session for it; dds sync EMAIL and dds sync CODE work at any time. "datastash:install" without its slash and "dds install"
   are the install line too.
 - Item 4: a session restarted between the email and the code finishes it with the same code.
 - Item 5a: the register / key refusal never opens or prints the confirm page (test_plugin.py has its own case too).
@@ -107,7 +113,7 @@ class StageOne(tes.EmailSignIn):
         self.assertNotIn(ds.EMAIL_START_PATH, [c[1] for c in calls])
         _v, out, calls = self.sign_in_again(f"dds sync {OTHER}", "s2")  # the person's own second line: the switch
         self.assertEqual([c[1] for c in calls if c[1].startswith("/api/v1/device/email")],
-                         [ds.EMAIL_WAIT_PATH, ds.EMAIL_START_PATH])
+                         [ds.EMAIL_SAME_PATH, ds.EMAIL_WAIT_PATH, ds.EMAIL_START_PATH])
         self.assertEqual(out["systemMessage"], "datastash: " + ds._plain_typed(ds.CHECK_EMAIL_LINE))
 
     def test_the_question_lapses_and_a_different_email_never_counts(self):
@@ -122,29 +128,176 @@ class StageOne(tes.EmailSignIn):
         self.assertNotIn(ds.EMAIL_START_PATH, [c[1] for c in calls])
         self.assertNotIn(EMAIL, json.dumps(ds._read_private_json(ds._switch_ask_file())))  # a digest only
 
-    def test_a_login_from_before_1_0_94_asks_before_any_new_sign_in(self):
+    def test_a_login_from_before_1_0_94_asks_before_any_new_sign_in_on_an_older_datastash(self):
         self.signed_in()
-        ds.write_private(ds.EMAIL_LOGIN_FILE, json.dumps({"at": int(time.time())}))  # no email digest kept
+        self.no_note()
         self.assertIsNone(ds._login_email_matches(EMAIL))
-        _v, out, calls = self.sign_in_again(f"dds sync {EMAIL}", "s2")
+        _v, out, calls = self.sign_in_again(f"dds sync {EMAIL}", "s2")  # datastash has no same-account check (404)
+        self.assertIn(ds.EMAIL_SAME_PATH, [c[1] for c in calls])
         self.assertIn("Already signed in as web-app", out["systemMessage"])
         self.assertIn("Only if that is another datastash account", out["systemMessage"])
         self.assertNotIn(ds.EMAIL_START_PATH, [c[1] for c in calls])
 
+    # review ruling 1: datastash itself says same account or not, so it holds with no local note
+    def new_server(self, account_email=EMAIL):
+        """datastash with the same-account check: same only for this account's own sign-in email."""
+        inner = ds.http
+
+        def http(method, path, key=None, body=None, form=None, timeout=40, accept="application/json"):
+            if path == ds.EMAIL_SAME_PATH:
+                self.calls.append((method, path, key, body))
+                self.assertEqual(key, ds._cached_access())  # asked with this computer's own sign-in
+                return 200, "application/json", json.dumps({"same": body["email"].strip().lower() == account_email})
+            return inner(method, path, key=key, body=body, form=form, timeout=timeout, accept=accept)
+        ds.http = http
+
+    def no_note(self, fleet=False):
+        """A sign-in made before 1.0.94 (or a fleet-key one): no email digest kept on this computer."""
+        ds.write_private(ds.EMAIL_LOGIN_FILE, json.dumps({"at": int(time.time())}))
+        if fleet:
+            real = ds.FLEET_LOGIN_FILE
+            ds.FLEET_LOGIN_FILE = os.path.join(ds.CONF, "login.fleet.json")
+            self.addCleanup(setattr, ds, "FLEET_LOGIN_FILE", real)
+            ds.write_private(ds.FLEET_LOGIN_FILE, json.dumps({"fleet": "crew", "at": int(time.time())}))
+        self.assertIsNone(ds._login_email_matches(EMAIL))
+
+    def later(self, seconds):
+        """This many seconds pass between two typed lines: every open window here (the switch question, the plugin's ask
+        for the email or code, a code request) is that much older. The transcript's own times stay real."""
+        paths = [ds._switch_ask_file()] + [os.path.join(ds.STATE, n) for n in (os.listdir(ds.STATE) if os.path.isdir(
+            ds.STATE) else []) if n.startswith(("signin-ask-", "email-code-"))]
+        for p in paths:
+            rec = ds._read_private_json(p)
+            if isinstance(rec, dict) and isinstance(rec.get("until"), int):
+                ds.write_private(p, json.dumps(dict(rec, until=rec["until"] - seconds)))
+
+    def one_login_one_agent(self, lid, saved):
+        self.assertEqual(saved, [])  # no _save_login
+        self.assertEqual(ds.read_json(ds.LOGIN_FILE, {}).get("login_id"), lid)  # the same sign-in record
+        self.assertEqual([a["name"] for a in ds.all_agents() if not ds.is_person(a)], ["web-app"])
+        self.assertIsNotNone(ds.read_key("web-app"))  # the agent stays attached to it
+        self.assertEqual(self.paths().count(ds.AGENT_REGISTER_PATH), 1)
+
+    def same_email_twice_no_note(self, fleet):
+        lid = self.signed_in()
+        self.no_note(fleet)
+        self.new_server()
+        saved = self.saves()
+        computer = ds._device_name()
+        for sid in ("s2", "s3"):  # the same email typed twice within 10 minutes
+            self.later(120)
+            v, out, calls = self.sign_in_again(f"dds sync {EMAIL}", sid)
+            self.assertEqual(v["systemMessage"], ds.CHECKING_LOGIN_LINE)
+            self.assertEqual(out["systemMessage"], f"datastash: Already signed in as web-app on {computer}. "
+                                                   + ds.ALREADY_SAME_TAIL)
+            paths = [c[1] for c in calls]
+            self.assertEqual(paths, [ds.EMAIL_SAME_PATH])  # no request, no code, no new grant
+        self.one_login_one_agent(lid, saved)
+        self.assertEqual(self.paths().count(ds.DEVICE_TOKEN_PATH), 1)
+
+    def test_an_old_sign_in_with_no_note_same_email_twice_is_one_login(self):
+        self.same_email_twice_no_note(fleet=False)
+
+    def test_a_fleet_key_login_same_email_twice_is_one_login(self):
+        self.same_email_twice_no_note(fleet=True)
+
+    def test_the_12_01_sequence_two_minutes_apart_with_no_note(self):
+        """18:31 sign in; then the second and third sign-ins 2 minutes apart (not 13): one login, the agent attached."""
+        self.test_an_old_sign_in_with_no_note_same_email_twice_is_one_login()
+
+    def test_another_account_on_the_new_datastash_asks_the_one_question(self):
+        self.signed_in()
+        self.no_note()
+        self.new_server()
+        _v, out, calls = self.sign_in_again(f"dds sync {OTHER}", "s2")
+        self.assertIn("with a different email. Nothing changed.", out["systemMessage"])
+        self.assertEqual([c[1] for c in calls], [ds.EMAIL_SAME_PATH])
+        _v, out, calls = self.sign_in_again(f"dds sync {OTHER}", "s2")  # the same line again: the switch
+        self.assertIn(ds.EMAIL_START_PATH, [c[1] for c in calls])
+
+    def old_server_retype(self, fleet):
+        """An older datastash (no same-account check), a sign-in with no note: the one question; the same line again
+        2 minutes later goes on to a code, and once datastash shows the new sign-in is the same account the existing
+        sign-in is kept: no second sign-in record, the agent attached, the new grant signed out again."""
+        lid = self.signed_in()
+        self.no_note(fleet)
+        saved = self.saves()
+        computer = ds._device_name()
+        self.later(120)  # 18:33
+        _v, out, calls = self.sign_in_again(f"dds sync {EMAIL}", "s2")
+        self.assertIn("Only if that is another datastash account", out["systemMessage"])
+        self.assertNotIn(ds.EMAIL_START_PATH, [c[1] for c in calls])
+        self.later(120)  # 2 minutes later
+        grant2, refresh2 = "12345678-aaaa-4bbb-8ccc-dddddddddddd", "dsrt_" + "q" * 40
+        self.answers[ds.DEVICE_TOKEN_PATH] = (200, {"access_token": "dsat_" + "n" * 40, "refresh_token": refresh2,
+                                                    "expires_in": 900, "answer_key": "dsak_" + "h" * 43,
+                                                    "grant_id": grant2})
+        self.answers[ds.COMPUTERS_PATH] = (200, {"computers": [
+            {"id": grant2[:8], "name": computer, "state": "signed in", "this_computer": True},
+            {"id": tes.GRANT[:8], "name": computer, "state": "signed in", "this_computer": False}]})
+        _v, out, calls = self.sign_in_again(f"dds sync {EMAIL}", "s3")
+        self.assertIn(ds.EMAIL_START_PATH, [c[1] for c in calls])
+        _v, pid = self.prompt("dds sync 482913", sid="s3")
+        n = len(self.calls)
+        self.check(pid)
+        out = self.stop("s3")
+        self.assertEqual(out["systemMessage"], f"datastash: Already signed in as web-app on {computer}. "
+                                               + ds.ALREADY_SAME_TAIL)
+        logout = [c for c in self.calls[n:] if c[1] == ds.DEVICE_LOGOUT_PATH]
+        self.assertEqual([c[3] for c in logout], [{"refresh_token": refresh2}])  # the new grant only
+        self.one_login_one_agent(lid, saved)
+        self.assertEqual(ds._answer_meta()["grant_id"], tes.GRANT)  # still the first sign-in's grant
+
+    def test_an_older_datastash_retype_keeps_the_existing_sign_in(self):
+        self.old_server_retype(fleet=False)
+
+    def test_an_older_datastash_retype_keeps_a_fleet_key_login(self):
+        self.old_server_retype(fleet=True)
+
+    def test_an_older_datastash_retype_of_another_account_switches(self):
+        self.signed_in()
+        self.no_note()
+        self.sign_in_again(f"dds sync {OTHER}", "s2")
+        self.sign_in_again(f"dds sync {OTHER}", "s2")
+        self.answers[ds.DEVICE_TOKEN_PATH] = (200, {"access_token": "dsat_" + "n" * 40, "refresh_token": "dsrt_" + "q" * 40,
+                                                    "expires_in": 900, "answer_key": "dsak_" + "h" * 43,
+                                                    "grant_id": "12345678-aaaa-4bbb-8ccc-dddddddddddd"})
+        self.answers[ds.COMPUTERS_PATH] = (200, {"computers": [{"id": "12345678", "state": "signed in"}]})
+        saved = self.saves()
+        _v, pid = self.prompt("dds sync 482913", sid="s2")
+        self.check(pid)
+        self.stop("s2")
+        self.assertEqual(saved, [1])  # another account: the switch the person asked for twice
+        self.assertNotIn(ds.DEVICE_LOGOUT_PATH, self.paths())
+
     def test_a_login_datastash_ended_signs_in_again(self):
         self.signed_in()
-        self.answers[ds.COMPUTERS_PATH] = (401, {"error": "not_signed_in"})
+        self.answers[ds.EMAIL_SAME_PATH] = (401, {"error": "not_signed_in"})
+        self.answers[ds.DEVICE_REFRESH_PATH] = (401, {"error": "invalid_grant"})  # the fresh token is refused too
         _v, out, calls = self.sign_in_again(f"dds sync {EMAIL}", "s2")
         self.assertIn(ds.EMAIL_START_PATH, [c[1] for c in calls])
         self.assertEqual(out["systemMessage"], "datastash: " + ds._plain_typed(ds.CHECK_EMAIL_LINE))
 
-    def test_datastash_unreachable_changes_nothing(self):
-        self.signed_in()
-        del self.answers[ds.EMAIL_WAIT_PATH]
-        self.answers[ds.COMPUTERS_PATH] = (503, {})
+    def test_a_sign_in_datastash_does_not_take_changes_nothing(self):
+        lid = self.signed_in()
+        self.answers[ds.EMAIL_SAME_PATH] = (401, {"error": "not_signed_in"})
+        self.answers[ds.DEVICE_REFRESH_PATH] = (200, {"access_token": "dsat_" + "f" * 40, "refresh_token": "dsrt_" + "f" * 40,
+                                                      "expires_in": 900})
         _v, out, calls = self.sign_in_again(f"dds sync {EMAIL}", "s2")
-        self.assertIn("Already signed in", out["systemMessage"])
+        self.assertEqual(out["systemMessage"], "datastash: " + ds.CHECK_FAILED_LINE)
+        self.assertEqual([c[1] for c in calls].count(ds.EMAIL_SAME_PATH), 2)  # once more with a fresh token
+        self.assertNotIn(ds.EMAIL_START_PATH, [c[1] for c in calls])
+        self.assertEqual(ds.read_json(ds.LOGIN_FILE, {}).get("login_id"), lid)
+
+    def test_datastash_unreachable_changes_nothing(self):
+        lid = self.signed_in()
+        del self.answers[ds.EMAIL_WAIT_PATH]
+        self.answers[ds.EMAIL_SAME_PATH] = (503, {})
+        _v, out, calls = self.sign_in_again(f"dds sync {EMAIL}", "s2")
+        self.assertEqual(out["systemMessage"], "datastash: " + ds.CHECK_FAILED_LINE)
         self.assertNotIn(ds.EMAIL_WAIT_PATH, [c[1] for c in calls])
+        self.assertNotIn(ds.EMAIL_START_PATH, [c[1] for c in calls])
+        self.assertEqual(ds.read_json(ds.LOGIN_FILE, {}).get("login_id"), lid)
 
     def test_the_login_keeps_a_salted_digest_never_the_email(self):
         self.signed_in()
@@ -169,17 +322,30 @@ class StageOne(tes.EmailSignIn):
         self.assertEqual(ds.signed_in_block("s1", None, None).split("\n"),
                          [ds.SIGNED_IN_HEAD, "Computer: " + ds._device_name(), ds.SIGNED_IN_NO_AGENT, ds.NEXT_SESSION_LINE])
 
-    def test_every_blocked_answer_starts_with_this_is_not_an_error(self):
-        blocked = json.dumps({"decision": "block", "reason": "Not done: x.", "hookSpecificOutput": {
+    def blocked(self, reason):
+        return json.dumps({"decision": "block", "reason": reason, "hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True}}) + "\n"
-        once = ds.not_error_head(blocked)
-        self.assertTrue(json.loads(once)["reason"].startswith("This is not an error."))
-        self.assertEqual(json.loads(once)["reason"], ds.NOT_ERROR_HEAD + "\nNot done: x.")
+
+    def test_success_and_information_blocks_start_with_this_is_not_an_error(self):
+        once = ds.not_error_head(self.blocked("Fleet key crew made."))
+        self.assertEqual(json.loads(once)["reason"], ds.NOT_ERROR_HEAD + "\nFleet key crew made.")
         self.assertEqual(ds.not_error_head(once), once)  # never twice
+        question = ds.not_error_head(self.blocked(ds.UNINSTALL_QUESTION))
+        self.assertTrue(json.loads(question)["reason"].startswith(ds.NOT_ERROR_HEAD))
         quiet = json.dumps({"systemMessage": "x", "hookSpecificOutput": {"hookEventName": "UserPromptSubmit"}})
         self.assertEqual(ds.not_error_head(quiet), quiet)
         self.assertEqual(ds.not_error_head(""), "")
-        # the real hook: the example address is a blocked answer
+
+    def test_a_refusal_never_starts_with_this_is_not_an_error(self):
+        """Review ruling 3: a real refusal keeps its own plain first line."""
+        for line in ("Not done: x.", ds.EXAMPLE_EMAIL_LINE, ds.JOINED_LINE.format(line="dds sync"), ds.PERSON_ONLY_LINE,
+                     ds.NOTHING_DELETED_LINE, ds.INSTALL_FAILED_LINE, ds.MAIN_HERE_LINE, ds.NOT_INSTALLED_LINE,
+                     ds.INSTALL_EMAIL_ONLY_LINE, ds.FLEET_USAGE_LINE, ds.UNINSTALL_SIGN_IN_LINE, ds.CHECK_FAILED_LINE,
+                     ds._plain_typed(ds.EXAMPLE_EMAIL_LINE)):
+            text = self.blocked(line)
+            self.assertEqual(ds.not_error_head(text), text, line)
+            self.assertNotIn("This is not an error", ds.not_error_head(text))
+        # the real hook: the example address is a refusal: its own plain line, no "This is not an error."
         self.typed("s1", "hello", str(uuid.uuid4()))  # the session's transcript exists
         ds.hook_input = lambda: {"session_id": "s1", "prompt": "dds sync you@email.com", "hook_event_name":
                                  "UserPromptSubmit", "cwd": self.folder, "prompt_id": str(uuid.uuid4()),
@@ -188,7 +354,8 @@ class StageOne(tes.EmailSignIn):
             ds.cmd_prompt([])
         v = json.loads(out.getvalue())
         self.assertEqual(v["decision"], "block")
-        self.assertTrue(v["reason"].startswith("This is not an error."))
+        self.assertEqual(v["reason"], ds._plain_typed(ds.EXAMPLE_EMAIL_LINE))
+        self.assertNotIn("This is not an error", v["reason"])
 
     def test_a_step_still_running_at_the_turns_end_says_so(self):
         ds.login_step_wait = lambda sid, limit=0: "timeout"
@@ -206,8 +373,15 @@ class StageOne(tes.EmailSignIn):
         self.assertEqual(self.stop()["systemMessage"], "datastash: " + ds.NOT_CONFIRMED_LINE)
         self.assertEqual(self.calls, [])
 
-    # item 3
+    # item 3 (review ruling 2: a bare email or code counts only within 10 minutes after the plugin asked in this session)
+    def session_start(self, sid="s1"):
+        ds._note_signin("out", "test")  # an earlier check found this computer not signed in
+        return self.hook(ds.cmd_check, {"session_id": sid, "hook_event_name": "SessionStart", "cwd": self.folder}) or {}
+
     def test_just_the_email_then_just_the_code(self):
+        start = self.session_start()
+        self.assertIn("type your email address here (just the email)", json.dumps(start))
+        self.assertTrue(ds.signin_asked("s1"))
         v, pid = self.prompt(EMAIL)
         self.assertEqual(v["systemMessage"], ds.ASKING_CODE_LINE)
         self.check(pid)
@@ -221,11 +395,55 @@ class StageOne(tes.EmailSignIn):
         self.assertEqual(self.calls[2][3], {"device_code": tes.CODE_REQ, "code": "482913"})
 
     def test_six_digits_with_no_open_request_are_an_ordinary_prompt(self):
+        ds.open_signin_ask("s1")
         v, _pid = self.prompt("482913")
         self.assertIsNone(v)
         self.assertEqual(self.spawned, [])
 
+    def test_a_bare_email_the_plugin_did_not_ask_for_is_just_a_message(self):
+        v, _pid = self.prompt(EMAIL)  # no ask in this session: an ordinary message, nothing sent, the tombstone kept
+        self.assertIsNone(v)
+        self.assertEqual(self.spawned, [])
+        self.assertEqual(self.calls, [])
+        ds.open_signin_ask("other-session")  # another session's ask does not count here
+        self.assertIsNone(self.prompt(EMAIL)[0])
+        self.assertEqual(self.spawned, [])
+
+    def test_the_bare_email_window_closes_after_10_minutes(self):
+        self.session_start()
+        self.later(ds.SIGNIN_ASK_LIFE - 30)
+        self.assertTrue(ds.signin_asked("s1"))
+        self.later(60)  # 10 minutes and 30 seconds after the ask
+        v, _pid = self.prompt(EMAIL)
+        self.assertIsNone(v)
+        self.assertEqual(self.spawned, [])
+        v, pid = self.prompt(f"dds sync {EMAIL}")  # the explicit form works at any time
+        self.assertEqual(v["systemMessage"], ds.ASKING_CODE_LINE)
+        self.check(pid)
+        self.assertIn(ds.EMAIL_START_PATH, self.paths())
+
+    def test_the_bare_code_window_closes_after_10_minutes(self):
+        _v, pid = self.prompt(f"dds sync {EMAIL}")  # explicit: no ask needed
+        self.check(pid)
+        self.stop()
+        self.assertTrue(ds.signin_asked("s1"))  # "Check your email ... type just the code": the plugin asked
+        self.later(ds.SIGNIN_ASK_LIFE + 30)
+        ds.write_private(ds._code_req_path("s1"), json.dumps(dict(ds._read_private_json(ds._code_req_path("s1")),
+                                                                  until=int(time.time()) + 60)))
+        v, _pid = self.prompt("482913")  # past the window: an ordinary message
+        self.assertIsNone(v)
+        v, pid = self.prompt("dds sync 482913")  # the explicit form works at any time
+        self.assertEqual(v["systemMessage"], ds.CHECKING_CODE_LINE)
+
+    def test_a_typed_dds_sync_on_a_computer_not_signed_in_asks_for_the_email(self):
+        v, _pid = self.prompt("dds sync")
+        self.assertIn("type your email address here (just the email)", v["systemMessage"])
+        self.assertTrue(ds.signin_asked("s1"))
+        v, pid = self.prompt(EMAIL)
+        self.assertEqual(v["systemMessage"], ds.ASKING_CODE_LINE)
+
     def test_a_bare_email_not_typed_by_the_person_sends_nothing(self):
+        ds.open_signin_ask("s1")
         v, pid = self.prompt(EMAIL, source="sdk")
         self.check(pid)
         self.assertEqual(self.calls, [])
@@ -252,6 +470,7 @@ class StageOne(tes.EmailSignIn):
         _v, pid = self.prompt(f"dds sync {EMAIL}", sid="s1")
         self.check(pid)
         self.stop("s1")
+        self.session_start("s9")  # the new session's start asks again (just the email, then just the code)
         v, pid = self.prompt("482913", sid="s9")  # a new session: just the code
         self.assertEqual(v["systemMessage"], ds.CHECKING_CODE_LINE)
         self.check(pid)
@@ -282,7 +501,12 @@ class StageOne(tes.EmailSignIn):
     def test_the_skill_never_offers_the_persons_connection_for_mail(self):
         with open(os.path.join(HERE, "..", "plugins", "datastash", "skills", "datastash-agent", "SKILL.md")) as f:
             skill = f.read()
-        self.assertIn("Never read your inbox, or any inbox, through the person's own connection, and never offer", skill)
+        self.assertIn("This rule has no exception, not even when the person says yes or asks you to: never read or mark "
+                      "your inbox, or any inbox, through the person's own connection", skill)
+        self.assertIn("and never offer the person that", skill)
+        with open(os.path.join(HERE, "..", "plugins", "datastash", "CHANGELOG.md")) as f:
+            log = f.read().split("\n- **1.0.92**")[0]
+        self.assertIn("Known limit, owned by setup stage 3", log)  # review item 4: said plainly
         self.assertIn("My datastash inbox can't be read from this session just now; my messages wait there.", skill)
 
     # item 7

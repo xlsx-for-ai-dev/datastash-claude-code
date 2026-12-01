@@ -63,14 +63,18 @@ def real_entries(name):
 
 
 def not_error_stripped(case, v):
-    """XLI-530 item 2: every line the prompt hook answers by blocking starts with ds.NOT_ERROR_HEAD (Claude Code shows it
-    under "UserPromptSubmit operation blocked by hook:"). Checked here for every blocked answer, then taken off, so each
-    test still compares the plugin's own line."""
+    """XLI-530 item 2: every success or information line the prompt hook answers by blocking starts with
+    ds.NOT_ERROR_HEAD (Claude Code shows it under "UserPromptSubmit operation blocked by hook:"); a refusal never does
+    (review ruling 3). Checked here for every blocked answer, then taken off, so each test still compares the plugin's
+    own line."""
     if isinstance(v, dict) and v.get("decision") == "block" and isinstance(v.get("reason"), str) \
             and (v.get("hookSpecificOutput") or {}).get("hookEventName") == "UserPromptSubmit":
         head = ds.NOT_ERROR_HEAD + "\n"
-        case.assertTrue(v["reason"].startswith(head), v["reason"][:80])
-        v = dict(v, reason=v["reason"][len(head):])
+        if v["reason"].startswith(head):
+            v = dict(v, reason=v["reason"][len(head):])
+            case.assertFalse(ds.is_refusal_line(v["reason"]), v["reason"][:80])
+        else:
+            case.assertTrue(ds.is_refusal_line(v["reason"]), v["reason"][:80])
     return v
 
 

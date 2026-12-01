@@ -163,9 +163,13 @@ class Base(unittest.TestCase):
         v = json.loads(out) if out.strip() else None
         if isinstance(v, dict) and v.get("decision") == "block" and isinstance(v.get("reason"), str) \
                 and (v.get("hookSpecificOutput") or {}).get("hookEventName") == "UserPromptSubmit":
-            head = ds.NOT_ERROR_HEAD + "\n"  # XLI-530 item 2: checked on every blocked answer, then taken off
-            self.assertTrue(v["reason"].startswith(head), v["reason"][:80])
-            v = dict(v, reason=v["reason"][len(head):])
+            # XLI-530 item 2: checked on every blocked answer, then taken off; review ruling 3: never on a refusal
+            head = ds.NOT_ERROR_HEAD + "\n"
+            if v["reason"].startswith(head):
+                v = dict(v, reason=v["reason"][len(head):])
+                self.assertFalse(ds.is_refusal_line(v["reason"]), v["reason"][:80])
+            else:
+                self.assertTrue(ds.is_refusal_line(v["reason"]), v["reason"][:80])
         return v
 
     # --- the session transcript, as Claude Code writes it
