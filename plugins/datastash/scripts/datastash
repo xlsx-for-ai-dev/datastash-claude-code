@@ -10208,6 +10208,7 @@ def logout_lines():
             revoked = bool(json.loads(text).get("revoked"))
         except (ApiError, ValueError, AttributeError, urllib.error.URLError, httpclient.HTTPException, OSError):
             revoked = None
+    finish_pending_signouts()  # XLI-530 review 3: an extra sign-in whose sign-out did not go through, tried once more
     _forget_login()
     if rt is None:
         return ["signed out: this computer was not signed in"]
@@ -22358,10 +22359,22 @@ def _new_login_same_account(access, old_grant):
 
 
 # XLI-530 (review 2, ruling 3): a grant the plugin signed out again whose sign-out did not go through: its refresh token,
-# kept private beside the login's own (the token guard's file name covers it), until a later session start's background
-# retry signs it out. {"refresh": [..]}
+# kept until a later session start's background retry signs it out. Review 3 (XPM ruling 2): kept exactly like the
+# login's own refresh token and answer key: the OS keychain (service datastash, account PENDING_SIGNOUT_ACCOUNT), else the
+# mode-600 file beside the login's own (encrypted by systemd-creds where it works, _key_file_text; the token guard's
+# file name covers it); a mode-600 record says where (never a token). Logout and uninstall try them once more and then
+# drop them whatever datastash answered (finish_pending_signouts).
+PENDING_SIGNOUT_ACCOUNT = "refresh-token-pending"
+PENDING_SIGNOUT_MAX = 20
+PENDING_SIGNOUT_RE = rf"{REFRESH_RE}(?:,{REFRESH_RE}){{0,{PENDING_SIGNOUT_MAX - 1}}}"
+
+
 def _pending_signout_file():
     return LOGIN_REFRESH_FILE + ".pending"
+
+
+def _pending_signout_meta_file():
+    return LOGIN_REFRESH_FILE + ".pending.json"
 
 
 def _signout(refresh):
@@ -22376,17 +22389,54 @@ def _signout(refresh):
 
 
 def _pending_signouts():
-    rec = _read_private_json(_pending_signout_file())
-    got = rec.get("refresh") if isinstance(rec, dict) else None
-    return [r for r in got if isinstance(r, str) and re.fullmatch(REFRESH_RE, r)] if isinstance(got, list) else []
+    """The refresh tokens still to sign out (the record first: no keychain call when there is none)."""
+    m = _read_private_json(_pending_signout_meta_file())
+    store = m.get("store") if isinstance(m, dict) else None
+    if store == "keychain":
+        got = _kc("get", PENDING_SIGNOUT_ACCOUNT)
+        got = got if isinstance(got, str) and re.fullmatch(PENDING_SIGNOUT_RE, got) else None
+    elif store == "file":
+        got = _read_key_file(_pending_signout_file(), PENDING_SIGNOUT_RE, PERSON_SLUG)
+    else:
+        got = None
+    return got.split(",") if got else []
+
+
+def _forget_pending_signouts():
+    _kc("drop", PENDING_SIGNOUT_ACCOUNT)
+    for p in (_pending_signout_file(), _pending_signout_meta_file()):
+        _drop(p)
 
 
 def _keep_pending_signouts(left):
-    if left:
-        ensure_dirs()
-        write_private(_pending_signout_file(), json.dumps({"refresh": left[-20:]}))
-    else:
+    left = [r for r in left if isinstance(r, str) and re.fullmatch(REFRESH_RE, r)][-PENDING_SIGNOUT_MAX:]
+    if not left:
+        _forget_pending_signouts()
+        return
+    ensure_dirs()
+    value = ",".join(left)
+    if _kc("put", PENDING_SIGNOUT_ACCOUNT, value):
         _drop(_pending_signout_file())
+        store = "keychain"
+    else:
+        write_private(_pending_signout_file(), _key_file_text(value))  # as the login's own (XLI-419 exposure #2)
+        store = "file"
+    write_private(_pending_signout_meta_file(), json.dumps({"store": store, "at": int(time.time())}))
+
+
+def finish_pending_signouts():
+    """XLI-530 review 3 (XPM ruling 2): logout and uninstall: each kept sign-out is tried once more (no more tries once
+    datastash is not reached), then the record goes whatever datastash answered."""
+    try:
+        for r in _pending_signouts():
+            if not _signout(r):
+                break
+    except Exception:  # noqa: BLE001  never in the way of a logout or an uninstall
+        pass
+    try:
+        _forget_pending_signouts()
+    except OSError:
+        pass
 
 
 def _grant_listed():
@@ -24805,6 +24855,7 @@ def _un_local_files():
         if isinstance(a.get("slug"), str) and not is_person(a):
             remove_agent_here(a["slug"], keep_box=True)
     forget_answer_key()
+    finish_pending_signouts()  # XLI-530 review 3: tried once more, then gone with everything else
     remove_box()
     return "ok" if not os.path.isdir(CONF) else "folder_left"
 
@@ -25439,7 +25490,7 @@ AGENT_FILES = (
 AGENT_STANDBY_RE = r"agent-{s}\.standby-[0-9a-f]{{16}}\.listener\.lock"
 AGENT_KEYCHAIN = ("agent-answer-{s}",)
 BOX_FILES = ("{m}/" + MAIN_MARKER,)  # outside the config folder: only the main folder's marker
-BOX_KEYCHAIN = (KEYCHAIN_ACCOUNT, ANSWER_KEY_ACCOUNT)  # the older login's refresh token and answer key
+BOX_KEYCHAIN = (KEYCHAIN_ACCOUNT, ANSWER_KEY_ACCOUNT, PENDING_SIGNOUT_ACCOUNT)  # the login's refresh token and answer key; XLI-530: sign-outs still to do
 BOX_DIRS = ("{c}",)  # the plugin's own folder, whole: every file README's table lists (login, state/, pending/, off/, ...)
 
 

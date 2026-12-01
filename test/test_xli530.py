@@ -46,7 +46,7 @@ from contextlib import redirect_stdout
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import test_email_signin as tes  # noqa: E402  (the module, so its own tests are not collected here)
-from test_email_signin import EMAIL, ds  # noqa: E402
+from test_email_signin import ACCESS, EMAIL, ds  # noqa: E402
 from test_install import signed_in_msg  # noqa: E402
 
 OTHER = "someone-else@example.com"
@@ -616,6 +616,112 @@ class StageOne(tes.EmailSignIn):
         self.answers[ds.DEVICE_LOGOUT_PATH] = (401, {"error": "invalid_grant"})
         ds._drop_new_grant("dsrt_" + "y" * 40)
         self.assertEqual(ds._pending_signouts(), [])
+
+    # review 3, XPM ruling 2: kept exactly like the login's own token; logout and uninstall try it, then drop it
+    def failed_sign_out(self, *tokens):
+        self.answers[ds.DEVICE_LOGOUT_PATH] = (503, {})
+        for t in tokens:
+            ds._drop_new_grant(t)
+        self.assertEqual(ds._pending_signouts(), list(tokens))
+
+    def gone(self):
+        self.assertEqual(ds._pending_signouts(), [])
+        for p in (ds._pending_signout_file(), ds._pending_signout_meta_file()):
+            self.assertFalse(os.path.exists(p), p)
+        self.assertNotIn(ds.PENDING_SIGNOUT_ACCOUNT, self.kc)
+
+    def test_a_pending_sign_out_goes_to_the_keychain_like_the_login_s_own_token(self):
+        self.kc_works = True
+        ds._save_login("dsrt_" + "m" * 40, ACCESS, 900)
+        t1, t2 = "dsrt_" + "z" * 40, "dsrt_" + "x" * 40
+        self.failed_sign_out(t1, t2)
+        self.assertEqual(self.kc[ds.PENDING_SIGNOUT_ACCOUNT], f"{t1},{t2}")
+        self.assertFalse(os.path.exists(ds._pending_signout_file()))  # no token on disk
+        meta = ds._pending_signout_meta_file()
+        self.assertEqual(os.stat(meta).st_mode & 0o777, 0o600)
+        with open(meta) as f:
+            text = f.read()
+        self.assertEqual(json.loads(text).get("store"), "keychain")
+        self.assertNotIn("dsrt_", text)  # the record says where, never a token
+        self.assertTrue(meta.startswith(ds.LOGIN_REFRESH_FILE))
+        self.answers[ds.DEVICE_LOGOUT_PATH] = (200, {})
+        self.first_start("r1")  # the session-start retry still clears it
+        self.gone()
+
+    def test_a_pending_sign_out_file_is_encrypted_where_the_login_s_own_is(self):
+        import stat
+        import tempfile
+        import test_signin_batch as tsb
+        bin_dir = tempfile.mkdtemp(prefix="creds-bin-")
+        tool = os.path.join(bin_dir, "systemd-creds")
+        with open(tool, "w") as f:
+            f.write(tsb.FAKE_CREDS)
+        os.chmod(tool, 0o755)
+        saved = (os.environ.get("PATH", ""), os.environ.get("DATASTASH_NO_CREDS"), ds.sys.platform)
+
+        def restore():
+            os.environ["PATH"] = saved[0]
+            if saved[1] is None:
+                os.environ.pop("DATASTASH_NO_CREDS", None)
+            else:
+                os.environ["DATASTASH_NO_CREDS"] = saved[1]
+            ds.sys.platform = saved[2]
+            ds._CREDS_SEEN.clear()
+        self.addCleanup(restore)
+        os.environ["PATH"] = bin_dir + os.pathsep + saved[0]
+        os.environ.pop("DATASTASH_NO_CREDS", None)
+        ds.sys.platform = "linux"
+        ds._CREDS_SEEN.clear()
+        ds._save_login("dsrt_" + "m" * 40, ACCESS, 900)
+        with open(ds.LOGIN_REFRESH_FILE) as f:
+            self.assertTrue(f.read().startswith("dscred1:"))  # this computer encrypts the login's own token
+        t1 = "dsrt_" + "z" * 40
+        self.failed_sign_out(t1)
+        path = ds._pending_signout_file()
+        with open(path) as f:
+            text = f.read().strip()
+        self.assertTrue(text.startswith("dscred1:"), "the pending token is encrypted the same way")
+        self.assertNotIn(t1, text)
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        ds._CREDS_SEEN.clear()
+        self.assertEqual(ds._pending_signouts(), [t1])  # read back through the same decrypt
+
+    def test_with_no_keychain_and_no_encryption_it_is_the_same_mode_600_file_as_the_login_s(self):
+        t1 = "dsrt_" + "z" * 40
+        self.failed_sign_out(t1)
+        for p in (ds._pending_signout_file(), ds._pending_signout_meta_file()):
+            self.assertEqual(os.stat(p).st_mode & 0o777, 0o600)
+        os.chmod(ds._pending_signout_file(), 0o644)  # a file others can read is never used, as the login's own
+        self.assertEqual(ds._pending_signouts(), [])
+
+    def test_logout_tries_the_pending_sign_out_and_drops_it_even_when_not_reached(self):
+        for works in (False, True):
+            for answer in ((503, {}), (200, {})):
+                with self.subTest(keychain=works, answer=answer[0]):
+                    self.kc_works = works
+                    t1, t2 = "dsrt_" + "z" * 40, "dsrt_" + "x" * 40
+                    self.failed_sign_out(t1, t2)
+                    self.answers[ds.DEVICE_LOGOUT_PATH] = answer
+                    n = len(self.calls)
+                    lines = ds.logout_lines()
+                    self.assertTrue(lines)
+                    sent = [c[3] for c in self.calls[n:] if c[1] == ds.DEVICE_LOGOUT_PATH]
+                    # not reached: one try, no more; reached: each one signed out
+                    self.assertEqual(sent, [{"refresh_token": t1}] if answer[0] == 503
+                                     else [{"refresh_token": t1}, {"refresh_token": t2}])
+                    self.gone()
+
+    def test_uninstall_tries_the_pending_sign_out_and_removes_it_with_everything(self):
+        self.kc_works = True
+        t1 = "dsrt_" + "z" * 40
+        self.failed_sign_out(t1)
+        self.answers[ds.DEVICE_LOGOUT_PATH] = (503, {})  # still not reached: removed all the same
+        n = len(self.calls)
+        ds._un_local_files()
+        self.assertEqual([c[3] for c in self.calls[n:] if c[1] == ds.DEVICE_LOGOUT_PATH], [{"refresh_token": t1}])
+        self.assertFalse(os.path.exists(ds.CONF))
+        self.assertEqual(self.kc, {})
+        self.assertIn(ds.PENDING_SIGNOUT_ACCOUNT, ds.BOX_KEYCHAIN)  # a bare remove of the box drops it too
 
     def test_a_wanted_switch_whose_check_cannot_run_keeps_the_code_and_the_same_code_switches(self):
         self.signed_in()

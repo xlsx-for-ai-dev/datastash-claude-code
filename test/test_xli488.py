@@ -65,7 +65,7 @@ class CodeLimit(signin.EmailSignIn):
         self.assertEqual(self.calls, [])
         self.check(pid)
         self.assertEqual(self.stop()["systemMessage"],
-                         'datastash: Check your email for a 6-digit code. Then type "datastash sync CODE" here.')
+                         'datastash: Check your email for a 6-digit code. Then type just the code here.')
 
     def test_the_limit_is_one_line_with_when_and_never_check_your_email(self):
         self.limited()
@@ -113,7 +113,7 @@ class CodeLimit(signin.EmailSignIn):
         _v, pid = self.prompt("datastash sync 482913")
         self.check(pid)
         shown = self.stop()["systemMessage"]
-        self.assertTrue(shown.startswith("datastash: Done. "), shown)
+        self.assertEqual(shown.split("\n")[0], "datastash: Signed in. Nothing more to do.", shown)
         self.assertNotIn("Check your email", shown)
 
     def test_a_wrong_code_drops_it_too(self):
