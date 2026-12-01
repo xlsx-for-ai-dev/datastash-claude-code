@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Offline tests for XLI-517 (owner 12-01, the stale welcome-back list), plugin 1.0.90:
-- The welcome-back list and "show asks" show each item's age (the server's, else worked out from since); old items (the
-  server's old, else open over 3 days) are left out of the welcome-back list with one count line, and grouped as Old under
-  show asks; an agent's quiet label shows.
+- The welcome-back list and "show asks" show each item's age (the server's, else worked out from since); old items (only
+  the server's own old mark) are left out of the welcome-back list with one count line, and grouped as Old under show
+  asks; an agent's quiet label shows. The welcome-back list's numbers cover only the items it shows.
 - The person's typed "clear N" on that list: proved typed, signed under the clear's own label over the item id, sent to
   /api/v1/person/status/dismiss; an older server (no route, no item ids) is said plainly; nothing is sent from the hook.
 - Part (a): any relative or empty PATH entry means the status line is never approved by itself; the launcher's python3
@@ -82,18 +82,29 @@ class Lists(AsksBase):
         self.assertEqual(lines[5], "    - **4. Delta** (of you, blocking, 9 days; last update 8 days ago): Rotate the token?")
         self.assertIn(ds.ASKS_CLEAR_LINE, lines)
 
-    def test_an_older_server_without_age_or_old_falls_back_to_since(self):
+    def test_an_older_server_without_age_or_old_shows_every_item_with_its_age(self):
         for i in self.asks["items"]:
             for k in ("age", "age_days", "old", "item", "quiet"):
                 i.pop(k, None)
         t = ds.welcome_text(self.asks)
         self.assertIn("**1. Beta** (of Alpha, blocking, 2 hours)", t)
         self.assertIn("**2. Gamma** (of you, blocking, 1 day)", t)
-        self.assertIn("  - 2 older items: type **show asks**.", t)
+        self.assertIn("**3. Alpha** (of Beta, blocking, 6 days)", t)  # no old mark: current, with its age
+        self.assertIn("**4. Delta** (of you, blocking, 9 days)", t)
+        self.assertNotIn("older item", t)
         self.assertNotIn(ds.ASKS_CLEAR_LINE, t)  # no item ids: nothing to clear
-        self.assertIn(ds.ASKS_OLD_HEAD, ds.asks_text(self.asks))
+        self.assertNotIn(ds.ASKS_OLD_HEAD, ds.asks_text(self.asks))
         no_since = {"items": [{"n": 1, "agent": "A", "of": "you", "ask": "x", "blocking": True}]}
         self.assertEqual(ds.welcome_text(no_since).split("\n")[1], "  - **1. A** (of you, blocking): x")
+
+    def test_review_repro_a_current_blocking_ask_open_4_days_with_no_old_field_stays_on_the_welcome_list(self):
+        asks = {"items": [{"n": 1, "agent": "Gamma", "of": "you", "ask": "Ship today?", "blocking": True, "kind": "person",
+                           "since": iso(4), "workbook_id": WB2, "instance": I_P}]}
+        t = ds.welcome_text(asks)
+        self.assertEqual(t.split("\n")[1], "  - **1. Gamma** (of you, blocking, 4 days): Ship today?")
+        self.assertNotIn("older item", t)
+        self.assertFalse(ds.ask_old(asks["items"][0]))
+        self.assertTrue(ds.ask_old(dict(asks["items"][0], old=True)))  # only the server's own mark
 
     def test_only_old_items_still_says_where_they_are(self):
         self.asks["items"] = self.asks["items"][2:]
@@ -141,6 +152,26 @@ class ClearN(AsksBase):
         ds.save_asks_view("sess1", self.asks)
         self.prompt("clear 1")
         self.assertEqual([b["item"] for b in self.cleared()], [IT[0]])
+
+    def test_clear_n_after_the_welcome_back_list_maps_only_to_the_items_it_showed(self):
+        os.environ["CLAUDE_CODE_ENTRYPOINT"] = "cli"
+        self.addCleanup(os.environ.pop, "CLAUDE_CODE_ENTRYPOINT", None)
+        self.prompt("show asks")  # an earlier list that did show 3 and 4
+        person, _ai = ds.welcome_asks("sess1")
+        self.assertIn("2. Gamma", person)
+        self.assertNotIn("3.", person)
+        self.assertEqual(sorted(ds.read_view("sess1")["numbers"]), ["1", "2"])
+        self.assertIsNone(self.prompt("clear 3"))  # old, not on the list just seen: an ordinary prompt
+        self.assertIsNone(self.prompt("clear 4"))
+        self.assertEqual(self.cleared(), [])
+        self.prompt("show asks")  # show asks numbers the old ones
+        self.prompt("clear 4")
+        self.assertEqual([b["item"] for b in self.cleared()], [IT[3]])
+        self.asks["items"] = self.asks["items"][2:]  # only old items: the welcome list numbers none
+        ds.welcome_asks("sess1")
+        self.assertEqual(ds.read_view("sess1")["numbers"], {})
+        self.assertNotIn('typed "clear 3"', self.prompt("clear 3") or "")
+        self.assertEqual(len(self.cleared()), 1)
 
     def test_no_list_or_no_such_number_is_an_ordinary_prompt(self):
         self.assertIsNone(self.prompt("clear 2"))
@@ -225,6 +256,15 @@ class PathSafety(Base):
         self.assertEqual(self.decision("datastash status"), "deny")  # a clean session never runs a repo's python3
         os.environ["PATH"] = f"{self.cli}:{self.base}:{self.repo}/bin"  # behind the system's python3: not the one run
         self.assertTrue(ds.own_status_set_call(self.call()))
+
+    def test_a_persons_wrapper_ahead_of_a_repos_python3_is_refused_in_a_clean_session(self):
+        ds.set_clean(commands=True, no_code=False, phrase="on")
+        os.environ["PATH"] = f"{self.mine}:{self.repo}/bin:{self.cli}:{self.base}"  # the review's PATH
+        self.assertTrue(ds.ds_program_refused("datastash status", self.repo))
+        self.assertEqual(self.decision("datastash status"), "deny")  # the wrapper would start the repo's python3
+        os.environ["PATH"] = f"{self.mine}:{self.cli}:{self.base}:{self.repo}/bin"  # the repo's python3 behind: not run
+        self.assertFalse(ds.ds_program_refused("datastash status", self.repo))
+        self.assertNotEqual(self.decision("datastash status"), "deny")
 
     def test_a_persons_own_wrapper_ahead_never_makes_a_clean_session_refuse(self):
         ds.set_clean(commands=True, no_code=False, phrase="on")

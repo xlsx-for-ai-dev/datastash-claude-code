@@ -11676,8 +11676,9 @@ def ds_program_refused(cmd, cwd=None):
         m = _CLEAN_DS_PREFIX.match(_ds_head(cmd))
         if m and m.group(0) == "datastash":
             p = _ds_which("datastash", cwd)
-            if p is not None and p not in _ds_own_files() and not _ds_inside(p, cwd):
-                return False  # the person's own wrapper (outside the project): their own program
+            if p is not None and p not in _ds_own_files() and not _ds_inside(p, cwd) and _ds_python_ok(cwd):
+                return False  # the person's own wrapper (outside the project): their own program, when the launcher's
+                # python3 it starts is not a repo's (1.0.90 review)
         return True
     except Exception:  # noqa: BLE001  can't tell: refused, as before
         return True
@@ -20863,8 +20864,8 @@ ASKS_TEXT_MAX = 200
 # came from, is over 3 days old are "old": left out of the welcome-back list (one count line) and grouped apart under show
 # asks; an agent with no update in 3 days (or whose key no longer works) is labelled; "clear N" takes one off the list (the
 # server keeps it in the history and tells the agent). An older server sends no age, old or item: the age is worked out
-# from since, old from that age, and clear N says it isn't there yet.
-ASKS_OLD_DAYS = 3
+# from since, every item is current (only the server's own old mark sets one apart: its since is when the ask first
+# opened, not its last status), and clear N says it isn't there yet.
 ASKS_OLD_HEAD = "  - **Old** (nothing new on these in 3 days):"
 ASKS_CLEAR_LINE = "  - To take one off your list, type **clear N** (it stays in the history and the agent is told)."
 WELCOME_OLD_LINE = "  - {n} older {items}: type **show asks**."
@@ -20894,12 +20895,9 @@ def ask_age(i):
 
 
 def ask_old(i):
-    """True for an old item: the server's old, else (an older server) open more than 3 days."""
-    o = i.get("old") if isinstance(i, dict) else None
-    if isinstance(o, bool):
-        return o
-    s = _ask_age_s(i)
-    return s is not None and s > ASKS_OLD_DAYS * 86400
+    """True for an old item: only the server's own old mark. 1.0.90 review: with no old field (an older server, whose since
+    is when the ask first opened, not its last status) the item is current and shows normally with its age."""
+    return isinstance(i, dict) and i.get("old") is True
 
 
 def asks_item_line(i):
@@ -21318,26 +21316,31 @@ def save_asks_view(sid, asks):
         save_view(sid, None, asks_view(asks))
 
 
+def welcome_items(asks):
+    """(the items the welcome-back list shows, the current ones, the old count): blocking first, then the server's order."""
+    if not isinstance(asks, dict):
+        return [], [], 0
+    every = [i for i in asks.get("items") or [] if isinstance(i, dict) and isinstance(i.get("n"), int)]
+    items = [i for i in every if not ask_old(i)]  # XLI-517: old items are left out, counted on one line
+    items.sort(key=lambda i: (i.get("blocking") is not True, i["n"]))
+    return items[:WELCOME_SHOWN], items, len(every) - len(items)
+
+
 def welcome_text(asks):
     """The welcome-back list: blocking first (then the server's order), the server's numbers, a short list; None when
     there is nothing open or the read failed (nothing is said then)."""
-    if not isinstance(asks, dict):
+    shown, items, old = welcome_items(asks)
+    if not items and not old:
         return None
-    every = [i for i in asks.get("items") or [] if isinstance(i, dict) and isinstance(i.get("n"), int)]
-    items = [i for i in every if not ask_old(i)]  # XLI-517: old items are left out, counted on one line
-    old = len(every) - len(items)
-    if not every:
-        return None
-    items.sort(key=lambda i: (i.get("blocking") is not True, i["n"]))
     lines = [WELCOME_HEAD]
-    lines += [asks_item_line(i) for i in items[:WELCOME_SHOWN]]
+    lines += [asks_item_line(i) for i in shown]
     if len(items) > WELCOME_SHOWN:
         lines.append(f"  - {len(items) - WELCOME_SHOWN} more: type **show asks**.")
     if old:
         lines.append(WELCOME_OLD_LINE.format(n=old, items="item" if old == 1 else "items"))
-    if any(_answerable(i) for i in items):
+    if any(_answerable(i) for i in shown):
         lines.append(ASKS_ANSWER_LINE)
-    if any(_clearable(i) for i in items):
+    if any(_clearable(i) for i in shown):
         lines.append(ASKS_CLEAR_LINE)
     return "\n".join(lines)
 
@@ -21348,7 +21351,8 @@ def welcome_asks(sid):
     text = welcome_text(asks)
     if text is None:
         return None, None
-    save_asks_view(sid, asks)
+    if sid:  # 1.0.90 review: only the numbers this list shows (none when it shows only the old-items line)
+        save_view(sid, None, asks_view({"items": welcome_items(asks)[0]}))
     return _plain_typed(text), WELCOME_AI.format(text=text)
 
 
