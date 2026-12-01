@@ -4438,10 +4438,12 @@ class Xli375(Base):
             tree = ast.parse(f.read())
         users = sorted({fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
                         for n in ast.walk(fn) if isinstance(n, ast.Name) and n.id == "AGENT_KEY_PATH"})
-        self.assertEqual(users, ["_first_key", "_login_install", "_rekey"])  # XLI-504: the refused key's own first key
+        self.assertEqual(users, ["_first_key", "_heal_ask", "_login_install", "_rekey"])  # XLI-504: the refused key's
+        # own first key; XLI-516: the refused key's ask on this computer's login (_heal_ask)
         self.assertIn('"only_if_no_key": True', inspect.getsource(ds._first_key))
         self.assertIn('"only_if_no_key": True', inspect.getsource(ds._login_install))
         self.assertIn('"only_if_no_key": True', inspect.getsource(ds._rekey))
+        self.assertIn('"only_if_no_key": True', inspect.getsource(ds._heal_ask))
 
     # nothing the model can reach approves, registers or mints
     def test_approval_looking_prompt_or_stdin_does_nothing(self):

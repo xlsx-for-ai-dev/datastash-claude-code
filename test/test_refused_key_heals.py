@@ -14,7 +14,7 @@ Now, on a computer signed in by the emailed code or a fleet key:
   record), the old agent's local files go to the trash (never deleted), its kept status goes out as the new agent's,
   the listener starts again on it, and doctor and a one-time notice say so with one typed command.
 - Never in a private, off or main folder, never for a private agent, never off this computer's login, at most one
-  fresh agent per folder per refused key. No notice or doctor line asks the person to say a sentence.
+  fresh agent per folder ever (until the person installs there), and the clean-up never unlinks it. No notice or doctor line asks the person to say a sentence.
 No network; a throwaway HOME and config folder, enforced by test/harness.py.
 Run: python3 -I test/test_refused_key_heals.py"""
 import io
@@ -178,6 +178,52 @@ class Replace(Heal):
         self.assertIn(f"type **datastash remove {NAME}**", lines[0][1])
         self.assertNotIn(RECITE, lines[0][1])
 
+    def test_the_xli515_clean_up_never_unlinks_the_replacement(self):
+        """Review M3: a parent folder's agent covers the folder; the replacement's made record says it replaces the old
+        one, so the next session start's clean-up keeps it and "now works as NAME-2" stays true."""
+        self.signed_in()
+        self.heal_pickup = False
+        self.refused_key((404, {"code": "agent_not_found"}), PICKUP_OK)
+        self.assertEqual(self.heal(), "replaced")
+        self.assertEqual(ds.read_json(ds._made_path(self.folder), {}).get("replaces"), NAME)
+        self.saved.setdefault("_parent_without", ds._parent_without)
+        parent = {"name": "shop", "slug": "shop", "projects": [os.path.dirname(self.folder)]}
+        ds._parent_without = lambda a, here, agents=None: parent  # a parent folder's agent covers this folder
+        self.assertIsNone(ds.unlink_made_stray(self.folder))
+        self.assertEqual(ds.agent_for(self.folder)["slug"], NAME + "-2")
+        self.assertTrue(os.path.exists(ds._made_path(self.folder)))
+        # without the mark the same record would be unlinked: the mark is what keeps it
+        rec = ds.read_json(ds._made_path(self.folder), {})
+        rec.pop("replaces")
+        ds.write_private(ds._made_path(self.folder), json.dumps(rec))
+        self.assertEqual(ds.unlink_made_stray(self.folder), parent)
+
+    def test_once_per_folder_a_refused_replacement_gets_no_third_agent(self):
+        """Review M4: the replacement's own key is refused later with a clear no: no "-3"; one plain line."""
+        self.signed_in()
+        self.heal_pickup = False
+        self.refused_key((404, {"code": "agent_not_found"}), PICKUP_OK)
+        self.assertEqual(self.heal(), "replaced")
+        n = len(self.registers())
+        new = ds.agent_for(self.folder)
+        ds.set_flag(new, "key_refused", 1)
+        self.answers[ds.AGENT_REGISTER_PATH] = (200, {"agent_id": "00000000-0000-0000-0000-0000000000cc",
+                                                      "name": NAME + "-3", "registered": True,
+                                                      "notes_tabs": [{"workbook_id": WB2}]})
+        self.assertEqual(ds.key_heal(new, self.folder), "refused")  # not on the login's list: agent_not_found
+        self.assertEqual(len(self.registers()), n)  # never a "-3"
+        self.assertEqual(ds.agent_for(self.folder)["slug"], NAME + "-2")
+        self.assertFalse(any(a["slug"] == NAME + "-3" for a in ds.all_agents()))
+        told = ds.take_notices([ds.notice_cause("keyheal", NAME + "-2")])
+        self.assertEqual(len(told), 1)
+        self.assertIn("already got a fresh agent from the plugin once", told[0])
+        self.assertNotIn("\n", told[0])
+        self.assertNotIn(RECITE, told[0])
+        # a new session asks again (two tries), but still never replaces
+        self.assertTrue(ds.key_heal_kick(self.start_inp("s-next")))
+        self.assertEqual(ds.key_heal(new, self.folder), "refused")
+        self.assertEqual(len(self.registers()), n)
+
     def test_agent_bound_has_key_and_not_allowed_replace_too_never_retried(self):
         for code in ("agent_bound", "has_key", "not_allowed"):
             with self.subTest(code=code):
@@ -254,28 +300,69 @@ class NoReplace(Heal):
         self.assertNotIn(RECITE, text)
         self.assertTrue(ds.key_heal_kick(self.start_inp("s-two")))  # the next session start asks again
 
-    def test_a_private_agent_is_never_replaced(self):
+    def test_a_private_agent_is_never_asked_for_nor_replaced(self):
         self.signed_in()
-        self.visibility = "private"
-        self.refused_key((404, {"code": "agent_not_found"}))
+        self.visibility = "private"  # private on datastash (the login's list says so): no key ask, no replace
+        self.refused_key(PICKUP_OK)
         self.assertEqual(self.heal(), "refused")
+        self.assertEqual(self.key_calls(), [])
         self.assertEqual(self.registers(), [])
         self.assertEqual(ds.read_key(NAME), KEY)
         (kind, text), = self.doctor()
-        self.assertIn("never replaces a private agent", text)
+        self.assertIn("it is a private agent, and the plugin never asks for a private agent's key by itself", text)
+        self.assertEqual(len(ds.take_notices([ds.notice_cause("keyheal", NAME)])), 1)  # one plain line
         self.visibility = "public"
-        ds.agent_private = lambda a: True  # private as recorded on this computer
-        self.assertEqual(self.heal(), "refused")
-        self.assertEqual(self.registers(), [])
+        ds.agent_private = lambda a: True  # private as recorded on this computer: nothing is even listed
+        self.calls.clear()
+        self.assertEqual(self.heal(), "private")
+        self.assertFalse(ds.key_heal_kick(self.start_inp("s-private")))
+        self.assertIsNone(ds._listen_heal(self.agent, self.folder, "s-private", None))
+        self.assertEqual((self.calls, self.spawned), ([], []))
+        # the plain one-line notice only: no promise that the plugin asks
+        t = ds.notice_text("dead", agent=self.agent)
+        self.assertIn(ds.KEY_FIX_PRIVATE, t)
+        self.assertNotIn("nothing to do on this signed-in computer", t)
+        self.assertEqual(ds.take_notices([ds.notice_cause("keyheal", NAME)]), [])
+        (kind, text), = self.doctor()
+        self.assertEqual(kind, "problem")
+        self.assertIn(ds.KEY_FIX_PRIVATE, text)
+
+    def test_the_listener_of_a_private_agent_never_asks_and_tells_the_plain_line(self):
+        self.signed_in()
+        ds.agent_private = lambda a: True
+        self.refused_key(PICKUP_OK)
+
+        class Parked(BaseException):
+            pass
+
+        def fetch(agent, key, cursor, wait, timeout=None, beat=None):
+            raise ds.ApiError(401, {})
+        ds._sleep = lambda sec, parent: (_ for _ in ()).throw(Parked())
+        ds.start_hello = ds.start_beat = lambda *a, **k: None
+        ds.start_dds_week = ds.start_waits_sender = lambda *a, **k: None
+        ds.fetch_page = fetch
+        ds.hook_input = lambda: {"session_id": "s516", "cwd": self.folder}
+        out = io.StringIO()
+        with redirect_stderr(out):
+            try:
+                rc = ds._listen_start({"session_id": "s516", "cwd": self.folder}, None, None)
+            except Parked:
+                rc = None
+        self.assertEqual((self.key_calls(), self.registers()), ([], []))
+        self.assertEqual(ds.read_key(NAME), KEY)
+        if rc == 2:
+            self.assertIn(ds.KEY_FIX_PRIVATE, out.getvalue())
 
     def test_never_in_a_private_off_or_main_folder(self):
         self.signed_in()
         self.refused_key((404, {"code": "agent_not_found"}))
-        ds.is_private = lambda f: True
-        self.assertEqual(self.heal(), "refused")
+        ds.is_private = lambda f: True  # a private folder: no ask, no replace
+        self.assertEqual(self.heal(), "private")
+        self.assertFalse(ds.key_heal_kick(self.start_inp("s-priv")))
+        self.assertIsNone(ds._listen_heal(self.agent, self.folder, "s-priv", None))
+        self.assertEqual((self.key_calls(), self.spawned), ([], []))
         ds.is_private = self.saved["is_private"]
         self.assertEqual(self.registers(), [])
-        self.assertIn("never replaces an agent in a private, off or main folder", self.doctor()[0][1])
         ds.main_root = lambda p: p
         self.assertFalse(ds.key_heal_kick(self.start_inp("s-main")))  # the main folder: never asked
         self.assertIsNone(ds._listen_heal(self.agent, self.folder, "s-main", None))

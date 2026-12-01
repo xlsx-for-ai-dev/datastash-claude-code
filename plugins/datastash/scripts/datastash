@@ -2061,6 +2061,8 @@ KEY_FIX_SIGNED = ("To fix it: nothing to do on this signed-in computer; the plug
 KEY_FIX_SIGNIN = ("To fix it, the person types **datastash sync you@email.com**; the plugin then asks for a new key by "
                   "itself.")
 KEY_FIX_MISSING = "To fix it, the person types **/datastash:install** in its folder."
+KEY_FIX_PRIVATE = ("This is a private agent, so the plugin never asks for its key by itself. To fix it, the person types "
+                   "**/datastash:install** in its folder.")  # XLI-516 review M2: no ask, no replace for a private agent
 
 
 def _key_fix():
@@ -2077,7 +2079,7 @@ def notice_text(kind, agent=None, names=None, setup=True):
                "computer)" if kind == "dead" else f"its key file is missing or unusable ({key_path(agent['slug'])})")
         return (f'{NOTICE}: agent "{name}" is not getting messages: {why}. Its messages wait in its inbox (delayed, never '
                 "dropped), and the listener goes on by itself once this computer has a working key. "
-                + (_key_fix() if kind == "dead" else KEY_FIX_MISSING))
+                + ((KEY_FIX_PRIVATE if agent_private(agent) else _key_fix()) if kind == "dead" else KEY_FIX_MISSING))
     if kind == "noagent":
         return (f"{NOTICE}: this computer has no datastash agent yet, so no session here gets messages. "
                 + "To set it up, the person types /datastash:install.")
@@ -21175,6 +21177,7 @@ def login_install(name, here, auto=False):
         line = _login_install(name, here, auto, fresh_only=fresh)
     if not auto and _login_done(line):
         _drop(_made_path(here))  # XLI-515 D: the person's own install here: never an automatic setup's to unlink
+        _drop(_replace_mark_path(here))  # XLI-516 review M4: the person acted: the plugin may replace once again
     return line
 
 
@@ -21377,6 +21380,9 @@ def rekey_doctor_lines(agents=None):
                 out.append(("ok", f'key: "{name}": datastash refused its key on {_mdh(fixed[0].get("done_at") or 0)}; '
                                   "the plugin got it a new key by itself, and it works."))
             continue
+        if agent_private(a):  # XLI-516 review M2: never asked for by itself
+            out.append(("problem", f'key: "{name}": datastash refuses its key. ' + KEY_FIX_PRIVATE))
+            continue
         if not email_login():
             out.append(("problem", f'key: "{name}": datastash refuses its key, and this computer is not signed in to '
                                    "datastash, so the plugin can't ask for a new one. " + KEY_FIX_SIGNIN))
@@ -21415,7 +21421,8 @@ def rekey_doctor_lines(agents=None):
 #    the folder gets a FRESH agent through the plugin's own automatic setup (_login_install, fresh_only: the clash suffix),
 #    its "made" record written after success; the old agent's local files are moved to the trash folder (never deleted);
 #    nothing on datastash is changed for the old agent. Never in a private, off or main folder, never for a private agent,
-#    never off this computer's login, at most once per folder per refused key (the mark is kept).
+#    never off this computer's login, at most once per folder ever (the mark is kept until the person's own install
+#    there); the fresh agent's "made" record says it replaces the old one, so the XLI-515 clean-up never unlinks it.
 # 3. TELL: doctor and a one-time notice, one plain line; a person step is one typed command in bold.
 # 4. The status kept here while the key was refused is sent once the key works (as the new agent's, after a replacement).
 # Any other answer (not reached, 5xx, 429, the login refused): nothing replaced; asked again at the next session start.
@@ -21428,6 +21435,7 @@ HEAL_WHY = {  # datastash's refusal code -> plain words (doctor and the notice)
     "not_allowed": "it still has a key, and this sign-in can't replace it",
     "agent_switched_off": "the agent is switched off",
     "agent_waiting_for_person": "it waits for the person's OK on the datastash site",
+    "agent_private": "it is a private agent, and the plugin never asks for a private agent's key by itself",
 }
 HEAL_RUN_REFUSED_LINE = "datastash: key-heal runs only from the plugin's own session start; nothing was done."
 HEAL_TRIES = 2  # owner: per refusal per session, at most two asks: a second one only after a passing failure
@@ -21482,11 +21490,11 @@ def key_heal_kick(inp):
     if not email_login():
         return False
     project, me = project_of(inp), this_session(inp)
-    if not project or is_off(project) or main_root(project) is not None or is_main_session(me):
+    if not project or is_off(project) or is_private(project) or main_root(project) is not None or is_main_session(me):
         return False
     agent = agent_for(project, me=me)
-    if agent is None or is_person(agent) or not heal_claim(agent, _sid(inp) or ""):
-        return False
+    if agent is None or is_person(agent) or agent_private(agent) or not heal_claim(agent, _sid(inp) or ""):
+        return False  # XLI-516 review M2: never an ask in a private folder or for a private agent
     run = secrets.token_hex(16)
     try:
         write_private(_setup_run_path(run), json.dumps({"kind": "heal", "name": agent["name"], "folder": project,
@@ -21543,8 +21551,9 @@ def _listen_heal(agent, project, sid, parent):
     """XLI-516 (owner: an agent losing its key while it works heals on its own): the listener's refused call asks at
     once, a second time after HEAL_RETRY_WAIT when the first failure may pass, then parks (the next session start asks
     again). "fixed", "replaced" or None."""
-    if not project or not email_login() or is_off(project) or main_root(project) is not None:
-        return None
+    if not project or not email_login() or is_off(project) or is_private(project) or main_root(project) is not None \
+            or agent_private(agent):
+        return None  # XLI-516 review M2: never an ask in a private folder or for a private agent
     out = None
     for i in range(HEAL_TRIES):
         if not heal_claim(agent, sid, waited=i > 0):  # the second ask: this listener waited HEAL_RETRY_WAIT itself
@@ -21570,6 +21579,8 @@ def cmd_key_heal(args):
     agent = agent_for(here)
     if agent is None or is_person(agent) or agent["slug"] != slug(name):
         return 0  # this folder is another agent now
+    if agent_private(agent) or is_private(here):
+        return 0  # XLI-516 review M2: never an ask for a private agent
     out = key_heal(agent, here)
     log(agent["slug"], f"key heal: {out}")
     return 0 if out in ("fixed", "replaced") else 1
@@ -21577,11 +21588,13 @@ def cmd_key_heal(args):
 
 def key_heal(agent, here):
     """XLI-516: "fixed", "replaced", "refused" (datastash's no; doctor says why), "later" (no answer: next session start),
-    "busy" or "none". Never prints a key."""
+    "private" (never asked: the plain notice only), "busy" or "none". Never prints a key."""
     s = agent["slug"]
     key = read_key(s)
     if key is None or load_state(agent).get("key_refused") is None:
         return "none"
+    if agent_private(agent) or is_private(here):
+        return "private"  # XLI-516 review M2: no ask and no replace for a private agent or in a private folder
     digest, key = _key_digest(key), None
     with _FolderSetupLock(os.path.join(STATE, "rekey", s)) as held:  # the listener's own try takes this lock too
         if not held:
@@ -21628,7 +21641,8 @@ def _heal_told(agent, why, stop):
 
 def _heal_ask(agent):
     """(result, code or why, private): "fixed" (a new key saved here, mode 600), "refused" (datastash's code) or "later"
-    (no answer; why). The agent is found on the login's own agent list (its id; private or not), by id or by name."""
+    (no answer; why). The agent is found on the login's own agent list (its id), by id or by name; a private one is
+    never asked for."""
     s = agent["slug"]
     tok = login_token()
     if not tok:
@@ -21647,6 +21661,8 @@ def _heal_ask(agent):
         if len(hit) != 1:
             return "refused", "agent_not_found", False
         aid, shut = hit[0]["id"], hit[0]["shut"]
+        if shut:
+            return "refused", "agent_private", True  # XLI-516 review M2: never an ask for a private agent
         body = {"name": agent["name"], "agent_id": aid, "code_challenge": challenge_of(v), "only_if_no_key": True}
         proof = read_proof(s)
         if proof:
@@ -21712,13 +21728,15 @@ def _replace_why_not(agent, here, digest, code, shut):
     if not email_login():
         return "this computer is not signed in to datastash"
     rec = read_json(_replace_mark_path(f), {})
-    if isinstance(rec, dict) and rec.get("digest") == digest:
-        return "the plugin already tried once for this refused key"
+    if isinstance(rec, dict) and rec:  # XLI-516 review M4: once per folder, ever, until the person installs here
+        return ("this folder already got a fresh agent from the plugin once, so it makes no other; to set it up again, "
+                "the person types **/datastash:install** in its folder")
     return None
 
 
 def _heal_replace(agent, here, digest, code):
-    """The folder's FRESH agent (its config), or None. The mark goes first (at most one try per folder per refused key)."""
+    """The folder's FRESH agent (its config), or None. The mark goes first (at most one try per folder, ever, until the
+    person's own install there)."""
     f = _own_folder(agent, here)
     old, olds = agent["name"], agent["slug"]
     mark = {"digest": digest, "folder": f, "old": old, "old_slug": olds, "why": _heal_why(code), "code": code,
@@ -21736,6 +21754,12 @@ def _heal_replace(agent, here, digest, code):
         log(olds, "key heal: no fresh agent for its folder; nothing on datastash changed for this agent")
         write_private(_replace_mark_path(f), json.dumps(dict(mark, state="failed")))
         return None
+    try:  # XLI-516 review M3: a replacement is never the XLI-515 clean-up's to unlink (its made record says so)
+        made = read_json(_made_path(f), None)
+        if isinstance(made, dict) and made.get("folder") == f:
+            write_private(_made_path(f), json.dumps(dict(made, replaces=olds)))
+    except OSError:
+        pass
     moved = _move_status(olds, new)
     _stop_listener(olds)
     try:
@@ -30787,6 +30811,8 @@ def unlink_made_stray(here, me=None):
     if not (isinstance(rec, dict) and rec.get("folder") == rp and isinstance(rec.get("agent_id"), str)
             and re.fullmatch(AGENT_ID_RE, rec["agent_id"])):
         return None
+    if rec.get("replaces"):
+        return None  # XLI-516 review M3: the folder's replacement agent (key heal): never unlinked by the clean-up
     if main_root(rp) is not None or (me is not None and is_main_session(me)) or is_off(rp) or is_private(rp):
         return None
     agents = all_agents()
