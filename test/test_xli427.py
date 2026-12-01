@@ -36,6 +36,8 @@ def only_own_tests(cls, base):
     return cls
 
 
+from test_install import signed_in_msg  # noqa: E402  XLI-530
+
 class SetupChangedOnce(test_xli428.Recalc):
     """The owner's case from the 1.0.29 review: a project with its own subagents, the estimate run from a subfolder."""
 
@@ -136,7 +138,7 @@ class NoMcpForThePerson(test_email_signin.EmailSignIn):
         seen.append(self.shown(self.stop()))
         v, _pid = self.prompt("hello")
         seen.append(self.shown(v))
-        self.assertIn("Done.", " ".join(seen))
+        self.assertIn(ds.SIGNED_IN_HEAD, " ".join(seen))  # XLI-530 item 2
         for line in seen:
             self.assertIsNone(NO_MCP.search(line), line)
         for line in (ds.SIGN_IN_FIRST_LINE, ds.CHECK_EMAIL_LINE, ds.ASKING_CODE_LINE, ds.CODE_LIMIT_LINE, ds.CHECKING_CODE_LINE, ds.DONE_LINE, ds.NO_CODE_ASKED_LINE,
@@ -153,7 +155,7 @@ class NoMcpForThePerson(test_email_signin.EmailSignIn):
         self.assertEqual(v["systemMessage"], ds.CHECKING_CODE_LINE)
         self.assertIn("Never ask the person for /mcp", v["hookSpecificOutput"]["additionalContext"])
         self.check(pid)
-        self.assertEqual(self.stop()["systemMessage"], "datastash: Done. " + ds.NEXT_SESSION_LINE + "\n" + ds._plain_typed(ds.SYNCED_LINE))  # XLI-434
+        self.assertEqual(self.stop()["systemMessage"], signed_in_msg(ds._plain_typed(ds.SYNCED_LINE)))  # XLI-434
 
     def test_the_turns_end_never_waits_on_a_line_typed_while_it_runs(self):
         """The real e2e run (Claude Code 2.1.332): a CODE typed during the EMAIL turn's Stop hook is written only once

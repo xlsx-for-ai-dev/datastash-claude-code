@@ -62,6 +62,27 @@ def real_entries(name):
     return own, [r for r in rows if r["promptId"] == own["promptId"] and r is not own][0]
 
 
+def not_error_stripped(case, v):
+    """XLI-530 item 2: every line the prompt hook answers by blocking starts with ds.NOT_ERROR_HEAD (Claude Code shows it
+    under "UserPromptSubmit operation blocked by hook:"). Checked here for every blocked answer, then taken off, so each
+    test still compares the plugin's own line."""
+    if isinstance(v, dict) and v.get("decision") == "block" and isinstance(v.get("reason"), str) \
+            and (v.get("hookSpecificOutput") or {}).get("hookEventName") == "UserPromptSubmit":
+        head = ds.NOT_ERROR_HEAD + "\n"
+        case.assertTrue(v["reason"].startswith(head), v["reason"][:80])
+        v = dict(v, reason=v["reason"][len(head):])
+    return v
+
+
+def signed_in_msg(rest=None, agent="web-app", failed=None):
+    """XLI-530 item 2: the Stop hook's one success block after an accepted code (then the onboarding lines, `rest`), or,
+    with `failed`, the block with the install's own failure line and no onboarding."""
+    lines = [ds.SIGNED_IN_HEAD, ds.SIGNED_IN_COMPUTER.format(computer=ds._device_name())]
+    lines += [failed] if failed else [ds.SIGNED_IN_AGENT.format(agent=agent)]
+    lines.append(ds.NEXT_SESSION_LINE)
+    return "datastash: " + ds._plain_typed("\n".join(lines)) + (("\n" + rest) if rest else "")
+
+
 class Base(unittest.TestCase):
     CONNECTOR_SIGNED_IN = False  # 1.0.23 (card 1): the connector-install tests below set it
 
@@ -132,7 +153,7 @@ class Base(unittest.TestCase):
         ds.hook_input = lambda: inp
         with redirect_stdout(io.StringIO()) as out:
             self.assertEqual(fn([]), 0)
-        return json.loads(out.getvalue()) if out.getvalue().strip() else None
+        return not_error_stripped(self, json.loads(out.getvalue()) if out.getvalue().strip() else None)
 
     def prompt(self, text, sid="s1", source="typed", entry=None):
         pid = str(uuid.uuid4())
@@ -1509,7 +1530,7 @@ class HomeFolderInstall(Base):
         self.assertEqual(out["systemMessage"].count("\n"), 0)
 
     def test_the_connector_line_is_the_typed_sign_in(self):
-        self.assertEqual(ds.NO_CONNECTOR_LINE, "Type **datastash sync you@email.com** on every machine you are using.")  # XLI-448: no retyped install
+        self.assertEqual(ds.NO_CONNECTOR_LINE, "Type **dds sync you@email.com** on every machine you are using.")  # XLI-530 dds form; XLI-448: no retyped install
         v, _ = self.slash("/datastash:install")
         self.assertIn(ds.NO_CONNECTOR_LINE, v["hookSpecificOutput"]["additionalContext"])
         self.assertNotIn("Settings, Connectors", v["hookSpecificOutput"]["additionalContext"])

@@ -163,7 +163,7 @@ class Implement(Base):
         self.assertEqual(text.split("\n"), [
             "**DDS implementation: web-app**", "Adopted:", "  - Habits: C12 claims", "Only you can do:",
             "  - A3 typed sync: type **datastash sync** in this session",
-            "  - A4 signed in: type **datastash sync you@email.com** on every machine you are using"])
+            "  - A4 signed in: type **dds sync you@email.com** on every machine you are using"])
 
     # --- 1.0.78 (XLI-473): a person-only row that can be declined (B9) always has a clear default decision
     def b9_line(self, row):

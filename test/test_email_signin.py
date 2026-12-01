@@ -17,7 +17,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from test_install import ANSWER, KEY, LIST_ID, OWN, WB, Base, proof_ok, ds  # noqa: E402
+from test_install import ANSWER, KEY, LIST_ID, OWN, WB, Base, proof_ok, ds, signed_in_msg  # noqa: E402
 
 EMAIL = "tester@example.com"
 WAITING, CODE_REQ = "dsdc_" + "w" * 40, "dsdc_" + "c" * 40
@@ -94,8 +94,8 @@ class EmailSignIn(Base):
     def test_install_not_signed_in_says_the_one_line_and_tries_nothing(self):
         v, _pid = self.slash("/datastash:install")
         self.assertEqual(v["decision"], "block")
-        self.assertEqual(v["reason"], 'Type "datastash sync you@email.com" on every machine you are using. '
-                                      + ds.MCP_NOTE_LINE)  # XLI-508 (S45)
+        self.assertEqual(v["reason"], 'Type "dds sync you@email.com" on every machine you are using. '
+                                      + ds.MCP_NOTE_LINE)  # XLI-508 (S45); XLI-530: the dds form
         self.assertEqual(self.calls, [])
         self.assertEqual(self.spawned, [])
 
@@ -129,13 +129,13 @@ class EmailSignIn(Base):
         self.assertEqual(ds.read_key("web-app"), KEY)
         self.assertEqual(ds.read_agent_answer("web-app"), ANSWER)
         self.assertEqual(ds.read_json(ds.conf_path("web-app"), {}).get("workbook_id"), WB)
-        self.assertEqual(self.stop()["systemMessage"], "datastash: Done. " + ds.NEXT_SESSION_LINE + "\n" + ds._plain_typed(ds.SYNCED_LINE))  # XLI-434
+        self.assertEqual(self.stop()["systemMessage"], signed_in_msg(ds._plain_typed(ds.SYNCED_LINE)))  # XLI-434
         self.assertFalse(os.path.exists(ds._code_req_path("s1")))  # the code request is spent
 
     def test_a_name_taken_everywhere_is_one_plain_line(self):
         self.answers[ds.AGENT_REGISTER_PATH] = (409, {"code": "agent_name_taken"})
         self.signed_in_by_code()
-        self.assertEqual(self.stop()["systemMessage"], "datastash: " + ds.INSTALL_FAILED_LINE)  # XLI-470: never "NEWNAME"
+        self.assertEqual(self.stop()["systemMessage"], signed_in_msg(failed=ds.INSTALL_FAILED_LINE))  # XLI-470/530
         names = [c[3]["name"] for c in self.calls if c[1] == ds.AGENT_REGISTER_PATH]
         self.assertEqual(names[:3], ["web-app", "web-app-2", "web-app-3"])  # the next free names, never asked
         self.assertIsNone(ds.read_key("web-app"))

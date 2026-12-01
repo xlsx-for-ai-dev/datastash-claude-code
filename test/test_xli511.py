@@ -358,7 +358,7 @@ class UninstallAll(Base511):
         self.assertIn("Checking the code.", v["hookSpecificOutput"]["additionalContext"])
         self.assertTrue(ds.login_present() and ds.email_login())
         self.assertEqual(ds.read_key("web-app"), KEY)
-        self.assertTrue(self.stop()["systemMessage"].startswith("datastash: Done."))
+        self.assertTrue(self.stop()["systemMessage"].startswith("datastash: " + ds.SIGNED_IN_HEAD))  # XLI-530
 
 
 class RemoveOne(Base511):

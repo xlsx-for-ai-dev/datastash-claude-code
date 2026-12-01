@@ -2395,7 +2395,7 @@ class SignInHint(Base):
         self.assertIsNone(found["not_signed_in"]["cmd"])
         err = io.StringIO()
         ds.auto_setup_check(self.proj, stream=err)
-        self.assertIn("types datastash sync you@email.com on every machine they are using", err.getvalue())  # XLI-456
+        self.assertIn("types dds sync you@email.com on every machine they are using", err.getvalue())  # XLI-456
         self.assertNotIn("datastash login", err.getvalue())  # XLI-390 P1: no login path
         self.login_on_file()
         self.assertNotIn("not_signed_in", {f["id"] for f in ds.setup_findings(self.proj)})
@@ -2726,9 +2726,27 @@ class Login(Base):
         self.assertIsNone(ds.login_token())  # no locks: no refresh at all (a rotating token is never sent twice)
         self.assertEqual(self.refresh_bodies, [])
 
-    def test_a_refused_register_or_key_opens_the_login_approval_page_once(self):
-        """XLI-290 (EPM re-review 2): an unconfirmed login can't register agents or get keys; the hook opens the
-        datastash /confirm page once and gives the AI the plain words."""
+    def test_a_refused_register_or_key_never_opens_or_prints_the_confirm_page(self):
+        """XLI-530 item 5a: an agent on its own computer is never sent to the web confirm page: the hook opens nothing,
+        prints no link, and gives the AI one fixed line (the on-demand key is setup stage 3)."""
+        url = ds.ORIGIN + "/confirm?r=xyz"
+        body = json.dumps({"code": "person_approval_needed", "approve_url": url})
+        inp = {"hook_event_name": "PostToolUse", "tool_name": "mcp__plugin_datastash_datastash__ledger_agent_register",
+               "tool_response": [{"type": "text", "text": body}]}
+        self.calls.clear()
+        for v in (inp, dict(inp, tool_name="mcp__x__ledger_agent_key", hook_event_name="PostToolUseFailure"),
+                  dict(inp, tool_response=json.dumps({"code": "login_not_confirmed", "approve_url": url}))):
+            note = ds.login_approval_note(v)
+            self.assertIn(ds.LOGIN_APPROVE_NONE, note)
+            self.assertNotIn("/confirm", note)
+            self.assertNotIn(ds.ORIGIN, note)
+        self.assertEqual(self.calls, [])  # no browser
+        self.assertIsNone(ds.login_approval_note(dict(inp, tool_name="mcp__x__ledger_rows_read")))
+
+    def test_the_old_confirm_opening_still_works_when_switched_back_on(self):
+        """XLI-290 (EPM re-review 2), kept behind OPEN_CONFIRM_FOR_AGENT (off since XLI-530)."""
+        self.addCleanup(setattr, ds, "OPEN_CONFIRM_FOR_AGENT", ds.OPEN_CONFIRM_FOR_AGENT)
+        ds.OPEN_CONFIRM_FOR_AGENT = True
         url = ds.ORIGIN + "/confirm?r=xyz"
         body = json.dumps({"code": "person_approval_needed", "approve_url": url})
         inp = {"hook_event_name": "PostToolUse", "tool_name": "mcp__plugin_datastash_datastash__ledger_agent_register",

@@ -22,7 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import test_email_signin as es  # noqa: E402
 ACCESS = es.ACCESS
-from test_install import ds  # noqa: E402
+from test_install import ds, signed_in_msg  # noqa: E402
 import harness  # noqa: E402,F401
 
 CACHE = os.path.join(ds.CLAUDE_DIR, ds.NEEDS_AUTH_CACHE)
@@ -104,7 +104,7 @@ class SignInClearsTheMark(es.EmailSignIn):
         with open(CACHE) as f:
             self.assertEqual(json.load(f), {})
         line = self.stop()["systemMessage"]
-        self.assertEqual(line, "datastash: Done. " + ds.NEXT_SESSION_LINE + "\n" + ds._plain_typed(ds.SYNCED_LINE))  # XLI-492: the onboarding after Done
+        self.assertEqual(line, signed_in_msg(ds._plain_typed(ds.SYNCED_LINE)))  # XLI-492: the onboarding after Done
         self.assertNotIn("/mcp", line)
         self.assertNotIn("Authenticate", line)
 

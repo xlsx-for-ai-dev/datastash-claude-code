@@ -15,8 +15,8 @@ import harness  # noqa: E402,F401
 
 ROOT = os.path.join(HERE, "..")
 PLUGIN = os.path.join(ROOT, "plugins", "datastash")
-LINE = "Type **datastash sync you@email.com** on every machine you are using."
-WORDS = "datastash sync you@email.com** on every machine you are using"
+LINE = "Type **dds sync you@email.com** on every machine you are using."  # XLI-530 item 7: the dds form
+WORDS = "dds sync you@email.com** on every machine you are using"
 
 
 def read(*p):
@@ -31,7 +31,9 @@ class EveryMachine(unittest.TestCase):
         self.assertIn(LINE, ds.INSTALL_AI)
 
     def test_the_not_signed_in_setup_line(self):
-        self.assertTrue(ds.NOT_SIGNED_IN_LINE.endswith(" " + LINE), ds.NOT_SIGNED_IN_LINE)
+        # XLI-530 item 3: the first session asks for just the email, then just the code
+        self.assertIn("type your email address here (just the email)", ds.NOT_SIGNED_IN_LINE)
+        self.assertIn("then type just the code", ds.NOT_SIGNED_IN_LINE)
         self.assertIn(ds.NOT_SIGNED_IN_LINE, ds.NOT_SIGNED_IN_AI)
 
     def test_the_skill_fallback_line(self):
@@ -42,19 +44,18 @@ class EveryMachine(unittest.TestCase):
         os.makedirs(proj, exist_ok=True)
         found = {f["id"]: f for f in ds.setup_findings(proj)}
         self.assertIn("on every machine they are using", found["not_signed_in"]["steps"])
-        self.assertIn("datastash sync you@email.com", found["not_signed_in"]["steps"])
+        self.assertIn("dds sync you@email.com", found["not_signed_in"]["steps"])
         a4 = [i for i in ds.dds_items() if i[0] == "A4"][0]
         self.assertIn(WORDS, a4[3])
 
     def test_the_readme_setup_steps(self):
         readme = read(ROOT, "README.md")
         install = readme.split("\n## Install\n", 1)[1].split("\n## ", 1)[0]
-        self.assertIn("- **Sign in:** type **datastash sync you@email.com** (your own email) on every machine you are "
-                      "using\n", install)
-        self.assertIn("**datastash sync CODE**", install)  # the code step stays as it was
+        self.assertIn("type just your email, then just the 6-digit", install)  # XLI-530 item 3
+        self.assertIn("**dds sync you@email.com** and **dds sync CODE** do the same", install)
 
     def test_the_code_step_is_unchanged(self):
-        self.assertEqual(ds.CHECK_EMAIL_LINE, "Check your email for a 6-digit code. Then type **datastash sync CODE** here.")
+        self.assertEqual(ds.CHECK_EMAIL_LINE, "Check your email for a 6-digit code. Then type just the code here.")  # XLI-530
 
 
 if __name__ == "__main__":

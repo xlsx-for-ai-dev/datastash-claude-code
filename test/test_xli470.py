@@ -15,7 +15,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import test_email_signin as signin  # noqa: E402
-from test_install import ds  # noqa: E402
+from test_install import ds, signed_in_msg  # noqa: E402
 
 
 
@@ -58,7 +58,7 @@ class InstallWithEmail(signin.EmailSignIn):
         self.check(pid)
         reg = [c for c in self.calls if c[1] == ds.AGENT_REGISTER_PATH][0]
         self.assertEqual(reg[3]["name"], "web-app")  # the folder's own name, never the email
-        self.assertEqual(self.stop()["systemMessage"], "datastash: Done. " + ds.NEXT_SESSION_LINE + "\n" + ds._plain_typed(ds.SYNCED_LINE))  # XLI-492: the onboarding after Done
+        self.assertEqual(self.stop()["systemMessage"], signed_in_msg(ds._plain_typed(ds.SYNCED_LINE)))  # XLI-492: the onboarding after Done
         self.no_email_name()
 
     def test_a_line_not_typed_by_the_person_sends_nothing(self):
@@ -74,8 +74,9 @@ class InstallWithEmail(signin.EmailSignIn):
         self.stop()
         n = len(self.calls)
         v, _pid = self.slash(LINE)
-        self.assertEqual(v["decision"], "block")
-        self.assertEqual(v["reason"], "Done. " + ds.ALREADY_SIGNED_IN_LINE + "\n" + ds._plain_typed(ds.SYNCED_LINE))  # XLI-492: the onboarding after Done
+        self.assertNotIn("decision", v)  # XLI-530 item 2: a success is the plugin's own notice, never a blocked prompt
+        self.assertEqual(v["systemMessage"], "Done. " + ds.ALREADY_SIGNED_IN_LINE + "\n" + ds._plain_typed(ds.SYNCED_LINE))  # XLI-492: the onboarding after Done
+        self.assertIn("already shown", v["hookSpecificOutput"]["additionalContext"])
         self.assertEqual(ds.ALREADY_SIGNED_IN_LINE, "This computer is already signed in.")
         self.assertEqual(len(self.calls), n)  # no second sign-in
         self.no_email_name()
@@ -91,7 +92,7 @@ class InstallWithEmail(signin.EmailSignIn):
         self.assertEqual(self.spawned, [])  # no sign-in step
 
     def test_a_non_email_argument_gets_the_one_line_and_nothing_is_done(self):
-        self.assertEqual(ds.INSTALL_EMAIL_ONLY_LINE, "Type **/datastash:install you@email.com** to install and sign in.")
+        self.assertEqual(ds.INSTALL_EMAIL_ONLY_LINE, "Type **dds install you@email.com** to install and sign in.")
         for arg in ("bad!name", "a@b", "x@y.z", "my-agent", "web-app", "two words"):
             for line in ("/datastash:install " + arg, "datastash install " + arg):
                 v, _pid = (self.slash if line.startswith("/") else self.prompt)(line)
@@ -113,7 +114,7 @@ class InstallWithEmail(signin.EmailSignIn):
         self.assertEqual(ds.install_email_of("  /DATASTASH:install " + EMAIL + " "), EMAIL)
 
     def test_the_example_address_is_never_signed_in(self):
-        self.assertEqual(ds.EXAMPLE_EMAIL_LINE, "That's the example address. Type **datastash sync** with your own email.")
+        self.assertEqual(ds.EXAMPLE_EMAIL_LINE, "That's the example address. Type **dds sync** with your own email.")
         for line in ("datastash sync you@email.com", "sync datastash  YOU@Email.COM ", "/datastash:install you@email.com",
                      "datastash install You@email.com"):
             v, _pid = (self.slash if line.startswith("/") else self.prompt)(line)
@@ -200,14 +201,14 @@ class SameFolderOnAnotherComputer(signin.EmailSignIn):
         self.server({"web-app": ("agent_name_taken", "laptop")})
         self.signed_in_by_code()
         msg = self.stop()["systemMessage"]
-        self.assertEqual(msg, "datastash: Done. Datastash is on for web-app-2. " + ds.NEXT_SESSION_LINE + "\n" + ds._plain_typed(ds.SYNCED_LINE))  # XLI-492: the onboarding after Done
+        self.assertEqual(msg, signed_in_msg(ds._plain_typed(ds.SYNCED_LINE), agent="web-app-2"))  # XLI-492: the onboarding after Done
         self.no_pick_line(msg)
         self.assertEqual(self.names(), ["web-app", "web-app-2"])
         self.assertEqual(ds.read_key("web-app-2"), signin.KEY)
         print(f"\n  second computer shows: {msg}", file=sys.stderr)
         n = len(self.calls)
         v, _pid = self.slash("/datastash:install")  # a reinstall on this computer: the same agent, never -3
-        self.assertEqual(v["reason"], ds.DONE_LINE + "\n" + ds._plain_typed(ds.SYNCED_LINE))  # XLI-492: the onboarding after Done
+        self.assertEqual(v["systemMessage"], ds.DONE_LINE + "\n" + ds._plain_typed(ds.SYNCED_LINE))  # XLI-492; XLI-530: a notice
         self.assertEqual(len(self.calls), n)  # nothing registered again
         self.assertNotIn("web-app-3", self.names())
 
@@ -215,14 +216,14 @@ class SameFolderOnAnotherComputer(signin.EmailSignIn):
         self.server({"web-app": ("agent_name_taken", "laptop"), "web-app-2": ("agent_bound", "desktop")})
         self.signed_in_by_code()
         msg = self.stop()["systemMessage"]
-        self.assertEqual(msg, "datastash: Done. Datastash is on for web-app-3. " + ds.NEXT_SESSION_LINE + "\n" + ds._plain_typed(ds.SYNCED_LINE))  # XLI-492: the onboarding after Done
+        self.assertEqual(msg, signed_in_msg(ds._plain_typed(ds.SYNCED_LINE), agent="web-app-3"))  # XLI-492: the onboarding after Done
         self.no_pick_line(msg)
         self.assertEqual(self.names(), ["web-app", "web-app-2", "web-app-3"])
 
     def test_a_reinstall_on_the_same_computer_reuses_its_name(self):
         self.server({})  # this computer's own agent: the server answers it as existing, never the other-computer line
         self.signed_in_by_code()
-        self.assertEqual(self.stop()["systemMessage"], "datastash: Done. " + ds.NEXT_SESSION_LINE + "\n" + ds._plain_typed(ds.SYNCED_LINE))  # XLI-492: the onboarding after Done
+        self.assertEqual(self.stop()["systemMessage"], signed_in_msg(ds._plain_typed(ds.SYNCED_LINE)))  # XLI-492: the onboarding after Done
         self.assertEqual(ds.login_install("web-app", self.folder), ds.DONE_LINE)  # again here, local key or not
         self.assertEqual(self.names(), ["web-app", "web-app"])
 

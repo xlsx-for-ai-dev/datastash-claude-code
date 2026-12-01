@@ -134,7 +134,7 @@ class Computers(FleetKey):
         inp = {"session_id": "s7", "cwd": self.folder, "hook_event_name": "SessionStart"}
         line = ds.signed_out_self_line(inp)
         self.assertEqual(line, "This computer is signed out (removed, 2026-11-27). To bring it back, type "
-                               "**datastash sync you@email.com**.")
+                               "**dds sync you@email.com**.")
         self.assertIsNone(ds.signed_out_self_line(inp))  # once per session
         self.assertIsNotNone(ds.signed_out_self_line(dict(inp, session_id="s8")))
         ds._save_login(REFRESH, ACCESS, 900, LOGIN_ANSWER, GRANT)  # signed in again: never said again
@@ -269,7 +269,7 @@ class Creds(FleetKey):
                 sid = {"session_id": f"sess-creds-{how}"}
                 line = ds.creds_locked_line(sid)
                 self.assertEqual(line, ds.CREDS_LOCKED_LINE)
-                self.assertIn("**datastash sync you@email.com** once", line)
+                self.assertIn("**dds sync you@email.com** once", line)
                 self.assertIsNone(ds.creds_locked_line(sid))  # once per session
                 os.environ.pop("FAKE_CREDS_MODE", None)
                 os.environ.pop("DATASTASH_NO_CREDS", None)

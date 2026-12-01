@@ -20,7 +20,7 @@ import test_email_signin as tes  # noqa: E402  (modules, so their own test class
 import test_onboarding as tob  # noqa: E402
 import test_xli430 as t430  # noqa: E402
 from test_xli432 import MARKS  # noqa: E402
-from test_install import ds  # noqa: E402
+from test_install import ds, signed_in_msg  # noqa: E402
 
 LONG = ("datastash sync", "sync datastash")
 SHORT = ("dds sync", "sync dds")
@@ -139,7 +139,7 @@ class EmailBoth(tes.EmailSignIn):
             self.assertIsNotNone(ds.read_key("web-app"), word)
         want = got["datastash sync"]
         self.assertEqual(want[1], "datastash: " + ds._plain_typed(ds.CHECK_EMAIL_LINE))
-        self.assertEqual(want[2], "datastash: Done. " + ds.NEXT_SESSION_LINE + "\n" + ds._plain_typed(ds.SYNCED_LINE))
+        self.assertEqual(want[2], signed_in_msg(ds._plain_typed(ds.SYNCED_LINE)))
         for word, g in got.items():
             with self.subTest(word=word):
                 self.assertEqual(g[0], want[0])  # the hook's own lines and AI note

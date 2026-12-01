@@ -160,7 +160,13 @@ class Base(unittest.TestCase):
         ds.hook_input = lambda: inp
         rc, out, err = self.run_cmd(fn, [])
         self.assertEqual(rc, 0, err)
-        return json.loads(out) if out.strip() else None
+        v = json.loads(out) if out.strip() else None
+        if isinstance(v, dict) and v.get("decision") == "block" and isinstance(v.get("reason"), str) \
+                and (v.get("hookSpecificOutput") or {}).get("hookEventName") == "UserPromptSubmit":
+            head = ds.NOT_ERROR_HEAD + "\n"  # XLI-530 item 2: checked on every blocked answer, then taken off
+            self.assertTrue(v["reason"].startswith(head), v["reason"][:80])
+            v = dict(v, reason=v["reason"][len(head):])
+        return v
 
     # --- the session transcript, as Claude Code writes it
     def transcript(self, sid):
@@ -1640,7 +1646,7 @@ class TimedRead(Base):
         self.assertEqual(r.returncode, 0, r.stderr)
         out = json.loads(r.stdout)
         self.assertEqual(out["decision"], "block")
-        self.assertTrue(out["reason"].startswith(ds.STATUS_HEAD))
+        self.assertTrue(out["reason"].startswith(ds.NOT_ERROR_HEAD + "\n" + ds.STATUS_HEAD))  # XLI-530 item 2
         self.assertIn("agent-00", out["reason"])
         self.assertFalse(os.path.exists(record), "the fast read made a request")
         self.assertLess(took, 2.0)

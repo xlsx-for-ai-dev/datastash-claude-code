@@ -21,7 +21,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_email_signin import ACCESS, GRANT, LOGIN_ANSWER  # noqa: E402
-from test_install import OWN  # noqa: E402
+from test_install import OWN, signed_in_msg  # noqa: E402
 from test_xli492 import Q2, SYNC_PLAIN, SYNCED_PLAIN, EmailInstallOnboarding, ds  # noqa: E402
 
 
@@ -36,7 +36,7 @@ class SyncAfterEmailSignIn(EmailInstallOnboarding):
 
     def kept_off_then_signed_in(self):
         ds.record_keep_all(False, "typed")  # the person said no to keeping on this computer before
-        self.assertEqual(self.install_by_email(), "datastash: Done. " + ds.NEXT_SESSION_LINE + "\n" + SYNC_PLAIN)
+        self.assertEqual(self.install_by_email(), signed_in_msg(SYNC_PLAIN))
         self.assertEqual(ds.onboard_state("s1")["stage"], "sync")
         self.assertFalse(ds.sync_on())
 

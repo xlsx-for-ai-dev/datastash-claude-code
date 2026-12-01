@@ -96,9 +96,12 @@ Inside a Claude Code session:
 - **Add the marketplace:** type **/plugin marketplace add xlsx-for-ai-dev/datastash-claude-code**
 - **Install the plugin:** type **/plugin install datastash@datastash** and pick "for you"
 - **Restart:** quit Claude Code and start it again
-- **Turn it on:** type **/datastash:install [email]**: with your own email it also signs you in (the code step below); with no email, sign in next
-- **Sign in:** type **datastash sync you@email.com** (your own email) on every machine you are using
-- **Code:** type **datastash sync CODE**, with the 6-digit code from the email; the plugin shows "Done."
+- **Sign in (1.0.94, XLI-530):** the first session asks for your email: type just your email, then just the 6-digit
+  code from the email. One block says "Signed in. Nothing more to do." with this computer's name and your agent's name.
+  **dds sync you@email.com** and **dds sync CODE** do the same; **/datastash:install**, **datastash:install** and
+  **dds install** still work, and are not needed. Typing the sign-in again on a signed-in computer changes nothing and
+  says who it is signed in as; another email is asked about once, and only the same line typed again within 10
+  minutes switches the computer. A restart between the email and the code needs no new code.
 
 After that:
 

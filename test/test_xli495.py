@@ -24,6 +24,8 @@ from test_xli492 import EMAIL, SYNCED_PLAIN, ds  # noqa: E402
 import harness  # noqa: E402
 
 
+from test_install import signed_in_msg  # noqa: E402  XLI-530
+
 class SignInTurnNoReminder(t492.EmailInstallOnboarding):
     def setUp(self):
         super().setUp()
@@ -53,7 +55,7 @@ class SignInTurnNoReminder(t492.EmailInstallOnboarding):
     def test_sync_code_turn_with_a_tool_call_shows_done_and_onboarding_and_no_reminder(self):
         out = self.sign_in()
         self.no_reminder(out)
-        self.assertEqual(out["systemMessage"], "datastash: Done. " + ds.NEXT_SESSION_LINE + "\n" + SYNCED_PLAIN)
+        self.assertEqual(out["systemMessage"], signed_in_msg(SYNCED_PLAIN))
         self.assertIsNotNone(ds.read_key("web-app"))
 
     def test_sync_email_turn_with_a_tool_call_gets_no_reminder(self):
@@ -63,7 +65,8 @@ class SignInTurnNoReminder(t492.EmailInstallOnboarding):
         self.check(pid)
         out = self.stop("s2")
         self.no_reminder(out)
-        self.assertIn("Check your email", json.dumps(out) + json.dumps(v))
+        # XLI-530 item 1: on a computer already signed in with that email, nothing changes and it says so
+        self.assertIn("Already signed in as web-app", json.dumps(out) + json.dumps(v))
 
     def test_install_on_the_email_login_in_a_new_folder_with_a_tool_call_gets_no_reminder(self):
         self.sign_in()

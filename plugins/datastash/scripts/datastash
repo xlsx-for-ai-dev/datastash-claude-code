@@ -2065,7 +2065,7 @@ def _fix(sentence):
 # the folder a fresh agent when this sign-in can't have that one); else one typed command, in bold.
 KEY_FIX_SIGNED = ("To fix it: nothing to do on this signed-in computer; the plugin asks datastash for a new key by itself "
                   "at each session start (datastash doctor says how it went).")
-KEY_FIX_SIGNIN = ("To fix it, the person types **datastash sync you@email.com**; the plugin then asks for a new key by "
+KEY_FIX_SIGNIN = ("To fix it, the person types **dds sync you@email.com**; the plugin then asks for a new key by "
                   "itself.")
 KEY_FIX_MISSING = "To fix it, the person types **/datastash:install** in its folder."
 KEY_FIX_PRIVATE = ("This is a private agent, so the plugin never asks for its key by itself. To fix it, the person types "
@@ -5436,7 +5436,7 @@ def setup_findings(project, me=None, deep=False):
                                 "the person restarts Claude Code or types /reload-plugins.", wake=True))
     if not signed_in() and not keyed_agent_here(project, me=me):  # XLI-385 item 4: an agent on its own key needs no login
         out.append(_finding("not_signed_in", "this folder's datastash agent has no key on this computer yet, so it "
-                            "can't get messages.", "the person types datastash sync you@email.com on every machine "
+                            "can't get messages.", "the person types dds sync you@email.com on every machine "
                             "they are using."))
     # Key files: every key here must be a private file of this user; the folder's agent needs one.
     try:
@@ -8520,6 +8520,12 @@ def _own_proof(inp, name, args):
     tool = name[5:].split("__", 1)[1] if "__" in name[5:] else ""
     if tool == "ledger_agent_register" and "agent_id" not in args and _proof_server(inp, name):
         return _own_register_proof(inp, args)
+    if tool in INBOX_SELF_TOOLS and not (isinstance(args.get("agent_id"), str) and args["agent_id"].strip()) \
+            and _proof_server(inp, name):
+        # XLI-530 item 6: this agent's own session reading or marking an inbox with no agent_id: datastash answers this
+        # agent's own inbox only, never every inbox through the person's connection (the person's main view has none)
+        agent = agent_for(project_of(inp), me=this_session(inp))
+        return read_proof(agent["slug"]) if agent is not None and isinstance(agent.get("agent_id"), str) else None
     aid = args.get("agent_id")
     if tool in NO_PROOF_TOOLS or not isinstance(aid, str) or not aid.strip() or not _proof_server(inp, name):
         return None
@@ -8528,6 +8534,9 @@ def _own_proof(inp, name, args):
     if not isinstance(own, str) or own.strip().lower() != aid.strip().lower():
         return None
     return read_proof(agent["slug"])
+
+
+INBOX_SELF_TOOLS = ("ledger_inbox_read", "ledger_inbox_mark")  # XLI-530 item 6
 
 
 def _own_register_proof(inp, args):
@@ -9255,8 +9264,12 @@ USE_REASONS = ("connector", "connector url", "bash", "webfetch", "files")  # a d
 # in the person's browser once and gives the AI the plain words to say.
 APPROVAL_TOOL_RE = re.compile(r"mcp__.+__(ledger_agent_register|ledger_agent_key)")
 APPROVAL_CODES = ("person_approval_needed", "login_not_confirmed")
+OPEN_CONFIRM_FOR_AGENT = False  # XLI-530 item 5a: the plugin's own opening of /confirm, removed
 LOGIN_APPROVE_OPENED = "A datastash page opened in your browser. Approve this computer's datastash login there, then tell me."
 LOGIN_APPROVE_LINK = "Open this datastash page and approve this computer's datastash login there, then tell me: {url}"
+# XLI-530 item 5a: an agent on its own computer is never sent to a web page; the plugin opens and prints nothing
+LOGIN_APPROVE_NONE = ("datastash could not finish this agent's setup from this session. There is no web page to open and "
+                      "nothing to type; the plugin tries again by itself at the next session start.")
 
 
 def login_approval_note(inp):
@@ -9281,6 +9294,10 @@ def login_approval_note(inp):
     code = next((c for c in APPROVAL_CODES if c in text), None)
     if code is None:
         return None
+    if not OPEN_CONFIRM_FOR_AGENT:
+        return (f'{SIGN_IN_NOTE}: datastash did not register this agent or give it a key from this session. Never open '
+                'or give the person any datastash web page or link for it, and never ask them to approve anything. '
+                f'Tell the person, in plain words, once: "{LOGIN_APPROVE_NONE}" Then carry on with your other work.')
     url = None
     for m in re.finditer(re.escape(ORIGIN) + r"/[^\s\"'\\<>]{0,300}", text):
         url = approval_url({"code": "person_approval_needed", "approve_url": m.group(0)})
@@ -9469,8 +9486,8 @@ def cmd_prompt(args):
         joined = None
     if joined:
         setup_event("S25")
-        out = json.dumps({"decision": "block", "reason": joined, "hookSpecificOutput": {
-            "hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True}})
+        out = not_error_head(json.dumps({"decision": "block", "reason": joined, "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True}}))
         print(out)
         try:
             note_blocked_prompt(inp, out)
@@ -9485,13 +9502,27 @@ def cmd_prompt(args):
     finally:
         _HOOK_RAW[0] = before
         sys.stdout = real
-        text = buf.getvalue()
+        text = not_error_head(buf.getvalue())  # XLI-530 item 2
         real.write(text)
         real.flush()
         try:
             note_blocked_prompt(inp, text)
         except Exception:  # noqa: BLE001
             pass
+
+
+def not_error_head(text):
+    """XLI-530 item 2: a blocked prompt's reason shows under Claude Code's "UserPromptSubmit operation blocked by hook:"
+    heading, which reads as a failure; its first words are NOT_ERROR_HEAD. Any other output passes as it is."""
+    try:
+        obj = json.loads(text) if isinstance(text, str) and text.strip() else None
+    except ValueError:
+        return text
+    if not (isinstance(obj, dict) and obj.get("decision") == "block" and isinstance(obj.get("reason"), str)):
+        return text
+    if not obj["reason"].startswith(NOT_ERROR_HEAD):
+        obj["reason"] = f"{NOT_ERROR_HEAD}\n{obj['reason']}"
+    return json.dumps(obj) + ("\n" if text.endswith("\n") else "")
 
 
 def _prompt_hook(_args):
@@ -9512,7 +9543,9 @@ def _prompt_hook(_args):
         print(json.dumps({"decision": "block", "reason": why, "hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True}}))
         return 0
-    if isinstance(inp.get("prompt"), str) and (INSTALL_RE.fullmatch(inp["prompt"]) or sync_email_of(inp["prompt"])):
+    if isinstance(inp.get("prompt"), str) and (INSTALL_RE.fullmatch(inp["prompt"]) or sync_email_of(inp["prompt"])
+                                               or (BARE_EMAIL_RE.fullmatch(inp["prompt"])  # XLI-530: the bare email too
+                                                   and bare_email_of(inp["prompt"], _own(inp)))):
         # XLI-390 P1: the person's own install lifts an uninstall's tombstone, before anything writes; XLI-511: so does
         # their typed sign-in (datastash sync EMAIL), the first step of a fresh install after the uninstall
         _mark_gone(False)
@@ -14314,9 +14347,11 @@ def _status_check():
     sid = inp.get("session_id")
     if not isinstance(sid, str) or not re.fullmatch(SID_RE, sid):
         return 0
-    login_step_wait(sid)  # card 1: this turn's own sign-in or install step shows its line in this turn
+    still = login_step_wait(sid) == "timeout"  # card 1: this turn's own sign-in or install step shows its line now
     clean_check_wait(sid)  # XLI-477: this turn's clean sessions change shows its line in this turn
     said = take_outcomes(sid) + take_gone_outcome(sid)  # the checker's line for the person (a refused phrase): no model turn
+    if still and not said:
+        said = [STILL_CHECKING_LINE]  # XLI-530 item 2: never nothing; the result follows at the next prompt
     msg = {"systemMessage": "datastash: " + (_plain_typed("\n".join(said)) if any("\n" in x for x in said)
                                              else " ".join(said))} if said else None
     try:  # 1.0.18 (XLI-413): the plugin saves this exchange itself, in the background; the person is told once
@@ -19910,7 +19945,9 @@ def autoupdate_doctor_line():
 # a typed proof over agent ids from the list id (EPM MUST 2); install notes come only from one dedicated answer field
 # (MUST 3); an uninstall reaches an agent only as 410 agent_removed, and cleanup touches only the fixed paths (note b).
 # XLI-470 (owner): the install command takes only an email (INSTALL_EMAIL_RE); any other argument is never a name
-INSTALL_RE = re.compile(r"\s*(?:/datastash:install|datastash\s+install)(?:\s+(\S.{0,299}?))?\s*", re.I | re.S)
+# XLI-530: also "datastash:install" without its slash (review A state 10: it did nothing) and "dds install"
+INSTALL_RE = re.compile(r"\s*(?:/?datastash:install|(?:datastash|dds)\s+install)(?:\s+(\S.{0,299}?))?\s*",
+                        re.I | re.S)
 UNINSTALL_RE = re.compile(r"\s*(?:/datastash:uninstall|datastash\s+uninstall)(?:\s+(\S.*?))?\s*", re.I | re.S)
 # X6: the person's whole typed prompt "make <name> private" / "make <name> public" (names as the list shows them; "all"
 # and "this" are not names here, so "make this private" stays an ordinary prompt).
@@ -19931,7 +19968,7 @@ NOTE_FIELD = "datastash_note"  # the one field of a datastash tool answer an ins
 AGENT_ANSWER_RE = r"[A-Za-z0-9_\-]{43}"
 CMD_TOOL_RE = re.compile(r"mcp__.+__(ledger_agent_register|ledger_agent_key|ledger_agents_list|ledger_agents_note)")
 CMD_NOTE = "datastash note (install and uninstall; the plugin's own steps)"
-NO_CONNECTOR_LINE = "Type **datastash sync you@email.com** on every machine you are using."  # XLI-427: no /mcp step; XLI-448: never retype /datastash:install
+NO_CONNECTOR_LINE = "Type **dds sync you@email.com** on every machine you are using."  # XLI-427: no /mcp step; XLI-448: never retype /datastash:install
 MINT_LINE = 'datastash made a key for "{name}" (this session). datastash is on for "{name}".'
 ON_HEAD = "datastash is on for your agents:"
 REMOVE_LINE = "To remove one or many: **/datastash:uninstall** and we'll show you the list of agents."
@@ -21303,7 +21340,7 @@ DDS_DELIVER_QUESTION = ("Where would you like your DDS update: here only, also i
 DDS_DELIVER_RE = re.compile(r"(?:dds|datastash|morning) update (here only|here|also (?:in )?slack|also (?:by )?email)")
 DDS_DELIVER_KINDS = ("dds_deliver_here", "dds_deliver_slack", "dds_deliver_email")  # XLI-439: the typed-proof actions
 DDS_DELIVER_SAYING = "Saving where your DDS update goes."
-DDS_DELIVER_NO_LOGIN = "Not saved: this computer is not signed in to datastash. Type **datastash sync you@email.com** first."
+DDS_DELIVER_NO_LOGIN = "Not saved: this computer is not signed in to datastash. Type **dds sync you@email.com** first."
 DDS_DELIVER_FAILED = "Not saved: datastash could not save it just now. Type it again in a minute."
 DDS_DELIVER_SAVED = {
     "here": "Saved: your DDS update shows here only.",
@@ -21885,11 +21922,12 @@ EMAIL_RE = r"[^\s@<>\"'`]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}"
 SYNC_EMAIL_RE = re.compile(r"\s*" + SYNC_WORDS + r"\s+(" + EMAIL_RE + r")\s*", re.I)  # XLI-502
 SYNC_CODE_RE = re.compile(r"\s*" + SYNC_WORDS + r"\s+(\d{6})\s*", re.I)  # XLI-502
 # XLI-470: the install command with an email instead of a name: install, and sign in with that email (never a name)
-INSTALL_EMAIL_RE = re.compile(r"\s*(?:/datastash:install|datastash install)\s+(" + EMAIL_RE + r")\s*", re.I)
+INSTALL_EMAIL_RE = re.compile(r"\s*(?:/?datastash:install|(?:datastash|dds)\s+install)\s+(" + EMAIL_RE + r")\s*",
+                              re.I)  # XLI-530: the same forms as INSTALL_RE
 ALREADY_SIGNED_IN_LINE = "This computer is already signed in."
 EXAMPLE_EMAILS = ("you@email.com",)  # XLI-470 (owner): the example address the plugin's own lines show: never signed in
-EXAMPLE_EMAIL_LINE = "That's the example address. Type **datastash sync** with your own email."
-INSTALL_EMAIL_ONLY_LINE = "Type **/datastash:install you@email.com** to install and sign in."  # any other argument
+EXAMPLE_EMAIL_LINE = "That's the example address. Type **dds sync** with your own email."
+INSTALL_EMAIL_ONLY_LINE = "Type **dds install you@email.com** to install and sign in."  # any other argument
 EMAIL_CODE_LIFE = 600  # the emailed code works for 10 minutes
 LOGIN_STEP_KINDS = ("sync_email", "sync_code", "login_install", "login_uninstall", "fleet_create", "fleet_list",
                     "fleet_revoke", "computers_list", "computer_remove",  # XLI-419: the fleet-key and computers lines too
@@ -21897,7 +21935,7 @@ LOGIN_STEP_KINDS = ("sync_email", "sync_code", "login_install", "login_uninstall
                     "login_sync",  # XLI-494: the typed datastash sync on an emailed-code login, done by the plugin
                     "uninstall_all", "agent_remove")  # XLI-511: the uninstall's typed yes; datastash remove NAME
 LOGIN_STEP_WAIT = 25.0  # the Stop hook (30 s) waits this long at most for the plugin's own step to finish (XLI-427)
-SIGN_IN_FIRST_LINE = "Type **datastash sync you@email.com** on every machine you are using."
+SIGN_IN_FIRST_LINE = "Type **dds sync you@email.com** on every machine you are using."
 # XLI-508 (S45): before this computer signs in, Claude Code shows its own note that a server "needs authentication" (it is
 # Claude Code's, not datastash's, so the plugin can't take it away). Every line that asks a not-signed-in person to sign
 # in says once, plainly, to ignore it; it goes once the computer is signed in.
@@ -21906,11 +21944,11 @@ MCP_NOTE_LINE = "Ignore Claude Code's \"needs authentication\" note; datastash d
 
 def with_mcp_note(line):
     return f"{line} {MCP_NOTE_LINE}" if line and MCP_NOTE_LINE not in line else line
-CHECK_EMAIL_LINE = "Check your email for a 6-digit code. Then type **datastash sync CODE** here."
+CHECK_EMAIL_LINE = "Check your email for a 6-digit code. Then type just the code here."  # XLI-530 item 3
 DONE_LINE = "Done."
-NO_CODE_ASKED_LINE = "Not done: no code was asked for in this session. Type **datastash sync you@email.com** first."
-BAD_CODE_LINE = "Not done: that code is wrong or expired. Type **datastash sync you@email.com** for a new one."
-SIGN_IN_FAILED_LINE = "Not done: datastash could not be reached. Type **datastash sync you@email.com** again in a minute."
+NO_CODE_ASKED_LINE = ("Not done: no code was asked for on this computer in the last 10 minutes. Type **dds sync you@email.com** first.")
+BAD_CODE_LINE = "Not done: that code is wrong or expired. Type **dds sync you@email.com** for a new one."
+SIGN_IN_FAILED_LINE = "Not done: datastash could not be reached. Type **dds sync you@email.com** again in a minute."
 LOGIN_STEP_AI = (f"{ONBOARD_NOTE}: the plugin does this step itself once it has checked the person typed it, and shows "
                  "the person its own lines itself, the result included (\"Done.\" or what went wrong). Make no datastash "
                  "calls and run no command for it; never repeat an email or a code. Never ask the person for /mcp, "
@@ -21928,6 +21966,28 @@ LOGIN_SHOWN_AI = LOGIN_STEP_AI.split(" If you were in the middle of ")[0] + (
     " The plugin has already shown the person this line, so never repeat, reword or add to it: \"{line}\" If you "
     "were in the middle of other work, carry on with it and say nothing about this line; otherwise end your turn with "
     "no reply text at all.")
+# XLI-530 item 2: Claude Code shows a blocked prompt's reason under "UserPromptSubmit operation blocked by hook:" (a
+# warning), and a systemMessage as "<event> says: ..." (a notice). A sign-in or install result is never a blocked prompt
+# any more; every line the prompt hook still answers by blocking (a refusal, the status answer) starts with these words.
+NOT_ERROR_HEAD = "This is not an error. datastash answered this line itself:"
+SIGNED_IN_HEAD = "Signed in. Nothing more to do."  # XLI-530 item 2: the one success block, first words
+SIGNED_IN_COMPUTER = "Computer: {computer}"
+SIGNED_IN_AGENT = "Agent: {agent}"
+SIGNED_IN_NO_AGENT = "Agents: each project folder you open gets its own agent by itself."
+# XLI-530 item 1: a sign-in typed on a computer that is already signed in
+CHECKING_LOGIN_LINE = "Checking this computer's sign-in."
+ALREADY_AS_LINE = "Already signed in as {agent} on {computer}."
+ALREADY_ON_LINE = "Already signed in on {computer}."
+ALREADY_SAME_TAIL = "Nothing changed; nothing more to do."
+SWITCH_OTHER_TAIL = ("It signed in with a different email. Nothing changed. To switch this computer to the email you just "
+                     "typed, type the same line again within 10 minutes.")
+SWITCH_UNKNOWN_TAIL = ("Nothing changed. Only if that is another datastash account and you want to switch to it, type the "
+                       "same line again within 10 minutes.")
+SWITCH_WINDOW = 600
+# XLI-530 item 2: never nothing: a typed sign-in line the checker could not confirm, or one still running at the turn's end
+NOT_CONFIRMED_LINE = ("Not done: datastash could not confirm that you typed that line in this session, so nothing was "
+                      "sent. Type it again here.")
+STILL_CHECKING_LINE = "Still checking that line. Its result shows here at your next message."
 
 
 def sync_email_of(text):
@@ -21946,6 +22006,110 @@ def install_email_of(text):
 def sync_code_of(text):
     m = SYNC_CODE_RE.fullmatch(text) if isinstance(text, str) and len(text) <= 80 else None
     return m.group(1) if m else None
+
+
+BARE_EMAIL_RE = re.compile(r"\s*(" + EMAIL_RE + r")\s*[.]?\s*")
+BARE_CODE_RE = re.compile(r"\s*(\d{6})\s*")
+
+
+def _switch_ask_file():
+    return os.path.join(STATE, "signin-switch-ask.json")  # {"salt", "h", "until"}: the open switch question (XLI-530)
+
+
+def _code_req_computer():
+    return os.path.join(STATE, "email-code-computer.json")  # XLI-530 item 4: this computer's open code request
+
+
+def bare_email_of(text, own=None):
+    """XLI-530 item 3: the person's whole prompt is just an email, on a computer nothing here signs in (the session start
+    asked for it): that email, lower case, else None. On a signed-in computer an email alone is an ordinary prompt."""
+    m = BARE_EMAIL_RE.fullmatch(text) if isinstance(text, str) and len(text) <= 300 else None
+    if not m or not not_signed_in(own):
+        return None
+    return m.group(1).strip().lower()
+
+
+def _open_code_req(sid):
+    """This session's open code request, else this computer's (XLI-530 item 4: a session restarted between the email and
+    the code finishes it with no new code), else None. Never a lapsed one."""
+    for p in ((_code_req_path(sid),) if sid else ()) + (_code_req_computer(),):
+        req = _read_private_json(p)
+        if isinstance(req, dict) and isinstance(req.get("device_code"), str) and isinstance(req.get("waiting"), str) \
+                and _num_ok(req.get("until")) and req["until"] >= time.time():
+            return req
+    return None
+
+
+def bare_code_of(text, sid):
+    """XLI-530 item 3: the person's whole prompt is just 6 digits while a code request is open on this computer: that
+    code, else None."""
+    m = BARE_CODE_RE.fullmatch(text) if isinstance(text, str) and len(text) <= 80 else None
+    return m.group(1) if m and _open_code_req(sid) is not None else None
+
+
+def _email_digest(email, salt):
+    return hashlib.sha256(f"datastash-login-email-v1:{salt}:{email.strip().lower()}".encode()).hexdigest()
+
+
+def _login_email_matches(email):
+    """XLI-530 item 1: True when this computer's login signed in with this email, False when with another one, None when
+    not known (a login from before 1.0.94, or a fleet key). Only a salted digest is kept on this computer, never the email."""
+    rec = read_json(EMAIL_LOGIN_FILE, {})
+    e = rec.get("email") if isinstance(rec, dict) else None
+    if not (isinstance(e, dict) and isinstance(e.get("salt"), str) and isinstance(e.get("h"), str)):
+        return None
+    return hmac.compare_digest(_email_digest(email, e["salt"]), e["h"])
+
+
+def _login_still_good():
+    """XLI-530 item 1: False only when datastash says this computer's login has ended (then a new sign-in is right);
+    True when it works or datastash can't be reached (nothing changes either way)."""
+    tok = login_token()
+    if not tok:
+        return login_present()  # a refused refresh removed the login; no answer keeps it
+    try:
+        http("GET", COMPUTERS_PATH, key=tok, timeout=10)
+    except ApiError as e:
+        return e.status != 401
+    except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
+        return True
+    finally:
+        tok = None
+    return True
+
+
+def signin_guard(email, here=None):
+    """XLI-530 item 1, the one check every email sign-in path runs before it asks for a code (email_sign_in_start: the
+    typed dds sync EMAIL, the install with an email, the bare email): on a computer already signed in, the same email
+    changes nothing (no new grant, no new sign-in record, no _save_login), every time; another email, or one this
+    computer can't tell, asks one fixed question, and only the same line typed again within 10 minutes signs in anew.
+    None: go on with the sign-in. Else the person's lines."""
+    if not login_present() or not _login_still_good():
+        _drop(_switch_ask_file())
+        return None
+    computer = _device_name()
+    a = None
+    try:
+        a = agent_for(os.path.realpath(here)) if isinstance(here, str) and here else None
+    except Exception:  # noqa: BLE001  the line still says which computer
+        a = None
+    head = (ALREADY_AS_LINE.format(agent=disp(a["name"]), computer=computer) if isinstance(a, dict) and a.get("name")
+            else ALREADY_ON_LINE.format(computer=computer))
+    same = _login_email_matches(email)
+    if same is True:
+        _drop(_switch_ask_file())
+        return [f"{head} {ALREADY_SAME_TAIL}"]
+    ask = _read_private_json(_switch_ask_file())
+    if isinstance(ask, dict) and isinstance(ask.get("salt"), str) and isinstance(ask.get("h"), str) \
+            and _num_ok(ask.get("until")) and ask["until"] >= time.time() \
+            and hmac.compare_digest(_email_digest(email, ask["salt"]), ask["h"]):
+        _drop(_switch_ask_file())
+        return None  # the person's own second typed line: the switch they were asked about
+    salt = secrets.token_hex(8)
+    ensure_dirs()
+    write_private(_switch_ask_file(), json.dumps({"salt": salt, "h": _email_digest(email, salt),
+                                                "until": int(time.time()) + SWITCH_WINDOW}))
+    return [f"{head} {SWITCH_OTHER_TAIL if same is False else SWITCH_UNKNOWN_TAIL}"]
 
 
 def email_login():
@@ -22006,10 +22170,14 @@ def code_limit_line(e):
     return CODE_LIMIT_LINE.format(what=what, whose=" " + who.group(1).lower() if who else "", wait=wait)
 
 
-def email_sign_in_start(sid, email):
+def email_sign_in_start(sid, email, here=None):
     """The person's own typed `datastash sync <email>`: file this computer's own request and ask for one code, bound to
     this session. Lines for the person: XLI-488: "Check your email" only once datastash took the request, else why not
-    (the code limit in one line, with when to try again)."""
+    (the code limit in one line, with when to try again). XLI-530: a computer already signed in goes through
+    signin_guard first: no request is filed and no code asked for unless the guard lets it."""
+    held = signin_guard(email, here)
+    if held is not None:
+        return held
     try:
         w = _post_json(EMAIL_WAIT_PATH, dict(_computer(), email=email))
         waiting = w.get("device_code")
@@ -22024,13 +22192,17 @@ def email_sign_in_start(sid, email):
     if not isinstance(dev, str) or not dev.startswith("dsdc_"):
         return [SIGN_IN_FAILED_LINE]
     ensure_dirs()
-    write_private(_code_req_path(sid), json.dumps({"device_code": dev, "waiting": waiting,
-                                                   "until": int(time.time()) + EMAIL_CODE_LIFE}))
+    salt = secrets.token_hex(8)
+    req = json.dumps({"device_code": dev, "waiting": waiting, "until": int(time.time()) + EMAIL_CODE_LIFE,
+                      "email": {"salt": salt, "h": _email_digest(email, salt)}})
+    write_private(_code_req_path(sid), req)
+    write_private(_code_req_computer(), req)  # XLI-530 item 4: a restarted session finishes it with the same code
     return [_plain_typed(CHECK_EMAIL_LINE)]  # a hook line shows no markdown
 
 
-def _pick_up_login(waiting):
-    """This computer's own grant, once its code was right: a few quick polls of its own request. True when saved."""
+def _pick_up_login(waiting, email=None):
+    """This computer's own grant, once its code was right: a few quick polls of its own request. True when saved.
+    XLI-530: email is the request's salted digest of the email it was asked for (kept for signin_guard)."""
     for _ in range(6):
         try:
             got = _post_json(DEVICE_TOKEN_PATH, {"device_code": waiting})
@@ -22048,13 +22220,15 @@ def _pick_up_login(waiting):
         with _login_lock():
             _save_login(rt, at, got.get("expires_in"), got.get("answer_key"), got.get("grant_id"))
         rt = at = None
-        write_private(EMAIL_LOGIN_FILE, json.dumps({"at": int(time.time())}))
+        write_private(EMAIL_LOGIN_FILE, json.dumps(dict({"at": int(time.time())}, **(
+            {"email": {"salt": email["salt"], "h": email["h"]}} if isinstance(email, dict)
+            and isinstance(email.get("salt"), str) and isinstance(email.get("h"), str) else {}))))
         _change_signin(SIGNIN_DEVICE, "email sign-in")
         return True
     return False
 
 
-LOGIN_SYNC_FAILED_LINE = "Not done: datastash could not be reached. Type **datastash sync** again in a minute."
+LOGIN_SYNC_FAILED_LINE = "Not done: datastash could not be reached. Type **dds sync** again in a minute."
 
 
 def login_sync(sid, here, typed):
@@ -22120,9 +22294,8 @@ def login_typed_sync():
 def email_sign_in_code(sid, code, name, here):
     """The person's own typed `datastash sync <code>`: send it with THIS session's code request, pick this computer's
     login up, then set this folder's agent up on it. Lines for the person."""
-    req = _read_private_json(_code_req_path(sid))
-    if not isinstance(req, dict) or not isinstance(req.get("device_code"), str) or not isinstance(req.get("waiting"), str) \
-            or not _num_ok(req.get("until")) or req["until"] < time.time():
+    req = _open_code_req(sid)  # XLI-530 item 4: this session's request, else this computer's
+    if req is None:
         return [NO_CODE_ASKED_LINE]
     try:
         _post_json(EMAIL_CODE_PATH, {"device_code": req["device_code"], "code": code})
@@ -22133,15 +22306,31 @@ def email_sign_in_code(sid, code, name, here):
     except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
         return [SIGN_IN_FAILED_LINE]
     _drop(_code_req_path(sid))
-    if not _pick_up_login(req["waiting"]):
+    _drop(_code_req_computer())
+    if not _pick_up_login(req["waiting"], req.get("email")):
         return [SIGN_IN_FAILED_LINE]
     login_typed_sync()
     clear_connector_auth_mark(True)  # XLI-434: new and resumed sessions connect with this login, no /mcp step
+    return [signed_in_block(sid, name, here)]
+
+
+def signed_in_block(sid, name, here):
+    """XLI-530 item 2: the one success block after an accepted code: signed in, this computer, this folder's agent, and
+    nothing more to do (the connector's tools at the next session, in one line), then the onboarding lines. An agent set
+    up that did not finish says so in its own line under the block; the sign-in itself stands."""
+    lines = [SIGNED_IN_HEAD, SIGNED_IN_COMPUTER.format(computer=_device_name())]
     if not name:
-        return [DONE_LINE + " This computer is signed in. " + NEXT_SESSION_LINE
-                + " Type **/datastash:install** in an agent's folder."]
+        lines.append(SIGNED_IN_NO_AGENT)
+        return "\n".join(lines + [NEXT_SESSION_LINE])
     line = login_install(name, here)
-    return [with_onboarding(line, sid, NEXT_SESSION_LINE) if _login_done(line) else line]
+    if not _login_done(line):
+        return "\n".join(lines + [line, NEXT_SESSION_LINE])
+    try:
+        a = agent_for(os.path.realpath(here))
+    except Exception:  # noqa: BLE001
+        a = None
+    lines.append(SIGNED_IN_AGENT.format(agent=disp(a["name"]) if isinstance(a, dict) and a.get("name") else name))
+    return "\n".join(lines + [NEXT_SESSION_LINE] + onboard_lines(sid))
 
 
 class _FolderSetupLock:
@@ -23381,6 +23570,9 @@ def login_step_prompt(inp, shape, prompt):
     """UserPromptSubmit: `datastash sync <email>` or `datastash sync <code>` (whole prompt), handed to the checker.
     (line, AI note, block) or None."""
     email, code = sync_email_of(prompt), sync_code_of(prompt)
+    if not email and not code:  # XLI-530 item 3: just the email, then just the code
+        email = bare_email_of(prompt, _own(inp)) if BARE_EMAIL_RE.fullmatch(prompt) else None  # cheap test first
+        code = None if email else bare_code_of(prompt, shape[0])
     if not email and not code:
         if onboard_phrase(prompt) == "sync" and email_login():
             # XLI-494: on an emailed-code login the plugin does the typed sync itself (its connector's tools come only
@@ -23391,9 +23583,10 @@ def login_step_prompt(inp, shape, prompt):
     if email in EXAMPLE_EMAILS:  # XLI-470: one line, nothing started or sent
         return EXAMPLE_EMAIL_LINE, None, True
     if email:
-        ok = start_check(shape, "sync_email", prompt, {"email": email})
+        first = CHECKING_LOGIN_LINE if login_present() else ASKING_CODE_LINE  # XLI-530: signed in: the guard answers
+        ok = start_check(shape, "sync_email", prompt, {"email": email, "here": project_of(inp)})
         # XLI-427: the person's line comes from the hook itself (systemMessage), never only from the model
-        return (ASKING_CODE_LINE, LOGIN_SHOWN_AI.format(line=ASKING_CODE_LINE), False) if ok else None
+        return (first, LOGIN_SHOWN_AI.format(line=first), False) if ok else None
     name, here = None, project_of(inp)
     try:
         kind, got = auto_name(here, this_session(inp), session_name=_session_name(inp))
@@ -23444,6 +23637,7 @@ def login_step_verify(rec, pending=None):
                 time.sleep(0.2)
         if entry is None:
             log("status", f"verify: no typed entry for {rec['kind']}")
+            add_outcome(sid, NOT_CONFIRMED_LINE)  # XLI-530 item 2: a fixed line, never nothing
             return 0
         # the same step: a Stop hook already waiting on it keeps waiting (a new time would read as a step handed over
         # while it ran); only a mark taken down meanwhile (the late look, XLI-430) goes up with the time now
@@ -23465,7 +23659,7 @@ def login_step_verify(rec, pending=None):
         write_private(_turn_path(sid, ".cmd"), "1")
         data = rec.get("data") or {}
         if rec["kind"] in ("sync_email", "install_email"):
-            lines = email_sign_in_start(sid, data.get("email"))
+            lines = email_sign_in_start(sid, data.get("email"), data.get("here"))
         elif rec["kind"] == "sync_code":
             lines = email_sign_in_code(sid, data.get("code"), data.get("name"), data.get("here"))
         elif rec["kind"] == "login_sync":
@@ -23550,6 +23744,7 @@ def login_step_wait(sid, limit=LOGIN_STEP_WAIT):
         except OSError:
             return  # the plugin's folder is gone (an uninstall): nothing more to wait for
         time.sleep(0.2)
+    return "timeout"  # XLI-530: the step is still running
 
 
 # --- XLI-419 (plugin 1.0.40): the fleet key. The person, in their own signed-in session, types
@@ -23575,7 +23770,7 @@ FLEET_UNITS = {"m": 60, "h": 3600, "d": 86400, "w": 7 * 86400}
 FLEET_USAGE_LINE = ("Not done. Type **datastash fleet-key create NAME** (optional **--expires 1d**), "
                     "**datastash fleet-key list** or **datastash fleet-key revoke NAME**. A name is lower-case letters, "
                     "digits or dashes.")
-FLEET_NO_LOGIN_LINE = "Not done: this computer is not signed in. Type **datastash sync you@email.com** first."
+FLEET_NO_LOGIN_LINE = "Not done: this computer is not signed in. Type **dds sync you@email.com** first."
 FLEET_NO_AGENT_LINE = "Not done: this computer has no datastash agent to sign with yet. Type **/datastash:install** first."
 FLEET_FAILED_LINE = "Not done: datastash could not be reached. Try again in a minute."
 FLEET_SHOWN_LINES = ("Fleet key **{name}** made{until}. This is the only time it is shown:\n\n{key}\n\n"
@@ -23584,7 +23779,7 @@ FLEET_SHOWN_LINES = ("Fleet key **{name}** made{until}. This is the only time it
                      "To stop it: **datastash fleet-key revoke {name}**.")
 FLEET_JOINED_LINE = "This machine joined the fleet **{fleet}** and is signed in to datastash."
 FLEET_REFUSED_LINE = ("This machine's fleet key did not sign it in (wrong, revoked or expired). Ask for a new one, or "
-                      "type **datastash sync you@email.com**.")
+                      "type **dds sync you@email.com**.")
 FLEET_FILE_OPEN_LINE = ("The fleet key file ~/.config/datastash/fleet.key can be read by others, so it was not used. "
                         "Run: chmod 600 ~/.config/datastash/fleet.key")
 
@@ -24098,7 +24293,7 @@ NOTHING_DELETED_AI = (f"{CMD_NOTE}: the person did not answer yes to the uninsta
                       "nothing and closed the question; it showed them \"Nothing was deleted.\" Answer their message "
                       "as usual and say nothing more about the uninstall unless they ask.")
 DELETING_LINE = "Deleting everything."
-UNINSTALL_SIGN_IN_LINE = ("Not done: this computer is not signed in to datastash. Type **datastash sync you@email.com**, "
+UNINSTALL_SIGN_IN_LINE = ("Not done: this computer is not signed in to datastash. Type **dds sync you@email.com**, "
                           "then **/datastash:uninstall** again. Nothing was deleted.")
 UNINSTALL_FLEET_LINE = ("Not done: this machine joined with a fleet key, so it can't delete everything. Type "
                         "**/datastash:uninstall** on your own computer. Nothing was deleted.")
@@ -24122,7 +24317,7 @@ UNINSTALL_RESUME_WAITS = (2, 5, 10, 20)  # seconds before each automatic resume 
 _un_sleep = time.sleep  # TEST SEAM
 REMOVE_USAGE_LINE = "Not done. Type **datastash remove NAME** with the agent's name, like **datastash remove builder**."
 REMOVE_FAILED_LINE = "Not done: datastash could not be reached. Try again in a minute."
-REMOVE_SIGN_IN_LINE = ("Not done: this computer is not signed in to datastash. Type **datastash sync you@email.com** "
+REMOVE_SIGN_IN_LINE = ("Not done: this computer is not signed in to datastash. Type **dds sync you@email.com** "
                        "first. Nothing was removed.")
 REMOVE_DONE_LINE = "**{name}** is removed from datastash."
 UNINSTALL_STEP_KINDS = ("uninstall_all", "agent_remove")
@@ -24565,7 +24760,7 @@ def remove_prompt(inp, shape, prompt):
 # removed, its sign-in copied, its fleet key revoked...): the fact is kept here, and the next session start says it once.
 SIGNED_OUT_FILE = os.path.join(CONF, "signed-out.json")  # {"at", "why"}: this computer was signed out at datastash
 SIGNED_OUT_SELF_LINE = ("This computer is signed out ({why}, {day}). To bring it back, type "
-                        "**datastash sync you@email.com**.")
+                        "**dds sync you@email.com**.")
 
 
 def note_signed_out(body):
@@ -24611,7 +24806,7 @@ def signed_out_self_line(inp):
 # tool removed, DATASTASH_NO_CREDS=1 set later, or the user's credential key lost). The file is still there, so the
 # login looks present, but no token comes back: say plainly, once per session, that one typed sign-in fixes it.
 CREDS_LOCKED_LINE = ("This computer's datastash sign-in is saved encrypted, and systemd-creds can't open it here any more. "
-                     "Type **datastash sync you@email.com** once to sign this computer in again.")
+                     "Type **dds sync you@email.com** once to sign this computer in again.")
 
 
 def creds_locked():
@@ -24663,7 +24858,7 @@ def signed_out_setup_rows(rows):
                 continue
             row = {k: old.get(k, "") for k in SETUP_COLUMNS}
             row["registered"] = f"signed out {_day_of(c.get('signed_out_at'))} ({_plain_cell(c.get('why'), 60) or 'signed out'})"
-            row["next step"] = (f"type datastash sync you@email.com on {name}, or datastash computer remove {name}")
+            row["next step"] = (f"type dds sync you@email.com on {name}, or datastash computer remove {name}")
             row["who does it"] = "the person"
             if row != {k: old.get(k, "") for k in SETUP_COLUMNS}:
                 out.append(row)
@@ -25824,6 +26019,8 @@ def command_prompt(inp):
         if line:  # XLI-492: the Done line's first line, then the onboarding lines under it
             head, nl, rest = line.partition("\n")
             line = f"{head} {ALREADY_SIGNED_IN_LINE}{nl}{rest}"
+            if not block:  # XLI-530 item 2: the note names the line as shown
+                ai = LOGIN_SHOWN_AI.format(line=_plain_typed(line))
         return (line or ALREADY_SIGNED_IN_LINE), ai, block
     im = INSTALL_RE.fullmatch(prompt)
     if im and im.group(1) is not None:  # XLI-470: not an email: one line, nothing done (never a name)
@@ -25900,7 +26097,9 @@ def _install_prompt(inp, shape, base):
     if email_login():  # card 1: this computer's emailed-code login: the plugin installs on it, no connector
         hours_kick()  # XLI-492: the onboarding after Done, as every install
         if own is not None and read_key(own["slug"]) and read_json(_made_path(here), None) is None:
-            return with_onboarding(DONE_LINE, sid), None, True
+            # XLI-530 item 2: shown as the plugin's own line (a notice), never as a blocked prompt
+            line = with_onboarding(DONE_LINE, sid)
+            return line, LOGIN_SHOWN_AI.format(line=_plain_typed(line)), False
         # XLI-518 (515 review M1): a folder the session start set up by itself goes to the checker too, so the person's
         # own typed install (proved typed) clears the "made" record and the agent is never unlinked later
         if not start_check(shape, "login_install", prompt, {"name": name, "here": here}):
@@ -29957,7 +30156,7 @@ EST_ON_SAYING = "Turning estimates on your cards on."
 EST_OFF_SAYING = "Turning estimates on your cards off."
 EST_ON_DONE = f"Estimates on your cards: on. Each card gets one \"{EST_COMMENT_TITLE}\" comment, kept up to date."
 EST_OFF_DONE = "Estimates on your cards: off. Nothing more is written on your cards."
-EST_ONOFF_NO_LOGIN = "Not done: this computer is not signed in to datastash. Type **datastash sync you@email.com** first."
+EST_ONOFF_NO_LOGIN = "Not done: this computer is not signed in to datastash. Type **dds sync you@email.com** first."
 EST_ONOFF_FAILED = "Not done: datastash could not save it just now. Type it again in a minute."
 # XLI-497 step 1: while datastash says estimates are off (its GET answers estimates: "off"), the plugin shows only this
 # line: no figures, no Estimates rows, no card comments, no C23 in the checklist. Its last answer is kept on this computer.
@@ -31476,8 +31675,9 @@ SETUP_ROW_TRIES = 8  # the background write's tries
 SETUP_ROW_RETRY_SECONDS = float(os.environ.get("DATASTASH_SETUP_ROW_RETRY_SECONDS", "15"))
 WHO_TIMEOUT = 4  # the prompt hook has 10 s
 SETUP_CACHE_MAX = 7 * 86400
-NOT_SIGNED_IN_LINE = ("This computer is not signed in to datastash, so this folder's agent is not set up yet. Type "
-                      "**datastash sync you@email.com** on every machine you are using.")  # card 1
+# XLI-530 item 3: installing starts the sign-in: the first session asks for just the email, then just the code
+NOT_SIGNED_IN_LINE = ("This computer is not signed in to datastash yet. To sign in, type your email address here (just "
+                      "the email). datastash emails you a 6-digit code; then type just the code.")
 NOT_SIGNED_IN_AI = (f"{SETUP_NOTE}: this folder has no datastash agent yet and this computer is not signed in to "
                     "datastash, so the plugin set nothing up and tried nothing. Never register an agent, get a key or "
                     "sign anything in yourself. Tell the person exactly this line, word for word, once: "
@@ -31512,7 +31712,7 @@ FULL_DDS = (
         ("A3", "The computer is unlocked: the person typed **datastash sync** once per OS user per machine.", "sync",
          "type **datastash sync** in this session", "the person"),
         ("A4", "This computer is signed in to datastash.", "signed_in",
-         "type **datastash sync you@email.com** on every machine you are using", "the person"))),  # XLI-477: no A5 (clean sessions is not an item to adopt)
+         "type **dds sync you@email.com** on every machine you are using", "the person"))),  # XLI-477: no A5 (clean sessions is not an item to adopt)
     ("B. Running, automatic once set up", (
         ("B6", "Wake: the inbox listener runs, so messages wake the agent. No polling crons.", "listener",
          "restart this session at the next seam", "the agent"),
@@ -31551,6 +31751,10 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.94": ("Sign-in can no longer break: a second sign-in on a signed-in computer changes nothing and says who it is "
+               "signed in as; after a code one block says Signed in, with the computer and your agent. If neither your key "
+               "nor the connector can read your own inbox, say so in one line; never read mail through the person's "
+               "connection. Nothing to adopt.",),
     "1.0.92": ("datastash updates itself while you run: at every session start, from your listener once an hour, and at "
                "a typed prompt after the hour; you still move to the new copy only between turns. `datastash version` "
                "shows the versions and the last check and changes nothing. Nothing to adopt.",),

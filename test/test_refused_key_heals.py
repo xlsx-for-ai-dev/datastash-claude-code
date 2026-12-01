@@ -396,7 +396,7 @@ class NoReplace(Heal):
         self.assertEqual((self.spawned, self.calls), ([], []))
         (kind, text), = self.doctor()
         self.assertEqual(kind, "problem")
-        self.assertIn("**datastash sync you@email.com**", text)
+        self.assertIn("**dds sync you@email.com**", text)
         self.assertNotIn(RECITE, text)
 
     def test_not_reached_or_5xx_replaces_nothing(self):
@@ -537,7 +537,7 @@ class NoSentence(Heal):
         a = {"name": NAME, "slug": NAME}
         for kind in ("dead", "missing", "haskey", "keyfailed"):
             self.assertNotIn(RECITE, ds.notice_text(kind, agent=a), kind)
-        self.assertIn("**datastash sync you@email.com**", ds.notice_text("dead", agent=a))  # not signed in
+        self.assertIn("**dds sync you@email.com**", ds.notice_text("dead", agent=a))  # not signed in
         self.signed_in()
         self.assertIn("nothing to do on this signed-in computer", ds.notice_text("dead", agent=a))
         self.assertIn("**/datastash:install**", ds.notice_text("missing", agent=a))

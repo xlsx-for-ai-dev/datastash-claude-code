@@ -530,7 +530,7 @@ class RekeyDoctor(RefusedKey):
         (kind, text), = self.lines()
         self.assertEqual(kind, "problem")
         self.assertIn("this computer is not signed in to datastash, so the plugin can't ask for a new one", text)
-        self.assertIn("**datastash sync you@email.com**", text)  # XLI-516: one typed command
+        self.assertIn("**dds sync you@email.com**", text)  # XLI-516: one typed command
 
     def test_doctor_prints_it_and_counts_it(self):
         import io
