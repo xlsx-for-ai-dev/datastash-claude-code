@@ -89,7 +89,7 @@ class Prevention(Base515):
                                                               "until": time.time() + 600}))
         self.answers[ds.EMAIL_CODE_PATH] = (200, {"ok": True})
         self.saved.setdefault("_pick_up_login", ds._pick_up_login)
-        ds._pick_up_login = lambda w, email=None: True
+        ds._pick_up_login = lambda w, email=None, switch=None: True
         lines = ds.email_sign_in_code(sid, "123456", name, self.sub)
         self.assertTrue(any(ds.SIGNED_IN_HEAD in ln and "Agent: shop" in ln for ln in lines), lines)  # XLI-530
         self.assertNotIn(ds.AGENT_REGISTER_PATH, self.paths())

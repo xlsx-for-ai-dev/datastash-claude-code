@@ -31,9 +31,10 @@ class EveryMachine(unittest.TestCase):
         self.assertIn(LINE, ds.INSTALL_AI)
 
     def test_the_not_signed_in_setup_line(self):
-        # XLI-530 item 3: the first session asks for just the email, then just the code
-        self.assertIn("type your email address here (just the email)", ds.NOT_SIGNED_IN_LINE)
-        self.assertIn("then type just the code", ds.NOT_SIGNED_IN_LINE)
+        # XLI-530 item 3 (review 2, XPM ruling 1): the first session's one fixed ask; the code line comes after the email
+        self.assertEqual(ds.NOT_SIGNED_IN_LINE,
+                         "datastash is installed but this computer is not signed in. Type your email to sign in.")
+        self.assertIn("type just the code", ds.CHECK_EMAIL_LINE)
         self.assertIn(ds.NOT_SIGNED_IN_LINE, ds.NOT_SIGNED_IN_AI)
 
     def test_the_skill_fallback_line(self):

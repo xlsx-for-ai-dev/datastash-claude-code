@@ -3305,6 +3305,10 @@ def cmd_check(_args):
         except Exception:
             got = _late_sign_in_note(inp)
         signin["v"] = (" ".join(x for x in (joined, got[0]) if x) or None, got[1]) if joined else got
+        try:  # XLI-530 (review 2, ruling 3): a sign-out of an extra sign-in that did not go through, tried again
+            retry_pending_signouts()
+        except Exception:  # noqa: BLE001
+            pass
     t_signin = threading.Thread(target=_signin, daemon=True)
     t_signin.start()
     t0 = time.time()
@@ -3314,6 +3318,19 @@ def cmd_check(_args):
         person, ai = signin["v"] if "v" in signin else _late_sign_in_note(inp)
         if ai:
             ctx = ai + (" " + ctx if ctx else "")
+        try:  # XLI-530 (review 2, ruling 1): a computer not signed in: the one fixed ask, at once, every session start
+            ask = with_mcp_note(NOT_SIGNED_IN_LINE)
+            if not signin_ask_due(inp):
+                if waiting.get("line") == ask:
+                    waiting.pop("line")  # a compaction: this session was asked at its start
+            else:
+                if waiting.get("line") != ask:
+                    waiting["line"] = " ".join(x for x in (waiting.get("line"), ask) if x)
+                if NOT_SIGNED_IN_AI not in ctx:
+                    ctx = SIGNIN_ASK_AI + (" " + ctx if ctx else "")
+                open_signin_ask(_sid(inp))  # the showing opens the 10-minute window for just the email, then the code
+        except Exception:  # noqa: BLE001  never in the session's way
+            pass
         out = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": ctx.strip()}}
         person = " ".join(x for x in (upd, person, waiting.get("line")) if x)
         if waiting.get("welcome"):  # XLI-415: the welcome-back asks, on their own lines
@@ -3394,8 +3411,7 @@ def cmd_check(_args):
             if setup is None and setup_in_flight(project):
                 setup = LOGIN_SETTING_UP_AI  # XLI-515 C: a setup of this folder runs now (doctor says the same)
             if setup == NOT_SIGNED_IN_AI:
-                waiting["line"] = with_mcp_note(NOT_SIGNED_IN_LINE)  # XLI-508 (S45)
-                open_signin_ask(_sid(inp))  # XLI-530 (review ruling 2): the plugin asked this session for the email
+                waiting["line"] = with_mcp_note(NOT_SIGNED_IN_LINE)  # XLI-508 (S45); emit opens the ask (XLI-530)
             warn = warn + [setup or (f'{LINK_NOTE}: this session is not a datastash agent yet. To set it up, the person '
                                      "types /datastash:install in this session (the plugin does it); never register an "
                                      "agent or get a key yourself.")]
@@ -9514,7 +9530,7 @@ def cmd_prompt(args):
 
 # XLI-530 (review ruling 3): the first words of every line the prompt hook refuses with (nothing done): such a line keeps
 # its own plain first line and never gets NOT_ERROR_HEAD
-REFUSAL_HEADS = ("Not done", "Not saved", "Nothing was", "Nothing changed", "That's the example address",
+REFUSAL_HEADS = ("Not done", "Not saved", "Not sent", "Not finished", "Not removed", "Not switched", "Nothing was", "Nothing changed", "That's the example address",
                  "Your last line was still in the input box", "datastash could not", "Datastash isn't installed",
                  "This is your datastash main session, not an agent", "Type ")
 
@@ -21998,8 +22014,10 @@ ALREADY_ON_LINE = "Already signed in on {computer}."
 ALREADY_SAME_TAIL = "Nothing changed; nothing more to do."
 SWITCH_OTHER_TAIL = ("It signed in with a different email. Nothing changed. To switch this computer to the email you just "
                      "typed, type the same line again within 10 minutes.")
-SWITCH_UNKNOWN_TAIL = ("Nothing changed. Only if that is another datastash account and you want to switch to it, type the "
-                       "same line again within 10 minutes.")
+SWITCH_UNKNOWN_TAIL = KEPT_TAIL = "Nothing changed."  # XLI-530 (review 2, ruling 2): can't tell: the sign-in is kept
+# XLI-530 (review 2, ruling 3): a wanted switch whose check can't run just now: the code is not used, so it works again
+SWITCH_RETRY_LINE = ("Not switched yet: datastash could not check this computer's sign-in just now, so your code was not "
+                     "used. Type the same code again in a minute to switch.")
 SWITCH_WINDOW = 600
 # XLI-530 (review ruling 1): datastash answers whether the typed email is this computer's own account (same or not, never
 # an email), with this computer's own sign-in. It can't answer (not reached, or it did not take this computer's sign-in):
@@ -22068,6 +22086,37 @@ def signin_asked(sid):
         return False
     rec = _read_private_json(_signin_ask_path(sid))
     return isinstance(rec, dict) and _num_ok(rec.get("until")) and rec["until"] >= time.time()
+
+
+def signin_ask_due(inp):
+    """XLI-530 (review 2, XPM ruling 1): True when this session start shows the one fixed ask: a computer that is not
+    signed in (no login here, no agent with its own key, no connector sign-in seen), from local files only, so never
+    waiting on the background check or its age. Not on a compaction (the same session going on): once per session."""
+    if isinstance(inp, dict) and inp.get("source") == "compact":
+        return False
+    if login_present() or _keyed_agents() or HOOK_SIGN_IN:  # HOOK_SIGN_IN: the old hook sign-in (off) owns the start
+        return False
+    try:
+        if isinstance(inp, dict) and keyed_agent_here(project_of(inp), me=this_session(inp)):
+            return False  # XLI-385 item 4: this folder's agent works on its own key
+    except Exception:  # noqa: BLE001
+        pass
+    return signin_known() != "in"
+
+
+DECLINE_RE = re.compile(r"\s*not now[.!]?\s*", re.I)  # XLI-530 (review 2): no to the ask, for now
+DECLINED_LINE = "OK, not now. To sign in later, type **dds sync you@email.com**."
+
+
+def decline_of(text, sid):
+    """XLI-530 (review 2, ruling 1): "not now" typed while this session's ask is open (and no code request is waiting on
+    it): ends the window, so later prompts here are ordinary; the ask shows again at the next session start."""
+    return isinstance(text, str) and len(text) <= 40 and DECLINE_RE.fullmatch(text) is not None and signin_asked(sid)
+
+
+def close_signin_ask(sid):
+    if isinstance(sid, str) and re.fullmatch(SID_RE, sid):
+        _drop(_signin_ask_path(sid))
 
 
 def bare_email_of(text, own=None, sid=None):
@@ -22154,7 +22203,7 @@ def _guard_head(here):
             else ALREADY_ON_LINE.format(computer=computer))
 
 
-def signin_guard(email, here=None):
+def signin_guard(email, here=None, out=None):
     """XLI-530 item 1, the one check every email sign-in path runs before it asks for a code (email_sign_in_start: the
     typed dds sync EMAIL, the install with an email, the bare email). On a computer already signed in, datastash itself
     says whether the email is this sign-in's own account (review ruling 1: never a local note alone, so it holds for
@@ -22180,17 +22229,25 @@ def signin_guard(email, here=None):
     if state == "same":
         _drop(_switch_ask_file())
         return [f"{head} {ALREADY_SAME_TAIL}"]
+    if state != "different":
+        # XLI-530 (review 2, XPM ruling 2): an older datastash and no note of this sign-in's email: the plugin cannot
+        # tell, so it keeps the existing sign-in, every time, and offers no switch (only a switch to an email known to be
+        # different is ever made)
+        _drop(_switch_ask_file())
+        return [f"{head} {KEPT_TAIL}"]
     ask = _read_private_json(_switch_ask_file())
     if isinstance(ask, dict) and isinstance(ask.get("salt"), str) and isinstance(ask.get("h"), str) \
             and _num_ok(ask.get("until")) and ask["until"] >= time.time() \
             and hmac.compare_digest(_email_digest(email, ask["salt"]), ask["h"]):
         _drop(_switch_ask_file())
+        if isinstance(out, dict):
+            out["switch"] = "different"  # the person answered the switch question for an email known to be different
         return None  # the person's own second typed line: the switch they were asked about
     salt = secrets.token_hex(8)
     ensure_dirs()
     write_private(_switch_ask_file(), json.dumps({"salt": salt, "h": _email_digest(email, salt),
                                                 "until": int(time.time()) + SWITCH_WINDOW}))
-    return [f"{head} {SWITCH_OTHER_TAIL if state == 'different' else SWITCH_UNKNOWN_TAIL}"]
+    return [f"{head} {SWITCH_OTHER_TAIL}"]
 
 
 def email_login():
@@ -22256,7 +22313,8 @@ def email_sign_in_start(sid, email, here=None):
     this session. Lines for the person: XLI-488: "Check your email" only once datastash took the request, else why not
     (the code limit in one line, with when to try again). XLI-530: a computer already signed in goes through
     signin_guard first: no request is filed and no code asked for unless the guard lets it."""
-    held = signin_guard(email, here)
+    guard = {}
+    held = signin_guard(email, here, guard)
     if held is not None:
         return held
     try:
@@ -22274,8 +22332,9 @@ def email_sign_in_start(sid, email, here=None):
         return [SIGN_IN_FAILED_LINE]
     ensure_dirs()
     salt = secrets.token_hex(8)
-    req = json.dumps({"device_code": dev, "waiting": waiting, "until": int(time.time()) + EMAIL_CODE_LIFE,
-                      "email": {"salt": salt, "h": _email_digest(email, salt)}})
+    req = json.dumps(dict({"device_code": dev, "waiting": waiting, "until": int(time.time()) + EMAIL_CODE_LIFE,
+                           "email": {"salt": salt, "h": _email_digest(email, salt)}},
+                          **({"switch": "different"} if guard.get("switch") == "different" else {})))
     write_private(_code_req_path(sid), req)
     write_private(_code_req_computer(), req)  # XLI-530 item 4: a restarted session finishes it with the same code
     open_signin_ask(sid)  # XLI-530 (review ruling 2): the plugin asked this session for the code
@@ -22298,20 +22357,76 @@ def _new_login_same_account(access, old_grant):
     return any(isinstance(c, dict) and c.get("id") == short and c.get("state") == "signed in" for c in rows)
 
 
-def _drop_new_grant(refresh):
-    """Signs the grant just picked up out again at datastash (its own refresh token); this computer keeps its sign-in."""
+# XLI-530 (review 2, ruling 3): a grant the plugin signed out again whose sign-out did not go through: its refresh token,
+# kept private beside the login's own (the token guard's file name covers it), until a later session start's background
+# retry signs it out. {"refresh": [..]}
+def _pending_signout_file():
+    return LOGIN_REFRESH_FILE + ".pending"
+
+
+def _signout(refresh):
+    """True when datastash signed this grant out, or no longer knows it (refused as invalid); False when not reached."""
     try:
         http("POST", DEVICE_LOGOUT_PATH, body={"refresh_token": refresh}, timeout=10)
-    except (ApiError, ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
-        pass
+        return True
+    except ApiError as e:
+        return e.status in (400, 401, 403, 404)
+    except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
+        return False
 
 
-def _pick_up_login(waiting, email=None):
+def _pending_signouts():
+    rec = _read_private_json(_pending_signout_file())
+    got = rec.get("refresh") if isinstance(rec, dict) else None
+    return [r for r in got if isinstance(r, str) and re.fullmatch(REFRESH_RE, r)] if isinstance(got, list) else []
+
+
+def _keep_pending_signouts(left):
+    if left:
+        ensure_dirs()
+        write_private(_pending_signout_file(), json.dumps({"refresh": left[-20:]}))
+    else:
+        _drop(_pending_signout_file())
+
+
+def _grant_listed():
+    """XLI-530 (review 2, ruling 3): before a wanted switch's code is used, True or False when datastash answers this
+    computer's own computers list (so the same-account check after the code can run), None when it can't be read."""
+    meta, tok = _answer_meta(), login_token()
+    if meta is None or not tok:
+        return None
+    try:
+        return _new_login_same_account(tok, meta["grant_id"])
+    finally:
+        tok = None
+
+
+def _drop_new_grant(refresh):
+    """Signs the grant just picked up out again at datastash (its own refresh token); this computer keeps its sign-in.
+    XLI-530 (review 2, ruling 3): a sign-out that did not go through is kept and tried again at the next session start."""
+    if not _signout(refresh):
+        try:
+            _keep_pending_signouts(_pending_signouts() + [refresh])
+        except OSError:
+            pass
+
+
+def retry_pending_signouts():
+    """SessionStart (in the background thread): signs out the grants a failed sign-out left; each stays until it goes."""
+    left = _pending_signouts()
+    if not left:
+        return
+    _keep_pending_signouts([r for r in left if not _signout(r)])
+
+
+def _pick_up_login(waiting, email=None, switch=None):
     """This computer's own grant, once its code was right: a few quick polls of its own request. True when saved.
     XLI-530: email is the request's salted digest of the email it was asked for (kept for signin_guard). "same" when
     this computer was already signed in to that same account (review ruling 1: a sign-in typed again on a datastash that
     could not say so beforehand): the existing sign-in is kept, its agents stay attached, and the new grant is signed
-    out again; nothing is saved. "unsure" when that can't be told: the same, kept and nothing saved."""
+    out again; nothing is saved. "kept" (review 2, XPM ruling 2) on a computer already signed in, unless the person
+    answered the switch question for an email known to be different (switch) and datastash does not show the new sign-in
+    as the same account: the existing sign-in is kept and the new one signed out; nothing is saved."""
     for _ in range(6):
         try:
             got = _post_json(DEVICE_TOKEN_PATH, {"device_code": waiting})
@@ -22328,11 +22443,17 @@ def _pick_up_login(waiting, email=None):
             return False
         if login_present():  # XLI-530 (review ruling 1): never a second sign-in record of one account here
             old = _answer_meta()
-            same = _new_login_same_account(at, old["grant_id"]) if old is not None else False
-            if same is not False:
+            same = None
+            for _try in range(2 if old is not None else 0):
+                same = _new_login_same_account(at, old["grant_id"])
+                if same is not None:
+                    break
+            if old is None and switch == "different":
+                same = False  # an email known to be different, and no grant here to compare: the switch asked for
+            if same is not False or switch != "different":
                 _drop_new_grant(rt)
                 rt = at = None
-                return "same" if same else "unsure"
+                return "same" if same else "kept"
         with _login_lock():
             _save_login(rt, at, got.get("expires_in"), got.get("answer_key"), got.get("grant_id"))
         rt = at = None
@@ -22413,6 +22534,12 @@ def email_sign_in_code(sid, code, name, here):
     req = _open_code_req(sid)  # XLI-530 item 4: this session's request, else this computer's
     if req is None:
         return [NO_CODE_ASKED_LINE]
+    if req.get("switch") == "different" and login_present() and _answer_meta() is not None \
+            and _grant_listed() is None:
+        # XLI-530 (review 2, ruling 3): the switch's check can't run just now: the code is not sent, so the same code
+        # typed again (bare, within the ask, or as dds sync CODE) still switches
+        open_signin_ask(sid)
+        return [SWITCH_RETRY_LINE]
     try:
         _post_json(EMAIL_CODE_PATH, {"device_code": req["device_code"], "code": code})
     except ApiError as e:
@@ -22423,11 +22550,11 @@ def email_sign_in_code(sid, code, name, here):
         return [SIGN_IN_FAILED_LINE]
     _drop(_code_req_path(sid))
     _drop(_code_req_computer())
-    got = _pick_up_login(req["waiting"], req.get("email"))
+    got = _pick_up_login(req["waiting"], req.get("email"), req.get("switch"))
     if got == "same":  # XLI-530 (review ruling 1): already signed in to this account: nothing changed
         return [f"{_guard_head(here)} {ALREADY_SAME_TAIL}"]
-    if got == "unsure":
-        return [CHECK_FAILED_LINE]
+    if got == "kept":  # XLI-530 (review 2, ruling 2): can't tell, or not a switch the person asked for: kept
+        return [f"{_guard_head(here)} {KEPT_TAIL}"]
     if not got:
         return [SIGN_IN_FAILED_LINE]
     login_typed_sync()
@@ -23690,6 +23817,10 @@ def login_uninstall(sid, typed_at):
 def login_step_prompt(inp, shape, prompt):
     """UserPromptSubmit: `datastash sync <email>` or `datastash sync <code>` (whole prompt), handed to the checker.
     (line, AI note, block) or None."""
+    if decline_of(prompt, shape[0]):  # XLI-530 (review 2, ruling 1): "not now": the window ends, nothing else here
+        close_signin_ask(shape[0])
+        line = _plain_typed(DECLINED_LINE)
+        return line, LOGIN_SHOWN_AI.format(line=line), False
     email, code = sync_email_of(prompt), sync_code_of(prompt)
     if not email and not code:  # XLI-530 item 3: just the email, then just the code
         email = bare_email_of(prompt, _own(inp), shape[0]) if BARE_EMAIL_RE.fullmatch(prompt) else None  # cheap first
@@ -31804,12 +31935,19 @@ SETUP_ROW_RETRY_SECONDS = float(os.environ.get("DATASTASH_SETUP_ROW_RETRY_SECOND
 WHO_TIMEOUT = 4  # the prompt hook has 10 s
 SETUP_CACHE_MAX = 7 * 86400
 # XLI-530 item 3: installing starts the sign-in: the first session asks for just the email, then just the code
-NOT_SIGNED_IN_LINE = ("This computer is not signed in to datastash yet. To sign in, type your email address here (just "
-                      "the email). datastash emails you a 6-digit code; then type just the code.")
+# XLI-530 (review 2, XPM ruling 1): the one fixed ask, shown by the session start itself (its systemMessage, which Claude
+# Code shows to the person) on every session start of a computer that is not signed in; the showing opens the 10-minute
+# window in which just the email, then just the code, are the sign-in (or "not now" ends it)
+NOT_SIGNED_IN_LINE = "datastash is installed but this computer is not signed in. Type your email to sign in."
 NOT_SIGNED_IN_AI = (f"{SETUP_NOTE}: this folder has no datastash agent yet and this computer is not signed in to "
                     "datastash, so the plugin set nothing up and tried nothing. Never register an agent, get a key or "
-                    "sign anything in yourself. Tell the person exactly this line, word for word, once: "
-                    f"\"{NOT_SIGNED_IN_LINE}\"")
+                    "sign anything in yourself, and never supply or suggest an email. The plugin has already shown the "
+                    f"person this line itself: \"{NOT_SIGNED_IN_LINE}\" Do not repeat it unless the person asks how to "
+                    "sign in; then say exactly that line. If they type their email, the plugin itself answers it.")
+SIGNIN_ASK_AI = ("datastash note: this computer is not signed in to datastash. Never sign anything in, register an agent "
+                 "or get a key yourself, and never supply or suggest an email. The plugin has already shown the person "
+                 f"this line itself: \"{NOT_SIGNED_IN_LINE}\" Do not repeat it unless the person asks how to sign in; "
+                 "then say exactly that line. If they type their email, the plugin itself answers it.")
 SETTING_UP_AI = (f"{SETUP_NOTE}: this folder has no datastash agent yet; this computer is signed in, so the plugin sets "
                  "it up itself (its steps come as a datastash note). Never register an agent or get a key in any other "
                  "way.")
@@ -32521,9 +32659,9 @@ def no_agent_setup_note(inp, project, me):
     k = signin_known()
     if k == "in":
         return SETTING_UP_AI
-    if k == "out":
-        return None if _keyed_agents() else NOT_SIGNED_IN_AI
-    return CHECKING_AI
+    if _keyed_agents():
+        return None if k == "out" else CHECKING_AI
+    return NOT_SIGNED_IN_AI  # XLI-530 (review 2, ruling 1): at once, never waiting on the background check
 
 
 def _keyed_agents():
