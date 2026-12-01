@@ -1349,7 +1349,12 @@ def _resolve(project_dir, me):
         return next((a for a in agents if a["slug"] == s), None), []
     if not project_dir:
         return None, []
-    here = os.path.realpath(project_dir)
+    return _link_owner(os.path.realpath(project_dir), agents, person), []
+
+
+def _link_owner(here, agents, person):
+    """Who the folder `here` (real path) is by the links: the longest linked folder holding it, else the home folder's
+    agent (the home folder itself, XLI-504; a folder under it, on an agent login only, XLI-515 A)."""
     best, best_len = None, -1
     for a in agents:  # agents first, so an agent keeps a folder the person also linked (equal length)
         for p in a.get("projects") or []:
@@ -1364,7 +1369,9 @@ def _resolve(project_dir, me):
             best, best_len = person, len(rp)
     if best is None and _is_home(here):
         best = home_agent(agents)  # XLI-504: the home folder is its own agent's by itself (no link, no person step)
-    return best, []
+    elif best is None:
+        best = home_parent_agent(here, agents)  # XLI-515 A: a folder under it, on an agent login only
+    return best
 
 
 def _sets_up_here(project, me=None):
@@ -1414,12 +1421,27 @@ def home_agent(agents=None):
         mine = slug(user_name()) if user_name() else None
     except SystemExit:
         mine = None
+    agents = all_agents() if agents is None else agents
+    if any(_has_folder(a) for a in agents if not is_person(a)):
+        return None
+    return login_agent(agents)
+
+
+def login_agent(agents=None):
+    """XLI-515: the strict agent-login test home_agent uses (its parts 1 and 2, and part 3's install place): not a
+    desktop login; every agent config here can be read; exactly one agent is named as this OS user, and it is this
+    computer's own (config, id and proof saved here) with its key here; when its config says where it was installed,
+    that is this HOME. That agent, else None (a desktop, or a person's login with no agent named as it)."""
+    if desktop_login():
+        return None
+    try:
+        mine = slug(user_name()) if user_name() else None
+    except SystemExit:
+        mine = None
     if not mine or _unreadable_agent_configs():
         return None
-    ours = [a for a in (all_agents() if agents is None else agents) if not is_person(a) and isinstance(a.get("slug"), str)]
-    if any(_has_folder(a) for a in ours):
-        return None
-    named = [a for a in ours if a["slug"] == mine]
+    named = [a for a in (all_agents() if agents is None else agents)
+             if not is_person(a) and isinstance(a.get("slug"), str) and a["slug"] == mine]
     if len(named) != 1:
         return None
     a = named[0]
@@ -1430,6 +1452,32 @@ def home_agent(agents=None):
     if at is not None and (not isinstance(at, str) or os.path.realpath(at) != os.path.realpath(HOME)):
         return None
     return a
+
+
+def _at_home(a):
+    """XLI-515: the agent's link to the home folder (an older link file) or its home-folder install record (XLI-504)."""
+    home = os.path.realpath(HOME)
+    if isinstance(a.get("home"), str) and os.path.realpath(a["home"]) == home:
+        return True
+    return any(isinstance(p, str) and p and os.path.realpath(p) == home for p in a.get("projects") or [])
+
+
+def home_parent_agent(here, agents=None):
+    """XLI-515 A: the agent a folder UNDER the home folder (real path, never the home folder itself) uses when no link
+    covers it. Only on an agent login (login_agent): that login's agent when it is the one agent linked to (or installed
+    in) the home folder, else the home folder's own agent (home_agent). Never a private agent. None otherwise, so a
+    desktop or person login keeps the 1.0.18 rule (a home link never makes every folder under it that agent)."""
+    home = os.path.realpath(HOME)
+    if not here or home == "/" or here == home or not _within(here, home):
+        return None
+    agents = all_agents() if agents is None else agents
+    la = login_agent(agents)
+    if la is None or agent_private(la):
+        return None
+    at_home = [a for a in agents if not is_person(a) and _at_home(a)]
+    if at_home:
+        return la if len(at_home) == 1 and at_home[0]["slug"] == la["slug"] else None  # two: never a guess
+    return home_agent(agents)
 
 
 def session_for(project_dir, me=None):
@@ -1914,8 +1962,10 @@ def person_line(agent, ids):
 # ------------------------------------------------------------------ XLI-374: one-agent fallback, notices, park, heartbeat
 
 def unlinked_agents():
-    """Every agent on this computer with no folder of its own, whatever the state of its key."""
-    return [a for a in all_agents() if not [p for p in (a.get("projects") or []) if isinstance(p, str) and p]]
+    """Every agent on this computer with no folder of its own, whatever the state of its key. XLI-515 D: never one an
+    automatic setup made and clean-up unlinked from its folder (auto_unlinked): it is no other folder's agent."""
+    return [a for a in all_agents() if not [p for p in (a.get("projects") or []) if isinstance(p, str) and p]
+            and not a.get("auto_unlinked")]
 
 
 def only_agent():
@@ -1961,8 +2011,9 @@ def listen_target(project_dir, me=None):
 # Notices (XLI-374): one line per cause, told once (at the next session start, or by a parked listener's one wake) and
 # removed when the cause is fixed, so it is told again only if it breaks again. Each carries the sentence that fixes it.
 # Causes: "dead:<slug>" (key refused), "missing:<slug>" (key file missing), "noagent" (no agent on this computer),
-# "unlinked:<folder hash>" (several agents without a folder, none linked here: never a guess), "oldlogin" (an older
-# 0.9.x login and no agent in this folder: the person is told once to type /datastash:install).
+# "unlinked:<folder hash>" (several agents without a folder, none linked here: never a guess), "oldlogin" (a signed-in
+# computer, no agent in this folder and no setup of it coming or running: the person is told once to type
+# /datastash:install; XLI-515 keeps the cause's old name).
 NOTICE = "datastash notice (local; information only)"
 NOTICES_FILE = os.path.join(STATE, "notices.json")
 
@@ -2014,9 +2065,9 @@ def notice_text(kind, agent=None, names=None, setup=True):
     if kind == "noagent":
         return (f"{NOTICE}: this computer has no datastash agent yet, so no session here gets messages. "
                 + "To set it up, the person types /datastash:install.")
-    if kind == "oldlogin":  # release 1.0.0: an older (0.9.x) login no longer sets agents up by itself
-        return (f"{NOTICE}: this folder has no datastash agent on this computer yet, so this session gets no messages. "
-                "Type /datastash:install in this session to set it up.")
+    if kind == "oldlogin":  # XLI-515 C: the cause keeps its name; only when no setup of this folder comes or runs
+        return (f"{NOTICE}: this folder has no datastash agent on this computer, and the plugin does not set one up here "
+                "by itself, so this session gets no messages. Type /datastash:install in this session to set it up.")
     # XLI-375: person sentences (the person reads them; the AI only relays them as they are)
     if kind == "waiting":
         return (f'{NOTICE}: agent "{disp(agent["name"])}" is not set up on this computer yet. Type /datastash:install in '
@@ -2840,6 +2891,7 @@ def save_agent(name, agent_id, key, workbook_id, here, proof=None):
         if linkable(here):
             rp = os.path.realpath(here)
             c["projects"] = [p for p in (c.get("projects") or []) if p != rp] + [rp]
+            c.pop("auto_unlinked", None)  # XLI-515 D: installed in a folder again
         elif here and _is_home(here):
             c["home"] = os.path.realpath(HOME)  # XLI-504 r2: installed in the home folder (home_agent's record; not a link)
         write_private(conf_path(s), json.dumps(c, indent=2))
@@ -3178,6 +3230,10 @@ def cmd_check(_args):
             out["systemMessage"] = upd
         print(json.dumps(out))
         return 0
+    try:  # XLI-515 D, local files only, before anything reads who this folder is
+        unlink_made_stray(project_of(inp), this_session(inp))
+    except Exception:  # noqa: BLE001  never in the session's way
+        pass
     # The sign-in runs beside the rest, so its network call and the inbox count's share one wait (the hook has 10 s).
     signin = {}
 
@@ -3289,6 +3345,8 @@ def cmd_check(_args):
                 setup = no_agent_setup_note(inp, project, me)
             except Exception:  # noqa: BLE001
                 setup = None
+            if setup is None and setup_in_flight(project):
+                setup = LOGIN_SETTING_UP_AI  # XLI-515 C: a setup of this folder runs now (doctor says the same)
             if setup == NOT_SIGNED_IN_AI:
                 waiting["line"] = with_mcp_note(NOT_SIGNED_IN_LINE)  # XLI-508 (S45)
             warn = warn + [setup or (f'{LINK_NOTE}: this session is not a datastash agent yet. To set it up, the person '
@@ -3731,20 +3789,22 @@ def _listen_start(inp, printer, forced):
             return 2
     if (agent is None or agent.get("via")) and printer is None and forced is None and signed_in() \
             and main_root(project) is None and not is_main_session(me):
-        # Release 1.0.0: this folder has no agent here yet, and this computer still has an older (0.9.x) login. The
-        # listener no longer registers agents with it (agents are set up only by the person's typed /datastash:install);
-        # an agent 0.9.x already registered is still waited for. Otherwise it tells the person once to type it.
+        # This folder has no agent here yet on a signed-in computer. The listener never registers one itself; an agent
+        # waiting for the person's OK is waited for. XLI-515 C: as doctor and the session start say, there is no "no
+        # agent" notice while the plugin sets this folder up by itself or a setup of it runs; otherwise the person is
+        # told once to type /datastash:install.
         w = waiting_record(project, me)
         if w is not None:
             return _listen_waiting(w[0], w[1], str(inp.get("session_id") or ""), project, me)
         told = []
         # A fallback agent (the one agent with no folder) still listens here, and several agents with no folder have
         # their own "unlinked" notice: nothing more to tell then.
-        if agent is None and len(unlinked_agents()) < 2:
+        if agent is None and len(unlinked_agents()) < 2 and not _sets_up_here(project, me) \
+                and not setup_in_flight(project):
             raise_notice(notice_cause("oldlogin"), notice_text("oldlogin"))
             told = take_notices([notice_cause("oldlogin")])
         if told:
-            log("enroll", "listen: older login, no agent here; tells the session once to run /datastash:install")
+            log("enroll", "listen: no agent here and no setup of this folder; tells the session once to run /datastash:install")
             print(" ".join(told), file=sys.stderr)
             sys.stderr.flush()
             return 2  # one wake; the Stop hook's restart then finds nothing to listen for here
@@ -4367,6 +4427,7 @@ def cmd_link(args):
         if opts.get("--agent-id"):
             c["agent_id"] = opts["--agent-id"]
         c.pop("watch_tab", None)
+        c.pop("auto_unlinked", None)  # XLI-515 D: linked again on purpose
         projects = [p for p in (c.get("projects") or []) if p != proj] + [proj]
         c["projects"] = projects
         write_private(conf_path(s), json.dumps(c, indent=2))
@@ -5376,8 +5437,18 @@ def doctor_agent_line(project, me):
         link = max(links, key=lambda p: len(os.path.realpath(p)), default=None)
         if link is None and _is_home(here):
             return f"ok: agent: this folder is \"{name}\" (the home folder: its own agent, linked by itself)."
+        home_rp = os.path.realpath(HOME)
+        if (link is None or os.path.realpath(link) == home_rp) and here != home_rp and _within(here, home_rp):
+            return (f"ok: agent: this folder is \"{name}\" (a folder under the home folder, which is \"{name}\" on this "
+                    "agent login).")
         if link is None:
             return f"ok: agent: this folder is \"{name}\"."
+        stray = likely_stray(here) if os.path.realpath(link) == here else None
+        if stray is not None:
+            sname, pname = disp(stray[0].get("name") or stray[0]["slug"]), disp(stray[1].get("name") or stray[1]["slug"])
+            return (f"note: agent: this folder is \"{sname}\" (its linked folder {_tilde(link)}), but \"{pname}\" covers the "
+                    f"folder above it. If \"{sname}\" was made by itself at a sign-in and is not wanted, the person types "
+                    f"this one line to remove it (nothing is removed by itself): datastash remove {sname}")
         via = (f", a link to {_tilde(os.path.realpath(link))}"
                if os.path.realpath(link) != os.path.normpath(link) else "")
         return f"ok: agent: this folder is \"{name}\" (its linked folder {_tilde(link)}{via})."
@@ -5388,13 +5459,16 @@ def doctor_agent_line(project, me):
             rp = os.path.realpath(p) if isinstance(p, str) else None
             if rp and here and _home_or_root(rp) and here != rp and _within(here, rp):
                 return (f"note: agent: none here: \"{disp(a['name'])}\" is linked to {_tilde(p)}, the home folder, which "
-                        "covers only that folder itself, never a folder under it.")
+                        "on this login (a person's or a desktop's) covers only that folder itself, never a folder under it.")
     if _is_home(here):
         return ("note: agent: none here: this is the home folder, which datastash never sets up an agent in by itself (it "
                 "is an agent's own only on an agent login: a server login named as its one agent, with no other folders).")
     if _sets_up_here(project, me):
         return ("note: agent: this folder has no datastash agent yet; the plugin sets it up by itself on a signed-in "
                 "computer (nothing to link or remove).")
+    if setup_in_flight(project):
+        return ("note: agent: this folder has no datastash agent yet; a setup of it is running now (nothing to link or "
+                "remove).")
     return ("note: agent: none here: datastash does not set up an agent in this folder by itself (\"/\", a temp or system "
             "folder, or one whose agent was removed); nothing to link or remove.")
 
@@ -7913,6 +7987,34 @@ def plain_agent_name(text, cut=40):
     return v if re.search(r"[a-z0-9]", v) else ""
 
 
+YOU_ARE_RE = re.compile(r"^[ \t>*#_-]*You are[ \t]+\**([A-Z][A-Za-z0-9_-]{1,39})\**(?=[ \t]*(?:[,.:;(]|[ \t]-|$))",
+                        re.MULTILINE)
+NOT_A_NAME = {"claude", "assistant", "agent", "ai", "an", "the", "not", "now", "here"}
+
+
+def claude_md_name(here):
+    """XLI-515 B: the AI's own name from this folder's CLAUDE.md (or .claude/CLAUDE.md): the first "You are NAME" line
+    (NAME one capitalised word, then a comma, a full stop, a colon or the line's end, as in "You are XPM, the agent for
+    ..."), made plain as a folder name is. None when there is none. It is read from a file, so it is untrusted: auto_name
+    uses it only as the suggested name of a NEW agent, never to link an agent this computer or account already has."""
+    if not here:
+        return None
+    for f in ("CLAUDE.md", os.path.join(".claude", "CLAUDE.md")):
+        p = os.path.join(os.path.realpath(here), f)
+        try:
+            if not os.path.isfile(p):  # a regular file only (never a pipe that would wait)
+                continue
+            with open(p, encoding="utf-8", errors="replace") as fh:
+                text = fh.read(65536)
+        except OSError:
+            continue
+        for m in YOU_ARE_RE.finditer(text):
+            n = plain_agent_name(m.group(1))
+            if n and n not in NOT_A_NAME and not name_reserved(n):
+                return n
+    return None
+
+
 def _folder_name(here):
     """The agent name a folder gives: its own name, made plain (plain_agent_name, at most 40 characters); "" when
     nothing is left. A name that is reserved or taken gets -2, -3 ... (_next_name) where it is used."""
@@ -7959,21 +8061,26 @@ def auto_name(here, me, after=None, session_name=None):
     mine = {a["slug"]: a for a in all_agents()}
     # 1.0.16: never "agent": the session's own name, else the name this session or folder had before an uninstall,
     # else the folder's name (the computer's user name for the home folder or "/"); none of them: fallback_name.
+    from_file = None
     if after:
         name = plain_agent_name(after, 44)
         name = _next_name(name) if name else None
     else:
-        name = session_name or last_name(here, me) or (user_name() if _home_or_root(here) else _folder_name(here)) \
-            or user_name()
+        # XLI-515 B: the AI's own name in this folder's CLAUDE.md comes before the folder's name. It is read from a file,
+        # so it is untrusted: only the suggested name of a NEW agent (a clash gets -2), never a link to an agent here.
+        known = session_name or last_name(here, me)
+        from_file = None if known else claude_md_name(here)
+        name = known or from_file or (user_name() if _home_or_root(here) else _folder_name(here)) or user_name()
         name = (without_reserved_words(name) or without_reserved_words(user_name())) if name else name  # XLI-419
     name = name or fallback_name(here)  # XLI-470 (owner): an install never asks for a name
     # XLI-504 r2 (L2): in the home folder (never linked), this computer's own agent of that name is that agent again,
     # with or without its key file: never a "-2" for it. Only on this computer's own login, whose install registers it
     # again as itself with its own id and proof (_login_install); the connector's install keeps the -2 rule.
-    home_own = not after and _home_or_root(here) and email_login()
+    home_own = not after and not from_file and _home_or_root(here) and email_login()
     for _ in range(1000):
         other = mine.get(slug(name))
-        here_linked = other is not None and any(os.path.realpath(p) == here for p in other.get("projects") or [])
+        here_linked = other is not None and not from_file \
+            and any(os.path.realpath(p) == here for p in other.get("projects") or [])
         if home_own and other is not None and not name_reserved(name) and _own_agent_record(name) is not None:
             return "name", other.get("name") or name
         if not name_reserved(name) and (other is None or here_linked):
@@ -20987,16 +21094,26 @@ def login_install(name, here, auto=False):
     off, private or uninstalled meanwhile. The person's line."""
     if not (isinstance(name, str) and name and isinstance(here, str) and here):
         return INSTALL_FAILED_LINE
+    before = _keyed_here(here)
+    if before is not None and re.sub(r"[^a-z0-9]+", "-", name.strip().lower()).strip("-")[:64] == before["slug"] \
+            and not _is_home(here) and not _linked_exactly(before, here):
+        # XLI-515 A: this folder is its parent folder's agent, whose key is here (the 12-01 email sign-in in ~/x): nothing
+        # to register, link or name after the folder
+        return DONE_LINE
     if not auto:
         one_copy_kick()  # XLI-500: the typed install leaves one datastash copy (background, the self-update rules)
-    before = _keyed_here(here)
     with _FolderSetupLock(here) as held:
         if not held:
             return INSTALL_FAILED_LINE  # another setup of this folder still runs: "type /datastash:install again"
         a = None if before is not None else _keyed_here(here)
         if a is not None:
             return DONE_LINE if a["slug"] == slug(name) else INSTALL_DONE_LINE.format(name=a["name"])
-        return _login_install(name, here, auto)
+        # XLI-515 B: a folder with no agent whose CLAUDE.md gives a name: that name is only ever a NEW agent's
+        fresh = agent_for(here) is None and claude_md_name(here) is not None
+        line = _login_install(name, here, auto, fresh_only=fresh)
+    if not auto and _login_done(line):
+        _drop(_made_path(here))  # XLI-515 D: the person's own install here: never an automatic setup's to unlink
+    return line
 
 
 def _auto_setup_stopped(here):
@@ -21004,18 +21121,32 @@ def _auto_setup_stopped(here):
     return is_off(here) or is_private(here) or _folder_uninstalled(here)
 
 
-def _login_install(name, here, auto=False):
+def _login_install(name, here, auto=False, fresh_only=False):
     """This folder's agent on this computer's login: register, its first key (bound, only_if_no_key), the pickup with its
-    answer key, saved here (mode 600) and linked. The person's one line."""
+    answer key, saved here (mode 600) and linked. fresh_only (XLI-515 B): the name came from a file, so it is only ever
+    a NEW agent's: a name the account already has gets -2, -3 ..., and an existing agent is never taken. The person's
+    one line."""
     tok = login_token() if isinstance(name, str) and name and isinstance(here, str) and here else None
     if not tok:
         return INSTALL_FAILED_LINE
     proof = secrets.token_urlsafe(32)
     mine = {a["slug"] for a in all_agents()}
     asked = name
-    own = _own_agent_record(name)  # XLI-504: this computer's own agent of that name: itself again, never a "-2"
+    own = None if fresh_only else _own_agent_record(name)  # XLI-504: this computer's own agent: itself again, never a "-2"
     if own is not None:
         proof = own["proof"]
+    if fresh_only:
+        try:
+            lst = _login_list()
+        except (ApiError, ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
+            return INSTALL_FAILED_LINE
+        if lst is None:
+            return INSTALL_FAILED_LINE
+        taken = {plain_agent_name(a.get("name"), 64) for a in lst["agents"]}
+        taken = {re.sub(r"[^a-z0-9]+", "-", t).strip("-")[:64] for t in taken if t}
+        while name_reserved(name) or slug(name) in mine or slug(name) in taken \
+                or (auto and _name_gone_elsewhere(name, here)):
+            name = _next_name(name)
     for _ in range(20):  # XLI-470 (owner): a name datastash says is taken: the next free one (-2, -3 ...), never asked
         try:
             body = {"name": name, "agent_proof": proof}
@@ -21048,6 +21179,8 @@ def _login_install(name, here, auto=False):
         return server_refused(reg, INSTALL_FAILED_LINE)
     if own is not None and agent_id.lower() != own["agent_id"].lower():
         return INSTALL_FAILED_LINE  # XLI-504: datastash answered another agent than this computer's own
+    if fresh_only and reg.get("already_registered") is True:
+        return INSTALL_FAILED_LINE  # XLI-515 B: a name from a file never takes an agent the account already has
     wbs = [t.get("workbook_id") for t in reg.get("notes_tabs") or [] if isinstance(t, dict)
            and isinstance(t.get("workbook_id"), str) and re.fullmatch(AGENT_ID_RE, t["workbook_id"])]
     if not wbs:
@@ -21090,6 +21223,14 @@ def _login_install(name, here, auto=False):
         return INSTALL_FAILED_LINE
     finally:
         key = answer = None
+    if auto and own is None and reg.get("registered") is True and slug(name) not in mine and linkable(here):
+        # XLI-515 D: the background setup made this agent for this folder (new on this computer, its first key just
+        # picked up): the "made" record, written only now, after the setup succeeded, is clean-up's only proof
+        try:
+            write_private(_made_path(here), json.dumps({"folder": os.path.realpath(here), "agent_id": agent_id.lower(),
+                                                        "at": int(time.time())}))
+        except OSError:
+            pass
     try:
         setup_row_kick(new, here)
     except Exception:  # noqa: BLE001  the Setup row is a background extra, never the install's result
@@ -29835,6 +29976,9 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.86": ("On an agent login, a folder under the home folder with no agent of its own is the home folder's agent, so "
+               "a sign-in there makes no agent named after the folder. A \"You are NAME\" line in a folder's CLAUDE.md "
+               "is only ever a new agent's suggested name. Nothing to adopt.",),
     "1.0.85": ("The skill now has a part for Claude app chat (no shell, no hooks): there the model is the person's own "
                "session, uses datastash first for lists, status and asks, and uses the app's own tools for the morning update "
                "and the DDS stats. Nothing changes in Claude Code. Nothing to adopt.",),
@@ -30152,6 +30296,122 @@ def _name_gone_elsewhere(name, here):
 
 def _auto_mark_path(here):
     return os.path.join(STATE, f"auto-setup-{hashlib.sha256(os.path.realpath(here).encode()).hexdigest()[:16]}.json")
+
+
+# XLI-515 D: the "made" record: written by the background setup only AFTER it made a new agent for a folder (its id),
+# never at the start. The start-time mark above (auto-setup-*.json, written before anything is sent) is no proof of who
+# made an agent: a failed setup or one that lost the race to the person's /datastash:install leaves it too.
+def _made_path(here):
+    return os.path.join(STATE, f"auto-made-{hashlib.sha256(os.path.realpath(here).encode()).hexdigest()[:16]}.json")
+
+
+def _linked_exactly(agent, here):
+    rp = os.path.realpath(here)
+    return any(isinstance(p, str) and p and os.path.realpath(p) == rp for p in (agent or {}).get("projects") or [])
+
+
+def _parent_without(agent, here, agents=None):
+    """XLI-515: who the folder `here` would be by its parents' links if `agent`'s own link to it were gone (A's rules),
+    or None. Never an agent linked to exactly this folder, the person, or a private agent."""
+    rp = os.path.realpath(here)
+    agents = all_agents() if agents is None else agents
+    rest = [dict(a, projects=[p for p in a.get("projects") or [] if not (isinstance(p, str) and os.path.realpath(p) == rp)])
+            if a["slug"] == agent["slug"] else a for a in agents]
+    p = _link_owner(rp, rest, _person_conf())
+    if p is None or is_person(p) or p["slug"] == agent["slug"] or _linked_exactly(p, rp) or agent_private(p):
+        return None
+    return p
+
+
+def unlink_made_stray(here, me=None):
+    """XLI-515 D, forward-only: the agent an automatic setup made for this folder (its "made" record holds that exact
+    agent id) is unlinked from the folder when a parent-linked agent covers the folder (A) and the folder is not
+    private, off or main. Local files only: nothing on datastash is deleted, and the agent's key stays. An agent with no
+    made record (a person's install, or one 1.0.85 made) is never unlinked: doctor names a likely stray instead. The
+    agent the folder is now, or None."""
+    if not here or os.environ.get("DATASTASH_AGENT", "").strip():
+        return None
+    rp = os.path.realpath(here)
+    rec = read_json(_made_path(rp), None)
+    if not (isinstance(rec, dict) and rec.get("folder") == rp and isinstance(rec.get("agent_id"), str)
+            and re.fullmatch(AGENT_ID_RE, rec["agent_id"])):
+        return None
+    if main_root(rp) is not None or (me is not None and is_main_session(me)) or is_off(rp) or is_private(rp):
+        return None
+    agents = all_agents()
+    made = [a for a in agents if not is_person(a) and _linked_exactly(a, rp)
+            and isinstance(a.get("agent_id"), str) and a["agent_id"].lower() == rec["agent_id"].lower()]
+    if len(made) != 1 or agent_private(made[0]):
+        return None
+    a = made[0]
+    parent = _parent_without(a, rp, agents)
+    if parent is None:
+        return None
+    with ConfLock(a["slug"]):
+        c = read_json(conf_path(a["slug"]), {})
+        if not c or (c.get("agent_id") or "").lower() != rec["agent_id"].lower():
+            return None
+        c["projects"] = [p for p in (c.get("projects") or []) if not (isinstance(p, str) and os.path.realpath(p) == rp)]
+        c["auto_unlinked"] = rp  # never the one-agent fallback for another folder (unlinked_agents)
+        write_private(conf_path(a["slug"]), json.dumps(c, indent=2))
+    _drop(_made_path(rp))
+    log("enroll", f"auto-made agent {a['slug']} unlinked from its folder; the folder is {parent['slug']} (nothing deleted)")
+    return parent
+
+
+def likely_stray(here):
+    """XLI-515 D, for doctor only: (stray, parent) when this folder is linked to an agent named after the folder (as
+    1.0.85's sign-in named one) with no made record, while a parent-linked agent would cover the folder (A). Never
+    changes anything: the person decides."""
+    if not here:
+        return None
+    rp = os.path.realpath(here)
+    agents = all_agents()
+    mine = [a for a in agents if not is_person(a) and _linked_exactly(a, rp)]
+    if len(mine) != 1:
+        return None
+    a = mine[0]
+    base = _folder_name(rp)
+    try:
+        if not base or not re.fullmatch(re.escape(slug(base)) + r"(-\d{1,4})?", a["slug"]):
+            return None
+    except SystemExit:
+        return None
+    p = _parent_without(a, rp, agents)
+    return (a, p) if p is not None else None
+
+
+SETUP_IN_FLIGHT_SECONDS = 600  # XLI-515 C: a background setup started this recently still counts as running
+
+
+def setup_in_flight(here):
+    """XLI-515 C: a setup of this folder's agent runs now: the session start's background setup started in the last
+    SETUP_IN_FLIGHT_SECONDS and the folder has no keyed agent yet, another process holds the folder's setup lock, or a
+    typed sign-in or install step is being checked (its busy mark). Local files only."""
+    if not here:
+        return False
+    try:
+        mark = read_json(_auto_mark_path(here), {})
+        if isinstance(mark, dict) and mark.get("state") == "fleet" and _num_ok(mark.get("at")) \
+                and 0 <= time.time() - mark["at"] < SETUP_IN_FLIGHT_SECONDS and _keyed_here(here) is None:
+            return True
+        lk = _FolderSetupLock(here).path
+        if fcntl is not None and os.path.exists(lk):
+            fd = os.open(lk, os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0))
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                return True
+            finally:
+                os.close(fd)
+        for f in os.listdir(STATE):
+            if re.fullmatch(r"login-step-" + SID_RE + r"\.busy", f) \
+                    and time.time() - os.stat(os.path.join(STATE, f)).st_mtime < SETUP_IN_FLIGHT_SECONDS:
+                return True
+    except (OSError, ValueError):
+        return False
+    return False
 
 
 SYSTEM_ROOTS = ("/etc", "/usr", "/opt", "/var", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/sys",
