@@ -238,7 +238,7 @@ class OwnProgramOnly(Base):
         return ds.own_status_set_call(self.call(cmd, cwd))
 
     def test_the_plugins_own_command_is_still_approved(self):
-        for path in (f"{self.cli}:{self.base}", self.base, f"{self.base}:./bin"):  # absent: the session start puts it first
+        for path in (f"{self.cli}:{self.base}", self.base):  # absent: the session start puts it first
             os.environ["PATH"] = path
             self.assertTrue(self.approved(), path)
             self.assertTrue(self.approved("echo '{}' | datastash status-set -"), path)
@@ -262,7 +262,9 @@ class OwnProgramOnly(Base):
         call.pop("cwd")
         self.assertFalse(ds.own_status_set_call(call))  # no cwd: a relative entry can't be checked
         os.environ["PATH"] = f"./nothing-here:{self.cli}:{self.base}"
-        self.assertTrue(self.approved())  # a relative entry without a datastash in it is passed over
+        self.assertFalse(self.approved())  # 1.0.90 (XLI-517 a): any relative entry at all, even an empty one: never
+        os.environ["PATH"] = f"{self.base}:./bin"
+        self.assertFalse(self.approved())
 
     def test_an_absolute_repo_folder_in_front_is_never_approved(self):
         os.environ["PATH"] = f"{self.repo}/bin:{self.cli}:{self.base}"

@@ -10218,7 +10218,20 @@ ANSWER_OPTIONS_LINE = 'Ask {n}, from {agent}, takes exactly one of: {options}. T
 PERSON_DEFAULT_UNDO_PATH = "/api/v1/person/status/default/undo"
 TYPED_UNDO_DEFAULT_LABEL = "datastash-typed-undo-default/v1"
 TYPED_UNDO_DEFAULT_ANSWER = "undo_default"
-TYPED_LABELS = (TYPED_PROOF_LABEL, TYPED_UNDO_DEFAULT_LABEL)
+# XLI-517: the person's typed "clear N" on their asks list: signed under its own label over the fixed answer
+# TYPED_DISMISS_ANSWER, with the item id in the instance's place, to the dismiss route (x-live XLI-517).
+PERSON_DISMISS_PATH = "/api/v1/person/status/dismiss"
+TYPED_DISMISS_LABEL = "datastash-typed-dismiss/v1"
+TYPED_DISMISS_ANSWER = "dismiss"
+TYPED_LABELS = (TYPED_PROOF_LABEL, TYPED_UNDO_DEFAULT_LABEL, TYPED_DISMISS_LABEL)
+CLEAR_NOTE = ("{note}: the person typed \"clear {n}\" to take item {n}, from {agent}, off their asks list. The plugin checks it "
+              "was typed by them and sends it itself. Never call ledger_agent_status with action dismiss for it, and never "
+              "send it any other way. Say in one plain line that it is being cleared.")
+CLEAR_SENT_LINE = "Cleared {n} from your list; {agent} is told. It stays in the history."
+CLEAR_GONE_LINE = "Item {n} is already off your list (closed or cleared). Nothing changed."
+CLEAR_NOT_YET_LINE = "Clearing an item isn't on datastash's server yet. Nothing changed."
+CLEAR_HELD_LINE = "Clearing {agent}'s item needs your OK on the datastash site: {url}"
+CLEAR_NO_ITEM_LINE = "Number {n} can't be cleared from here yet (datastash's server doesn't name it). Nothing changed."
 PERSON_ASK_KINDS = ("handoff", "stuck", "default")
 STUCK_KINDS = ("circle", "wait", "chatter")
 UNDO_NOTE = ("{note}: the person typed an undo of the default {agent} took (number {n}). The plugin checks it was typed "
@@ -11514,7 +11527,7 @@ def clean_command_ok(tool, ti, no_code=False, cwd=None):
     PowerShell and any other tool with a "command" are refused: the check reads bash only."""
     if tool not in CLEAN_COMMAND_TOOLS or not isinstance(ti, dict):
         return False
-    if ds_program_own(ti.get("command"), cwd) is False:
+    if ds_program_refused(ti.get("command"), cwd):
         return False  # 1.0.89 review: a datastash line that would run another program (a repo's on PATH) is refused
     if (tool == "Bash" or ti.get("ws") is None) and clean_ds_command_ok(ti.get("command")):
         return True  # XLI-477: the datastash command itself is never refused (foreground, background or a Monitor)
@@ -11622,6 +11635,54 @@ def _ds_which(name, cwd):
     return None
 
 
+def ds_path_relative():
+    """1.0.90 (XLI-517 a): True when the session's PATH has any relative or empty entry ("", ".", ./bin, ~...): what bash
+    runs then depends on the folder it runs in, so the status line is never approved by itself (the normal prompt)."""
+    try:
+        return any(not os.path.isabs(e) for e in _ds_session_path())
+    except Exception:  # noqa: BLE001  can't tell: as if it had one
+        return True
+
+
+def _ds_inside(path, cwd):
+    """1.0.90 (XLI-517 a): True when a real path lies in the call's folder or the session's project folder (a file a repo
+    can ship), never counting the home folder or / as such a folder."""
+    if not isinstance(path, str):
+        return False
+    skip = {"/", os.path.realpath(HOME)}
+    for root in (cwd, os.environ.get("CLAUDE_PROJECT_DIR")):
+        if isinstance(root, str) and os.path.isabs(root):
+            r = os.path.realpath(root)
+            if r not in skip and (path == r or path.startswith(r.rstrip("/") + "/")):
+                return True
+    return False
+
+
+def _ds_python_ok(cwd):
+    """1.0.90 (XLI-517 a): the python3 the command's launcher starts (#!/usr/bin/env python3: PATH order) is found
+    through absolute entries and is not a file in the call's or the project's folder."""
+    py = _ds_which("python3", cwd)
+    return py is not None and not _ds_inside(py, cwd)
+
+
+def ds_program_refused(cmd, cwd=None):
+    """1.0.90 (XLI-517 a): clean sessions' check of a datastash-command line: True (refused) when it would run a program a
+    repo can ship (a `datastash` or the launcher's python3 through a relative PATH entry or from the project's folder, a
+    path that isn't this copy's). A person's own `datastash` wrapper in a folder outside the project, ahead of the
+    plugin's folder on PATH, is never refused for that (it is not approved by itself either)."""
+    try:
+        if ds_program_own(cmd, cwd) is not False:
+            return False
+        m = _CLEAN_DS_PREFIX.match(_ds_head(cmd))
+        if m and m.group(0) == "datastash":
+            p = _ds_which("datastash", cwd)
+            if p is not None and p not in _ds_own_files() and not _ds_inside(p, cwd):
+                return False  # the person's own wrapper (outside the project): their own program
+        return True
+    except Exception:  # noqa: BLE001  can't tell: refused, as before
+        return True
+
+
 def _ds_head(cmd):
     """The part of a command that runs the datastash command: after a printf/echo feed or a `cat <<'X' |` heredoc, or
     before a trailing `<<'X'`."""
@@ -11647,10 +11708,11 @@ def ds_program_own(cmd, cwd=None):
         m = _CLEAN_DS_PREFIX.match(head)
         if m:
             spelled = m.group(0)
-            if spelled.startswith("python3 ") and _ds_which("python3", cwd) is None:
-                return False
+            if not _ds_python_ok(cwd):
+                return False  # 1.0.90 (XLI-517 a): python3 in front, or the script's own #! line, finds a repo's python3
             if spelled == "datastash":
-                return _ds_which("datastash", cwd) in _ds_own_files()
+                # 1.0.90 (XLI-517 a): and the python3 its launcher starts is not a repo's
+                return _ds_which("datastash", cwd) in _ds_own_files() and _ds_python_ok(cwd)
             own_root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
             root = os.environ.get("CLAUDE_PLUGIN_ROOT") or own_root
             return os.path.isabs(root) and os.path.realpath(root) == own_root
@@ -11672,7 +11734,7 @@ def ds_program_own(cmd, cwd=None):
         own = os.path.realpath(prog) in _ds_own_files()
         if os.path.basename(prog) != "datastash" and not own:
             return None
-        return own and (not py or _ds_which("python3", cwd) is not None)
+        return own and _ds_python_ok(cwd)  # 1.0.90 (XLI-517 a): python3 in front or the launcher's own #! line alike
     except Exception:  # noqa: BLE001  can't tell: never the plugin's own
         return False
 
@@ -11830,6 +11892,8 @@ def own_status_set_call(inp):
     words = _clean_ds_command_words(cmd)
     if not words or words[0] != "status-set":
         return False
+    if ds_path_relative():
+        return False  # 1.0.90 (XLI-517 a): any relative or empty PATH entry: the normal prompt, never an allow
     if ds_program_own(cmd, inp.get("cwd")) is not True:
         return False  # 1.0.89 review: only this plugin's own command, never a `datastash` a repo ships on PATH
     rest = words[1:]
@@ -15196,6 +15260,9 @@ def cmd_status_verify(args):
         elif rec.get("kind") == "undo_default":
             for line in send_typed_answer(rec, v, undo=True):  # XLI-388: only the person's own typed "undo N"
                 add_outcome(sid, line)
+        elif rec.get("kind") == "dismiss":
+            for line in send_typed_clear(rec, v):  # XLI-517: only the person's own typed "clear N"
+                add_outcome(sid, line)
         elif rec.get("kind") in DDS_DELIVER_KINDS:
             for line in send_dds_delivery(rec, typed):  # XLI-439: only the person's own typed DDS update here only / also ...
                 add_outcome(sid, line)
@@ -15249,8 +15316,9 @@ def typed_proof(key, grant_id, workbook_id, instance, answer, prompt_id, typed_t
     this ask and answer, just now, once; that the person typed it is proved here, by the transcript checker. XLI-388:
     label is TYPED_PROOF_LABEL for every answer (agent asks, hand-off asks, stuck asks) and TYPED_UNDO_DEFAULT_LABEL,
     over TYPED_UNDO_DEFAULT_ANSWER, for an undo of a default (x-live #493)."""
-    if label not in TYPED_LABELS or (label == TYPED_UNDO_DEFAULT_LABEL and answer != TYPED_UNDO_DEFAULT_ANSWER):
-        raise ValueError("typed proof: unknown label, or the undo label with another answer")
+    if label not in TYPED_LABELS or (label == TYPED_UNDO_DEFAULT_LABEL and answer != TYPED_UNDO_DEFAULT_ANSWER) or (
+            label == TYPED_DISMISS_LABEL and answer != TYPED_DISMISS_ANSWER):
+        raise ValueError("typed proof: unknown label, or the undo or clear label with another answer")
     typed_sha = hashlib.sha256(typed_text.encode("utf-8", "surrogatepass")).hexdigest()
     lines = [label, grant_id.lower(), workbook_id.lower(), instance.lower(),
              hashlib.sha256(js_json(answer).encode("utf-8")).hexdigest(), prompt_id, typed_sha, str(typed_at), str(iat)]
@@ -15364,6 +15432,7 @@ DO_RE = re.compile(r"do #?(\d{1,3})")
 ANSWER_NO_RE = re.compile(r"(?:no to|don'?t do|do not do) #?(\d{1,3})")  # XLI-310 item 2 (D1)
 ANSWER_TEXT_RE = re.compile(r"(?:answer\s+)?#?(\d{1,3})\s*:\s*(\S.*)", re.S | re.I)  # XLI-415: "answer 2: yes" too
 UNDO_RE = re.compile(r"undo #?(\d{1,3})")  # XLI-388: only against a default taken, on this session's list
+CLEAR_RE = re.compile(r"clear #?(\d{1,3})")  # XLI-517: only against an item of this session's asks list
 LEAVE_OFF_RE = re.compile(r"leave ([a-z0-9][a-z0-9 ._\-]{0,63}?) off(?: datastash)?|leave off ([a-z0-9][a-z0-9 ._\-]{0,63})"
                           r"|keep ([a-z0-9][a-z0-9 ._\-]{0,63}?) off datastash")  # XLI-328: all are full OFF
 HERE_OFF_RE = re.compile(r"(?:turn )?datastash off(?: here| in this folder)?")
@@ -15429,6 +15498,85 @@ def answer_phrase(text):
     if m:
         return int(m.group(1)), m.group(2).strip()
     return None
+
+
+def clear_phrase(text):
+    """XLI-517: n for the person's whole prompt "clear N", else None."""
+    if not isinstance(text, str) or len(text) > 200:
+        return None
+    m = CLEAR_RE.fullmatch(_phrase(text))
+    return int(m.group(1)) if m else None
+
+
+def typed_clear_context(inp, text):
+    """XLI-517: the prompt hook's answer to the person's typed "clear N" on an item of this session's fresh asks list (show
+    asks or the welcome-back list), or None (not one: the prompt goes on as an ordinary one). Handed to the checker, which
+    proves it typed in the transcript, signs it and sends it; nothing is sent from here."""
+    n = clear_phrase(text)
+    if n is None:
+        return None
+    sid = inp.get("session_id") if isinstance(inp.get("session_id"), str) and re.fullmatch(SID_RE, inp.get("session_id")) else None
+    target = ((read_view(sid) or {}).get("numbers") or {}).get(str(n))
+    if not (isinstance(target, dict) and target.get("show_ask")):
+        return None
+    agent = _clean(target.get("agent"), 64) or "the agent"
+    item, wb = target.get("item"), target.get("item_workbook")
+    if not (isinstance(item, str) and re.fullmatch(GRANT_ID_RE, item) and isinstance(wb, str) and re.fullmatch(GRANT_ID_RE, wb)):
+        return {"show": CLEAR_NO_ITEM_LINE.format(n=n)}
+    if not answer_key_kept():
+        return {"show": ANSWER_NO_KEY_LINE}
+    shape = hook_shape(inp)
+    if shape is None or not start_check(shape, "dismiss", text, {"workbook": wb, "item": item, "agent": agent, "n": n}):
+        return None
+    return CLEAR_NOTE.format(note=STATUS_NOTE, n=n, agent=agent)
+
+
+def send_typed_clear(rec, entry):
+    """XLI-517: the checker, after the person's own typed "clear N" (proved by find_typed, fresh, used once): signs the proof
+    under the clear's own label and sends it with this computer's login token. The lines for the person. Never prints the
+    key or token. An older server (no dismiss route) is said plainly."""
+    d = rec.get("data") if isinstance(rec.get("data"), dict) else {}
+    wb, item, n, agent = d.get("workbook"), d.get("item"), d.get("n"), _clean(d.get("agent"), 64) or "the agent"
+    if not (isinstance(wb, str) and re.fullmatch(GRANT_ID_RE, wb.lower()) and isinstance(item, str)
+            and re.fullmatch(GRANT_ID_RE, item.lower()) and isinstance(n, int) and not isinstance(n, bool)
+            and clear_phrase(rec.get("prompt")) == n):
+        return []
+    got = read_answer_key()
+    if got is None:
+        forget_answer_key()
+        return [ANSWER_NO_KEY_LINE]
+    typed_at = _when(entry.get("timestamp"))
+    if typed_at is None:
+        return []
+    proof = typed_proof(got[0], got[1], wb, item, TYPED_DISMISS_ANSWER, rec["pid"], rec["prompt"], int(typed_at * 1000),
+                        int(time.time() * 1000), label=TYPED_DISMISS_LABEL)
+    got = None
+    token = login_token()
+    if token is None:
+        return [ANSWER_NO_LOGIN_LINE]
+    try:
+        status, _ct, text = http("POST", PERSON_DISMISS_PATH, key=token, timeout=20,
+                                 body={"workbook_id": wb, "item": item, "typed_proof": proof})
+        try:
+            body = json.loads(text)
+        except ValueError:
+            body = {}
+    except ApiError as e:
+        status, body = e.status, e.body
+    except (urllib.error.URLError, httpclient.HTTPException, OSError):
+        return [ANSWER_UNREACHED_LINE]
+    body = body if isinstance(body, dict) else {}
+    code = body.get("code") or body.get("error")
+    if code == "person_approval_needed":
+        url = approval_url(body)
+        return [CLEAR_HELD_LINE.format(agent=agent, url=url)] if url else [ANSWER_HELD_NOLINK.format(agent=agent)]
+    if status == 409 or code in ("already_dismissed", "not_found"):
+        return [CLEAR_GONE_LINE.format(n=n)]
+    if status == 404 or code == "bad_request" and "action must be" in str(body.get("message") or ""):
+        return [CLEAR_NOT_YET_LINE]  # an older server: no dismiss route or action yet
+    if 200 <= status < 300 and not code:
+        return [CLEAR_SENT_LINE.format(n=n, agent=agent)]
+    return [f"Not cleared: datastash answered {_clean(code if isinstance(code, str) else status, 40)}."]
 
 
 def undo_phrase(text):
@@ -15599,6 +15747,9 @@ def status_prompt_context(inp):
             return None  # not the hook's input: nothing
         return KEEP_NOTE
     typed = typed_answer_context(inp, text)  # XLI-310 item 2: "do N", "no to N", "N: text" on this session's list
+    if typed is not None:
+        return typed
+    typed = typed_clear_context(inp, text)  # XLI-517: "clear N" on this session's asks list
     if typed is not None:
         return typed
     ph = status_phrase(text)
@@ -20708,6 +20859,65 @@ def start_waits_sender(agent, live, stop):
 ASKS_HEAD = "Open asks"
 ASKS_NONE = "  - **No open asks** across your agents."
 ASKS_TEXT_MAX = 200
+# XLI-517 (owner 12-01, the stale welcome-back list): every item shows its age; items whose hand-off, or the status they
+# came from, is over 3 days old are "old": left out of the welcome-back list (one count line) and grouped apart under show
+# asks; an agent with no update in 3 days (or whose key no longer works) is labelled; "clear N" takes one off the list (the
+# server keeps it in the history and tells the agent). An older server sends no age, old or item: the age is worked out
+# from since, old from that age, and clear N says it isn't there yet.
+ASKS_OLD_DAYS = 3
+ASKS_OLD_HEAD = "  - **Old** (nothing new on these in 3 days):"
+ASKS_CLEAR_LINE = "  - To take one off your list, type **clear N** (it stays in the history and the agent is told)."
+WELCOME_OLD_LINE = "  - {n} older {items}: type **show asks**."
+
+
+def _ask_age_s(i):
+    """Seconds since the item opened (from since), or None."""
+    t = _when(i.get("since")) if isinstance(i, dict) else None
+    return max(0.0, time.time() - t) if t is not None else None
+
+
+def ask_age(i):
+    """The item's age in words: the server's, else worked out from since ("just now", "5 hours", "2 days"), or None."""
+    a = i.get("age") if isinstance(i, dict) else None
+    if isinstance(a, str) and a.strip():
+        return _clean(a, 24)
+    s = _ask_age_s(i)
+    if s is None:
+        return None
+    if s < 3600:
+        return "just now"
+    if s < 86400:
+        h = int(s // 3600)
+        return f"{h} hour{'s' if h != 1 else ''}"
+    d = int(s // 86400)
+    return f"{d} day{'s' if d != 1 else ''}"
+
+
+def ask_old(i):
+    """True for an old item: the server's old, else (an older server) open more than 3 days."""
+    o = i.get("old") if isinstance(i, dict) else None
+    if isinstance(o, bool):
+        return o
+    s = _ask_age_s(i)
+    return s is not None and s > ASKS_OLD_DAYS * 86400
+
+
+def asks_item_line(i):
+    """One list line: "N. Agent (of whom, blocking, 2 days; last update 4 days ago): the ask"."""
+    tags = f"of {_clean(i.get('of'), 64) or 'you'}" + (", blocking" if i.get("blocking") is True else "")
+    age = ask_age(i)
+    if age:
+        tags += f", {age}"
+    q = i.get("quiet")
+    if isinstance(q, str) and q.strip():
+        tags += f"; {_clean(q, 60)}"
+    return f"  - **{i['n']}. {_clean(i.get('agent'), 64) or 'an agent'}** ({tags}): {_clean(i.get('ask'), ASKS_TEXT_MAX)}"
+
+
+def _clearable(i):
+    it, wb = i.get("item"), i.get("workbook_id")
+    return (isinstance(it, str) and re.fullmatch(GRANT_ID_RE, it.lower()) is not None
+            and isinstance(wb, str) and re.fullmatch(GRANT_ID_RE, wb.lower()) is not None)
 
 
 def _asks_read():
@@ -20733,17 +20943,19 @@ def asks_text(asks=None):
     if not isinstance(asks, dict):
         return "\n".join([ASKS_HEAD, f"  - **Asks:** {asks}"])
     lines = [ASKS_HEAD]
-    for i in asks.get("items") or []:
-        if not isinstance(i, dict) or not isinstance(i.get("n"), int):
-            continue
-        of = _clean(i.get("of"), 64) or "you"
-        tags = f"of {of}" + (", blocking" if i.get("blocking") is True else "")
-        lines.append(f"  - **{i['n']}. {_clean(i.get('agent'), 64) or 'an agent'}** ({tags}): "
-                     f"{_clean(i.get('ask'), ASKS_TEXT_MAX)}")
+    items = [i for i in asks.get("items") or [] if isinstance(i, dict) and isinstance(i.get("n"), int)]
+    lines += [asks_item_line(i) for i in items if not ask_old(i)]  # XLI-517: the current ones, then the old ones apart
+    old = [i for i in items if ask_old(i)]
+    if old:
+        lines.append(ASKS_OLD_HEAD)
+        lines += ["  " + asks_item_line(i) for i in old]
     if len(lines) == 1:
         lines.append(ASKS_NONE)
-    elif any(_answerable(i) for i in asks.get("items") or []):
-        lines.append(ASKS_ANSWER_LINE)
+    else:
+        if any(_answerable(i) for i in items):
+            lines.append(ASKS_ANSWER_LINE)
+        if any(_clearable(i) for i in items):
+            lines.append(ASKS_CLEAR_LINE)
     return "\n".join(lines)
 
 
@@ -21092,6 +21304,8 @@ def asks_view(asks):
         t = {"show_ask": str(i.get("kind") or "ask")[:16], "agent": _clean(i.get("agent"), 64) or "an agent"}
         if _answerable(i):
             t.update(workbook=i["workbook_id"].lower(), instance=i["instance"].lower())
+        if _clearable(i):  # XLI-517: "clear N" names the item in its own workbook
+            t.update(item=i["item"].lower(), item_workbook=i["workbook_id"].lower())
         opts = [_clean(o, 200) for o in i.get("options") or [] if isinstance(o, str)] if isinstance(i.get("options"), list) else []
         if opts:
             t["options"] = opts
@@ -21109,19 +21323,22 @@ def welcome_text(asks):
     there is nothing open or the read failed (nothing is said then)."""
     if not isinstance(asks, dict):
         return None
-    items = [i for i in asks.get("items") or [] if isinstance(i, dict) and isinstance(i.get("n"), int)]
-    if not items:
+    every = [i for i in asks.get("items") or [] if isinstance(i, dict) and isinstance(i.get("n"), int)]
+    items = [i for i in every if not ask_old(i)]  # XLI-517: old items are left out, counted on one line
+    old = len(every) - len(items)
+    if not every:
         return None
     items.sort(key=lambda i: (i.get("blocking") is not True, i["n"]))
     lines = [WELCOME_HEAD]
-    for i in items[:WELCOME_SHOWN]:
-        tags = f"of {_clean(i.get('of'), 64) or 'you'}" + (", blocking" if i.get("blocking") is True else "")
-        lines.append(f"  - **{i['n']}. {_clean(i.get('agent'), 64) or 'an agent'}** ({tags}): "
-                     f"{_clean(i.get('ask'), ASKS_TEXT_MAX)}")
+    lines += [asks_item_line(i) for i in items[:WELCOME_SHOWN]]
     if len(items) > WELCOME_SHOWN:
         lines.append(f"  - {len(items) - WELCOME_SHOWN} more: type **show asks**.")
+    if old:
+        lines.append(WELCOME_OLD_LINE.format(n=old, items="item" if old == 1 else "items"))
     if any(_answerable(i) for i in items):
         lines.append(ASKS_ANSWER_LINE)
+    if any(_clearable(i) for i in items):
+        lines.append(ASKS_CLEAR_LINE)
     return "\n".join(lines)
 
 
@@ -30933,6 +31150,11 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.90": ("Your person's asks list shows each item's age; items with nothing new in 3 days are set apart as old, and "
+               "the person can type \"clear N\" (you are told in your inbox; it stays in the history). Keep your status "
+               "and waits current so they don't go old. A hand-off's receiver can mark it done straight from sent, and its "
+               "sender can withdraw it. `datastash dds list` names DDS items added since you last looked. Nothing to "
+               "adopt.",),
     "1.0.89": ("The status reminder comes with your next prompt or tool call (never as a Stop hook problem); write it "
                "with `datastash status-set -` (a quoted heredoc is fine): it needs no approval and runs in every "
                "session. Nothing to adopt.",),
@@ -32273,11 +32495,43 @@ def cmd_dds(args):
     lines += [_dds_line(i, rows[i]) for i in order if i in rows] + [_dds_line(i, rows[i]) for i in rows
                                                                     if i not in order and i not in hide]
     undecided, _act = _dds_open(rows)
+    new = dds_new_since(agent, order)
+    if new:
+        lines.append(new)
     if undecided:
         lines.append(f"Not decided yet: {', '.join(undecided)}. Decide: datastash dds adopt ID, or datastash dds decline ID "
                      "\"one-line reason\".")
     print("\n".join(lines))
     return 0
+
+
+def _dds_seen_path(agent):
+    return os.path.join(STATE, f"dds-seen-{agent['slug']}.json")
+
+
+def dds_new_since(agent, order):
+    """1.0.90 (XLI-517 c): the line naming what a newer datastash added to the DDS list since this agent last looked (its
+    version then and now, and the new item ids), or None (the first look, or nothing new). The look is kept on this
+    computer (the version and the item ids only)."""
+    path = _dds_seen_path(agent)
+    seen = read_json(path, None)
+    now = plugin_version()
+    line = None
+    if isinstance(seen, dict) and isinstance(seen.get("items"), list):
+        new = [i for i in order if i not in seen["items"]]
+        was = seen.get("version") if isinstance(seen.get("version"), str) else None
+        newer = bool(was and version_tuple(was) and version_tuple(now) and version_tuple(now) > version_tuple(was))
+        if new:
+            since = f" (datastash {was} to {now})" if newer else ""
+            line = f"New since you last looked{since}: {', '.join(new)}. Read each in the tab, then adopt or decline it."
+        elif newer:
+            line = f"datastash went from {was} to {now} since you last looked; no new DDS items."
+    try:
+        ensure_dirs()
+        write_private(path, json.dumps({"version": now, "items": list(order), "at": int(time.time())}))
+    except OSError:
+        pass
+    return line
 
 
 # ------------------------------------------------------------------ 1.0.69 (XLI-503, owner 11-29)
