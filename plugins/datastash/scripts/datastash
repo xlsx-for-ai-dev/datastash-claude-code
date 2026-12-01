@@ -2223,6 +2223,9 @@ def _park(agent, s, cause, refused, parent, printer, me=None, mine=None):
         if parent is not None and not _parent_alive(parent):
             log(s, "listen: session gone; stops")
             return 0
+        # XLI-521 review: the hourly self-update check goes on while parked (a GitHub tag list and Claude Code's own
+        # plugin commands in a detached process; never a datastash call, never a key route)
+        listener_self_update_tick(s)
         if me is not None and is_main_session(me):
             log(s, "listen: this session is now the person's datastash main; agent listener stops")
             return 0
@@ -5968,7 +5971,9 @@ def version_lines(newest, loaded, project, heal=None, me=None):
                "marketplace-failed": "Claude Code could not refresh the datastash catalog",
                "not-installed": "this copy is not one Claude Code installed from the datastash marketplace"}.get(
                    res, f"the plugin's update could not finish ({_clean(res, 40) or 'no result'})")
-        who = f"{why}; the plugin tries again by itself ({_doctor_when(project, me)}), or run the fix below"
+        who = (f"{why}: a development copy never updates itself, so update it the way it was put there, or run the "
+               "fix below" if res == "not-installed" else
+               f"{why}; the plugin tries again by itself ({_doctor_when(project, me)}), or run the fix below")
     out = [("note", first),
            ("problem", f"version: datastash is installed in {len(entries)} scope{'s' if len(entries) != 1 else ''} and "
                        f"{what}; {loaded_txt}. Not fixed: {who}.")]
@@ -19083,13 +19088,19 @@ def self_update_log_line(trigger, result, now=None):
                 + f" trigger={_clean(trigger, 20)} current={PLUGIN_VERSION or 'unknown'}"
                 + f" newest={_clean(st.get('newest') or 'unknown', 20)} result={word}{detail}\n")
         ensure_dirs()
-        fd = os.open(SELF_UPDATE_LOG, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)
-        with os.fdopen(fd, "a") as f:
-            f.write(line)
-        if os.path.getsize(SELF_UPDATE_LOG) > SELF_UPDATE_LOG_MAX_BYTES:
-            with open(SELF_UPDATE_LOG, errors="replace") as f:
-                keep = f.readlines()[-SELF_UPDATE_LOG_KEEP:]
-            write_private(SELF_UPDATE_LOG, "".join(keep))
+        # XLI-521 review: append and trim under the log file's own lock, and trim it in place (never a replaced file),
+        # so a line another session writes at the same moment waits a few milliseconds and is never lost. Not the pass
+        # lock: a "busy" line is written exactly while another pass holds that one for minutes.
+        fd = os.open(SELF_UPDATE_LOG, os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "rb+", buffering=0) as f:
+            if fcntl is not None:
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX)  # released when the file closes
+            f.write(line.encode("utf-8", "replace"))
+            if os.fstat(f.fileno()).st_size > SELF_UPDATE_LOG_MAX_BYTES:
+                f.seek(0)
+                keep = b"".join(f.read().splitlines(keepends=True)[-SELF_UPDATE_LOG_KEEP:])
+                os.ftruncate(f.fileno(), 0)
+                f.write(keep)  # O_APPEND: written from the (now empty) start
     except (OSError, ValueError, TypeError):
         pass
 

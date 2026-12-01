@@ -406,6 +406,91 @@ class DoctorWords(Faked):
         self.assertEqual(ds._session_moves_line("/proj", "1.0.1"), ds.NEW_SESSION_LINE.format(version="1.0.1"))
 
 
+class ReviewFixes(Faked):
+    """The 1.0.92 review: a parked listener checks too; a development copy is never promised a retry; no log line is
+    lost to a trim."""
+
+    def test_a_parked_listener_up_61_minutes_has_checked_and_asked_for_no_key(self):
+        clock = [T0]
+
+        class Done(Exception):
+            pass
+
+        def fake_sleep(seconds, parent):
+            clock[0] += seconds
+            if clock[0] > T0 + 62 * MIN:
+                raise Done()
+        self.assertEqual(ds.self_update(now=T0, trigger="start"), "current")
+        self.ls, self.cat = tags((A, "refs/tags/v1.0.0"), (B, "refs/tags/v1.0.1")), catalog("v1.0.1", B)
+        sent = []
+        self.patch("_sleep", fake_sleep)
+        self.patch("PARK_CHECK_SECONDS", 60)
+        self.patch("raise_notice", lambda cause, text: None)
+        self.patch("take_notices", lambda causes: [])
+        self.patch("read_key", lambda s: None)  # the key stays missing: the listener stays parked
+        self.patch("http", lambda *a, **k: sent.append(a) or self.fail("a parked listener sent a datastash call"))
+        tick = ds.listener_self_update_tick
+
+        def timed_tick(s, now=None):
+            started = tick(s, now=clock[0])
+            for argv in list(self.spawned):  # what the detached pass does, at the simulated time
+                ds.self_update(now=clock[0], trigger=argv[argv.index("--from") + 1])
+            self.spawned.clear()
+            return started
+        self.patch("listener_self_update_tick", timed_tick)
+        with self.assertRaises(Done):
+            ds._park({"name": "a", "slug": "a"}, "a", "missing", None, None, lambda text: None)
+        self.assertEqual((self.state()["result"], self.state()["trigger"]), ("updated", "listener"))
+        self.assertEqual(self.fetches(), 2)
+        self.assertEqual(sent, [])
+        self.assertNotIn("plugin install", " ".join(self.calls))
+
+    def test_a_development_copy_is_never_promised_a_retry(self):
+        entries = [{"scope": "user", "version": "1.0.0"}]
+        self.patch("installed_entries", lambda root=None: ("/p", entries))
+        lines = ds.version_lines("1.0.1", "1.0.0", "/proj", heal=lambda: "not-installed", me={})
+        text = " ".join(t for _k, t in lines)
+        self.assertIn("a development copy never updates itself", text)
+        self.assertNotIn("tries again by itself", text)
+
+    def test_no_log_line_is_lost_with_writers_at_once(self):
+        if ds.fcntl is None or not hasattr(os, "fork"):
+            self.skipTest("no file locks or fork here")
+        ds.ensure_dirs()
+
+        def writers(n, each):
+            pids = []
+            for w in range(n):
+                pid = os.fork()
+                if pid == 0:
+                    try:
+                        for i in range(each):
+                            ds.self_update_log_line(f"w{w}", "current", now=T0 + i)
+                    finally:
+                        os._exit(0)
+                pids.append(pid)
+            for pid in pids:
+                os.waitpid(pid, 0)
+
+        self.patch("SELF_UPDATE_LOG_MAX_BYTES", 1 << 20)
+        writers(4, 150)  # no trim: every line of every writer is there, whole
+        with open(ds.SELF_UPDATE_LOG) as f:
+            lines = f.read().splitlines()
+        self.assertEqual(len(lines), 600)
+        for w in range(4):
+            self.assertEqual(sum(1 for x in lines if f" trigger=w{w} " in x), 150)
+        self.patch("SELF_UPDATE_LOG_MAX_BYTES", 4000)  # trims often now
+        self.patch("SELF_UPDATE_LOG_KEEP", 20)
+        writers(4, 150)
+        with open(ds.SELF_UPDATE_LOG) as f:
+            text = f.read()
+        self.assertTrue(text.endswith("\n"))
+        self.assertLessEqual(len(text), 4000 + 200)
+        pat = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ trigger=w\d current=\S+ newest=\S+ result=current")
+        for line in text.splitlines():
+            self.assertRegex(line, pat)  # no torn or half line
+
+
 class Release(unittest.TestCase):
     def test_version_and_notes(self):
         self.assertEqual(ds.PLUGIN_VERSION, "1.0.92")
