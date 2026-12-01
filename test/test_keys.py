@@ -41,6 +41,12 @@ def put(path, text):
         f.write(text)
 
 
+def key_reasons():
+    """XLI-524 (1.0.93): the key guard's refusal words, with at most one fixed line of advice after them."""
+    return (ds.KEY_DENY,) + tuple(ds.KEY_DENY + " " + a for a in (ds.KEY_ADVICE_NAMES, ds.KEY_ADVICE_SEARCH,
+                                                                   ds.KEY_ADVICE_TEXT))
+
+
 class KeyBase(Base):
     def setUp(self):
         super().setUp()
@@ -69,7 +75,7 @@ class KeyBase(Base):
     def assert_refused(self, name, ti, cwd=None):
         out = ds.key_path_deny(self.call(name, ti, cwd))
         self.assertTrue(self.key_denied(out), f"{name} {ti} cwd={cwd}: not refused")
-        self.assertEqual(out["hookSpecificOutput"]["permissionDecisionReason"], ds.KEY_DENY)
+        self.assertIn(out["hookSpecificOutput"]["permissionDecisionReason"], key_reasons())
 
     def assert_allowed(self, name, ti, cwd=None):
         self.assertIsNone(ds.key_path_deny(self.call(name, ti, cwd)), f"{name} {ti} cwd={cwd}: refused")
@@ -336,7 +342,7 @@ class EverySession(KeyBase):
                     with self.subTest(clean=clean, subagent=bool(agent_id), tool=name):
                         out = self.hook(ds.cmd_agent_tool, self.call(name, ti, agent_id=agent_id))
                         self.assertTrue(self.key_denied(out), out)
-                        self.assertEqual(out["hookSpecificOutput"]["permissionDecisionReason"], ds.KEY_DENY)
+                        self.assertIn(out["hookSpecificOutput"]["permissionDecisionReason"], key_reasons())
                         self.assertNotIn("made-up", json.dumps(out))
         ds.set_clean(commands=False, no_code=False)
 
@@ -492,7 +498,7 @@ class EngineLoginFolder(KeyBase):
                     with self.subTest(clean=clean, subagent=bool(agent_id), tool=name):
                         out = self.hook(ds.cmd_agent_tool, self.call(name, ti, agent_id=agent_id))
                         self.assertTrue(self.key_denied(out), out)
-                        self.assertEqual(out["hookSpecificOutput"]["permissionDecisionReason"], ds.KEY_DENY)
+                        self.assertIn(out["hookSpecificOutput"]["permissionDecisionReason"], key_reasons())
                         self.assertNotIn(FAKE_ENGINE_KEY, json.dumps(out))
         ds.set_clean(commands=False, no_code=False)
 
@@ -618,12 +624,12 @@ class Xli450RefusalText(KeyBase):
                     out = self.hook(ds.cmd_agent_tool, self.call("Bash", {"command": repro}, self.project,
                                                                  agent_id=agent_id))
                     why = (out or {}).get("hookSpecificOutput", {}).get("permissionDecisionReason", "")
-                    self.assertEqual(why, ds.KEY_DENY, out)
+                    self.assertIn(why, key_reasons(), out)
                     self.assertIn(self.SENTENCE, why)
                     out = self.hook(ds.cmd_agent_tool, self.call("Bash", {"command": reworded}, self.project,
                                                                  agent_id=agent_id))
                     why = (out or {}).get("hookSpecificOutput", {}).get("permissionDecisionReason", "")
-                    self.assertNotEqual(why, ds.KEY_DENY, out)
+                    self.assertNotIn(why, key_reasons(), out)
         ds.set_clean(commands=False, no_code=False)
 
 

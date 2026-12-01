@@ -8622,10 +8622,29 @@ KEY_DENY = ("datastash: the datastash folder (~/.config/datastash) and the engin
             "listener logs (state/agent-<name>.log), and search a narrower folder. To change one of your own files, use "
             "the Edit tool instead of sed, perl or awk. If you only named the folder in message text, say 'the "
             "datastash config folder' instead of its path and run it again.")
-# Tools whose input is only prose or ids (a subagent's own tool calls are checked by its own hook calls)
+# XLI-524 (1.0.93): one fixed line of advice added to a refused shell command (Bash, Monitor), by which check fired.
+KEY_ADVICE_NAMES = ("This command names a protected datastash path. If you only need to mention it, describe it in "
+                    "words (for example: the datastash config folder) instead of writing the path.")
+KEY_ADVICE_SEARCH = "Search your project folder instead of your home folder; this search would reach your datastash keys."
+# Tools whose input is only prose or ids (a subagent's own tool calls are checked by its own hook calls). XLI-524
+# (1.0.93): SubagentHandback too: a subagent's final report, handed to its caller as message text. Nothing runs it and
+# the hook writes it to no file a tool could run; a caller that saves it to a file uses Write or Edit, judged as before.
 KEY_PROSE_TOOLS = frozenset(("Agent", "Task", "SendMessage", "AskUserQuestion", "TodoWrite", "TaskCreate", "TaskUpdate",
                              "TaskGet", "TaskList", "TaskStop", "TaskOutput", "ToolSearch", "ListAgents",
-                             "ReadNotifications", "WebSearch", "ExitPlanMode", "EnterPlanMode", "Skill"))
+                             "ReadNotifications", "WebSearch", "ExitPlanMode", "EnterPlanMode", "Skill",
+                             "SubagentHandback"))
+# XLI-524 (1.0.93): a Write or Edit refused only because its text names a protected path gets this line (the decision
+# is unchanged: such text can be a script run later under any name).
+KEY_ADVICE_TEXT = ("This file's text names a protected datastash path. Describe it in words (for example: the datastash "
+                   "config folder) instead of writing the path.")
+KEY_TEXT_ADVICE_TOOLS = ("Write", "Edit")
+
+
+def _key_text_free(args):
+    """A Write or Edit's input without the text it puts in a file: used only to choose the advice line (XLI-524)."""
+    return {k: v for k, v in args.items() if k not in ("content", "new_string", "old_string")}
+
+
 KEY_LOG_OK_RE = re.compile(r"state/agent-[a-z0-9@][a-z0-9@\-]{0,99}\.log(?:\.1)?")  # the only readable files in there
 KEY_NAME_RE = re.compile(r"(?:agent-[^\s/\\'\"]*\.(?:key|proof|answer|verifier|chatkey)|login\.(?:refresh|answer|access"
                          r"|pending)|(?:main|watch)\.verifier|\.datastash-main)(?![\w-])", re.I)
@@ -9028,7 +9047,7 @@ def key_path_deny(inp):
     args = args if isinstance(args, dict) else {}
     cwd = inp.get("cwd") if isinstance(inp.get("cwd"), str) and os.path.isabs(inp["cwd"]) else os.getcwd()
     roots = _key_roots()
-    hit = False
+    hit, advice = False, None
     if name in FILE_TOOLS:
         # Each path field is one path (spaces and all), from the session's folder; a Grep searches its path (or the
         # session's folder) with every file under it, so a folder holding the keys is refused too.
@@ -9044,21 +9063,27 @@ def key_path_deny(inp):
             for f in _key_forms(x, [cwd]):
                 k = _key_glob_class(f[1], roots) if isinstance(f, tuple) else _key_class(f, roots)
                 hit = hit or k in worst
+        path_hit = hit
         hit = hit or KEY_NAME_RE.search(json.dumps(args)) is not None
         written = [v for k, v in args.items() if k in ("content", "new_string", "new_source") and isinstance(v, str)]
         written += [e.get("new_string") for e in args.get("edits") or [] if isinstance(e, dict)
                     and isinstance(e.get("new_string"), str)] if isinstance(args.get("edits"), list) else []
         hit = hit or any(KEY_FOLDER_TEXT_RE.search(_key_norm(w)) or KEY_FOLDER_TEXT_RE.search(
             re.sub(r"[\s'\"\\+,`]", "", w)) for w in written)
+        if hit and name in KEY_TEXT_ADVICE_TOOLS and not path_hit \
+                and KEY_NAME_RE.search(json.dumps(_key_text_free(args))) is None:
+            advice = KEY_ADVICE_TEXT  # XLI-524: after the decision; only the file's text named the path
     else:
         ancestors = name not in ("Bash", "Monitor")  # those two: a literal name only (see _key_text_deny)
         hit = any(_key_text_deny(x, cwd, roots, ancestors=ancestors) for x in _strings(args, []))
+        advice = KEY_ADVICE_NAMES if not ancestors else None
         if not ancestors and not hit:  # XLI-419 exposure #4: a search or copy of the home folder or ~/.config by name
             hit = _key_parent_search(args.get("command"), cwd)
+            advice = KEY_ADVICE_SEARCH
     if not hit:
         return None
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                   "permissionDecisionReason": KEY_DENY}}
+                                   "permissionDecisionReason": KEY_DENY + (" " + advice if advice else "")}}
 
 
 def cmd_agent_tool(_args):
@@ -32072,6 +32097,8 @@ WHATS_NEW = {
                "signed in as; after a code one block says Signed in, with the computer and your agent. If neither your key "
                "nor the connector can read your own inbox, say so in one line; never read mail through the person's "
                "connection. Nothing to adopt.",),
+    "1.0.93": ("Your hand-back report is no longer refused for mentioning a datastash path, and a key-guard refusal now "
+               "says what to do instead. Everything else is decided as before. Nothing to adopt.",),
     "1.0.92": ("datastash updates itself while you run: at every session start, from your listener once an hour, and at "
                "a typed prompt after the hour; you still move to the new copy only between turns. `datastash version` "
                "shows the versions and the last check and changes nothing. Nothing to adopt.",),
