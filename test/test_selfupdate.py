@@ -276,6 +276,9 @@ class UpdatedLine(Base):
         self.patch("off_here", lambda inp: False)
         self.patch("session_sign_in", lambda inp: (None, None))
         self.patch("resolve", lambda p, me=None: (None, []))
+        # XLI-530: a computer not signed in also shows the sign-in ask (test_xli530); pinned here, so no earlier test's
+        # leftovers decide it
+        self.patch("signin_ask_due", lambda inp: False)
         outs = []
         for _ in range(2):
             out = io.StringIO()
@@ -284,6 +287,13 @@ class UpdatedLine(Base):
             outs.append(json.loads(out.getvalue()))
         self.assertEqual(outs[0]["systemMessage"], "datastash updated to v1.0.1")
         self.assertNotIn("datastash updated", outs[1].get("systemMessage", ""))
+        ds.PLUGIN_VERSION = "1.0.2"  # with the ask due: the update line first, then the ask, both shown
+        ds.signin_ask_due = lambda inp: True
+        out = io.StringIO()
+        with redirect_stdout(out):
+            ds.cmd_check([])
+        self.assertEqual(json.loads(out.getvalue())["systemMessage"],
+                         "datastash updated to v1.0.2 " + ds.with_mcp_note(ds.NOT_SIGNED_IN_LINE))
 
 
 class VersionOnEveryCall(Base):

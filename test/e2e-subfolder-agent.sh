@@ -135,15 +135,15 @@ start() {  # start <name> <folder>
   wait_until 'pane | grep -qE "for shortcuts|shift\+tab"' 60 || { fail "$1: claude did not start"; show_tail; return 1; }
   sleep 6
 }
-sign_in() {  # sign_in <label>: the person's two typed lines; 0 when the plugin showed Done.
+sign_in() {  # sign_in <label>: the person's two typed lines; 0 when the plugin showed "Signed in. Nothing more to do."
   local code done0
   type_line "datastash sync $EMAIL"
-  wait_until 'flat | grep -qE "says: (datastash: )?Check your email for a 6-digit code"' 180 || { fail "$1: no Check your email line"; show_tail; return 1; }
+  wait_until 'flat | grep -qE "says: (datastash: )?Check your email for a 6-digit code\. Then type just the code here\."' 180 || { fail "$1: no Check your email line"; show_tail; return 1; }
   code="$(selftest_code)"
   [[ -n "$code" ]] || { fail "$1: the selftest door gave no code"; return 1; }
-  done0="$(count "says: datastash: Done.")"
+  done0="$(count "says: datastash: Signed in. Nothing more to do.")"
   type_line "datastash sync $code"; code=""
-  wait_until '[[ "$(count "says: datastash: Done.")" -gt '"$done0"' ]]' 180 || { fail "$1: Done. not shown"; show_tail; return 1; }
+  wait_until '[[ "$(count "says: datastash: Signed in. Nothing more to do.")" -gt '"$done0"' ]]' 180 || { fail "$1: \"Signed in. Nothing more to do.\" not shown"; show_tail; return 1; }
   return 0
 }
 agents_here() { ls "$DS" 2>/dev/null | sed -n 's/^agent-\(.*\)\.key$/\1/p' | sort | tr '\n' ' ' | sed 's/ $//'; }

@@ -55,11 +55,10 @@ class SetupChangedOnce(test_xli428.Recalc):
         ds.est_lookback = lambda save=True: {}
         ds.est_spans = lambda files: {}
 
-        def restore():
+        def restore():  # CLAUDE_PROJECT_DIR is put back by the base's tearDown (it runs before this cleanup, so
+            # setting it here again leaked this test's folder into every later test of the process)
             ds.est_lookback, ds.est_spans = saved
             os.chdir(self.cwd)
-            if self.proj_env is not None:
-                os.environ["CLAUDE_PROJECT_DIR"] = self.proj_env
         self.addCleanup(restore)
 
     def estimate_from_subfolder(self):

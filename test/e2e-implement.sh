@@ -3,7 +3,7 @@
 # HOME, against getdatastash.com, signed in as the selftest test account through the emailed code (x-live XLI-417: the
 # code is read through datastash's selftest door, secret in a file, never printed; the code limit is datastash's own:
 # when it is hit, this waits the time datastash names and tries once more, never loosening anything).
-#  1. a fresh agent: the person types `datastash sync EMAIL`, then `datastash sync CODE` -> Done.
+#  1. a fresh agent: the person types `datastash sync EMAIL`, then `datastash sync CODE` -> Signed in. Nothing more to do.
 #  2. refused: `claude -p "datastash implement"` in the same HOME and folder -> the Not done line, no decision written
 #  3. the person types "datastash implement" -> the agent decides every item; `datastash dds list` shows a decision on
 #     every row (none "not decided yet") and the summary ("DDS implementation: NAME", Adopted:) is on screen
@@ -136,11 +136,11 @@ signed=0
 for try in 1 2; do
   idle 60
   type_line "datastash sync $EMAIL"
-  if wait_until 'flat | grep -qE "says: (datastash: )?Check your email for a 6-digit code"' 180; then
+  if wait_until 'flat | grep -qE "says: (datastash: )?Check your email for a 6-digit code\. Then type just the code here\."' 180; then
     code="$(selftest_code)"; [[ -n "$code" ]] || { fail "the selftest door gave no code"; break; }
     idle 60; type_line "datastash sync $code"; code=""
-    wait_until '[[ -e $h/.config/datastash/login.email.json ]] && flat | grep -qF "says: datastash: Done."' 180 && { signed=1; break; }
-    fail "sign-in: no Done."; show_tail; break
+    wait_until '[[ -e $h/.config/datastash/login.email.json ]] && flat | grep -qF "says: datastash: Signed in. Nothing more to do."' 180 && { signed=1; break; }
+    fail "sign-in: no \"Signed in. Nothing more to do.\""; show_tail; break
   elif flat | grep -qF "too many sign-in"; then
     s="$(wait_secs)"; say "datastash's code limit: waiting ${s}s as it says"; sleep "$s"
   else fail "sign-in: no code line"; show_tail; break; fi

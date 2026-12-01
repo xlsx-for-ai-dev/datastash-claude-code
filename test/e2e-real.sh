@@ -11,7 +11,7 @@
 #      the published plugin installs; the "/datastash:install" hint reads "[email]"; "/datastash:install notanemail"
 #      gets the one short line and installs nothing; the example address (install and sync forms) gets "That's the
 #      example address" and asks for no code; "/datastash:install <test email>" shows "Asking datastash for a code.",
-#      then "Check your email for a 6-digit code" and no "datastash did not answer" line (XLI-488); the code signs the computer in and shows "datastash: Done."; no line sends the person to /mcp or
+#      then "Check your email for a 6-digit code" and no "datastash did not answer" line (XLI-488); the code signs the computer in and shows "datastash: Signed in. Nothing more to do."; no line sends the person to /mcp or
 #      Authenticate or asks for a name; the agent registered itself with the folder's name.
 #   O  the install onboarding (owner 11-25), right after C's Done line: the sync line while sync is off, question 1
 #      alone, question 2 only after the person answers. A hard check (XLI-492 shipped the email-code install's
@@ -377,7 +377,7 @@ signin_typed() {  # signin_typed <id> <step>: "/datastash:install <test email>",
   idle; type_line "$first"; note_code
   if wait_until "[[ \$(codes_asked $h) -gt $before ]]" 120; then pass "$tag: \"/datastash:install <test email>\" asked datastash for a code"
   else fail "$tag: \"/datastash:install <test email>\" asked for no code"; show_tail; return 1; fi
-  if wait_until 'pane | grep -qF "Check your email for a 6-digit code"' 60; then pass "$tag: shown \"Check your email for a 6-digit code. Then type datastash sync CODE here.\""
+  if wait_until 'pane | grep -qF "Check your email for a 6-digit code. Then type just the code here."' 60; then pass "$tag: shown \"Check your email for a 6-digit code. Then type just the code here.\""
   else fail "$tag: the check-your-email line is not shown"; show_tail; fi
   pane | grep -qF "Asking datastash for a code." && pass "$tag: shown \"Asking datastash for a code.\" first (XLI-488)" \
     || fail "$tag: the \"Asking datastash for a code.\" line is not shown"
@@ -390,7 +390,7 @@ signin_typed() {  # signin_typed <id> <step>: "/datastash:install <test email>",
   type_code "$code"; code=""
   if wait_until "[[ -e $h/.config/datastash/login.email.json ]]" 120; then pass "$tag: the code signed this computer in"; SIGNED="$SIGNED $id"
   else fail "$tag: not signed in after the code"; show_tail; return 1; fi
-  wait_until 'pane | grep -qF "says: datastash: Done."' 90 && pass "$tag: shown \"datastash: Done. ...\"" || { fail "$tag: Done. not shown"; show_tail; }
+  wait_until 'pane | grep -qF "says: datastash: Signed in. Nothing more to do."' 90 && pass "$tag: shown \"datastash: Signed in. Nothing more to do.\"" || { fail "$tag: \"Signed in. Nothing more to do.\" not shown"; show_tail; }
   idle; sleep 3
   say "$tag: what the person sees after typing datastash sync <code>:"; after_typed "datastash sync "
   if pane | grep -E "says:|^[[:space:]]*●" | grep -qiE "/mcp|Authenticate|what name|which name|name for"; then
@@ -414,7 +414,7 @@ step_C() {
 
   local h="$H_A" n0; n0="$(codes_asked "$h")"
   type_line "/datastash:install notanemail"
-  if wait_until 'pane | grep -qE "Type (\\*\\*|\")?/datastash:install you@email.com(\\*\\*|\")? to install and sign in"' 60; then
+  if wait_until 'pane | grep -qE "Type (\\*\\*|\")?dds install you@email.com(\\*\\*|\")? to install and sign in"' 60; then
     pass "C: \"/datastash:install notanemail\" gets the one short line"
   else fail "C: \"/datastash:install notanemail\": the short line is not shown"; show_tail; fi
   idle; say "C: what the person sees:"; after_typed "/datastash:install notanemail"
@@ -448,8 +448,8 @@ step_O() {  # step_O <id>: the install onboarding (owner 11-25), in the install'
   [[ -n "$sl" && -n "$sy" ]] || { fail "O: this plugin has no onboarding lines to show"; return; }
   # XLI-495: read from the install's Done line (the last one), not after the last "datastash sync ": the model's own
   # words after the Done line can repeat that phrase
-  after="$(flat_after "says: datastash: Done.")"
-  [[ "$(pane | grep -c 'says: datastash: Done.')" -gt 0 ]] || after="$(flat_after "datastash sync ")"
+  after="$(flat_after "says: datastash: Signed in. Nothing more to do.")"
+  [[ "$(pane | grep -c 'says: datastash: Signed in. Nothing more to do.')" -gt 0 ]] || after="$(flat_after "datastash sync ")"
   if grep -qF "$sl" <<<"$after"; then
     pass "O: the sync line follows the Done line (sync is off)"
     grep -qF "$q2" <<<"$after" && fail "O: question 2 was shown with the sync line"

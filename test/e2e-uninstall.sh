@@ -327,7 +327,7 @@ signin_typed() {  # signin_typed <id> <step>: "/datastash:install <test email>",
   idle; type_line "$first"; note_code
   if wait_until "[[ \$(codes_asked $h) -gt $before ]]" 120; then pass "$tag: \"/datastash:install <test email>\" asked datastash for a code"
   else fail "$tag: \"/datastash:install <test email>\" asked for no code"; show_tail; return 1; fi
-  if wait_until 'pane | grep -qF "Check your email for a 6-digit code"' 60; then pass "$tag: shown \"Check your email for a 6-digit code. Then type datastash sync CODE here.\""
+  if wait_until 'pane | grep -qF "Check your email for a 6-digit code. Then type just the code here."' 60; then pass "$tag: shown \"Check your email for a 6-digit code. Then type just the code here.\""
   else fail "$tag: the check-your-email line is not shown"; show_tail; fi
   pane | grep -qF "Asking datastash for a code." && pass "$tag: shown \"Asking datastash for a code.\" first (XLI-488)" \
     || fail "$tag: the \"Asking datastash for a code.\" line is not shown"
@@ -340,7 +340,7 @@ signin_typed() {  # signin_typed <id> <step>: "/datastash:install <test email>",
   type_code "$code"; code=""
   if wait_until "[[ -e $h/.config/datastash/login.email.json ]]" 120; then pass "$tag: the code signed this computer in"; SIGNED="$SIGNED $id"
   else fail "$tag: not signed in after the code"; show_tail; return 1; fi
-  wait_until 'pane | grep -qF "says: datastash: Done."' 90 && pass "$tag: shown \"datastash: Done. ...\"" || { fail "$tag: Done. not shown"; show_tail; }
+  wait_until 'pane | grep -qF "says: datastash: Signed in. Nothing more to do."' 90 && pass "$tag: shown \"datastash: Signed in. Nothing more to do.\"" || { fail "$tag: \"Signed in. Nothing more to do.\" not shown"; show_tail; }
   idle; sleep 3
   say "$tag: what the person sees after typing datastash sync <code>:"; after_typed "datastash sync "
   if pane | grep -E "says:|^[[:space:]]*●" | grep -qiE "/mcp|Authenticate|what name|which name|name for"; then

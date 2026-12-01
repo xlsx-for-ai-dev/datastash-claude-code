@@ -158,7 +158,7 @@ PY
     wait_until '! pane | grep -qE "esc to interrupt"' 200 >/dev/null
     sleep 3; busy 2 || { fail "$c: the second long command did not start"; show_tail; return; }
   fi
-  shown="$(count "says: datastash: Done.")"
+  shown="$(count "says: datastash: Signed in. Nothing more to do.")"
   local queued
   queued="$(cat "$h"/.claude/projects/*/*.jsonl 2>/dev/null | grep -c '"type":"queued_command"')"
   type_line "datastash sync $code"; code=""
@@ -172,10 +172,10 @@ PY
     if d="$(within "$t")"; then pass "$c CODE: signed in ${t}s after Enter (${d}s after the line was written)"
     else fail "$c CODE: signed in ${t}s after Enter (${d}s, over ${LIMIT}s)"; fi
   else fail "$c CODE: not signed in within 180 s"; show_tail; fi
-  if t="$(wait_until '[[ "$(count "says: datastash: Done.")" -gt '"$shown"' ]]' 180)"; then
-    if d="$(within "$t")"; then pass "$c CODE: Done. shown ${t}s after Enter (${d}s after the line was written)"
-    else fail "$c CODE: Done. shown ${t}s after Enter (${d}s, over ${LIMIT}s)"; fi
-  else fail "$c CODE: Done. not shown within 180 s"; show_tail; fi
+  if t="$(wait_until '[[ "$(count "says: datastash: Signed in. Nothing more to do.")" -gt '"$shown"' ]]' 180)"; then
+    if d="$(within "$t")"; then pass "$c CODE: Signed in. Nothing more to do. shown ${t}s after Enter (${d}s after the line was written)"
+    else fail "$c CODE: Signed in. Nothing more to do. shown ${t}s after Enter (${d}s, over ${LIMIT}s)"; fi
+  else fail "$c CODE: Signed in. Nothing more to do. not shown within 180 s"; show_tail; fi
   sleep 5  # the model's reply after the line (Claude Code's own "MCP server needs authentication" status is not ours)
   if pane | grep -E "says:|^[[:space:]]*●" | grep -qiE "/mcp|Authenticate"; then
     fail "$c: a hook or the model sent the person to /mcp or Authenticate"; pane | grep -E "says:|^[[:space:]]*●" | grep -iE "/mcp|Authenticate" | sed 's/^/    | /'
