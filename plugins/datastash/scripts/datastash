@@ -8571,9 +8571,12 @@ def proof_file_deny(inp):
 # and the command's own NAME=value, braces, globs as the shell expands them, symlinks, .., relative paths from the session's
 # folder or a cd in the same command), it would open, list the contents of, copy, move, change the permissions of or write
 # inside the protected set. Inline code (python -c, node -e, perl -e, a here-doc or pipe into an interpreter, bash -c,
-# eval) is read the same way: a string, or strings joined with + or a path join, that resolves into the set. Text is never
-# a reason: an echo or printf, a commit message, a grep pattern, a sed or awk script, a here-doc written to a file, the
-# text a Write or Edit puts in a file, and every word of SubagentHandback, SendMessage and the other prose tools.
+# eval) is read the same way: a string, or strings joined with + or a path join, that resolves into the set. That is
+# LAYER 1. LAYER 2 (review 1, "the executable-mention rule", before _kg_check): code a command runs that names a protected
+# path or puts its pieces together is refused unless it is data (the KG_DATA_RULES list: echo or printf output that is
+# not run, a here-doc into a file, a commit or tag message, a search pattern, a command that cannot read files, a shell
+# comment). Never refused for their text: what a Write or Edit puts in a file, and every word of SubagentHandback,
+# SendMessage and the other prose tools.
 #
 # A RECURSIVE WALK ROOTED ABOVE THE SET (the home folder, .config, a folder above the home): a walk that only reports
 # names, sizes or counts (find without -exec, -ok or -delete, ls -R, tree, du, rg --files, the Glob tool) passes: it never
@@ -8584,14 +8587,16 @@ def proof_file_deny(inp):
 # -name, -path, -type and -maxdepth; tar and rsync --exclude; the Grep tool's glob and type. Otherwise it is refused, and
 # the refusal names the protected path it would reach. A walk rooted at or inside the set is always refused.
 #
-# Never reads a key: it resolves paths and lists names only. A call it can't read is refused when it names the set (fail
-# closed, in cmd_agent_tool).
+# Never reads a key: it resolves paths and lists names only. A call it errs on, runs out of time on (KEY_TIME_LIMIT) or
+# can't read (an open quote, $( or here-doc) is refused when its normalised text names the set (fail closed:
+# key_guard_fallback in cmd_agent_tool, _kg_fallback_hit in _kg_check).
 KEY_DENY = "datastash: refused: this call would "
 KEY_DENY_TAIL = (", which is in this computer's datastash key set (the datastash config folder except its listener logs, "
-                 "the engine login's folder, a main folder's marker). Only a real read, listing, copy, move, permission "
-                 "change or write there is refused; a command, note or file that only names the path is fine. Don't work "
-                 "around it: use the datastash command (`datastash status`), read only the listener logs "
-                 "(state/agent-<name>.log), and search a narrower folder.")
+                 "the engine login's folder, a main folder's marker). Refused: a real read, listing, copy, move, permission "
+                 "change or write there, and a command whose code names the path. Fine: a note written with the Write "
+                 "or Edit tool, a message to an agent, and in a command only an echo or printf, a here-doc into a file, "
+                 "a commit message or a search pattern. Don't work around it: use the datastash command (`datastash "
+                 "status`), read only the listener logs (state/agent-<name>.log), and search a narrower folder.")
 TOKEN_DENY = ("datastash: this computer's login token goes only to the datastash connector, never to a tool call. "
               "Refused: this call would ")
 TOKEN_DENY_TAIL = (". Don't run the token helper or read the login's files, and don't work around it: use the datastash "
@@ -8692,6 +8697,7 @@ def _key_glob(pattern, shell=False):
     parts = [x for x in pattern.split("/") if x]
     found, todo = [], [("/", 0)]
     while todo and len(found) + len(todo) < KEY_MAX_GLOB:
+        _kg_tick()
         base, i = todo.pop()
         if i == len(parts):
             found.append(base)
@@ -8793,6 +8799,7 @@ def _kg_protected_under(root, roots):
             out.append((shown, real, is_dir))
             if is_dir:
                 for d, dirs, names in os.walk(shown):
+                    _kg_tick()
                     for n in dirs + names:
                         p = os.path.join(d, n)
                         if _kg_hit(p, roots):
@@ -9071,10 +9078,11 @@ def _kg_find_reaches(args, cwd, roots, piped_reader):
 class _KgWord:
     """One shell word: parts of ("lit", text, quoted) | ("var", name, quoted, default) | ("cmd", inner, quoted) |
     ("tilde", user)."""
-    __slots__ = ("parts",)
+    __slots__ = ("parts", "span")
 
     def __init__(self):
         self.parts = []
+        self.span = None  # (start, end) of the word in the text it was read from (the layer-2 rule reads it as written)
 
     def raw(self):
         """The word as written, variables as $NAME and command substitutions left out (to see a script's own name)."""
@@ -9084,11 +9092,28 @@ class _KgWord:
 
 def _kg_match_paren(s, i):
     """Index after the ) that closes a ( opened just before s[i], quotes and nesting aware; len(s) when open."""
-    depth, n = 1, len(s)
+    depth, n, docs = 1, len(s), []
     while i < n:
         c = s[i]
         if c == "\\":
             i += 2
+            continue
+        if c == "<" and s.startswith("<<", i) and not s.startswith("<<<", i):  # a here-doc inside $(...): its body
+            m = re.match(r"<<-?\s*(['\"]?)([^\s;&|<>()'\"]+)\1", s[i:])  # is skipped (an apostrophe in it is text)
+            if m:
+                docs.append((m.group(2), s[i + 2:i + 3] == "-"))
+                i += m.end()
+                continue
+        if c == "\n" and docs:
+            i += 1
+            for delim, strip in docs:
+                while i < n:
+                    j = s.find("\n", i)
+                    line = s[i:] if j < 0 else s[i:j]
+                    i = n if j < 0 else j + 1
+                    if (line.lstrip("\t") if strip else line) == delim:
+                        break
+            docs = []
             continue
         if c == "'":
             j = s.find("'", i + 1)
@@ -9107,7 +9132,45 @@ def _kg_match_paren(s, i):
             if depth == 0:
                 return i + 1
         i += 1
+    _KG_PARSE_ERR[0] = True  # an open $( or ( : the command can't be read for sure
     return n
+
+
+_KG_PARSE_ERR = [False]  # set when a command line has an open quote, $( or here-doc (fail closed, XLI-524)
+KG_ANSI_ESC = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "f": "\f", "v": "\v", "e": "\x1b", "E": "\x1b"}
+
+
+def _kg_ansi_c(body):
+    """The text of a $'...' word: \\xHH, \\NNN (octal), \\uHHHH, \\UHHHHHHHH and the letter escapes decoded."""
+    out, j, n = [], 0, len(body)
+    while j < n:
+        c = body[j]
+        if c != "\\" or j + 1 >= n:
+            out.append(c)
+            j += 1
+            continue
+        d = body[j + 1]
+        m = (re.match(r"x([0-9a-fA-F]{1,2})", body[j + 1:]) or re.match(r"u([0-9a-fA-F]{1,4})", body[j + 1:])
+             or re.match(r"U([0-9a-fA-F]{1,8})", body[j + 1:])) if d in "xuU" else None
+        if m:
+            try:
+                out.append(chr(int(m.group(1), 16)))
+            except (ValueError, OverflowError):
+                pass
+            j += 1 + m.end()
+            continue
+        m = re.match(r"[0-7]{1,3}", body[j + 1:])
+        if m:
+            out.append(chr(int(m.group(0), 8) & 0xFF))
+            j += 1 + m.end()
+            continue
+        if d == "c" and j + 2 < n:
+            out.append(chr(ord(body[j + 2]) & 0x1F))
+            j += 3
+            continue
+        out.append(KG_ANSI_ESC.get(d, d))
+        j += 2
+    return "".join(out)
 
 
 def _kg_dollar(s, i, quoted, w):
@@ -9148,6 +9211,7 @@ def _kg_lex(s):
     def end_word():
         nonlocal w
         if w is not None and w.parts:
+            w.span = (w.span, i)
             merged = []
             for p in w.parts:  # adjacent plain characters as one piece (NAME=value is seen from its first piece)
                 if merged and p[0] == "lit" and merged[-1][0] == "lit" and merged[-1][2] == p[2]:
@@ -9165,14 +9229,17 @@ def _kg_lex(s):
             toks.append(("op", "\n"))
             i += 1
             for idx, delim, strip in pending:  # the here-doc bodies, in order
-                lines = []
+                lines, closed = [], False
                 while i < n:
                     j = s.find("\n", i)
                     line = s[i:] if j < 0 else s[i:j]
                     i = n if j < 0 else j + 1
                     if (line.lstrip("\t") if strip else line) == delim:
+                        closed = True
                         break
                     lines.append(line)
+                if not closed:
+                    _KG_PARSE_ERR[0] = True
                 toks[idx] = ("heredoc", "\n".join(lines), toks[idx][2])
             pending = []
             continue
@@ -9221,6 +9288,7 @@ def _kg_lex(s):
             continue
         if w is None:
             w = _KgWord()
+            w.span = i
             if c == "~":
                 m = re.match(r"~([A-Za-z0-9_.-]*)(?=/|$|[\s;&|()<>:])", s[i:])
                 if m:
@@ -9229,7 +9297,9 @@ def _kg_lex(s):
                     continue
         if c == "'":
             j = s.find("'", i + 1)
-            j = n if j < 0 else j
+            if j < 0:
+                _KG_PARSE_ERR[0] = True
+                j = n
             w.parts.append(("lit", s[i + 1:j], True))
             i = j + 1
             continue
@@ -9257,6 +9327,8 @@ def _kg_lex(s):
                 else:
                     buf.append(s[i])
                     i += 1
+            if i >= n:
+                _KG_PARSE_ERR[0] = True
             if buf or len(w.parts) == started:
                 w.parts.append(("lit", "".join(buf), True))
             i += 1
@@ -9266,23 +9338,22 @@ def _kg_lex(s):
             i += 2
             continue
         if c == "$":
-            if i + 1 < n and s[i + 1] == "'":  # $'...'
-                j, buf = i + 2, []
+            if i + 1 < n and s[i + 1] == "'":  # $'...' (ANSI-C quoting: \x2e, \056 and the like decoded, XLI-524)
+                j = i + 2
                 while j < n and s[j] != "'":
-                    if s[j] == "\\" and j + 1 < n:
-                        buf.append({"n": "\n", "t": "\t"}.get(s[j + 1], s[j + 1]))
-                        j += 2
-                    else:
-                        buf.append(s[j])
-                        j += 1
-                w.parts.append(("lit", "".join(buf), True))
+                    j += 2 if s[j] == "\\" and j + 1 < n else 1
+                if j >= n:
+                    _KG_PARSE_ERR[0] = True
+                w.parts.append(("lit", _kg_ansi_c(s[i + 2:j]), True))
                 i = j + 1
                 continue
             i = _kg_dollar(s, i, False, w)
             continue
         if c == "`":
             j = s.find("`", i + 1)
-            j = n if j < 0 else j
+            if j < 0:
+                _KG_PARSE_ERR[0] = True
+                j = n
             w.parts.append(("cmd", s[i + 1:j], False))
             i = j + 1
             continue
@@ -9646,6 +9717,7 @@ def _kg_shell(s, ctx):
     """Refuses (raises _KgDeny) when a shell command line would touch the protected set."""
     if ctx.depth > KEY_MAX_DEPTH or not isinstance(s, str) or not s.strip():
         return
+    _kg_tick()
     for pipeline in _kg_parse(s):
         n = len(pipeline)
         reader_after, code_after = [False] * n, [None] * n
@@ -9801,9 +9873,12 @@ def _kg_cmd(cmd, ctx, reader_after, code_after):
                     _kg_path(ctx, v, "list")
         return
     if name in ("ls", "dir", "vdir", "exa", "eza", "lsd", "tree"):
-        if name != "tree" and any(a in ("-d", "--directory") or re.fullmatch(r"-[a-zA-Z]*d[a-zA-Z]*", a) for a in args):
-            return
         paths = [v for v in avals if not _kg_text(v).startswith("-")]
+        if name != "tree" and any(a in ("-d", "--directory") or re.fullmatch(r"-[a-zA-Z]*d[a-zA-Z]*", a) for a in args):
+            if reader:  # ls -d GLOB | xargs ...: the names it prints are opened (XLI-524 review)
+                for v in paths:
+                    _kg_path(ctx, v, "read")
+            return
         for v in paths or [_kg_v(".")]:
             _kg_path(ctx, v, "list")
         if reader:
@@ -10052,6 +10127,10 @@ def _kg_search_keep(name, opts):
         hidden = any(o in ("--hidden", "-.") for o, _v in vals) or sum(o == "-u" for o, _v in vals) >= 2
         if any(o == "--no-hidden" for o, _v in vals):
             hidden = False
+        # a -g glob overrides rg's hidden rule: one that can match a dot folder's name (".*", "*") lets rg into it
+        if any(not g.startswith("!") and any(_kg_fn(d, g.rstrip("/").split("/")[-1] or g) for d in (".config", KEY_ENGINE_DIR))
+               for g in got("-g", "--glob", "--iglob")):
+            hidden = True
         types = []
         for t in got("-t", "--type"):
             if t not in KG_TYPE_EXT:
@@ -10516,6 +10595,567 @@ def _kg_other_tool(name, args, cwd, roots):
                 raise _KgDeny("search", under[0][1])
 
 
+# ---- XLI-524 layer 2 (after review 1): the executable-mention rule, closed by default ----
+# Layer 1 (above) resolves each path a command opens. It is right, but a path the command assembles at run time can get
+# past it. So layer 2 reads what runs code as written: a Bash or Monitor command line, and the code it hands to an
+# interpreter (python -c, node -e, a here-doc into python or sh, bash -c, eval, $(...)). Each piece of it is first
+# normalised: ~, $HOME, ${HOME} and every variable the command line or the environment sets filled in (after "=" and in
+# a URL too), quotes, backslashes and ANSI-C escapes decoded, // and /./ collapsed, /proc/<pid>/root dropped,
+# /proc/<pid>/cwd read as the folder the command is in, file:// dropped. Then it is REFUSED when it names a protected
+# path, or names the config folder's parent together with the folder's own name or a key file's name (any two of the
+# three: the pieces of the path put together at run time by a format string, an f-string, a join, a concatenation,
+# printf, an array, a parameter expansion, a loop or function word) -- unless that piece is DATA. A path with nothing
+# left to fill in is judged by where it really is (a throwaway home's own folder passes).
+#
+# DATA is only this list (KG_DATA_RULES; the CHANGELOG has it too):
+#   1. the words of echo, or of printf without -v, when its output goes to the terminal, to a plain text filter
+#      (KG_SINKS) or to a file that the same command line does not then run or feed back as words;
+#   2. a here-document fed to cat or tee, on the same terms;
+#   3. a git commit or git tag message (-m, --message, or -F - with a here-document);
+#   4. a search pattern: the pattern of grep, egrep, fgrep, zgrep, rg, ag, ack, ugrep or git grep (-e, --regexp or the
+#      first plain argument), never its -f file, its root or its file arguments;
+#   5. the words of a command that cannot read a file (KG_NOREAD), on the terms of 1;
+#   6. a shell comment.
+# Anything the code cannot put on that list is not data: interpreter code, sed, awk and jq scripts, assignments, export,
+# set, read, printf -v, alias and function bodies, loop words, option values, here-strings, gh text, every other
+# command's words. A false alarm is a bug; a leaked key is an incident: where the two conflict, this rule refuses.
+# Never executable, so never refused for their text: the Write and Edit tools' content, SubagentHandback, SendMessage and
+# a brief to another agent (Read, Grep and Glob are judged by their path arguments, in layer 1).
+KG_DATA_RULES = ("echo or printf (no -v) output that is not run", "a here-doc into cat or tee that is not run",
+                 "a git commit or tag message", "a search pattern", "a command that cannot read files", "a shell comment")
+KG_SINKS = frozenset(("cat", "wc", "head", "tail", "sort", "uniq", "tr", "cut", "column", "fold", "nl", "grep", "egrep",
+                      "fgrep", "less", "more", "fmt"))
+KG_NOREAD = frozenset(("true", "false", ":", "sleep", "seq", "expr", "basename", "dirname", "test", "[", "[[", "]]", "pwd",
+                       "which", "type", "exit", "return"))
+KG_RUNNERS = frozenset(("source", ".", "xargs", "parallel", "eval", "exec", "env", "sudo", "doas", "nohup", "timeout",
+                        "nice", "watch", "crontab", "at", "batch", "chmod", "tar", "bsdtar", "gtar", "rsync", "zip", "cpio",
+                        "mapfile", "readarray", "read"))
+KG_CFG_PIECE_RE = re.compile(r"(?<![a-z0-9])\.config(?![a-z0-9])|xdg_config|user_config_(?:dir|path)", re.I)
+KG_DS_PIECE_RE = re.compile(r"(?<![a-z0-9])datastash(?![a-z0-9-])", re.I)
+KG_KEYNAME_RE = re.compile(r"(?:agent-[^\s/\\'\"]*\.(?:key|proof|answer|verifier|chatkey)|login\.(?:refresh|answer|access"
+                           r"|pending)|(?:main|watch)\.verifier|" + re.escape(MAIN_MARKER) + r")(?![\w-])", re.I)
+KG_HELPER_RE = re.compile(r"(?<![\w.-])datastash\W{1,4}(?:token|status-verify)(?![\w.-])", re.I)
+KG_LOG_REST_RE = re.compile(r"/state/agent-[a-z0-9@*?\[\]!-]*\.log(?:\.1)?/?", re.I)
+KG_COMPOUND_OUT_RE = re.compile(r"(?:\b(?:done|fi|esac)\b|[})])\s*(?:\|(?!\|)|>)")
+KG_FUNC_DEF_RE = re.compile(r"\b[\w.-]+\s*\(\s*\)\s*[{(]|\bfunction\s+[\w.-]")
+# a line that can turn a data word back into code or a path: $_ (the last word), aliases, a PATH or BASH_ENV of its own,
+# the shell's own record of its words: no word in it is data
+KG_NO_DATA_RE = re.compile(r"\$_(?!\w)|\$\{_\}|\balias\b|expand_aliases|(?:^|[\s;&|(])(?:PATH|BASH_ENV|ENV|BASH_FUNC_\w+)\+?="
+                           r"|BASH_ARGV|BASH_COMMAND|\bhistory\b|\bfc\b|\benable\b")
+KG_COPIERS = frozenset(("mv", "cp", "ln", "install", "rsync", "rename", "dd", "cat", "tee", "sponge", "ditto", "scp"))
+KG_DOTGLOB_RE = re.compile(r"dotglob|globstar|glob_?dots|extended_?glob|include_hidden|\bdot\s*:\s*true|\bdot=true", re.I)
+KG_NOT_CONCRETE = frozenset("$`{}*?[]%+\x01")
+KG_CONF_REL = os.path.join(".config", "datastash")  # the config folder, from the home folder
+KEY_TIME_LIMIT = 2.0  # seconds: a call the guard can't judge in time is refused when it names the set (fail closed)
+_KG_DEADLINE = [None]
+
+
+class _KgTimeout(Exception):
+    pass
+
+
+def _kg_tick():
+    d = _KG_DEADLINE[0]
+    if d is not None and time.monotonic() > d:
+        raise _KgTimeout()
+
+
+def _kg_norm(text, env, empty=False):
+    """The text as it will run, for the mention rule: escapes and quotes decoded, variables and ~ filled in (empty: an
+    unknown variable is "", as the shell makes it), file:// and /proc/<pid>/root dropped, /proc/<pid>/cwd marked."""
+    t = re.sub(r"\$'((?:[^'\\]|\\.)*)'?", lambda m: _kg_ansi_c(m.group(1)), str(text))
+    t = t.replace("\\\n", "")
+    t = re.sub(r"\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|([0-7]{3}))",
+               lambda m: chr(int(m.group(1) or m.group(2), 16)) if (m.group(1) or m.group(2)) else chr(int(m.group(3), 8) & 0xFF),
+               t)
+    t = re.sub(r"\\(.)", r"\1", t)
+    t = re.sub(r"(['\"])\s*\+\s*(['\"])", "", t)  # 'a' + 'b' is one string
+    t = t.replace("'", "").replace('"', "")
+    t = re.sub(r"\s*\+\s*", "+", t)
+    t = re.sub(r"/proc/[^/\s]+/root(?=/)", "", t)
+    t = re.sub(r"/proc/[^/\s]+/cwd(?=/|$|\s)", "\x01", t)
+
+    def var(m):
+        name = m.group(1) or m.group(3)
+        if name in env:
+            return env[name]
+        if m.group(2) is not None:
+            return m.group(2)
+        return "" if empty else m.group(0)
+    t = re.sub(r"\$\{(\w+)(//|/#|/%|/|%%|%|##|#|:(?![-=?+])|\^\^|\^|,,|,)([^}]*)\}",
+               lambda m: _kg_param(env[m.group(1)], m.group(2), m.group(3)) if m.group(1) in env else m.group(0), t)
+    t = re.sub(r"\$\{(\w+)(?::?[-=]([^}]*))?\}|\$([A-Za-z_]\w*)", var, t)
+    home = env.get("HOME") or HOME
+    t = re.sub(r"(?i)file:/*(?=~)", "", t)
+    t = re.sub(r"(?<![^\s=:(\[{,;|&<>`+])~(?=/|$|[\s;|&)\]},:`])", lambda _m: home, t)
+    t = re.sub(r"(?i)file:/+", "/", t)
+    t = re.sub(r"/{2,}", "/", t)
+    while "/./" in t:
+        t = t.replace("/./", "/")
+    return t
+
+
+def _kg_param(val, op, arg):
+    """A bash parameter-expansion edit of a known value: ${p/X/Y}, ${p//X/Y}, ${p%X}, ${p#X}, ${p:1:3}, ${p^^}..."""
+    try:
+        if op.startswith("/"):
+            pat, _s, rep = arg.partition("/")
+            rx = fnmatch.translate(pat)
+            rx = rx[rx.index("(?s:") + 4:rx.rindex(")")] if "(?s:" in rx else re.escape(pat)
+            if op == "//":
+                return re.sub(rx, lambda _m: rep, val) if pat else val
+            if op == "/#":
+                return re.sub("^(?:" + rx + ")", lambda _m: rep, val, count=1)
+            if op == "/%":
+                return re.sub("(?:" + rx + ")$", lambda _m: rep, val, count=1)
+            return re.sub(rx, lambda _m: rep, val, count=1) if pat else val
+        if op in ("%", "%%"):
+            cuts = [i for i in range(len(val) + 1) if fnmatch.fnmatchcase(val[i:], arg)]
+            return val[:(max(cuts) if op == "%" else min(cuts))] if cuts else val
+        if op in ("#", "##"):
+            cuts = [i for i in range(len(val) + 1) if fnmatch.fnmatchcase(val[:i], arg)]
+            return val[(min(cuts) if op == "#" else max(cuts)):] if cuts else val
+        if op == ":":
+            a = arg.split(":", 1)
+            off = int(a[0].strip() or 0)
+            return val[off:] if len(a) == 1 else val[off:off + int(a[1].strip())]
+        if op in ("^^", "^"):
+            return val.upper() if op == "^^" else val[:1].upper() + val[1:]
+        return val.lower() if op == ",," else val[:1].lower() + val[1:]
+    except (ValueError, re.error):
+        return "${?}"
+
+
+def _kg_tokens(t):
+    out, prev = [], ""
+    for chunk in re.split(r"([\s;|&<>()`]+)", t):
+        sep, prev = prev, chunk
+        if not chunk or re.fullmatch(r"[\s;|&<>()`]+", chunk):
+            continue
+        if sep[-1:] in (")", "`"):
+            chunk = "$" + chunk  # right after $(...) or `...`: the rest of a word whose start is filled in at run time
+        for b in (_key_braces(chunk) if "{" in chunk and "," in chunk else [chunk]):
+            out.extend(x for x in re.split(r"[=:,]+", b) if x)
+    return out
+
+
+def _kg_concrete(s):
+    return not any(c in KG_NOT_CONCRETE for c in s)
+
+
+def _kg_l2_anchors():
+    """(lowercased text, its protected path, absolute) for each way a command names a protected path."""
+    out, home = [], os.path.normpath(HOME)
+    for t in _kg_tops():
+        out.append((t.lower(), t, True))
+        if _key_within(t, home) and t != home:
+            out.append((os.path.relpath(t, home).lower(), t, False))
+    for rel, canon in ((KG_CONF_REL, os.path.join(HOME, KG_CONF_REL)), (KEY_ENGINE_DIR, os.path.join(HOME, KEY_ENGINE_DIR)),
+                       (MAIN_MARKER, os.path.join(MAIN_DIR, MAIN_MARKER))):
+        out.append((rel.lower(), canon, False))
+    return list(dict.fromkeys(out))
+
+
+class _KgL2:
+    """What the mention rule gathers from one command line: its executable text (normalised), the folders it cds to, the
+    files its text writers write."""
+
+    def __init__(self, cwd, roots):
+        self.cwd0, self.roots, self.cur = cwd, roots, cwd
+        self.env = dict(os.environ)
+        self.env.setdefault("HOME", HOME)
+        self.env.setdefault("XDG_CONFIG_HOME", os.path.join(self.env["HOME"], ".config"))
+        self.cwds = []  # the folder after each cd (None: can't tell)
+        self.texts = []  # [(normalised, normalised with unknown variables empty, is a command's name)]
+        self.runs = []  # what is run, fed back as words or read as a list of names (to see a written file used again)
+        self.writers = []  # [(files written, data texts)]
+        self.cmds = []  # [(command name, its normalised words)]: to follow a written file through mv, cp and the like
+        self.dotglob = False
+        self.anchors = _kg_l2_anchors()
+        self.tops = []  # [(the protected path's parts, lowercased; the index of its first part past the home folder)]
+        homes = [[x for x in h.lower().split("/") if x] for h in {os.path.normpath(HOME), os.path.realpath(HOME)}]
+        for t in _kg_tops():
+            for f in (t, os.path.realpath(t)):
+                c = [x for x in f.lower().split("/") if x]
+                own = next((len(h) for h in homes if c[:len(h)] == h and len(c) > len(h)), max(len(c) - 1, 0))
+                if c and (c, own) not in self.tops:
+                    self.tops.append((c, own))
+
+    def add(self, raw, is_name=False):
+        if raw:
+            self.texts.append((_kg_norm(raw, self.env), _kg_norm(raw, self.env, True), is_name))
+
+    def norm(self, raw):
+        return _kg_norm(raw, self.env)
+
+
+def _kg_l2_lit(w):
+    return "".join(p[1] for p in w.parts) if w is not None and w.parts and all(p[0] == "lit" for p in w.parts) else None
+
+
+def _kg_l2_assign(w, st):
+    p0 = w.parts[0] if w.parts else None
+    if not (p0 and p0[0] == "lit" and re.match(r"[A-Za-z_]\w*\+?=", p0[1])):
+        return
+    name = p0[1].split("=", 1)[0].rstrip("+")
+    ctx = _KgCtx(st.cur or st.cwd0, st.roots, env=st.env)
+    v = _kg_expand(_kg_value_word(w), ctx, assign=True)
+    if v.text is not None and not v.subs:
+        st.env[name] = v.text
+    else:
+        st.env.pop(name, None)
+
+
+def _kg_l2_sink(cmd):
+    k = 0
+    while k < len(cmd.words) and _kg_l2_lit(cmd.words[k]) in KG_KEYWORDS:
+        k += 1
+    return k < len(cmd.words) and os.path.basename(_kg_l2_lit(cmd.words[k]) or "") in KG_SINKS and not cmd.heredoc
+
+
+def _kg_l2_pattern(name, lits, start):
+    """The index of a search command's pattern word(s) (-e values, or the first plain argument)."""
+    is_rg = name in ("rg", "ag", "pt", "sift", "ack", "ack-grep")
+    with_arg = KG_RG_ARG if is_rg else KG_GREP_ARG
+    short = set("efgtTABCmMrEjdGpW") if is_rg else set("efmABCdDX")
+    out, first, given, i = set(), None, False, start
+    while i < len(lits):
+        w = lits[i]
+        if w is None:
+            if first is None:
+                first = i
+            i += 1
+            continue
+        if w == "--":
+            if first is None and i + 1 < len(lits):
+                first = i + 1
+            break
+        if w.startswith("--"):
+            k = w.split("=", 1)[0]
+            if k == "--regexp":
+                given = True
+                if "=" in w:
+                    out.add(i)
+                elif i + 1 < len(lits):
+                    out.add(i + 1)
+                    i += 1
+            elif k in ("--file", "--files", "--type-list"):
+                given = True
+                if "=" not in w and k == "--file":
+                    i += 1
+            elif "=" not in w and w in with_arg:
+                i += 1
+        elif w.startswith("-") and len(w) > 1 and not re.fullmatch(r"-\d+", w):
+            for j, ch in enumerate(w[1:], 1):
+                if ch in short:
+                    if ch in "ef":
+                        given = True
+                    if j + 1 < len(w):
+                        if ch == "e":
+                            out.add(i)
+                    elif i + 1 < len(lits):
+                        if ch == "e":
+                            out.add(i + 1)
+                        i += 1
+                    break
+        elif first is None:
+            first = i
+        i += 1
+    if not given and first is not None:
+        out.add(first)
+    return out
+
+
+def _kg_l2_git(lits, start, cmd):
+    """The message words of git commit or git tag (and git grep's pattern), and whether its here-doc is the message."""
+    i = start
+    while i < len(lits) and lits[i] is not None and lits[i].startswith("-"):
+        i += 2 if lits[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") else 1
+    if i >= len(lits) or lits[i] not in ("commit", "tag", "grep"):
+        return set(), False
+    if lits[i] == "grep":
+        return _kg_l2_pattern("grep", lits, i + 1), False
+    out, doc, j = set(), False, i + 1
+    while j < len(lits):
+        w = lits[j] or ""
+        if w in ("-m", "--message") or re.fullmatch(r"-[a-zA-Z]*m", w):
+            if j + 1 < len(lits):
+                out.add(j + 1)
+            j += 2
+            continue
+        if w.startswith("--message=") or re.fullmatch(r"-m.+", w):
+            out.add(j)
+        elif w in ("-F", "--file") and j + 1 < len(lits) and lits[j + 1] == "-" and cmd.heredoc:
+            doc = True
+        elif w in ("-F-", "--file=-") and cmd.heredoc:
+            doc = True
+        j += 1
+    return out, doc
+
+
+def _kg_l2_line(s, st, depth):
+    """Splits one command line into what runs (st.texts) and what is only data (dropped)."""
+    _kg_tick()
+    if depth > KEY_MAX_DEPTH:
+        st.add(s)
+        return
+    held = bool(KG_COMPOUND_OUT_RE.search(s) or KG_FUNC_DEF_RE.search(s) or KG_NO_DATA_RE.search(s)
+                or re.search(r"(?:^|[;&|\s])exec\s+\d*[<>]", s))
+    if KG_DOTGLOB_RE.search(s):
+        st.dotglob = True
+    for pipeline in _kg_parse(s):
+        for j, cmd in enumerate(pipeline):
+            consumed = held or any(not _kg_l2_sink(c) for c in pipeline[j + 1:])
+            _kg_l2_cmd(cmd, s, st, depth, consumed)
+
+
+def _kg_l2_cmd(cmd, s, st, depth, consumed):
+    def raw(w):
+        return s[w.span[0]:w.span[1]] if w is not None and isinstance(w.span, tuple) else ""
+    words = cmd.words
+    lits = [_kg_l2_lit(w) for w in words]
+    for a in cmd.assigns:
+        st.add(raw(a))
+        if not words:
+            _kg_l2_assign(a, st)
+    for op, w in cmd.redirs:
+        st.add(raw(w))
+        if op in ("<", "<&", "<>"):
+            st.runs.append(st.norm(raw(w)))
+    if cmd.herestr is not None:
+        st.add(raw(cmd.herestr))
+        st.runs.append(st.norm(raw(cmd.herestr)))
+    k = 0
+    while k < len(words) and lits[k] in KG_KEYWORDS:
+        k += 1
+    name = os.path.basename(lits[k] or "") if k < len(words) else ""
+    data, doc_data, writer = set(), False, False
+    args = range(k + 1, len(words))
+    if name in ("echo", "printf") and not consumed:
+        if not (name == "printf" and any((x or "").startswith("-v") or (x is None and raw(w).startswith("$"))
+                                         for w, x in zip(words[k + 1:], lits[k + 1:]))):
+            data, writer = set(args), True
+    elif name in KG_NOREAD and not consumed:
+        data = set(args)
+    elif name in ("cat", "tee") and cmd.heredoc and not consumed:
+        doc_data, writer = True, True
+    elif name in KG_SEARCH_CMDS:
+        data = _kg_l2_pattern(name, lits, k + 1)
+    elif name == "git":
+        data, doc_data = _kg_l2_git(lits, k + 1, cmd)
+    if name in ("export", "declare", "local", "readonly", "typeset"):
+        for w in words[k + 1:]:
+            _kg_l2_assign(w, st)
+    if name in ("cd", "pushd", "popd"):
+        dest = [w for w, x in zip(words[k + 1:], lits[k + 1:]) if not (x or "").startswith("-") or x == "-"]
+        new = None
+        if name != "popd":
+            t = st.norm(raw(dest[0])) if dest else (st.env.get("HOME") or HOME)
+            if t != "-" and _kg_concrete(t) and (t.startswith("/") or st.cur):
+                new = os.path.normpath(t if t.startswith("/") else os.path.join(st.cur, t))
+        st.cur = new
+        st.cwds.append(new)
+    if name in ("ln", "link"):  # a link to a folder that holds the set: what it reaches through it is the set
+        for w, x in zip(words[k + 1:], lits[k + 1:]):
+            t = st.norm(raw(w))
+            if not (x or "").startswith("-") and _kg_concrete(t):
+                p = os.path.normpath(t if t.startswith("/") else os.path.join(st.cur or st.cwd0, t))
+                h = _kg_hit(p, st.roots) or (p if _kg_holds(p, st.roots) else None)
+                if h:
+                    raise _KgDeny("make a link to", os.path.realpath(h))
+    st.cmds.append((name, [st.norm(raw(w)) for w in words[k + 1:]] + [st.norm(raw(w)) for _op, w in cmd.redirs]))
+    runner = consumed or (bool(name) and (name in KG_RUNNERS or KG_INTERP.match(name) is not None))
+    for i, w in enumerate(words):
+        if i in data:
+            for p in w.parts:
+                if p[0] == "cmd":
+                    _kg_l2_line(p[1], st, depth + 1)
+            continue
+        st.add(raw(w), is_name=(i == k))
+        if i == k or (runner and i > k) or any(p[0] == "cmd" for p in w.parts):
+            st.runs.append(st.norm(raw(w)))
+    if cmd.heredoc and not doc_data:
+        st.add(cmd.heredoc[0])
+    if writer:
+        targets = [st.norm(raw(w)) for op, w in cmd.redirs if op in (">", ">>", ">|", "&>", "&>>")]
+        if name == "tee":
+            targets += [st.norm(raw(w)) for w, x in zip(words[k + 1:], lits[k + 1:]) if not (x or "").startswith("-")]
+        texts = [raw(words[i]) for i in sorted(data)] + ([cmd.heredoc[0]] if doc_data and cmd.heredoc else [])
+        st.writers.append((targets, texts))
+
+
+def _kg_l2_cmatch(p, name, dotglob):
+    if not any(c in p for c in KEY_GLOB_CHARS):
+        return p == name
+    if name.startswith(".") and p[:1] in ("*", "?") and not dotglob:
+        return False
+    return fnmatch.fnmatchcase(name, p)
+
+
+def _kg_l2_glob(tok, st):
+    """The protected path a glob word can reach inside of (or name, when it spells part of the name), else None."""
+    bases = [""] if tok.startswith("/") else [c for c in [st.cwd0] + st.cwds if c] + [None]
+    for b in bases:
+        orig = [x for x in ((b.rstrip("/") + "/" + tok) if b else tok).split("/") if x]
+        if b is not None:  # a pattern reaches only under its plain start: one outside the set and above none of it can't
+            plain = []
+            for x in orig:
+                if any(ch in x for ch in KEY_GLOB_CHARS) or not _kg_concrete(x):
+                    break
+                plain.append(x)
+            start = "/" + "/".join(plain)
+            if plain and not _kg_hit(start, st.roots) and not _kg_holds(start, st.roots):
+                continue
+        comps = [x.lower() for x in orig]
+        if b is None:
+            comps = ["**"] + comps
+        comps = ["**" if any(ch in x for ch in "$`{}%+\x01") else x for x in comps]
+        for top, own in st.tops:
+            memo = {}
+            need = 1 if b is not None else 2  # from a folder it can't tell: two named parts, or the dot folder's name
+
+            def m(pi, ti, anch, P=comps, T=top, memo=memo, need=need, own=own):
+                key = (pi, ti, anch)
+                if key in memo:
+                    return memo[key]
+                memo[key] = False
+                if ti == len(T):  # only a pattern that reaches INSIDE a protected folder (layer 1 expands the rest)
+                    rest = P[pi:]
+                    r = anch >= need and bool(rest) and not KG_LOG_REST_RE.fullmatch("/" + "/".join(rest))
+                elif pi >= len(P):
+                    r = False
+                elif P[pi] == "**":
+                    r = m(pi + 1, ti, anch) or m(pi, ti + 1, anch)
+                else:
+                    named = re.search(r"[a-z0-9]", re.sub(r"\[[^\]]*\]", ".", P[pi])) is not None
+                    named = named and ti >= own  # a part of the protected folder's own name, past the home folder
+                    r = _kg_l2_cmatch(P[pi], T[ti], st.dotglob) and m(
+                        pi + 1, ti + 1, anch + ((2 if T[ti].startswith(".") else 1) if named else 0))
+                memo[key] = r
+                return r
+            if m(0, 0, 0):
+                return os.path.realpath("/" + "/".join(top))
+    return None
+
+
+def _kg_l2_judge(left, anchor, canon, rest):
+    """One named protected folder or file in a word: the protected path (refuse), "safe" (a concrete path outside the
+    set) or None."""
+    left_ok = left.startswith("/") and left.strip("/") != "" and _kg_concrete(left)
+    base = os.path.normpath(left + anchor) if left_ok else canon
+    roots = _key_roots()
+    if _kg_concrete(rest):
+        h = _kg_hit(os.path.normpath(base + rest) if rest.strip("/") else base, roots)
+        return h or ("safe" if left_ok and ".." not in rest else None)
+    if KG_LOG_REST_RE.fullmatch(rest):
+        return "safe"  # only the listener logs
+    h = _kg_hit(base, roots)
+    return h or ("safe" if left_ok and ".." not in rest else None)
+
+
+def _kg_l2_token(tok, st):
+    """The protected path one normalised word names, "safe" (a concrete path outside the set), else None."""
+    _kg_tick()
+    if "\x01" in tok:  # /proc/<pid>/cwd: the folder the command is in
+        for c in [st.cwd0] + [c for c in st.cwds if c]:
+            h = _kg_l2_token(tok.replace("\x01", c.rstrip("/") or "/"), st)
+            if h and h != "safe":
+                return h
+        return None
+    low, safe = tok.lower(), False
+    for a_low, canon, absolute in st.anchors:
+        start = 0
+        while True:
+            i = low.find(a_low, start)
+            if i < 0:
+                break
+            start = i + 1
+            end = i + len(a_low)
+            if not absolute and i > 0 and (low[i - 1].isalnum() or low[i - 1] in "_.-"):
+                continue
+            if end < len(low) and (low[end].isalnum() or low[end] in "_.-"):
+                continue
+            r = _kg_l2_judge(tok[:i], tok[i:end], canon, tok[end:])
+            if r == "safe":
+                safe = True
+            elif r:
+                return r
+    if any(c in tok for c in KEY_GLOB_CHARS):
+        h = _kg_l2_glob(tok, st)
+        if h:
+            return h
+    if _kg_concrete(tok) and not tok.startswith("-"):
+        if tok.startswith("/"):
+            return _kg_hit(os.path.normpath(tok), st.roots) or "safe"
+        for c in st.cwds:
+            h = c and _kg_hit(os.path.normpath(os.path.join(c, tok)), st.roots)
+            if h:
+                return h
+        if "/" in tok and None not in st.cwds:
+            return "safe"
+    return "safe" if safe else None
+
+
+def _kg_mentions(s, cwd, roots):
+    """Layer 2: refuses (raises _KgDeny) when a command line names a protected path in code it runs (see above)."""
+    st = _KgL2(cwd, roots)
+    _kg_l2_line(s, st, 0)
+    for targets, texts in st.writers:  # a file written by a text writer, then run or fed back as words: not data
+        names, used = set(), False
+        for t in targets:
+            if not _kg_concrete(t) or "(" in t:
+                used = True  # >(sh), a file named at run time
+            elif not t.startswith("/dev/"):
+                names.add(os.path.basename(t.rstrip("/")))
+        names.discard("")
+        for _round in range(4):  # moved or copied on to another name in the same line
+            more = {os.path.basename(a.rstrip("/")) for nm, args in st.cmds if nm in KG_COPIERS
+                    and any(n in a for n in names for a in args) for a in args} - names - {""}
+            if not more:
+                break
+            names |= more
+        stems = {n for n in names} | {os.path.splitext(n)[0] for n in names if os.path.splitext(n)[0]}
+        if used or any(re.search(r"(?<![\w-])" + re.escape(n) + r"(?![\w-])", r) for n in stems for r in st.runs):
+            for x in texts:
+                st.add(x)
+    pieces = []
+    for v0, v1, is_name in st.texts:
+        for t in (v0, v1):
+            if KG_HELPER_RE.search(t) and not is_name:
+                raise _KgDeny("run code that calls the datastash token helper, which reads",
+                              os.path.realpath(LOGIN_ACCESS_FILE), token=True)
+            for tok in _kg_tokens(t):
+                r = _kg_l2_token(tok, st)
+                if r == "safe" or (is_name and "/" not in tok):
+                    continue
+                if r:
+                    raise _KgDeny("run a command that names", r)
+                pieces.append(tok)
+    pt = " ".join(pieces)
+    if sum((bool(KG_CFG_PIECE_RE.search(pt)), bool(KG_DS_PIECE_RE.search(pt)), bool(KG_KEYNAME_RE.search(pt)))) >= 2:
+        raise _KgDeny("run a command that puts together the path of", os.path.realpath(CONF))
+
+
+def _kg_fallback_hit(text):
+    """For a call the guard could not judge (an error, a timeout, a command it can't read for sure): the protected path
+    its normalised text names (or the config folder's name with its parent), else None."""
+    env = dict(os.environ)
+    env.setdefault("HOME", HOME)
+    env.setdefault("XDG_CONFIG_HOME", os.path.join(env["HOME"], ".config"))
+    try:
+        anchors = _kg_l2_anchors()
+    except Exception:  # noqa: BLE001
+        anchors = [(KG_CONF_REL, CONF, False), (KEY_ENGINE_DIR, os.path.join(HOME, KEY_ENGINE_DIR), False),
+                   (MAIN_MARKER, os.path.join(MAIN_DIR, MAIN_MARKER), False)]
+    for empty in (False, True):
+        t = _kg_norm(text, env, empty).lower()
+        for a_low, canon, _abs in anchors:
+            if a_low in t:
+                return os.path.realpath(canon)
+        if KG_CFG_PIECE_RE.search(t) and KG_DS_PIECE_RE.search(t):
+            return os.path.realpath(CONF)
+    return None
+
 _KG_MEMO = {}
 
 
@@ -10532,17 +11172,26 @@ def _kg_check(inp):
     if memo is not None and memo in _KG_MEMO and _KG_MEMO[memo][0] == roots:
         return _KG_MEMO[memo][1]
     out = None
+    _KG_PARSE_ERR[0] = False
+    _KG_DEADLINE[0] = time.monotonic() + KEY_TIME_LIMIT  # past it, _KgTimeout: the caller fails closed
     try:
         if name in ("Bash", "Monitor"):
             cmd = args.get("command")
             if isinstance(cmd, str):
-                _kg_shell(cmd, _KgCtx(cwd, roots))
+                _kg_shell(cmd, _KgCtx(cwd, roots))  # layer 1: the paths it opens
+                _kg_mentions(cmd, cwd, roots)  # layer 2: what the code it runs names
+                if _KG_PARSE_ERR[0]:  # an open quote, $( or here-doc: refused when it names the set at all
+                    hit = _kg_fallback_hit(cmd)
+                    if hit:
+                        raise _KgDeny("run a command the guard can't read for sure that names", hit)
         elif name in FILE_TOOLS:
             _kg_file_tool(name, args, cwd, roots)
         else:
             _kg_other_tool(name, args, cwd, roots)
     except _KgDeny as d:
         out = d
+    finally:
+        _KG_DEADLINE[0] = None
     if memo is not None:
         _KG_MEMO.clear()
         _KG_MEMO[memo] = (roots, out)
@@ -10596,16 +11245,28 @@ def key_path_deny(inp):
 
 
 def key_guard_fallback(inp):
-    """When the guards fail on a call (an error): refused only when its input names a protected folder by its path
-    (fails closed); never a prose tool."""
+    """When the guards fail on a call (an error or a timeout): fails CLOSED (XLI-524 layer 2): refused when its
+    normalised input names a protected path or the config folder's name with its parent; never a prose tool, and the
+    Write and Edit tools only by the path they write."""
     if not _kg_guarded(inp):
         return None
-    text = json.dumps(inp.get("tool_input"), default=str).lower()
-    dirs, files = _key_roots()
-    for r in sorted(dirs | files) + [os.path.join(".config", "datastash"), KEY_ENGINE_DIR]:
-        if r in text:
-            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                           "permissionDecisionReason": f"{KEY_DENY}reach {r}{KEY_DENY_TAIL}"}}
+    args = inp.get("tool_input") if isinstance(inp.get("tool_input"), dict) else {}
+    name = inp.get("tool_name")
+    if name in ("Bash", "Monitor") and isinstance(args.get("command"), str):
+        text = args["command"]
+    elif name in FILE_TOOLS:
+        text = json.dumps([args.get(k) for k in ("file_path", "notebook_path", "path", "pattern", "glob")]
+                          + [e.get("file_path") for e in args.get("edits") or [] if isinstance(e, dict)], default=str)
+    else:
+        text = json.dumps(args, default=str)
+    try:
+        r = _kg_fallback_hit(text)
+    except Exception:  # noqa: BLE001  can't even normalise it: the plain text
+        low = text.lower()
+        r = CONF if (os.path.join(".config", "datastash") in low or KEY_ENGINE_DIR in low or "datastash" in low) else None
+    if r:
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                       "permissionDecisionReason": f"{KEY_DENY}reach {r}{KEY_DENY_TAIL}"}}
     return None
 
 
@@ -33121,10 +33782,12 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
-    "1.0.93": ("The key guard now refuses only a real read, listing, copy, move or write of datastash's key files (and the "
-               "engine login's), and names the path it would touch; a command, note, report or file that only names a "
-               "path or the token passes. A search of your home folder that reads file contents must leave the key "
-               "folders out (rg does by default; or search a narrower folder). Nothing to adopt.",),
+    "1.0.93": ("The key guard now refuses a real read, listing, copy, move or write of datastash's key files (and the "
+               "engine login's), and code a command runs that names a key path or puts it together, and names the path "
+               "it would touch. A note or file you write, a report or message, and in a command an echo or printf, a "
+               "here-doc into a file, a commit message or a search pattern pass. A search of your home folder that "
+               "reads file contents must leave the key folders out (rg does by default; or --exclude '.*'; or search a "
+               "narrower folder). Nothing to adopt.",),
     "1.0.92": ("datastash updates itself while you run: at every session start, from your listener once an hour, and at "
                "a typed prompt after the hour; you still move to the new copy only between turns. `datastash version` "
                "shows the versions and the last check and changes nothing. Nothing to adopt.",),

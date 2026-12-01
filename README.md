@@ -715,15 +715,22 @@ checker. Each path is resolved first, as the shell or the tool would: absolute, 
 a `cd` in the same command, `~`, `$HOME` and the command's own variables, globs as the shell expands them, braces,
 symlinks, `..`, any letter case. Inline code (`python -c`, `node -e`, a here-doc or pipe into an interpreter,
 `bash -c`, `eval`) is read the same way, and so is a command that loads the plugin's script to call its key readers.
-Text is never a reason: a command, note, commit message, grep pattern, `echo`, a file's contents, or a SubagentHandback
-or SendMessage that only names a path or the token passes. A walk rooted above the set (the home folder, `.config`,
+A second layer reads what runs code (a Bash or Monitor command and the code it hands to an interpreter), after
+filling in `~`, `$HOME` and variables (also after `=` and in a `file://` URL), decoding quotes and `$'...'` escapes
+and reading `/proc/<pid>/cwd` and `/root` through: it is refused when it names a protected path, or names `.config`
+together with the folder's own name or a key file's name (a path put together at run time). Only data passes there:
+the words of `echo` or `printf` (no `-v`) whose output is not run, a here-doc into `cat` or `tee` that is not run, a
+git commit or tag message, a search pattern, the words of a command that cannot read files, a shell comment. Inline
+code, `sed` and `awk` scripts and option values are not data. A note written with the Write or Edit tool, a file's
+contents, and a SubagentHandback or SendMessage are never refused for what they say. If the guard errs, times out or
+can't read a command, it refuses the call when it names the set. A walk rooted above the set (the home folder, `.config`,
 `/`) that only reports names or sizes (`find` without `-exec`, `ls -R`, `du`, `rg --files`, the Glob tool) passes. One
 that reads or copies contents (`grep -r`, `rg`, `tar`, `zip`, `cp -r`, `rsync`, `find -exec`, `| xargs`, the Grep
 tool) passes only when its own rules leave the set out (`rg` and `ag` skip hidden folders unless told otherwise;
 `--include`, `--exclude-dir`, `-g`, `-t`, `find -prune`, `--exclude`) and is refused otherwise. The refusal names the
 protected path the call would touch. The plugin's own scripts read the keys themselves, outside any tool call. It is a
-guard for the model, not a wall against a process running as you: a script written now and run later, or a path built
-at run time, can still get past it (see "What a process in your terminal can reach"). Where a system keychain works
+guard for the model, not a wall against a process running as you: a script written in one call and run in a later
+one, or a path encoded beyond recognition, can still get past it (see "What a process in your terminal can reach"). Where a system keychain works
 (macOS Keychain, libsecret's `secret-tool` on Linux), the login's refresh token, its answer key and each agent's answer
 key are kept there and not in a file at all.
 
