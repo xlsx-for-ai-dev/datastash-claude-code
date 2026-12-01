@@ -8625,6 +8625,7 @@ KEY_DENY = ("datastash: the datastash folder (~/.config/datastash) and the engin
 # XLI-524 (1.0.93): one fixed line of advice added to a refused shell command (Bash, Monitor), by which check fired.
 KEY_ADVICE_NAMES = ("This command names a protected datastash path. If you only need to mention it, describe it in "
                     "words (for example: the datastash config folder) instead of writing the path.")
+KEY_PATH_REASONS = ("name", "split", "path")  # XLI-530 (1.0.94): the _key_text_deny checks that saw a protected path named
 KEY_ADVICE_SEARCH = "Search your project folder instead of your home folder; this search would reach your datastash keys."
 # Tools whose input is only prose or ids (a subagent's own tool calls are checked by its own hook calls). XLI-524
 # (1.0.93): SubagentHandback too: a subagent's final report, handed to its caller as message text. Nothing runs it and
@@ -8872,26 +8873,32 @@ def _key_squash(text):
     return re.sub(r"['\"\\`]|\$\(|[()]", "", t).lower()
 
 
-def _key_text_deny(text, cwd, roots, recurse_tool=False, ancestors=True):
+def _key_text_deny(text, cwd, roots, recurse_tool=False, ancestors=True, why=None):
     """True when a command (or any tool's text) names a datastash key file or folder, or searches a folder holding one.
     With ancestors False (Bash and Monitor) only a literal name of the folder or a key file counts: a search of a folder
     above it, or of where the command runs, is not refused (a shell can get past a text check anyway, so that check
-    only refused normal repo work after a `cd`)."""
+    only refused normal repo work after a `cd`).
+    XLI-530 (1.0.94): why, a list, gets the check that refused (PATH_REASONS: a protected path named in the text);
+    only for choosing the advice line after the decision, which it never changes."""
+    def deny(reason):
+        if why is not None:
+            why.append(reason)
+        return True
     t = _key_norm(text)
     low = t.lower()
     shell = not ancestors  # XLI-422: Bash and Monitor: globs as the shell expands them
     squashed = _key_squash(text)
     if KEY_NAME_RE.search(squashed) or KEY_NAME_RE.search(low):
-        return True
+        return deny("name")
     for r in list(roots[0]) + list(roots[1]) + ["/.config/datastash", "/" + KEY_ENGINE_DIR]:
         if squashed.count(r) > re.sub(r"\s", "", low).count(r):
-            return True  # the folder's path split into pieces
+            return deny("split")  # the folder's path split into pieces
     if re.search(r"dotglob|globstar|globignore|\bglob_dots\b|\bsetopt\b", low) and any(c in t for c in KEY_GLOB_CHARS):
-        return True  # a wildcard that matches dot folders (or crosses folders) could name a key folder
+        return deny("wildcard")  # a wildcard that matches dot folders (or crosses folders) could name a key folder
     if KEYCHAIN_READ_RE.search(low) and ("datastash" in low or re.search(r"dump-keychain|\bsearch\b", low)):
-        return True
+        return deny("keychain")
     if KEY_FUNC_RE.search(t) and KEY_RUN_RE.search(low):
-        return True
+        return deny("keyfunc")
     bases = [cwd]
     for m in re.finditer(r"(?:^|[;&|(\s])(?:cd|pushd)\s+([^\s;&|()]+)", t):
         d = _key_expand(m.group(1))
@@ -8899,7 +8906,7 @@ def _key_text_deny(text, cwd, roots, recurse_tool=False, ancestors=True):
         bases = list(dict.fromkeys(bases))[:64]
     words = _key_words(t)
     if len(words) > KEY_MAX_WORDS:
-        return True
+        return deny("words")
     recursive = ancestors and (recurse_tool or KEY_RECURSE_RE.search(low) is not None)
     if recursive and KEY_HOME_RE.search(low):
         words.append(HOME)
@@ -8909,16 +8916,16 @@ def _key_text_deny(text, cwd, roots, recurse_tool=False, ancestors=True):
             if isinstance(f, tuple):
                 k = _key_glob_class(f[1], roots, shell)
                 if k == "secret" or (k == "holds" and recursive):
-                    return True
+                    return deny("path" if k == "secret" else "holds")
                 continue
             k = _key_class(f, roots)
             if k == "secret":
-                return True
+                return deny("path")
             if k == "holds" and recursive:
-                return True
+                return deny("holds")
             named = named or (os.path.lexists(f) and f not in bases)
     if recursive and not named:  # a search with no folder named searches where it runs
-        return any(_key_class(b, roots) is not None for b in bases)
+        return any(_key_class(b, roots) is not None for b in bases) and deny("here")
     return False
 
 
@@ -9075,8 +9082,11 @@ def key_path_deny(inp):
             advice = KEY_ADVICE_TEXT  # XLI-524: after the decision; only the file's text named the path
     else:
         ancestors = name not in ("Bash", "Monitor")  # those two: a literal name only (see _key_text_deny)
-        hit = any(_key_text_deny(x, cwd, roots, ancestors=ancestors) for x in _strings(args, []))
-        advice = KEY_ADVICE_NAMES if not ancestors else None
+        why = []
+        hit = any(_key_text_deny(x, cwd, roots, ancestors=ancestors, why=why) for x in _strings(args, []))
+        # XLI-530 (1.0.94): chosen after the decision, from the check that refused: the line only when the command
+        # really names a protected path (not a keychain read, a key function, a wildcard or the word cap)
+        advice = KEY_ADVICE_NAMES if not ancestors and why and why[-1] in KEY_PATH_REASONS else None
         if not ancestors and not hit:  # XLI-419 exposure #4: a search or copy of the home folder or ~/.config by name
             hit = _key_parent_search(args.get("command"), cwd)
             advice = KEY_ADVICE_SEARCH

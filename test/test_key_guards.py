@@ -409,6 +409,22 @@ class Advice(GuardBase):
                 self.assertEqual(entry_reason(self.old, self.inp("Bash", {"command": fill(cmd)})), ds.KEY_DENY)
                 self.assertNotIn("made-up", why)
 
+    def test_the_names_line_only_when_a_protected_path_is_named(self):
+        """XLI-530 (1.0.94): a shell command refused for another reason (a keychain read, a key function, a dot-folder
+        wildcard, the word cap) gets no advice line: the old reason exactly, and the old guard refused it too."""
+        cmds = (R13("frperg-gbby ybbxhc freivpr qngnfgnfu nppbhag k"), R13("frphevgl svaq-trarevp-cnffjbeq -f qngnfgnfu -j"),
+                R13("clguba3 -p 'vzcbeg z; z.ernq_znva_xrl()'"), "shopt -s dotglob; cat *",
+                "echo " + "w " * (ds.KEY_MAX_WORDS + 1))
+        for cmd in cmds:
+            with self.subTest(cmd=cmd[:40]):
+                inp = self.inp("Bash", {"command": cmd})
+                self.assertEqual(entry_reason(self.old, inp), ds.KEY_DENY)
+                self.assertEqual(entry_reason(ds, inp), ds.KEY_DENY)
+        split = "cat ~/" + CFG[:4] + "'" + CFG[4:] + "/" + DSN[:4] + "'" + DSN[4:] + "/x"
+        for cmd in ("cat ~/@CFG@/@DS@/@KF@", "ls @H@/@CFG@/@DS@", split):
+            with self.subTest(cmd=cmd):  # a path named, whole or in pieces: the line
+                self.assertEqual(entry_reason(ds, self.inp("Bash", {"command": fill(cmd)})), ds.KEY_DENY + " " + ADVICE[0])
+
     def test_file_tools_and_token_refusals_keep_their_words(self):
         self.assertEqual(entry_reason(ds, self.inp("Read", {"file_path": fill("@H@/@CFG@/@DS@/@KF@")})), ds.KEY_DENY)
         self.assertEqual(entry_reason(ds, self.inp("Bash", {"command": "datastash token"})), ds.TOKEN_DENY)
