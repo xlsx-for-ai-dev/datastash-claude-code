@@ -224,6 +224,25 @@ class Replace(Heal):
         self.assertEqual(ds.key_heal(new, self.folder), "refused")
         self.assertEqual(len(self.registers()), n)
 
+    def test_after_a_failed_replacement_the_line_never_says_a_fresh_agent_was_made(self):
+        """Review LOW: no agent was made, so the next refusal says the try did not finish, never "already got one"."""
+        self.signed_in()
+        self.heal_pickup = False
+        self.saved.setdefault("_login_install", ds._login_install)
+        ds._login_install = lambda *a, **k: ds.INSTALL_FAILED_LINE
+        self.refused_key((404, {"code": "agent_not_found"}))
+        self.assertEqual(self.heal(), "refused")
+        self.assertEqual(ds.read_json(ds._replace_mark_path(self.folder), {}).get("state"), "failed")
+        ds.take_notices([ds.notice_cause("keyheal", NAME)])
+        n = len(self.registers())
+        self.assertEqual(self.heal(), "refused")  # the next refusal: no second try
+        self.assertEqual(len(self.registers()), n)
+        told = ds.take_notices([ds.notice_cause("keyheal", NAME)])
+        self.assertEqual(len(told), 1)
+        self.assertIn("tried once to give this folder a fresh agent, and it did not finish", told[0])
+        self.assertNotIn("already got a fresh agent", told[0])
+        self.assertNotIn("\n", told[0])
+
     def test_agent_bound_has_key_and_not_allowed_replace_too_never_retried(self):
         for code in ("agent_bound", "has_key", "not_allowed"):
             with self.subTest(code=code):

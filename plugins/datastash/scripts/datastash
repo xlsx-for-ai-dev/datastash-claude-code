@@ -21729,8 +21729,9 @@ def _replace_why_not(agent, here, digest, code, shut):
         return "this computer is not signed in to datastash"
     rec = read_json(_replace_mark_path(f), {})
     if isinstance(rec, dict) and rec:  # XLI-516 review M4: once per folder, ever, until the person installs here
-        return ("this folder already got a fresh agent from the plugin once, so it makes no other; to set it up again, "
-                "the person types **/datastash:install** in its folder")
+        done = ("this folder already got a fresh agent from the plugin once" if rec.get("state") == "done" else
+                "the plugin tried once to give this folder a fresh agent, and it did not finish")
+        return f"{done}, so it makes no other; to set it up again, the person types **/datastash:install** in its folder"
     return None
 
 
