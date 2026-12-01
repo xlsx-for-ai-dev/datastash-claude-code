@@ -20916,9 +20916,9 @@ def ask_old(i):
 # decide it (kind, of, blocking, instance, agent), never the words: an agent's ask to the person (kind person); a wait on
 # the person (kind wait, of "you"); a stuck ask (kind stuck, asked of the person); a hand-off only once it stalled and its
 # ask went to the person (kind handoff, blocking, with an instance), and then with the action he can take. A hand-off or
-# a wait between two agents stays between them. In an agent's own session: only that agent's own asks and waits on the
-# person (agent is its registered name, unique per account ignoring case); the whole account only under show asks and
-# in the main view. "blocking" is said only of an ask the agent marked as stopping its work (kind person, blocking: no
+# a wait between two agents stays between them. That filter is for the welcome-back list in an agent's own session: only
+# that agent's own asks and waits on the person (agent is its registered name, unique per account ignoring case). show
+# asks and the main view keep the whole account: every item, as in 1.0.90. "blocking" is said only of an ask the agent marked as stopping its work (kind person, blocking: no
 # default to fall back on, or it needs the person).
 ASK_STALLED_TAG = "stalled: to give it to another agent, type **{n}: that agent's name**"
 
@@ -20949,11 +20949,11 @@ def ask_own(i, own):
 
 
 def asks_for(asks, own=None):
-    """The numbered items of a checkin asks list this view shows: own None, the whole account's (show asks, the main
-    view); else only that agent's own. Always only what the person can act on."""
+    """The numbered items of a checkin asks list this view shows: own None, the whole account's, every item (show asks,
+    the main view); else only that agent's own, and only what the person can act on."""
     every = [i for i in (asks.get("items") or [] if isinstance(asks, dict) else [])
              if isinstance(i, dict) and isinstance(i.get("n"), int) and not isinstance(i.get("n"), bool)]
-    return [i for i in every if (ask_for_person(i) if own is None else ask_own(i, own))]
+    return every if own is None else [i for i in every if ask_own(i, own)]
 
 
 def ask_blocking(i):
@@ -20999,8 +20999,8 @@ def _asks_read():
 
 
 def asks_text(asks=None):
-    """The "show asks" answer: one bullet per open ask, "N. Agent (of whom, blocking): the ask". XLI-519: every agent's,
-    only what the person can act on."""
+    """The "show asks" answer: one bullet per open ask, "N. Agent (of whom, blocking): the ask". XLI-519: the whole
+    account, every item."""
     asks = _asks_read() if asks is None else asks
     if not isinstance(asks, dict):
         return "\n".join([ASKS_HEAD, f"  - **Asks:** {asks}"])
@@ -21379,8 +21379,7 @@ def asks_view(asks):
 
 
 def save_asks_view(sid, asks):
-    """XLI-519: only the numbers show asks showed (what the person can act on), so "N: answer", "do N" and "clear N"
-    reach exactly those."""
+    """The numbers show asks showed (every item), so "N: answer", "do N" and "clear N" reach exactly those."""
     if sid and isinstance(asks, dict) and asks.get("items"):
         save_view(sid, None, asks_view({"items": asks_for(asks)}))
 
@@ -31295,8 +31294,8 @@ FULL_DDS = (
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
     "1.0.91": ("The welcome-back list in your session now shows only your own asks to the person and your own waits on "
-               "the person, never after a compaction, and nothing when there are none. Hand-offs and waits between "
-               "agents are not shown to the person unless a hand-off stalled (then only under show asks). Mark an ask "
+               "the person, never after a compaction, and nothing when there are none; show asks still lists every "
+               "agent's items. Mark an ask "
                "that stops your work as needing the person (no default) so it shows as blocking. Nothing to adopt.",),
     "1.0.90": ("Your person's asks list shows each item's age; items with nothing new in 3 days are set apart as old, and "
                "the person can type \"clear N\" (you are told in your inbox; it stays in the history). Keep your status "

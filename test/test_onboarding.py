@@ -543,9 +543,10 @@ class ShowAsks(OnboardBase):
             self.assertNotEqual(ds.onboard_phrase(t), "asks", t)
 
     def test_the_lines(self):
-        # XLI-519: only what the person can act on: the hand-off (1) and the wait (2) between two agents stay between them
         self.assertEqual(ds.asks_text(ASKS), "\n".join([
             "Open asks",
+            "  - **1. Alpha** (of Beta): Pick up this hand-off: Ship the report",
+            "  - **2. Beta** (of Alpha): the schema",  # XLI-519: a wait is never "blocking"
             "  - **3. Gamma** (of you, blocking): Which domain goes live?"]))
 
     def test_none_and_not_there_say_so(self):
@@ -566,7 +567,7 @@ class ShowAsks(OnboardBase):
         ai = out["hookSpecificOutput"]["additionalContext"]
         self.assertEqual(calls, [("checkin", {}, ds.DDS_TIMEOUT)])
         self.assertEqual(keys, ["ldgr_ag_test"])
-        self.assertIn("----\nOpen asks\n  - **3. Gamma** (of you, blocking): ", ai)
+        self.assertIn("----\nOpen asks\n  - **1. Alpha** (of Beta): ", ai)
         self.assertNotIn("ldgr_ag_test", ai)
         self.assertNotIn("ldgr_pm_test", ai)
 

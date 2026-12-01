@@ -171,9 +171,10 @@ class Rules(AsksBase):
         t = ds.welcome_text(self.asks, own="web-app")
         self.assertIn("  - 2 more: type **show asks**.", t)  # 7 own, 5 shown: never the others
         self.assertIn("  - 2 older items: type **show asks**.", t)
-        whole = ds.welcome_text(self.asks)  # the whole account (main view): only what the person can act on
-        self.assertIn("  - 6 more: type **show asks**.", whole)  # 11 current (5, 6, 7, 8 and the 7 own): 5 shown
-        self.assertIn("  - 6 older items: type **show asks**.", whole)  # 2 own and 4 others' (5, 6, 7, 8)
+        whole = ds.welcome_text(self.asks)  # the whole account (main view): every item
+        self.assertIn("  - 10 more: type **show asks**.", whole)  # 15 current (8 others', 7 own): 5 shown
+        self.assertIn("  - 10 older items: type **show asks**.", whole)  # 2 own and 8 others'
+
 
     def test_the_agent_name_is_matched_ignoring_case_and_an_unnamed_agent_matches_nothing(self):
         self.asks["items"] = [item(1, "Web-App", "you", "person", instance=True)]
@@ -184,12 +185,9 @@ class Rules(AsksBase):
     # -- rule 3 ---------------------------------------------------------------------------------------------------------
     def test_the_main_view_still_shows_everything(self):
         """the main view still shows everything"""
-        t = ds.asks_text(self.asks)  # show asks: every agent's, only what the person can act on
-        for n, who in ((5, "Gamma"), (6, "Alpha"), (7, "Alpha"), (8, "Delta"), (9, "web-app"), (10, "web-app"),
-                       (11, "web-app")):
-            self.assertIn(f"**{n}. {who}**", t)
-        for n in (1, 2, 3, 4, 12, 13):  # hand-offs and waits between agents stay between them
-            self.assertNotIn(f"**{n}. ", t)
+        t = ds.asks_text(self.asks)  # show asks: the whole account, every item
+        for i in OTHERS + OWN:
+            self.assertIn(f"**{i['n']}. {i['agent']}**", t)
         self.assertIn("**6. Alpha** (of Beta, 2 hours; stalled: to give it to another agent, type **6: that agent's "
                       "name**)", t)
         whole = ds.welcome_text(self.asks)  # the main view's list: the whole account
@@ -203,7 +201,25 @@ class Rules(AsksBase):
             ds.is_main_session = keep
         self.assertEqual(ds.welcome_scope({"name": "web-app"}, self.folder, {"sid": "sess1", "proc": None}), "web-app")
         self.prompt("show asks")
-        self.assertEqual(numbers(), ["5", "6", "7", "8", "9", "10", "11"])
+        self.assertEqual(numbers(), [str(n) for n in range(1, 14)])
+
+    def test_show_asks_lists_the_same_items_as_1_0_90(self):
+        """show asks on 1.0.91 lists the same items as 1.0.90, with the same Old grouping"""
+        mixed = OTHERS + OWN + [item(14, "RV", "not an agent here", "wait", old=True, ask="the vendor's reply"),
+                                item(15, "web-app", "you", "person", instance=True, old=True, ask="Old ask?"),
+                                item(16, "EPM", "SPM", "handoff", blocking=False, old=True, ask="Pick up: old")]
+        self.asks["items"] = json.loads(json.dumps(mixed))
+        lines = ds.asks_text(self.asks).split("\n")
+        cut = lines.index(ds.ASKS_OLD_HEAD)
+
+        def nums(part):
+            return [int(x.split("**")[1].split(".")[0]) for x in part if x.lstrip().startswith("- **") and ". " in x]
+        # 1.0.90: every item with a number; the current ones in the server's order, then the old ones apart
+        self.assertEqual(nums(lines[:cut]), [i["n"] for i in mixed if not i["old"]])
+        self.assertEqual(nums(lines[cut:]), [i["n"] for i in mixed if i["old"]])
+        self.assertIn("**4. RV** (of not an agent here, 2 hours): the vendor", lines[4])
+        self.prompt("show asks")
+        self.assertEqual(numbers(), [str(i["n"]) for i in mixed])
 
     # -- rule 6 ---------------------------------------------------------------------------------------------------------
     def test_blocking_is_used_only_for_asks_marked_as_stopping_work(self):
@@ -234,8 +250,10 @@ class Rules(AsksBase):
         self.prompt("9: yes")
         self.assertEqual([(b["instance"], b["answer"]) for b in self.sent()], [(u(109), "yes")])
         self.prompt("show asks")
-        self.assertNotIn("1", (ds.read_view("sess1") or {}).get("numbers") or {})
-        self.assertIsNone(self.prompt("clear 2"))
+        self.assertEqual(numbers(), [str(n) for n in range(1, 14)])  # show asks numbers every item it showed
+        self.prompt("clear 2")
+        self.assertEqual([c[3]["item"] for c in self.cleared()], [u(2)])
+        self.prompt("show asks")
         self.prompt("6: Gamma")  # the stalled hand-off, given to another agent, as its line says
         self.assertEqual([(b["instance"], b["answer"]) for b in self.sent()][-1], (u(106), "Gamma"))
 

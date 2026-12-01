@@ -161,9 +161,11 @@ class WelcomeBack(AsksBase):
         t = ds.welcome_text(ASKS)
         lines = t.split("\n")
         self.assertEqual(lines[0], ds.WELCOME_HEAD)
-        self.assertTrue(lines[1].startswith("  - **3. Gamma**") and lines[2].startswith("  - **2. Beta**"))
-        self.assertTrue(lines[3].startswith("  - **4. Gamma**"))
-        self.assertNotIn("**1. Alpha**", t)  # XLI-519: a hand-off between two agents stays between them
+        self.assertTrue(lines[1].startswith("  - **3. Gamma**") and lines[2].startswith("  - **1. Alpha**"))
+        self.assertTrue(lines[3].startswith("  - **2. Beta**") and lines[4].startswith("  - **4. Gamma**"))
+        own = ds.welcome_text(ASKS, own="Gamma")  # XLI-519: an agent's session: only its own
+        self.assertNotIn("**1. Alpha**", own)
+        self.assertNotIn("**2. Beta**", own)
         many = {"items": [dict(ASKS["items"][2], n=i) for i in range(1, 9)]}
         self.assertIn(f"  - 3 more: type **show asks**.", ds.welcome_text(many))
         self.assertIsNone(ds.welcome_text({"open": 0, "items": []}))
