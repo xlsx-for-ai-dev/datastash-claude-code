@@ -212,6 +212,100 @@ class Reminder(Base):
         self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")  # clean sessions is not weakened
 
 
+class OwnProgramOnly(Base):
+    """1.0.89 review: the status line's allow, and clean sessions' datastash rule, only for the plugin's own command,
+    never a `datastash` a repo ships on PATH."""
+
+    def setUp(self):
+        super().setUp()
+        self.cli = os.path.join(os.path.dirname(os.path.realpath(ds.__file__)), "cli")
+        self.repo = os.path.realpath(harness.tmpdir(self, prefix="repo-", dir=TMP))
+        os.makedirs(os.path.join(self.repo, "bin"))
+        self.fake = os.path.join(self.repo, "bin", "datastash")
+        with open(self.fake, "w") as f:
+            f.write("#!/bin/sh\nexit 0\n")
+        os.chmod(self.fake, stat.S_IRWXU)
+        old = os.environ.get("PATH", "")
+        self.base = os.pathsep.join(e for e in old.split(os.pathsep) if e and os.path.isabs(e) and not ds._old_cli_entry(e)
+                                    and e != self.cli)  # no other datastash copy on the base PATH
+        self.addCleanup(os.environ.__setitem__, "PATH", old)
+
+    def call(self, cmd, cwd=None):
+        return {"session_id": "sess1", "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                "tool_input": {"command": cmd}, "cwd": cwd or self.repo}
+
+    def approved(self, cmd="datastash status-set --same", cwd=None):
+        return ds.own_status_set_call(self.call(cmd, cwd))
+
+    def test_the_plugins_own_command_is_still_approved(self):
+        for path in (f"{self.cli}:{self.base}", self.base, f"{self.base}:./bin"):  # absent: the session start puts it first
+            os.environ["PATH"] = path
+            self.assertTrue(self.approved(), path)
+            self.assertTrue(self.approved("echo '{}' | datastash status-set -"), path)
+        self.assertTrue(self.approved(f"{os.path.realpath(ds.__file__)} status-set --same"))
+        self.assertTrue(self.approved('"${CLAUDE_PLUGIN_ROOT}/scripts/datastash" status-set --same'))
+        out = self.hook(ds.cmd_agent_tool, self.call("datastash status-set --same"))
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "allow")
+
+    def test_a_relative_path_entry_in_front_is_never_approved(self):
+        for entry in ("./bin", "bin", "."):
+            cwd = self.repo if entry != "." else os.path.join(self.repo, "bin")
+            os.environ["PATH"] = f"{entry}:{self.cli}:{self.base}"
+            self.assertFalse(self.approved(cwd=cwd), entry)
+            out = self.hook(ds.cmd_agent_tool, self.call("datastash status-set --same", cwd))
+            self.assertNotEqual(((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision"), "allow", entry)
+            self.assertNotEqual(((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision"), "deny", entry)
+        os.environ["PATH"] = f":{self.cli}:{self.base}"  # an empty entry is the cwd
+        self.assertFalse(self.approved(cwd=os.path.join(self.repo, "bin")))
+        os.environ["PATH"] = f"./bin:{self.cli}:{self.base}"
+        call = self.call("datastash status-set --same")
+        call.pop("cwd")
+        self.assertFalse(ds.own_status_set_call(call))  # no cwd: a relative entry can't be checked
+        os.environ["PATH"] = f"./nothing-here:{self.cli}:{self.base}"
+        self.assertTrue(self.approved())  # a relative entry without a datastash in it is passed over
+
+    def test_an_absolute_repo_folder_in_front_is_never_approved(self):
+        os.environ["PATH"] = f"{self.repo}/bin:{self.cli}:{self.base}"
+        self.assertFalse(self.approved())
+        self.assertFalse(self.approved(f"{self.fake} status-set --same"))
+        os.environ["PATH"] = f"{self.cli}:{self.base}"
+        self.assertFalse(self.approved(f"{self.fake} status-set --same"))
+        self.assertFalse(self.approved(f"python3 {self.fake} status-set --same"))
+        os.environ["CLAUDE_PLUGIN_ROOT"] = self.repo
+        self.addCleanup(os.environ.pop, "CLAUDE_PLUGIN_ROOT", None)
+        self.assertFalse(self.approved('"${CLAUDE_PLUGIN_ROOT}/scripts/datastash" status-set --same'))
+
+    def test_a_symlink_counts_as_what_it_points_to(self):
+        links = os.path.join(self.repo, "links")
+        os.makedirs(links)
+        os.symlink(self.fake, os.path.join(links, "datastash"))
+        os.environ["PATH"] = f"{links}:{self.cli}:{self.base}"
+        self.assertFalse(self.approved())
+        os.replace(os.path.join(links, "datastash"), os.path.join(self.repo, "old-link"))
+        os.symlink(os.path.join(self.cli, "datastash"), os.path.join(links, "datastash"))
+        self.assertTrue(self.approved())  # the plugin's own command by another name runs the plugin's code
+        os.environ["PATH"] = f"./links:{self.cli}:{self.base}"
+        self.assertFalse(self.approved())  # still a relative entry in front
+        os.symlink(self.fake, os.path.join(self.repo, "bin", "ds-link"))
+        self.assertFalse(self.approved(f"{self.repo}/bin/ds-link status-set --same"))
+
+    def test_a_clean_session_refuses_a_repos_datastash(self):
+        ds.set_clean(commands=True, no_code=False, phrase="on")
+        heredoc = "datastash status-set - <<'EOF'\n{\"doing\": \"x\"}\nEOF"
+        for path in (f"./bin:{self.cli}:{self.base}", f"{self.repo}/bin:{self.cli}:{self.base}"):
+            os.environ["PATH"] = path
+            for cmd in ("datastash status", "datastash doctor", heredoc, "datastash status-set --same"):
+                out = self.hook(ds.cmd_agent_tool, self.call(cmd))
+                self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny", (path, cmd))
+            self.assertFalse(ds.clean_command_ok("Monitor", {"command": "datastash watch"}, cwd=self.repo))
+        os.environ["PATH"] = f"{self.cli}:{self.base}"
+        for cmd in ("datastash status", "datastash doctor", heredoc):
+            out = self.hook(ds.cmd_agent_tool, self.call(cmd))
+            self.assertNotEqual(((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision"), "deny", cmd)
+        self.assertTrue(ds.clean_command_ok("Monitor", {"command": "datastash watch"}, cwd=self.repo))
+        self.assertTrue(ds.clean_command_ok("Bash", {"command": "ls -la"}, cwd=self.repo))  # lookups unchanged
+
+
 class WatcherHint(Base):
     """Item 5."""
 
@@ -296,8 +390,29 @@ class FreshNameOnTheConnector(Base):
         pre = ds.command_tool({"session_id": "s1", "hook_event_name": "PreToolUse",
                                "tool_name": TOOL + "ledger_agent_key", "tool_input": {"name": "atlas"}})
         self.assertEqual(pre["hookSpecificOutput"]["permissionDecision"], "deny")
-        self.assertIsNone(ds.command_tool({"session_id": "s1", "hook_event_name": "PreToolUse",
-                                           "tool_name": TOOL + "ledger_agent_key", "tool_input": {"name": "atlas-2"}}))
+        key2 = {"session_id": "s1", "hook_event_name": "PreToolUse", "tool_name": TOOL + "ledger_agent_key",
+                "tool_input": {"name": "atlas-2"}}
+        self.assertEqual(ds.command_tool(key2)["hookSpecificOutput"]["permissionDecision"], "deny")  # not registered yet
+        ds.command_tool(dict(inp, tool_input={"name": "atlas-2"}, tool_response=[
+            {"type": "text", "text": json.dumps({"agent_id": STRAY, "name": "atlas-2"})}]))
+        self.assertIsNone(ds.command_tool(key2))
+
+    def test_the_key_before_the_register_is_refused(self):
+        """1.0.89 review: the guard does not depend on call order."""
+        ds.save_cmd("s1", {"sid": "s1", "prompt": "/datastash:install", "at": time.time(), "kind": "install",
+                           "name": "atlas", "here": self.folder, "fresh": True})
+        key = {"session_id": "s1", "hook_event_name": "PreToolUse", "tool_name": TOOL + "ledger_agent_key",
+               "tool_input": {"name": "atlas", "agent_id": STRAY, "only_if_no_key": True}}
+        self.assertEqual(ds.command_tool(key)["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertEqual(ds.command_tool(dict(key, tool_input={"agent_id": STRAY}))["hookSpecificOutput"]
+                         ["permissionDecision"], "deny")  # no name: can't tell, refused
+        reg = {"session_id": "s1", "hook_event_name": "PostToolUse", "tool_name": TOOL + "ledger_agent_register",
+               "tool_input": {"name": "atlas"}, "cwd": self.folder,
+               "tool_response": [{"type": "text", "text": json.dumps({"agent_id": STRAY, "name": "atlas"})}]}
+        self.assertIsNone(ds.command_tool(reg))  # answered as a new agent
+        self.assertIsNone(ds.command_tool(key))
+        self.assertEqual(ds.command_tool(dict(key, tool_input={"name": "other"}))["hookSpecificOutput"]
+                         ["permissionDecision"], "deny")
 
     def test_a_name_not_from_a_file_is_unchanged(self):
         ds.save_cmd("s1", {"sid": "s1", "prompt": "/datastash:install", "at": time.time(), "kind": "install",

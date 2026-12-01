@@ -11514,6 +11514,8 @@ def clean_command_ok(tool, ti, no_code=False, cwd=None):
     PowerShell and any other tool with a "command" are refused: the check reads bash only."""
     if tool not in CLEAN_COMMAND_TOOLS or not isinstance(ti, dict):
         return False
+    if ds_program_own(ti.get("command"), cwd) is False:
+        return False  # 1.0.89 review: a datastash line that would run another program (a repo's on PATH) is refused
     if (tool == "Bash" or ti.get("ws") is None) and clean_ds_command_ok(ti.get("command")):
         return True  # XLI-477: the datastash command itself is never refused (foreground, background or a Monitor)
     if clean_watcher_ok(tool, ti):
@@ -11581,6 +11583,98 @@ def _clean_ds_words(cmd):
         name = words[0][len("--agent="):] if words[0].startswith("--agent=") else ""
         return words[1:] if _CLEAN_AGENT_NAME.fullmatch(name) else None
     return words
+
+
+def _ds_own_files():
+    """1.0.89 review: the real paths of this copy's own command: this script and its PATH launcher (scripts/cli)."""
+    me = os.path.realpath(__file__)
+    return {me, os.path.realpath(os.path.join(os.path.dirname(me), "cli", "datastash"))}
+
+
+def _ds_session_path():
+    """The PATH a Bash call of this session runs with, as far as the hook can tell: the hook's own PATH, with the
+    SessionStart line (put_on_path) applied the way it is, which puts this copy's cli folder first unless it is already
+    on PATH (then PATH stays as it was, relative entries in front of it included)."""
+    path = os.environ.get("PATH", "").split(os.pathsep)
+    here = os.path.dirname(os.path.realpath(__file__))
+    if os.path.isfile(os.path.join(here, "cli", "datastash")):
+        here = os.path.join(here, "cli")
+    if here in path and not [e for e in path if e != here and _old_cli_entry(e)]:
+        return path
+    return [here] + [e for e in path if e.rstrip("/") != here and not _old_cli_entry(e)]
+
+
+def _ds_which(name, cwd):
+    """The real path of the program bash runs for a bare NAME (PATH order, first executable file), or None: not found,
+    or a relative PATH entry ("", ".", ./bin, node_modules/.bin, ~...) holds it first (a file a repo can ship), or a
+    relative entry can't be checked (no cwd)."""
+    for e in _ds_session_path():
+        if not os.path.isabs(e):
+            if e.startswith("~") or not isinstance(cwd, str) or not os.path.isabs(cwd):
+                return None  # can't tell what this entry holds
+            cand = os.path.join(cwd, e or ".", name)
+            if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                return None  # a relative entry wins: never the plugin's own
+            continue
+        cand = os.path.join(e, name)
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return os.path.realpath(cand)
+    return None
+
+
+def _ds_head(cmd):
+    """The part of a command that runs the datastash command: after a printf/echo feed or a `cat <<'X' |` heredoc, or
+    before a trailing `<<'X'`."""
+    cmd = cmd.strip(" ")
+    m = _CLEAN_DS_HEREDOC.fullmatch(cmd)
+    if m:
+        return (m.group(2) if m.group(1) else m.group(3)).strip(" ")
+    m = _CLEAN_DS_FEED.fullmatch(cmd)
+    return m.group(2).strip(" ") if m else cmd
+
+
+def ds_program_own(cmd, cwd=None):
+    """1.0.89 review: which program a datastash-command line runs. None: the line is not spelled as the datastash command
+    at all. True: it runs this plugin's own command (a bare `datastash` that PATH, read as bash reads it in the call's
+    cwd, finds as this copy's launcher or script; the one "${CLAUDE_PLUGIN_ROOT}" spelling with the root this plugin's;
+    or this copy's command by its absolute path; with python3 in front only when python3 is not found through a relative
+    PATH entry). False for anything else: another `datastash` first on PATH (a repo's), a relative PATH entry that would
+    win, a path that isn't this copy's, or anything it can't tell."""
+    try:
+        if not isinstance(cmd, str):
+            return None
+        head = _ds_head(cmd)
+        m = _CLEAN_DS_PREFIX.match(head)
+        if m:
+            spelled = m.group(0)
+            if spelled.startswith("python3 ") and _ds_which("python3", cwd) is None:
+                return False
+            if spelled == "datastash":
+                return _ds_which("datastash", cwd) in _ds_own_files()
+            own_root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+            root = os.environ.get("CLAUDE_PLUGIN_ROOT") or own_root
+            return os.path.isabs(root) and os.path.realpath(root) == own_root
+        toks = []
+        pos = 0
+        while len(toks) < 2:
+            while head.startswith(" ", pos):
+                pos += 1
+            w = _CLEAN_WORD.match(head, pos)
+            if w is None:
+                break
+            toks.append("".join(p.group(1) if p.group(1) is not None else p.group(2) if p.group(2) is not None
+                                else p.group(0) for p in _CLEAN_PIECE.finditer(w.group(0))))
+            pos = w.end()
+        py = toks[:1] == ["python3"]
+        prog = toks[1] if py and len(toks) > 1 else toks[0] if toks and not py else None
+        if prog is None or not prog.startswith("/"):
+            return None
+        own = os.path.realpath(prog) in _ds_own_files()
+        if os.path.basename(prog) != "datastash" and not own:
+            return None
+        return own and (not py or _ds_which("python3", cwd) is not None)
+    except Exception:  # noqa: BLE001  can't tell: never the plugin's own
+        return False
 
 
 def _clean_ds_watch(cmd):
@@ -11736,6 +11830,8 @@ def own_status_set_call(inp):
     words = _clean_ds_command_words(cmd)
     if not words or words[0] != "status-set":
         return False
+    if ds_program_own(cmd, inp.get("cwd")) is not True:
+        return False  # 1.0.89 review: only this plugin's own command, never a `datastash` a repo ships on PATH
     rest = words[1:]
     while rest:
         if rest[0] in ("-", "--same"):
@@ -25553,14 +25649,16 @@ FRESH_TAKEN_AI = (f"{CMD_NOTE}: \"{{old}}\" is an agent the account already has,
 
 
 def fresh_name_taken(rec, inp):
-    """XLI-518: True for a ledger_agent_key call, in an install whose name came from CLAUDE.md, that names an agent the
-    register answered as already on the account."""
+    """XLI-518: True for a ledger_agent_key call, in an install whose name came from CLAUDE.md, for any name this
+    install's ledger_agent_register has not answered as a NEW agent (1.0.89 review: whatever the call order, so a key
+    call made before the register, or for a name the register answered as already on the account, is refused)."""
     if not (isinstance(rec, dict) and rec.get("kind") == "install" and rec.get("fresh")):
         return False
     ti = inp.get("tool_input") if isinstance(inp.get("tool_input"), dict) else {}
     nm = ti.get("name")
     try:
-        return isinstance(nm, str) and slug(nm) in (rec.get("taken") or [])
+        return not (isinstance(nm, str) and slug(nm) in (rec.get("new") or [])
+                    and slug(nm) not in (rec.get("taken") or []))
     except SystemExit:
         return True
 
@@ -25604,6 +25702,12 @@ def command_tool(inp):
                 nxt = _next_name(nxt)
             save_cmd(sid, dict(rec, taken=taken[-20:], name=nxt))
             return _post(None, FRESH_TAKEN_AI.format(old=show_name(nm), name=nxt))
+        if rec.get("fresh") and isinstance(body, dict) and body.get("agent_id") and isinstance(nm, str):
+            try:  # 1.0.89 review: the names this install's register answered as new; only they get a key
+                rec = dict(rec, new=([x for x in rec.get("new") or [] if isinstance(x, str)] + [slug(nm)])[-20:])
+                save_cmd(sid, rec)
+            except SystemExit:
+                pass
         tabs = [t.get("workbook_id") for t in (body or {}).get("notes_tabs") or [] if isinstance(t, dict)]
         if tabs:
             save_cmd(sid, dict(rec, workbook_id=tabs[0]))
