@@ -53,18 +53,18 @@ class HookStartsOnItsOwn(Base):
     def test_hook_starts_the_pass_detached_and_returns(self):
         started, ran = [], []
         self.patch("hook_input", lambda: {})
-        self.patch("spawn_detached", lambda argv, cwd: started.append(argv[-2:]))
-        self.patch("self_update", lambda now=None: ran.append(1))
+        self.patch("spawn_detached", lambda argv, cwd: started.append(argv[-4:]))
+        self.patch("self_update", lambda now=None, **kw: ran.append(1))
         out = io.StringIO()
         with redirect_stdout(out):
             self.assertEqual(ds.cmd_self_update([]), 0)
-        self.assertEqual((started, ran, out.getvalue()), ([["self-update", "--here"]], [], ""))
+        self.assertEqual((started, ran, out.getvalue()), ([["self-update", "--here", "--from", "start"]], [], ""))  # XLI-521: a real start
 
     def test_runs_here_when_it_cannot_start_on_its_own(self):
         ran = []
         self.patch("hook_input", lambda: {})
         self.patch("spawn_detached", lambda argv, cwd: (_ for _ in ()).throw(OSError("no")))
-        self.patch("self_update", lambda now=None: ran.append(1))
+        self.patch("self_update", lambda now=None, **kw: ran.append(1))
         self.assertEqual(ds.cmd_self_update([]), 0)
         self.assertEqual(ran, [1])
 

@@ -508,7 +508,7 @@ class Junk(EmailSignIn):
 
     def test_the_session_start_pass_runs_the_sweep(self):
         self.agent(4, "wt-ddfj", os.path.join(os.path.dirname(self.folder), "wt-DDfJ"))
-        with mock.patch.object(ds, "self_update_locked", lambda tidy=True: None):
+        with mock.patch.object(ds, "self_update_locked", lambda tidy=True, **kw: None):
             ds.hook_input = lambda: {"hook_event_name": "SessionStart"}
             self.assertEqual(ds.cmd_self_update(["--here"]), 0)
         self.assertIsNone(ds.read_key("wt-ddfj"))

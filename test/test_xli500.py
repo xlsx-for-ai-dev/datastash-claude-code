@@ -310,14 +310,14 @@ class OneCopy(test_xli475.Scopes):
     # the install
     def test_install_kicks_the_pass_only_when_there_is_more_than_one_copy(self):
         spawned = []
-        self.patch("spawn_detached", lambda argv, cwd: spawned.append(argv[-2:]))
+        self.patch("spawn_detached", lambda argv, cwd: spawned.append(argv[-4:]))
         self.patch("installed_from_marketplace", lambda root=None: True)
         self.write(self.user("1.0.56"))
         ds.one_copy_kick()
         self.assertEqual(spawned, [])
         self.write(self.user("1.0.56"), self.project("1.0.29"))
         ds.one_copy_kick()
-        self.assertEqual(spawned, [["self-update", "--here"]])
+        self.assertEqual(spawned, [["self-update", "--here", "--from", "install"]])
         ds.set_self_update(False)
         ds.one_copy_kick()
         self.assertEqual(len(spawned), 1)

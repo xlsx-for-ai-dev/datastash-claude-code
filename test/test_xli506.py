@@ -370,14 +370,14 @@ class NowAndDoctor(Base):
         seen = []
         saved = ds.self_update_locked
         self.addCleanup(setattr, ds, "self_update_locked", saved)
-        ds.self_update_locked = lambda tidy=True, force=False: seen.append(force) or "updated"
+        ds.self_update_locked = lambda tidy=True, force=False, **kw: seen.append(force) or "updated"
         with redirect_stdout(io.StringIO()) as out:
             ds.cmd_self_update(["--now"])
         self.assertEqual(seen, [True])
         self.assertIn("v1.0.74 is installed", out.getvalue())
         self.assertIn("no restart", out.getvalue())
         self.installed("1.0.73")
-        ds.self_update_locked = lambda tidy=True, force=False: "current"
+        ds.self_update_locked = lambda tidy=True, force=False, **kw: "current"
         with redirect_stdout(io.StringIO()) as out:
             ds.cmd_self_update(["--now"])
         self.assertIn("newest reviewed release", out.getvalue())

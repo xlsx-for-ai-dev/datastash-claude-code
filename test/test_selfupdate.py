@@ -188,11 +188,13 @@ class SelfUpdate(Base):
                     setattr(self, k, v)
             self.assertEqual(ds.self_update(now=1000), result)
             n = len(self.calls)
-            for minutes in (1, 15, 30, 59):  # session starts within the hour: no retry, no network
+            # hourly triggers within the hour: no retry, no network (XLI-521: a pin-mismatch only for 15 minutes)
+            for minutes in ((1, 14) if result == "pin-mismatch" else (1, 15, 30, 59)):
                 self.assertEqual(ds.self_update(now=1000 + minutes * 60), "recent", (result, minutes))
             self.assertEqual(len(self.calls), n, result)
             self.assertEqual(self.state()["result"], result)
-            self.assertNotEqual(ds.self_update(now=1000 + 61 * 60), "recent", result)  # tried again after the hour
+            later = 15 * 60 if result == "pin-mismatch" else 61 * 60
+            self.assertNotEqual(ds.self_update(now=1000 + later), "recent", result)  # tried again after the wait
             self.assertEqual(self.calls[n], "ls-remote", result)
 
     def test_failed_claude_steps_stop_there(self):

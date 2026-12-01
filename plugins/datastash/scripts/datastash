@@ -116,9 +116,13 @@ Subcommands (run `datastash help`); `datastash --agent NAME COMMAND ...` runs an
   skills-sync               copy the person's own kept skills onto this computer (the session start runs it)
   self-check                the full-DDS checklist for this folder's agent and what is missing here
   setup-row [--retry]       write this agent's own row in its Setup tab now
-  self-update [--here|--now] check for a newer datastash and update it (the session start runs it); --here: in this
+  self-update [--here|--now] check for a newer datastash and update it (a session start, the listener every hour and a
+                            typed prompt after the hour run it); --here: in this
                             process; --now: at once (not the hourly wait), and say what this session gets: the new
                             version from the end of this turn with no restart, and anything that waits for /reload-plugins
+  version                   read only: the datastash version this session runs, the installed copies, the newest
+                            release known and when the last update check ran and its result (fetches, changes and
+                            records nothing; the check's own log is state/self-update.log)
   dds-update [--auto]       this agent's open list and every agent's together (the person's typed "DDS update")
   dds [list|adopt ITEM|decline ITEM REASON]
                             this agent's own rows in the "DDS implementation" tab: its decision per checklist item
@@ -3995,6 +3999,7 @@ def _listen_loop(agent, s, session_id, printer, me=None, mine=None, project=None
                     # lets go of its lock and threads and starts again on that copy, in this same process
                     log(s, "listen: this session runs a newer datastash now; starts again on it")
                     return LISTEN_SWITCH
+                listener_self_update_tick(s)  # XLI-521: the hourly check while this session stays open
                 key = read_key(s)
                 if key is None and person_slug(s) and signed_in():
                     fail("datastash login token not refreshed (network?)")  # XLI-290: a refresh blip backs off, never stops
@@ -5882,7 +5887,7 @@ def _remove_fix_cmd(e):
     return f"mkdir -p {p} && cd {p} && {base}" if not os.path.isdir(e["projectPath"]) else f"cd {p} && {base}"
 
 
-def version_lines(newest, loaded, project, heal=None):
+def version_lines(newest, loaded, project, heal=None, me=None):
     """doctor's version lines with every scope (XLI-475): [(kind, text)]. When a copy is older than the newest reviewed
     release, the scopes disagree, or (XLI-500) there is more than one copy or no user copy, the self-update pass runs
     first (its own hour, pin and off rules; heal() for tests), and a problem is named only when that fix could not be
@@ -5897,7 +5902,7 @@ def version_lines(newest, loaded, project, heal=None):
     target = newest if version_tuple(newest) else max((e["version"] for e in entries), key=version_tuple)
     healed = None
     if scopes_signature() or any(version_tuple(e["version"]) < version_tuple(target) for e in entries):
-        healed = (heal or (lambda: self_update_locked(tidy=False)))()
+        healed = (heal or (lambda: self_update_locked(tidy=False, trigger="doctor")))()
         plugins, entries = installed_entries()
         if entries is None:
             return version_report(newest, installed_version(), loaded)
@@ -5927,7 +5932,7 @@ def version_lines(newest, loaded, project, heal=None):
                                    f"{scopes}."))
         if version_tuple(nxt) and version_tuple(running) and version_tuple(nxt) > version_tuple(running) \
                 and not any(version_tuple(e["version"]) > version_tuple(nxt) for e in entries):
-            lines[0] = ("note", first + " " + NEW_SESSION_LINE.format(version=nxt))
+            lines[0] = ("note", first + " " + _session_moves_line(project, nxt))
         return lines
     # some copy is still older, or still there: say why the plugin could not fix it, and who can
     which = next((e for e in entries if _entry_applies(e, project) and e["version"] == running), None)
@@ -5949,12 +5954,13 @@ def version_lines(newest, loaded, project, heal=None):
                "person can type \"turn on self-update\", or run the fix below")
     elif res in ("recent", "busy", "checking", "current") and not whys:
         return [("note", first),
-                ("note", f"version: {what}; {loaded_txt}. The plugin fixes it by itself at its next check (within the "
-                         "hour). Nothing to do.")]
+                ("note", f"version: {what}; {loaded_txt}. The plugin fixes it by itself: {_doctor_when(project, me)}. "
+                         "Nothing to do.")]
     elif res == "pin-mismatch":
         return [("note", first),
                 ("note", f"version: datastash {target} is tagged but the catalog does not pin it yet, so nothing is "
-                         "changed until it does (a release in progress). Nothing to do.")]
+                         "changed until it does (a release in progress); the plugin tries again 15 minutes after its last "
+                         f"try: {_doctor_when(project, me)}. Nothing to do.")]
     elif whys:
         who = "; ".join(f"{s}: {w}" for s, w in whys.items())
     else:
@@ -5962,7 +5968,7 @@ def version_lines(newest, loaded, project, heal=None):
                "marketplace-failed": "Claude Code could not refresh the datastash catalog",
                "not-installed": "this copy is not one Claude Code installed from the datastash marketplace"}.get(
                    res, f"the plugin's update could not finish ({_clean(res, 40) or 'no result'})")
-        who = f"{why}; the plugin tries again within the hour, or run the fix below"
+        who = f"{why}; the plugin tries again by itself ({_doctor_when(project, me)}), or run the fix below"
     out = [("note", first),
            ("problem", f"version: datastash is installed in {len(entries)} scope{'s' if len(entries) != 1 else ''} and "
                        f"{what}; {loaded_txt}. Not fixed: {who}.")]
@@ -5983,6 +5989,30 @@ def version_lines(newest, loaded, project, heal=None):
         if cmd:
             out.append(("fix", cmd))
     return out
+
+
+def _session_moves_line(project, version):
+    """XLI-521: a running session on an older copy than the installed one: it moves at the end of this turn with no
+    restart (and which parts still need /reload-plugins or a new session), or, when it can't switch (self-update off, a
+    development copy), the new-session line."""
+    try:
+        t = switch_target(project)
+    except Exception:  # noqa: BLE001
+        t = None
+    if t is None:
+        return NEW_SESSION_LINE.format(version=version)
+    parts = reload_parts(os.environ.get("DATASTASH_LOADED_ROOT") or os.path.realpath(PLUGIN_ROOT), t[1])
+    return (f"This session moves to datastash {t[0]} at the end of this turn, with no restart"
+            + (f"; its new {_parts_text(parts)} load only with /reload-plugins (typed by the person) or in a new "
+               "session." if parts else "."))
+
+
+def _doctor_when(project, me):
+    """XLI-521: when this session gets the fix, for its real state (a listener or not); the doctor line's words."""
+    if not os.environ.get("CLAUDE_CODE_SESSION_ID") and not (me or {}).get("sid"):
+        return ("at the next session start, or in a running session by its listener's hourly check or a typed prompt "
+                "after the hour")
+    return self_update_when(session_has_listener(project, me))
 
 
 def version_report(newest, on_disk, running=None):
@@ -6786,7 +6816,7 @@ def cmd_doctor(_args):
         switched = switched_doctor_lines(me.get("sid"))  # XLI-506: this session runs the newer copy it switched to
         if switched:
             loaded = PLUGIN_VERSION
-        vlines = version_lines(published_version(), loaded, project) + switched  # XLI-475: every scope, fixed first
+        vlines = version_lines(published_version(), loaded, project, me=me) + switched  # XLI-475: every scope, fixed first
         if loaded is None and os.environ.get("CLAUDE_CODE_SESSION_ID"):
             vlines = [(k, t.replace(f"this session runs datastash {PLUGIN_VERSION or 'unknown'}",
                                     f"this copy is datastash {PLUGIN_VERSION or 'unknown'} (the session's own version is "
@@ -9425,6 +9455,9 @@ def cmd_prompt(args):
         key_heal_kick(inp)
     except Exception:  # noqa: BLE001  never in the person's way
         pass
+    # XLI-521: no check finished in the last hour: one starts in the background (nothing shown, no wait); the new copy
+    # is used between turns, as always
+    self_update_kick("prompt", prompt=inp.get("prompt") if isinstance(inp, dict) else None)
     try:
         joined = joined_prompt_line(inp)
     except Exception:  # noqa: BLE001  never in the person's way
@@ -18020,6 +18053,17 @@ PLUGIN_ID = "datastash@datastash"
 SELF_UPDATE_EVERY = 3600  # XLI-452: at most once an hour (was once a day); one git ls-remote per check
 SELF_UPDATE_STALE = 15 * 60  # XLI-429: an unfinished check ("checking") is tried again after this
 SELF_UPDATE_FILE = os.path.join(STATE, "self-update.json")  # last check time and result (no secret)
+# XLI-521 (1.0.92): the hour no longer holds a session start back. A real session start checks unless a check FINISHED in
+# the last 5 minutes (whoever ran it: doctor, another session); a running listener and the person's typed prompt check
+# once no check finished in the last hour; a pin-mismatch (the catalog lags the tag) is tried again after 15 minutes.
+SELF_UPDATE_START_GAP = 5 * 60
+SELF_UPDATE_PIN_RETRY = 15 * 60
+SELF_UPDATE_TRIGGERS = ("start", "compact", "listener", "prompt", "doctor", "install", "now", "hour")
+# One plain line per check (time, trigger, this copy, newest release, result), readable with any text viewer; kept small
+# by trimming its oldest lines (never another file).
+SELF_UPDATE_LOG = os.path.join(STATE, "self-update.log")
+SELF_UPDATE_LOG_MAX_BYTES = 48 * 1024
+SELF_UPDATE_LOG_KEEP = 300
 VERSION_SEEN_FILE = os.path.join(STATE, "version-seen.json")  # the version the last session start ran
 UPDATED_LINE = "datastash updated to v{version}"
 RELEASE_TAG_RE = re.compile(r"([0-9a-f]{40})\trefs/tags/v(\d{1,4}\.\d{1,4}\.\d{1,4})(\^\{\})?")
@@ -18412,28 +18456,61 @@ def tighten_reply(note, lines, rules="", action=None):
                                                   rules=(rules.rstrip(" ") + " ") if rules else "", call=call)}
 
 
-def self_update(now=None, force=False):
-    """One self-update pass; returns what happened (one word, also recorded). At most once an hour (XLI-506: force, the
-    in-session `datastash self-update --now`, skips only the hour); never while the person has turned self-update off."""
+def _self_update_finished_at(st):
+    """When the last check FINISHED (any trigger), or None. A record from before 1.0.92 has only its start time."""
+    t = st.get("finished_at")
+    if isinstance(t, (int, float)) and not isinstance(t, bool):
+        return t
+    t = st.get("checked_at")
+    return t if isinstance(t, (int, float)) and not isinstance(t, bool) and st.get("result") != "checking" else None
+
+
+def self_update_wait(st, now, trigger):
+    """XLI-521: seconds until `trigger` may run a check (0: now). A real session start ("start"): 5 minutes after the
+    last check finished, whoever ran it. Every other trigger (the listener, a typed prompt, doctor, the install, a
+    compaction's start): an hour after it finished, 15 minutes after a pin-mismatch; a check still running ("checking")
+    holds them for SELF_UPDATE_STALE from its start (XLI-429: one that died then counts as gone)."""
+    st = st if isinstance(st, dict) else {}
+    fin = _self_update_finished_at(st)
+    if trigger == "start":
+        if st.get("result") == "checking" and fcntl is None:  # no lock to tell a live check from a dead one
+            began = st.get("checked_at")
+            if isinstance(began, (int, float)) and 0 <= now - began < SELF_UPDATE_START_GAP:
+                return SELF_UPDATE_START_GAP - (now - began)
+        return max(0.0, SELF_UPDATE_START_GAP - (now - fin)) if fin is not None and now >= fin else 0.0
+    if st.get("result") == "checking":
+        began = st.get("checked_at")
+        if isinstance(began, (int, float)) and 0 <= now - began < SELF_UPDATE_STALE:
+            return SELF_UPDATE_STALE - (now - began)
+        return 0.0
+    gap = SELF_UPDATE_PIN_RETRY if st.get("result") == "pin-mismatch" else SELF_UPDATE_EVERY
+    return max(0.0, gap - (now - fin)) if fin is not None and now >= fin else 0.0
+
+
+def self_update(now=None, force=False, trigger="hour"):
+    """One self-update pass; returns what happened (one word, also recorded). XLI-521: when it may run depends on what
+    started it (self_update_wait: a session start 5 minutes after the last finished check, the others an hour, 15
+    minutes after a pin-mismatch). XLI-506: force, the in-session `datastash self-update --now`, skips the wait. Never
+    while the person has turned self-update off."""
     now = time.time() if now is None else now
+    began = time.time()
     if not self_update_on():
         return "off"  # the person's choice: no check, no network, no Claude Code run
     st = read_json(SELF_UPDATE_FILE, {})
-    last = st.get("checked_at")
-    # XLI-429: a check that never finished (its process was stopped mid-way) holds the hour only for a short while
-    wait = SELF_UPDATE_STALE if st.get("result") == "checking" else SELF_UPDATE_EVERY
     # XLI-475 (owner 11-29, self-heal): copies at different versions that no pass has tried yet (a new split, or one a
     # pre-1.0.60 pass left) are healed at this session start, not an hour later; the same split is tried again only
-    # after the hour, so a copy the plugin may not change costs no check at every start.
+    # after the wait, so a copy the plugin may not change costs no check at every start.
     split = scopes_signature()
-    if not force and isinstance(last, (int, float)) and 0 <= now - last < wait and not (
+    if not force and self_update_wait(st, now, trigger) > 0 and not (
             st.get("result") != "checking" and split and split != st.get("split")):
         return "recent"
     if not installed_from_marketplace():
         return "not-installed"
 
     def done(result, **extra):
-        st.update(checked_at=now, result=result, **extra)
+        st.update(checked_at=now, result=result, trigger=trigger, **extra)
+        if result != "checking":
+            st["finished_at"] = now + max(0, int(time.time() - began))  # the wait counts from when it finished (whole s)
         try:
             ensure_dirs()
             write_private(SELF_UPDATE_FILE, json.dumps(st))
@@ -18450,6 +18527,7 @@ def self_update(now=None, force=False):
     if rel is None:
         return done("no-release")
     version, commit = rel
+    st["newest"] = version  # XLI-521: the newest reviewed release this computer knows of (datastash version shows it)
     # XLI-475: every scope datastash is installed in (Claude Code's own list), not only the one this folder picks.
     # XLI-500: one copy only: the user copy is brought to (or installed at) the release, then every other copy is removed.
     plugins, entries = installed_entries()
@@ -18486,11 +18564,11 @@ def self_update(now=None, force=False):
         else:  # no user copy (only project or local ones): install it first, in a folder that is no project's
             ensure_dirs()
             rc = _run_claude(["plugin", "install", PLUGIN_ID, "--scope", "user"], cwd=STATE)
-            now = _user_entry(plugins)
-            ok_now = rc == 0 and now is not None and version_tuple(now.get("version")) is not None \
-                and version_tuple(now["version"]) >= version_tuple(version)
+            got = _user_entry(plugins)  # XLI-521: its own name (it was `now`, which then stamped the check's time)
+            ok_now = rc == 0 and got is not None and version_tuple(got.get("version")) is not None \
+                and version_tuple(got["version"]) >= version_tuple(version)
             scopes.append({"scope": "user", "from": None, "result": "installed" if ok_now else "failed",
-                           **({"to": now["version"]} if ok_now else
+                           **({"to": got["version"]} if ok_now else
                               {"why": f"Claude Code's install did not finish (exit {rc})"})})
     removed = remove_copies(version, plugins, extras)
     note_removed(removed)
@@ -18795,6 +18873,27 @@ def switch_at_start(cmd, args, argv):
         log("status", f"update: switch check {type(e).__name__}")
 
 
+_LISTENER_KICK_AT = [0.0]  # when this listener last looked whether a self-update check is due
+
+
+def listener_self_update_tick(s, now=None):
+    """XLI-521: between two polls of a running listener (also while parked): at most once a minute it looks whether a
+    self-update check is due (no check finished in the last hour on this computer; 15 minutes after a pin-mismatch) and
+    starts one in the background (the same lock: never two at once). The new copy is used from the next turn, as
+    always. True when it started one. Never raises."""
+    try:
+        now = time.time() if now is None else now
+        if now - _LISTENER_KICK_AT[0] < 60:
+            return False
+        _LISTENER_KICK_AT[0] = now
+        started = self_update_kick("listener", now=now)
+        if started:
+            log(s, "listen: self-update check started (none finished in the last hour)")
+        return started
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def listener_switch_due(session_id):
     """The listener, between two polls: its session runs a newer copy now (it then starts again on that copy)."""
     try:
@@ -18898,7 +18997,7 @@ def self_update_now():
     if not self_update_on():
         print(f"datastash: {SELF_UPDATE_OFF_SAY} Nothing was changed.")
         return 0
-    res = self_update_locked(force=True)
+    res = self_update_locked(force=True, trigger="now")
     folder = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     t = switch_target(folder)
     if t is not None:
@@ -18921,7 +19020,9 @@ def self_update_now():
            "no-release": "the release list could not be read right now",
            "marketplace-failed": "Claude Code could not refresh the datastash catalog"}.get(
                res, f"the update could not finish ({_clean(res, 40)})")
-    print(f"datastash: {why}; nothing was changed. datastash tries again by itself within the hour.")
+    hourly, _start = self_update_next()
+    print(f"datastash: {why}; nothing was changed. datastash tries again by itself from {_hm(hourly)} (15 minutes after "
+          "a pin-mismatch, else an hour): at a session start, by a running listener, or at a typed prompt.")
     return 0
 
 
@@ -18932,14 +19033,23 @@ def cmd_self_update(args):
     session, no terminal) and returns at once; `self-update --here` runs it in this process."""
     if "--now" in (args or []):  # XLI-506: the in-session command, run by the person or the agent
         return self_update_now()
-    hook_input()
-    if "--here" not in (args or []):
+    args = list(args or [])
+    trigger = args[args.index("--from") + 1] if "--from" in args[:-1] else None
+    if "--here" not in args:
+        # XLI-521: the SessionStart hook: a real start (a new session, a resume, a /clear) is "start" (5 minutes after
+        # the last finished check); the start after a compaction comes mid-turn and keeps the hourly wait
+        inp = hook_input()
+        src = inp.get("source") if isinstance(inp, dict) else None
+        trigger = "start" if src is None or src in REAL_START_SOURCES else "compact"
         try:
-            spawn_detached([sys.executable, os.path.realpath(__file__), "self-update", "--here"], HOME)
+            spawn_detached([sys.executable, os.path.realpath(__file__), "self-update", "--here", "--from", trigger],
+                           HOME)
             return 0
         except (OSError, ValueError, subprocess.SubprocessError):
             pass  # could not start it on its own: run it here
-    self_update_locked()
+    else:
+        hook_input()
+    self_update_locked(trigger=trigger if trigger in SELF_UPDATE_TRIGGERS else "start")
     drop_junk()  # XLI-509 D6: this computer's junk agents go by themselves (at most once an hour; never the login)
     return 0
 
@@ -18950,14 +19060,149 @@ def one_copy_kick():
     user copy; never fails or slows the install."""
     try:
         if self_update_on() and scopes_signature() and installed_from_marketplace():
-            spawn_detached([sys.executable, os.path.realpath(__file__), "self-update", "--here"], HOME)
+            spawn_detached([sys.executable, os.path.realpath(__file__), "self-update", "--here", "--from", "install"],
+                           HOME)
     except Exception:  # noqa: BLE001
         pass
 
 
-def self_update_locked(tidy=True, force=False):
+SELF_UPDATE_LOG_RESULTS = {"updated": "installed", "partial": "installed", "current": "current", "recent": "recent",
+                           "pin-mismatch": "pin-mismatch", "busy": "busy", "off": "off", "not-installed": "not-installed"}
+
+
+def self_update_log_line(trigger, result, now=None):
+    """XLI-521: one line in SELF_UPDATE_LOG for one check: when, what started it, this copy's version, the newest
+    release known, and the result (installed, current, recent, pin-mismatch, busy, off, not-installed, else error with
+    its own word). Trimmed to its newest SELF_UPDATE_LOG_KEEP lines once it passes SELF_UPDATE_LOG_MAX_BYTES. Never
+    raises."""
+    try:
+        st = read_json(SELF_UPDATE_FILE, {})
+        word = SELF_UPDATE_LOG_RESULTS.get(result) or "error"
+        detail = "" if word == result else f" ({_clean(result or 'fault', 40)})"
+        line = (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() if now is None else now))
+                + f" trigger={_clean(trigger, 20)} current={PLUGIN_VERSION or 'unknown'}"
+                + f" newest={_clean(st.get('newest') or 'unknown', 20)} result={word}{detail}\n")
+        ensure_dirs()
+        fd = os.open(SELF_UPDATE_LOG, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "a") as f:
+            f.write(line)
+        if os.path.getsize(SELF_UPDATE_LOG) > SELF_UPDATE_LOG_MAX_BYTES:
+            with open(SELF_UPDATE_LOG, errors="replace") as f:
+                keep = f.readlines()[-SELF_UPDATE_LOG_KEEP:]
+            write_private(SELF_UPDATE_LOG, "".join(keep))
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def self_update_kick(trigger, now=None, prompt=None):
+    """XLI-521: the listener (between two polls) and the person's typed prompt start one self-update pass in the
+    background when one is due for them (no check finished in the last hour; 15 minutes after a pin-mismatch). Reads
+    one small file; prints nothing; never waits; True when it started one. Never while self-update is off, for a
+    development copy, while an uninstall is typed or unfinished, or when the state folder can't be written (each pass
+    must be able to record itself, or every prompt would fetch)."""
+    try:
+        now = time.time() if now is None else now
+        if not self_update_on() or not installed_from_marketplace() or not os.access(STATE, os.W_OK):
+            return False
+        if isinstance(prompt, str) and UNINSTALL_RE.fullmatch(prompt):
+            return False
+        if self_update_wait(read_json(SELF_UPDATE_FILE, {}), now, trigger) > 0 or unfinished_uninstall() is not None:
+            return False
+        spawn_detached([sys.executable, os.path.realpath(__file__), "self-update", "--here", "--from", trigger], HOME)
+        return True
+    except Exception:  # noqa: BLE001  never in the session's way
+        return False
+
+
+def _hm(t):
+    return time.strftime("%H:%M", time.localtime(t))
+
+
+def self_update_next(st=None, now=None):
+    """XLI-521: (when a running session's listener or typed prompt may check next, when a new session's start may):
+    epoch seconds, never before now."""
+    st = read_json(SELF_UPDATE_FILE, {}) if st is None else st
+    now = time.time() if now is None else now
+    return now + self_update_wait(st, now, "listener"), now + self_update_wait(st, now, "start")
+
+
+def session_has_listener(project, me):
+    """True when this session's own inbox listener runs now (the one doctor's listener line names)."""
+    try:
+        agent = listen_target(project, me=me) if project else None
+        if agent is None:
+            return False
+        running, info = listener_running(agent["slug"])
+        sid = (me or {}).get("sid")
+        return bool(running and not (sid and info.get("session_id") and info.get("session_id") != sid))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def self_update_when(listener, now=None, st=None):
+    """XLI-521: doctor's words for exactly when this running session gets a newer release: its listener's hourly check,
+    or (no listener) the person's next typed prompt after the hour; then the session runs it from its next turn."""
+    now = time.time() if now is None else now
+    hourly, _start = self_update_next(st, now)
+    if listener:
+        when = ("within a minute" if hourly <= now + 60 else f"at {_hm(hourly)}") + \
+            " this session's listener checks for it (then every hour) and installs it in the background"
+    else:
+        when = ("at the next typed prompt" if hourly <= now + 60 else f"at the first typed prompt after {_hm(hourly)}") + \
+            " this session checks for it in the background (it has no listener, so with nobody typing it waits)"
+    return (f"{when}; this session then runs it from its next turn, with no restart (a new hook list or skill text loads "
+            "only with /reload-plugins or a new session, and the plugin says so then)")
+
+
+def cmd_version(_args):
+    """XLI-521: `datastash version`, read only: the version this session runs, the installed copies, the newest release
+    this computer knows of and the last check. Fetches nothing, changes nothing, records nothing."""
+    st = read_json(SELF_UPDATE_FILE, {})
+    now = time.time()
+    project = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    _plugins, entries = installed_entries()
+    if entries:
+        inst = ", ".join(f"{scope_name(e)} {e['version']}" for e in entries)
+        nxt = next_session_version(project, entries)
+    else:
+        inst, nxt = installed_version() or "not known (Claude Code's list can't be read)", None
+    print("datastash version (read only: nothing fetched, changed or recorded)")
+    print(f"running: {PLUGIN_VERSION or 'unknown'}")
+    print(f"installed: {inst}" + (f"; a new session here loads {nxt}" if nxt else ""))
+    newest = st.get("newest") if version_tuple(st.get("newest")) else None
+    print(f"newest known: {newest or 'not known yet (no check has recorded it)'}")
+    fin = _self_update_finished_at(st)
+    if st.get("result") == "checking":
+        began = st.get("checked_at")
+        print("last check: one is running now (started "
+              + (time.strftime("%Y-%m-%d %H:%M", time.localtime(began)) if isinstance(began, (int, float)) else "?")
+              + f", by {_clean(st.get('trigger') or 'a session start', 20)})")
+    elif fin is not None:
+        res = _clean(st.get("result") or "unknown", 40)
+        word = SELF_UPDATE_LOG_RESULTS.get(res) or "error"
+        print(f"last check: {time.strftime('%Y-%m-%d %H:%M', time.localtime(fin))} ({int(max(0, now - fin) // 60)} min "
+              f"ago), started by {_clean(st.get('trigger') or 'a session start', 20)}; result: {word}"
+              + ("" if word == res else f" ({res})")
+              + (f", installed {st.get('updated_to')}" if word == "installed" and st.get("updated_to") else ""))
+    else:
+        print("last check: none recorded on this computer")
+    if not self_update_on():
+        print("self-update: off (the person's own choice); typing \"turn on self-update\" turns it back on.")
+    elif not installed_from_marketplace():
+        print("self-update: this copy is not one Claude Code installed from the datastash marketplace, so it does not "
+              "update itself.")
+    else:
+        hourly, start = self_update_next(st, now)
+        print("next check: at a new session's start" + ("" if start <= now else f" after {_hm(start)}")
+              + "; in a running session, by its listener or at a typed prompt"
+              + ("" if hourly <= now else f" after {_hm(hourly)}") + ".")
+    print(f"log: {_tilde(SELF_UPDATE_LOG)} (one line per check)")
+    return 0
+
+
+def self_update_locked(tidy=True, force=False, trigger="hour"):
     """One self_update pass under the self-update lock (another session checking: "busy"); its result, or None after a
-    fault. XLI-475: doctor runs the same pass (the same hour, pin and off rules)."""
+    fault. XLI-475: doctor runs the same pass (its own wait, the same pin and off rules). XLI-521: one log line each."""
     lock, res = None, None
     try:
         ensure_dirs()
@@ -18966,9 +19211,10 @@ def self_update_locked(tidy=True, force=False):
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # another session is checking: leave it to that one
             except OSError:
-                return "busy"
+                res = "busy"
+                return res
         try:
-            res = self_update(force=True) if force else self_update()  # its result is recorded in SELF_UPDATE_FILE
+            res = self_update(force=True, trigger=trigger) if force else self_update(trigger=trigger)
         finally:
             moved = tidy_old_versions() if tidy else []  # XLI-435 #4: under the same lock, so one session moves them
             if moved:
@@ -18978,6 +19224,7 @@ def self_update_locked(tidy=True, force=False):
     finally:
         if lock is not None:
             os.close(lock)
+        self_update_log_line(trigger, res)
     return res
 
 
@@ -31293,6 +31540,9 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.92": ("datastash updates itself while you run: at every session start, from your listener once an hour, and at "
+               "a typed prompt after the hour; you still move to the new copy only between turns. `datastash version` "
+               "shows the versions and the last check and changes nothing. Nothing to adopt.",),
     "1.0.91": ("The welcome-back list in your session now shows only your own asks to the person and your own waits on "
                "the person, never after a compaction, and nothing when there are none; show asks still lists every "
                "agent's items. Mark an ask "
@@ -33463,7 +33713,7 @@ def command_table():
             "status-set": cmd_status_set, "status-send": cmd_status_send, "status-check": cmd_status_check,
             "status-verify": cmd_status_verify, "keep": cmd_keep, "lookups": cmd_lookups, "week": cmd_week,
             "where": cmd_where, "file": cmd_file, "map-refresh": cmd_map_refresh,
-            "fingerprint": cmd_fingerprint, "self-update": cmd_self_update, "ci-report": cmd_ci_report, "eval-report": cmd_eval_report, "xlsx-test": cmd_xlsx_test,
+            "fingerprint": cmd_fingerprint, "self-update": cmd_self_update, "version": cmd_version, "ci-report": cmd_ci_report, "eval-report": cmd_eval_report, "xlsx-test": cmd_xlsx_test,
             "time-per-card": cmd_time_per_card, "heartbeat": cmd_heartbeat, "outbox-send": cmd_outbox_send,
             "waits-send": cmd_waits_send,
             "chat-save": cmd_chat_save, "setup-row": cmd_setup_row, "self-check": cmd_self_check, "share": cmd_share,
@@ -33496,6 +33746,8 @@ def main():
         print(command_usage(cmd))
         return 0
     switch_at_start(cmd, args, argv)  # XLI-506: a newer installed copy runs this instead (between turns), no restart
+    if cmd == "version":  # XLI-521: read only: not even the sign-in decision below
+        return table[cmd](args)
     try:
         # Decided before anything of this run writes into the plugin's folder (fresh vs updated); the connector's
         # helper waits only briefly on the decision's lock.
