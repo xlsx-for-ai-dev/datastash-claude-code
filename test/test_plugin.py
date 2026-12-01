@@ -1993,8 +1993,8 @@ class SetupDoctor(Base):
         f = self.found()["key_missing"]
         self.assertIn('"Tester" has no key file', f["problem"])
         self.assertNotIn("ledger_agent_key", f["steps"])  # XLI-374: never a key by itself (it stops another computer's)
-        self.assertIn('"Get datastash agent Tester a new key on this computer."', f["steps"])
-        self.assertNotIn(ds.FIX_ASK, ds.finding_line(f))  # no command to run: the person's sentence
+        self.assertIn(ds.KEY_FIX_MISSING, f["steps"])  # XLI-516: one typed command, never a sentence to recite
+        self.assertNotIn("says to Claude", f["steps"])
 
     def test_open_key_file_fix_command_works(self):
         self.beat()
@@ -3614,7 +3614,7 @@ class Xli374(Base):
         self.park_sleeps(10 ** 6)
         rc, err = self.listen()  # the first park tells the session once (a wake)
         self.assertEqual(rc, 2)
-        self.assertIn('To fix it, the person says to Claude: "Get datastash agent Tester a new key on this computer."', err)
+        self.assertIn(ds.KEY_FIX_SIGNIN, err)  # XLI-516: not signed in: one typed command, never a sentence
         seen = self.park_sleeps(200)
         with self.assertRaises(Parked):
             self.listen()  # the Stop hook's restart: parks quietly, 200 checks (over 16 minutes of park)
@@ -3633,7 +3633,7 @@ class Xli374(Base):
         rc, err = self.listen()
         self.assertEqual(rc, 2)
         self.assertIn("its key file is missing or unusable", err)
-        self.assertIn('"Get datastash agent Tester a new key on this computer."', err)
+        self.assertIn(ds.KEY_FIX_MISSING, err)
         seen = self.park_sleeps(200)
         with self.assertRaises(Parked):
             self.listen()
@@ -3765,7 +3765,9 @@ class Xli374(Base):
         for kind, kw in (("dead", {"agent": AGENT}), ("missing", {"agent": AGENT}), ("noagent", {})):
             t = ds.notice_text(kind, **kw)
             self.assertTrue(t.startswith(ds.NOTICE), kind)
-            self.assertRegex(t, r'says to Claude( one of)?: "[^"]+\."|the person types /datastash:install\.$', kind)  # XLI-390
+            self.assertRegex(t, r'To fix it(: nothing to do|, the person types \*\*[^*]+\*\*)|the person types '
+                                r'/datastash:install\.$', kind)  # XLI-390; XLI-516: one typed command at most
+            self.assertNotIn("says to Claude", t)
             self.assertNotIn("ldgr_", t)
         t = ds.notice_text("unlinked", names=["Beta", "Alpha"])  # XLI-504: no step for the person (setup finishes itself)
         self.assertTrue(t.startswith(ds.NOTICE))
@@ -3782,7 +3784,7 @@ class Xli374(Base):
     def test_the_session_start_tells_a_refused_key_once_then_clears_it_when_it_works(self):
         ds.fetch_page = lambda *a, **k: (_ for _ in ()).throw(ds.ApiError(401, {}))
         first, second = self.check(), self.check()
-        self.assertIn('"Get datastash agent Tester a new key on this computer."', first)
+        self.assertIn(ds.KEY_FIX_SIGNIN, first)
         self.assertNotIn("To fix it", second)
         self.assertIn("its key was refused", second)
         ds.fetch_page = lambda *a, **k: ([], "0", False)
@@ -3794,7 +3796,7 @@ class Xli374(Base):
 
     def test_the_session_start_tells_a_missing_key_once(self):
         ds.read_key = lambda s: None
-        self.assertIn('"Get datastash agent Tester a new key on this computer."', self.check())
+        self.assertIn(ds.KEY_FIX_MISSING, self.check())
         self.assertNotIn("To fix it", self.check())
 
     def test_the_check_and_the_listener_never_both_tell(self):
@@ -3986,9 +3988,8 @@ class Xli374(Base):
         self.assertNotIn("ledger_agent_key", line)
         self.assertNotIn("pickup", line)
         self.assertNotIn("datastash fetch", line)
-        self.assertIn('"Get datastash agent Tester a new key on this computer."', line)
-        self.assertIn(ds.notice_text("missing", AGENT).split("To fix it, the person says to Claude: ")[1].split(" (")[0],
-                      line)
+        self.assertIn(ds.KEY_FIX_MISSING, line)  # XLI-516: the same one typed command as the notice
+        self.assertIn(ds.KEY_FIX_MISSING, ds.notice_text("missing", AGENT))
 
     # 5. SessionEnd by session id
     def test_session_end_stops_this_sessions_listener_by_its_session_id(self):
@@ -4314,7 +4315,8 @@ class Xli375(Base):
         self.assertIsNone(ds.read_key("alpha"))
         told = ds.take_notices([ds.notice_cause("haskey", "alpha")])
         self.assertEqual(len(told), 1)
-        self.assertIn('"Get datastash agent alpha a new key on this computer."', told[0])
+        self.assertIn("It keeps working there; nothing was changed.", told[0])  # XLI-516: no sentence to recite
+        self.assertNotIn("says to Claude", told[0])
 
     def test_no_agent_workbook_asks_no_key_and_tells_once(self):
         a = self.used(os.path.join(self.root, "alpha"))

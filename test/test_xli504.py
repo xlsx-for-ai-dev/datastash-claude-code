@@ -511,7 +511,7 @@ class RekeyDoctor(RefusedKey):
         self.assertTrue(ds.own_rekey(self.agent, ds._key_digest(KEY)))
         (kind, text), = self.lines()
         self.assertEqual(kind, "ok")
-        self.assertIn("got this computer's own agent a new key by itself, and it works", text)
+        self.assertIn("the plugin got it a new key by itself, and it works", text)
 
     def test_cannot_fix_and_why(self):
         """Magpie's likely case: the key died with an older login, so register as itself is refused."""
@@ -520,17 +520,17 @@ class RekeyDoctor(RefusedKey):
         ds.set_flag(self.agent, "key_refused", 1)
         self.assertFalse(ds.own_rekey(self.agent, ds._key_digest(KEY)))
         (kind, text), = self.lines()
-        self.assertEqual(kind, "problem")
-        self.assertIn("could not get it a new key by itself: datastash does not find this agent on this computer's "
-                      "login", text)
-        self.assertIn('"Get datastash agent helploom-live a new key on this computer."', text)
+        self.assertEqual(kind, "note")  # XLI-516: the session start asks again (and may give the folder a fresh agent)
+        self.assertIn("the plugin asks datastash for a new key by itself at the next session start", text)
+        self.assertNotIn("says to Claude", text)  # XLI-516: never a sentence to recite
         self.assertEqual(ds.read_key("helploom-live"), KEY)
 
     def test_cannot_fix_without_this_computers_own_login(self):
         ds.set_flag(self.agent, "key_refused", 1)
         (kind, text), = self.lines()
         self.assertEqual(kind, "problem")
-        self.assertIn("can't fix it by itself: this computer has no datastash login of its own", text)
+        self.assertIn("this computer is not signed in to datastash, so the plugin can't ask for a new one", text)
+        self.assertIn("**datastash sync you@email.com**", text)  # XLI-516: one typed command
 
     def test_doctor_prints_it_and_counts_it(self):
         import io

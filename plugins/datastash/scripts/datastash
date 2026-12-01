@@ -2042,7 +2042,7 @@ def _read_notices():
 
 
 def notice_cause(kind, s=None, folder=None):
-    if kind in ("dead", "missing", "waiting", "haskey", "keyfailed"):
+    if kind in ("dead", "missing", "waiting", "haskey", "keyfailed", "replaced", "keyheal"):
         return f"{kind}:{s}"
     if kind == "unlinked":
         return "unlinked:" + hashlib.sha256(os.path.realpath(folder or "").encode()).hexdigest()[:16]
@@ -2053,15 +2053,31 @@ def _fix(sentence):
     return f'To fix it, the person says to Claude: "{sentence}"'
 
 
+# XLI-516 (owner: setup finishes itself): a refused or missing agent key never asks the person to recite a sentence. On a
+# computer signed in by the emailed code or a fleet key the plugin asks datastash itself at each session start (and gives
+# the folder a fresh agent when this sign-in can't have that one); else one typed command, in bold.
+KEY_FIX_SIGNED = ("To fix it: nothing to do on this signed-in computer; the plugin asks datastash for a new key by itself "
+                  "at each session start (datastash doctor says how it went).")
+KEY_FIX_SIGNIN = ("To fix it, the person types **datastash sync you@email.com**; the plugin then asks for a new key by "
+                  "itself.")
+KEY_FIX_MISSING = "To fix it, the person types **/datastash:install** in its folder."
+
+
+def _key_fix():
+    try:
+        return KEY_FIX_SIGNED if email_login() else KEY_FIX_SIGNIN
+    except Exception:  # noqa: BLE001
+        return KEY_FIX_SIGNIN
+
+
 def notice_text(kind, agent=None, names=None, setup=True):
     if kind in ("dead", "missing"):
         name = disp(agent["name"])
         why = ("datastash refused its key (the agent was switched off, or a newer key was issued, for example on another "
                "computer)" if kind == "dead" else f"its key file is missing or unusable ({key_path(agent['slug'])})")
         return (f'{NOTICE}: agent "{name}" is not getting messages: {why}. Its messages wait in its inbox (delayed, never '
-                "dropped), and the listener goes on by itself once this computer has a working key; it never asks for a "
-                f'key itself. {_fix(f"Get datastash agent {name} a new key on this computer.")} (A new key here stops '
-                "this agent's key on any other computer.)")
+                "dropped), and the listener goes on by itself once this computer has a working key. "
+                + (_key_fix() if kind == "dead" else KEY_FIX_MISSING))
     if kind == "noagent":
         return (f"{NOTICE}: this computer has no datastash agent yet, so no session here gets messages. "
                 + "To set it up, the person types /datastash:install.")
@@ -2080,13 +2096,16 @@ def notice_text(kind, agent=None, names=None, setup=True):
     if kind == "haskey":
         name = disp(agent["name"])
         return (f'{NOTICE}: agent "{name}" is allowed, but it already has a key on another computer, so this computer '
-                "did not get one (a new one would stop that one). "
-                + _fix(f"Get datastash agent {name} a new key on this computer.") + " (A new key here stops this "
-                "agent's key on any other computer.)")
+                "did not get one (a new one would stop that one). It keeps working there; nothing was changed.")
     if kind == "keyfailed":
         name = disp(agent["name"])
-        return (f'{NOTICE}: agent "{name}" is allowed, but this computer could not pick up its key. '
-                + _fix(f"Get datastash agent {name} a new key on this computer."))
+        return (f'{NOTICE}: agent "{name}" is allowed, but this computer could not pick up its key. To try again, the '
+                "person types **/datastash:install** in its session.")
+    if kind == "replaced":  # XLI-516: agent = the new one; names = (old name, why in plain words)
+        old, why = (list(names or []) + ["", ""])[:2]
+        return (f'{NOTICE}: this folder now works as datastash agent "{disp(agent["name"])}", because "{disp(old)}" '
+                f"can't be reached from this computer's sign-in ({why}). To remove the old one, the person types "
+                f"**datastash remove {disp(old)}**.")
     shown = sorted(disp(n) for n in names or [])
     # XLI-504 (owner: setup finishes itself): no step for the person. A folder of its own gets its own agent from the
     # plugin on a signed-in computer; the home folder takes its own agent by itself.
@@ -3246,6 +3265,10 @@ def cmd_check(_args):
             login_setup_kick(inp)  # XLI-493: this computer's login: this folder's agent is set up on it in the background
         except Exception:  # noqa: BLE001
             pass
+        try:
+            key_heal_kick(inp)  # XLI-516: a refused key: asked for again in the background, once per session start
+        except Exception:  # noqa: BLE001
+            pass
         try:  # XLI-419: a computer signed out at datastash says so (why and when) and how to bring it back
             joined = " ".join(x for x in (joined, signed_out_self_line(inp)) if x) or None
         except Exception:  # noqa: BLE001
@@ -3354,8 +3377,10 @@ def cmd_check(_args):
                                      "agent or get a key yourself.")]
         emit(" ".join(warn + _no_agent_notices(project, me)) + tail)
         return 0
-    pre = "".join(w + " " for w in warn)
     s = agent["slug"]
+    if not is_person(agent):
+        warn = list(warn) + take_notices([notice_cause("replaced", s)])  # XLI-516: told once
+    pre = "".join(w + " " for w in warn)
     if not is_person(agent):
         clear_notices(["noagent", notice_cause("unlinked", folder=project)])
         if not agent.get("via"):
@@ -3753,12 +3778,15 @@ def cmd_listen(_args, printer=None, forced=None):
     if printer is None:
         hook_heartbeat("listen", inp)
     if printer is not None or forced is not None:
-        return _listen_start(inp, printer, forced)
+        r = _listen_start(inp, printer, forced)
+        return 0 if r == LISTEN_RESTART else r
     parent = _session_pid()
     wait = CRASH_BACKOFF_START
     while True:
         try:
             r = _listen_start(inp, printer, forced)
+            if r == LISTEN_RESTART:
+                continue  # XLI-516: the same session, on this folder's fresh agent
             if r != LISTEN_SWITCH:
                 return r
             listener_switch(str(inp.get("session_id") or ""), sys.argv[1:])  # XLI-506: returns only when it failed
@@ -4080,6 +4108,22 @@ def _listen_loop(agent, s, session_id, printer, me=None, mine=None, project=None
                             log(s, "listen: key refused; this computer's own agent has a new key (by itself); goes on")
                             fresh_key = True  # XLI-504: no person step
                             continue
+                        healed = _listen_heal(agent, project, session_id, parent)  # XLI-516: mid-session, no person step
+                        if healed == "fixed":
+                            log(s, "listen: key refused; a new key by itself; goes on")
+                            fresh_key = True
+                            continue
+                        if healed == "replaced":
+                            log(s, "listen: key refused; this folder has a fresh agent; the listener starts on it")
+                            return LISTEN_RESTART
+                        told = take_notices([notice_cause("keyheal", s)])
+                        if told:  # the park's own "dead" line is not told as well: one plain line
+                            raise_notice(notice_cause("dead", s), notice_text("dead", agent))
+                            take_notices([notice_cause("dead", s)])
+                        if told and printer is None:
+                            print(" ".join(told), file=sys.stderr)  # could not heal: one plain line, once
+                            sys.stderr.flush()
+                            return 2
                         log(s, f"listen: key refused (HTTP {e.status} {code}); parks")
                         r = _park(agent, s, "dead", _key_digest(key), parent, printer, me, mine)
                         if r is not None:
@@ -4361,7 +4405,7 @@ def cmd_fetch(args):
     except ApiError as e:
         die(f"pickup refused (HTTP {e.status}): the code is unknown, used or expired, or was asked for on another machine "
             "or another name. Never ask for a new one yourself (it stops this agent's key on any other computer); tell "
-            "the person in one plain line. " + _fix(f"Get datastash agent {disp(name)} a new key on this computer."))
+            "the person in one plain line. " + _key_fix())
     except (urllib.error.URLError, httpclient.HTTPException, OSError) as e:
         die(f"could not reach datastash ({type(e).__name__}); the code may not have been used, try again")
     key = text.strip()
@@ -5373,8 +5417,7 @@ def setup_findings(project, me=None, deep=False):
     if agent is not None and not os.path.lexists(key_path(agent["slug"])):
         out.append(_finding("key_missing", f'this folder\'s agent "{disp(agent["name"])}" has no key file '
                             f"({_tilde(key_path(agent['slug']))}), so it can't read its inbox.",
-                            "tell the person once, in one plain line, and give them this sentence to say to Claude: "
-                            f'"Get datastash agent {disp(agent["name"])} a new key on this computer." Never get a key '
+                            "tell the person once, in one plain line: " + KEY_FIX_MISSING + " Never get a key "
                             "yourself: a new key stops this agent's key on any other computer. The listener goes on by "
                             "itself once the key is back."))
     if deep:
@@ -7228,6 +7271,8 @@ def outbox_send(s, want=None):
                 why = unreachable(e)
                 if why is not None or e.status in (401, 403, 410, 429):
                     res["why"] = why or f"HTTP {e.status}"
+                    if e.status == 401:
+                        _mark_refused(s)  # XLI-516: the next hook asks for a new key by itself
                     break  # kept, in its place: sent again later (a new key or a quiet minute fixes these; a 410 is the
                     # removed agent's own cleanup, which drops its line with it)
                 status, text = e.status, json.dumps({"http_status": e.status, **e.body})
@@ -9316,11 +9361,25 @@ def joined_prompt_line(inp):
     return JOINED_LINE.format(line=rest.replace("*", ""))
 
 
+def _mark_refused(s):
+    """XLI-516: a send or status on this agent's key was refused: the key is marked refused (the next hook heals it)."""
+    try:
+        c = read_json(conf_path(s), None)
+        if isinstance(c, dict) and not is_person(dict(c, slug=s)):
+            set_flag(dict(c, slug=s), "key_refused", int(time.time()))
+    except (OSError, ValueError):
+        pass
+
+
 def cmd_prompt(args):
     """UserPromptSubmit hook (see _prompt_hook). XLI-508 (S25): a step joined onto the last blocked line gets its one line
     first; every prompt the hook blocks is noted (a hash and a length) so the next one can be checked."""
     inp = hook_input()
     before = _HOOK_RAW[0]
+    try:  # XLI-516: a key refused while this session works: asked for again in the background (two asks per refusal)
+        key_heal_kick(inp)
+    except Exception:  # noqa: BLE001  never in the person's way
+        pass
     try:
         joined = joined_prompt_line(inp)
     except Exception:  # noqa: BLE001  never in the person's way
@@ -13689,6 +13748,8 @@ def cmd_status_send(args):
             return 0
         except ApiError as e:
             log(s, f"status: HTTP {e.status} {_code(e)}" + ("" if 500 <= e.status or e.status == 429 else "; not retried"))
+            if e.status == 401:
+                _mark_refused(s)  # XLI-516: the next hook asks for a new key by itself
             if e.status == 404:
                 note_door(False)
             if not (500 <= e.status or e.status == 429):
@@ -17907,6 +17968,7 @@ RELOAD_AI = ("datastash note (update): datastash v{version} now runs in this ses
              "person here, restart at your next seam (between cards or tasks, never mid-work); otherwise do nothing: "
              "the person was told.")
 LISTEN_SWITCH = "switch"  # _listen_start's result when the listener should start again on the newer copy
+LISTEN_RESTART = "restart"  # XLI-516: this folder's fresh agent: the listener starts again here, on it
 _SWITCH_FAILED = []  # an exec that failed in this process: no second try
 
 
@@ -21296,8 +21358,9 @@ def _rekey_result(s, ok, why=None):
 
 
 def rekey_doctor_lines(agents=None):
-    """M1: doctor's line per agent whose key datastash refused: fixed by the plugin (it works now), or why it could not
-    be fixed by itself, with the person's one fix. Nothing for an agent with no refused key and no try."""
+    """M1, XLI-516: doctor's one plain line per agent whose key datastash refused (fixed by the plugin, what the plugin
+    does next, or datastash's own reason it can't), and per folder the plugin gave a fresh agent. Never a sentence for
+    the person to recite: at most one typed command, in bold. Nothing for an agent with no refused key and no try."""
     out = []
     for a in (all_agents() if agents is None else agents):
         if is_person(a) or not isinstance(a.get("slug"), str):
@@ -21305,26 +21368,411 @@ def rekey_doctor_lines(agents=None):
         s, name = a["slug"], disp(a.get("name") or a["slug"])
         mark = read_json(_rekey_mark_path(s), {})
         mark = mark if isinstance(mark, dict) else {}
+        heal = read_json(_heal_mark_path(s), {})
+        heal = heal if isinstance(heal, dict) else {}
         refused = load_state(a).get("key_refused") is not None
-        fix = _fix(f"Get datastash agent {name} a new key on this computer.")
         if not refused:
-            if mark.get("result") == "fixed":
-                out.append(("ok", f'key: "{name}": datastash refused its key on {_mdh(mark.get("done_at") or 0)}; the '
-                                  "plugin got this computer's own agent a new key by itself, and it works."))
+            fixed = [m for m in (mark, heal) if m.get("result") == "fixed"]
+            if fixed:
+                out.append(("ok", f'key: "{name}": datastash refused its key on {_mdh(fixed[0].get("done_at") or 0)}; '
+                                  "the plugin got it a new key by itself, and it works."))
             continue
-        if mark.get("result") == "failed" and mark.get("digest") == _key_digest(read_key(s) or ""):
-            out.append(("problem", f'key: "{name}": datastash refuses its key, and the plugin could not get it a new '
-                                   f'key by itself: {mark.get("why") or "unknown"}. {fix}'))
+        if not email_login():
+            out.append(("problem", f'key: "{name}": datastash refuses its key, and this computer is not signed in to '
+                                   "datastash, so the plugin can't ask for a new one. " + KEY_FIX_SIGNIN))
             continue
-        why = rekey_why_not(a, read_key(s))
-        if why is None:
-            out.append(("note", f'key: "{name}": datastash refused its key; the plugin gets this computer\'s own agent a '
-                                "new key by itself at its listener's next start (run datastash doctor again to see "
-                                "whether it worked)."))
+        if heal.get("result") == "refused":
+            out.append(("problem", f'key: "{name}": datastash refuses its key and won\'t give this sign-in a new one: '
+                                   f'{heal.get("why") or "unknown"}' + (f'; {heal["stop"]}' if heal.get("stop") else "")
+                                   + "."))
+        elif heal.get("result") == "later":
+            out.append(("note", f'key: "{name}": datastash refused its key; the plugin\'s last ask got no answer '
+                                f'({heal.get("why") or "unknown"}), so it asks again at the next session start.'))
         else:
-            out.append(("problem", f'key: "{name}": datastash refuses its key, and the plugin can\'t fix it by itself: '
-                                   f"{why}. {fix}"))
+            out.append(("note", f'key: "{name}": datastash refused its key; the plugin asks datastash for a new key by '
+                                "itself at the next session start (run datastash doctor again after it to see how it "
+                                "went)."))
+    for rec in _replace_marks():
+        old = disp(rec.get("old") or "")
+        if rec.get("state") == "done" and isinstance(rec.get("new"), str):
+            out.append(("ok", f'key: this folder ({_tilde(rec.get("folder") or "")}) now works as "{disp(rec["new"])}", '
+                              f'because "{old}" can\'t be reached from this sign-in ({rec.get("why") or "unknown"}); to '
+                              f"remove the old one, type **datastash remove {old}**."))
+        elif rec.get("state") in ("trying", "failed"):
+            out.append(("problem", f'key: the plugin tried once to give this folder ({_tilde(rec.get("folder") or "")}) a '
+                                   f'fresh agent, because "{old}" can\'t be reached from this sign-in ('
+                                   f'{rec.get("why") or "unknown"}), and it did not finish; to remove the old one (the '
+                                   f"folder then gets its new agent by itself), type **datastash remove {old}**."))
     return out
+
+
+# ------------------------------------------------------------------ XLI-516: a refused key heals itself on a signed-in computer
+# Once per session start (a new session id, or a newer plugin), on a computer signed in by the emailed code or a fleet key:
+# 1. ASK: the existing key route for this folder's agent, on this computer's login (the agent's id as the login's own
+#    agent list names it; its proof when it is here; only_if_no_key, so a key that works elsewhere is never stopped),
+#    collected through the existing pickup (bound to this computer's verifier). Healed: no person step.
+# 2. ELSE REPLACE: datastash says this sign-in can't have that agent (agent_not_found, agent_bound, has_key, not_allowed):
+#    the folder gets a FRESH agent through the plugin's own automatic setup (_login_install, fresh_only: the clash suffix),
+#    its "made" record written after success; the old agent's local files are moved to the trash folder (never deleted);
+#    nothing on datastash is changed for the old agent. Never in a private, off or main folder, never for a private agent,
+#    never off this computer's login, at most once per folder per refused key (the mark is kept).
+# 3. TELL: doctor and a one-time notice, one plain line; a person step is one typed command in bold.
+# 4. The status kept here while the key was refused is sent once the key works (as the new agent's, after a replacement).
+# Any other answer (not reached, 5xx, 429, the login refused): nothing replaced; asked again at the next session start.
+HEAL_REPLACE_CODES = ("agent_not_found", "agent_bound", "has_key", "not_allowed")
+HEAL_WHY = {  # datastash's refusal code -> plain words (doctor and the notice)
+    "agent_not_found": "datastash does not give that agent to this computer's sign-in: another sign-in or connection "
+                       "made it",
+    "agent_bound": "it is tied to another session's proof, which is not on this computer",
+    "has_key": "it still has a working key elsewhere, and that key is never stopped",
+    "not_allowed": "it still has a key, and this sign-in can't replace it",
+    "agent_switched_off": "the agent is switched off",
+    "agent_waiting_for_person": "it waits for the person's OK on the datastash site",
+}
+HEAL_RUN_REFUSED_LINE = "datastash: key-heal runs only from the plugin's own session start; nothing was done."
+HEAL_TRIES = 2  # owner: per refusal per session, at most two asks: a second one only after a passing failure
+HEAL_RETRY_WAIT = 60  # seconds before the second ask (the listener waits it; a hook asks at the first hook after it)
+
+
+def _heal_mark_path(s):
+    return os.path.join(STATE, f"key-heal-{s}.json")
+
+
+def _replace_mark_path(folder):
+    return os.path.join(STATE, f"key-replace-{hashlib.sha256(os.path.realpath(folder).encode()).hexdigest()[:16]}.json")
+
+
+def _replace_marks():
+    try:
+        names = sorted(os.listdir(STATE))
+    except OSError:
+        return []
+    out = []
+    for f in names:
+        if re.fullmatch(r"key-replace-[0-9a-f]{16}\.json", f):
+            rec = read_json(os.path.join(STATE, f), None)
+            if isinstance(rec, dict):
+                out.append(rec)
+    return out
+
+
+def _heal_why(code):
+    return HEAL_WHY.get(code) or f"datastash refused it ({code or 'no code'})"
+
+
+def _heal_result(s, result, why=None, stop=None, code=None):
+    """The outcome of the session start's ask, beside its once-per-session mark (doctor reads it). Never a key or code."""
+    p = _heal_mark_path(s)
+    mark = read_json(p, {})
+    mark = mark if isinstance(mark, dict) else {}
+    mark.update({"result": result, "why": None if why is None else _clean(why, 200), "stop": stop, "code": code,
+                 "done_at": int(time.time())})
+    if result == "later":
+        mark["next_at"] = int(time.time()) + HEAL_RETRY_WAIT
+    try:
+        write_private(p, json.dumps(mark))
+    except OSError:
+        pass
+    return result
+
+
+def key_heal_kick(inp):
+    """XLI-516: at the session start on this computer's own login, a folder whose agent's key datastash refused: ask for
+    a new key in the background, once per session start (and after a plugin update), never twice in one session."""
+    if not email_login():
+        return False
+    project, me = project_of(inp), this_session(inp)
+    if not project or is_off(project) or main_root(project) is not None or is_main_session(me):
+        return False
+    agent = agent_for(project, me=me)
+    if agent is None or is_person(agent) or not heal_claim(agent, _sid(inp) or ""):
+        return False
+    run = secrets.token_hex(16)
+    try:
+        write_private(_setup_run_path(run), json.dumps({"kind": "heal", "name": agent["name"], "folder": project,
+                                                        "at": time.time()}))
+        spawn_detached([sys.executable, os.path.realpath(__file__), "key-heal", "--run", run],
+                       project if os.path.isdir(project) else HOME)
+    except OSError:
+        _drop(_setup_run_path(run))
+        return False
+    return True
+
+
+def heal_due(agent, sid, waited=False):
+    """True when this session may ask for this agent's refused key now: a new refusal (another key), a new session or a
+    newer plugin; or the second ask, after a passing failure (not reached, 5xx, no answer) and HEAL_RETRY_WAIT. Never a
+    third ask for one refusal in one session, and never again after datastash's clear no (the next session start asks)."""
+    key = read_key(agent["slug"]) if isinstance(agent, dict) and isinstance(agent.get("slug"), str) else None
+    if key is None or load_state(agent).get("key_refused") is None:
+        return False
+    d, key = _key_digest(key), None
+    m = read_json(_heal_mark_path(agent["slug"]), {})
+    m = m if isinstance(m, dict) else {}
+    if m.get("sid") != sid or m.get("version") != plugin_version() or m.get("digest") != d:
+        return True
+    tries = m.get("tries") if _num_ok(m.get("tries")) else 0
+    if tries <= 0:
+        return True
+    if tries >= HEAL_TRIES or m.get("result") != "later":
+        return False
+    return waited or time.time() >= (m.get("next_at") if _num_ok(m.get("next_at")) else 0)
+
+
+def heal_claim(agent, sid, waited=False):
+    """Takes one ask (heal_due, under its own lock, so a hook and the listener never both ask): True when this process
+    asks now."""
+    if not email_login():
+        return False
+    s = agent["slug"]
+    with _FolderSetupLock(os.path.join(STATE, "heal-claim", s)) as held:
+        if not held or not heal_due(agent, sid, waited):
+            return False
+        d = _key_digest(read_key(s) or "")
+        m = read_json(_heal_mark_path(s), {})
+        m = m if isinstance(m, dict) else {}
+        if m.get("sid") != sid or m.get("version") != plugin_version() or m.get("digest") != d:
+            m = {"sid": sid, "version": plugin_version(), "digest": d, "tries": 0}
+        m.update({"tries": (m.get("tries") or 0) + 1, "at": int(time.time()), "result": "asking"})
+        m.pop("next_at", None)
+        write_private(_heal_mark_path(s), json.dumps(m))
+        return True
+
+
+def _listen_heal(agent, project, sid, parent):
+    """XLI-516 (owner: an agent losing its key while it works heals on its own): the listener's refused call asks at
+    once, a second time after HEAL_RETRY_WAIT when the first failure may pass, then parks (the next session start asks
+    again). "fixed", "replaced" or None."""
+    if not project or not email_login() or is_off(project) or main_root(project) is not None:
+        return None
+    out = None
+    for i in range(HEAL_TRIES):
+        if not heal_claim(agent, sid, waited=i > 0):  # the second ask: this listener waited HEAL_RETRY_WAIT itself
+            break
+        out = key_heal(agent, project)
+        if out != "later" or i + 1 >= HEAL_TRIES:
+            break
+        _sleep(HEAL_RETRY_WAIT, parent)
+        if parent is not None and not _parent_alive(parent):
+            break
+    return out if out in ("fixed", "replaced") else None
+
+
+def cmd_key_heal(args):
+    """Background only (the session start on a signed-in computer): XLI-516's ask, then the fresh agent if needed."""
+    got = take_setup_run(args[1], kind="heal") if len(args) == 2 and args[0] == "--run" else None
+    if got is None:  # never by hand (a model's command line): nothing is sent
+        print(HEAL_RUN_REFUSED_LINE, file=sys.stderr)
+        return 2
+    name, here = got[0], os.path.realpath(got[1])
+    if not email_login():
+        return 1
+    agent = agent_for(here)
+    if agent is None or is_person(agent) or agent["slug"] != slug(name):
+        return 0  # this folder is another agent now
+    out = key_heal(agent, here)
+    log(agent["slug"], f"key heal: {out}")
+    return 0 if out in ("fixed", "replaced") else 1
+
+
+def key_heal(agent, here):
+    """XLI-516: "fixed", "replaced", "refused" (datastash's no; doctor says why), "later" (no answer: next session start),
+    "busy" or "none". Never prints a key."""
+    s = agent["slug"]
+    key = read_key(s)
+    if key is None or load_state(agent).get("key_refused") is None:
+        return "none"
+    digest, key = _key_digest(key), None
+    with _FolderSetupLock(os.path.join(STATE, "rekey", s)) as held:  # the listener's own try takes this lock too
+        if not held:
+            return "busy"
+        cur = read_key(s)
+        if cur is None or _key_digest(cur) != digest:
+            return "fixed"  # another process here saved a new key meanwhile
+        cur = None
+        res, code, shut = _heal_ask(agent)
+    if res == "fixed":
+        _heal_result(s, "fixed")
+        clear_notices(notice_causes(agent) + [notice_cause("keyheal", s)])
+        try:
+            resend_unsent(s)  # the status kept while the key was refused goes out now
+            outbox_kick(s, here)  # and the writes kept meanwhile, in order
+        except Exception:  # noqa: BLE001
+            pass
+        return "fixed"
+    if res == "later":
+        _heal_result(s, "later", why=code)
+        m = read_json(_heal_mark_path(s), {})
+        if isinstance(m, dict) and _num_ok(m.get("tries")) and m["tries"] >= HEAL_TRIES:
+            _heal_told(agent, code, "the plugin asks again at the next session start")
+        return "later"
+    stop = _replace_why_not(agent, here, digest, code, shut)
+    if stop is None:
+        if _heal_replace(agent, here, digest, code) is not None:
+            return "replaced"
+        stop = "the plugin tried once to give this folder a fresh agent, and it did not finish"
+    _heal_result(s, "refused", why=_heal_why(code), stop=stop or None, code=code)
+    _heal_told(agent, _heal_why(code), stop or None)
+    return "refused"
+
+
+def _heal_told(agent, why, stop):
+    """The person's one plain line when the plugin could NOT heal the key (told once per failure)."""
+    s = agent["slug"]
+    text = (f'{NOTICE}: agent "{disp(agent["name"])}" is not getting messages: datastash refused its key and the plugin '
+            f"could not get it a new one by itself ({_clean(why or 'unknown', 200)})"
+            + (f"; {stop}" if stop else "") + ". Its messages wait in its inbox.")
+    clear_notices([notice_cause("keyheal", s)])
+    raise_notice(notice_cause("keyheal", s), text)
+
+
+def _heal_ask(agent):
+    """(result, code or why, private): "fixed" (a new key saved here, mode 600), "refused" (datastash's code) or "later"
+    (no answer; why). The agent is found on the login's own agent list (its id; private or not), by id or by name."""
+    s = agent["slug"]
+    tok = login_token()
+    if not tok:
+        return "later", "this computer's datastash login gave no token just now", False
+    v = secrets.token_urlsafe(48)
+    shut = False
+    try:
+        own = agent.get("agent_id").lower() if isinstance(agent.get("agent_id"), str) \
+            and re.fullmatch(AGENT_ID_RE, agent["agent_id"]) else None
+        lst = _login_list()
+        if lst is None:
+            return "later", "datastash's agent list could not be read", False
+        hit = [a for a in lst["agents"] if a["id"] == own] if own is not None else \
+            [a for a in lst["agents"] if re.sub(r"[^a-z0-9]+", "-", (plain_agent_name(a.get("name"), 64) or "").lower())
+             .strip("-")[:64] == s]
+        if len(hit) != 1:
+            return "refused", "agent_not_found", False
+        aid, shut = hit[0]["id"], hit[0]["shut"]
+        body = {"name": agent["name"], "agent_id": aid, "code_challenge": challenge_of(v), "only_if_no_key": True}
+        proof = read_proof(s)
+        if proof:
+            body["agent_proof"] = proof
+        proof = None
+        k = api_json("POST", AGENT_KEY_PATH, tok, body=body, timeout=30)
+        code = k.get("pickup_code") if isinstance(k, dict) else None
+        if not (isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_\-]{6,200}", code)):
+            return "later", "datastash gave no pickup code", shut
+        _st, _ct, text = http("POST", PICKUP_PATH, form=pickup_form(code, v), timeout=30, accept="application/json")
+        got = json.loads(text)
+    except ApiError as e:
+        c = _code(e)
+        log(s, f"key heal: HTTP {e.status} {c}; nothing saved")
+        if 400 <= e.status < 500 and e.status not in (401, 429) and c:
+            return "refused", c, shut
+        return "later", f"HTTP {e.status} {c or 'no code'}", shut
+    except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
+        return "later", "datastash could not be reached", shut
+    finally:
+        tok = v = None
+    key = got.get("key") if isinstance(got, dict) else None
+    answer = got.get("answer_key") if isinstance(got, dict) else None
+    wb = agent.get("workbook_id")
+    if not (isinstance(key, str) and re.fullmatch(r"ldgr_ag_[A-Za-z0-9_\-]+", key)) or not (isinstance(wb, str) and wb):
+        key = answer = None
+        return "later", "datastash's answer held no key", shut
+    try:
+        save_agent(agent["name"], aid, key, wb, None)
+        if isinstance(answer, str) and answer:
+            save_agent_answer(s, answer)
+    except OSError:
+        return "later", "the new key could not be saved on this computer", shut
+    finally:
+        key = answer = None
+    log(s, "key heal: a new key, saved here")
+    return "fixed", None, shut
+
+
+def _own_folder(agent, here):
+    """The agent's own linked folder holding `here` (the longest), or None (a parent's, the home folder's, a guess)."""
+    rp, best = os.path.realpath(here), None
+    for p in agent.get("projects") or []:
+        if isinstance(p, str) and p and _within(rp, os.path.realpath(p)):
+            if best is None or len(os.path.realpath(p)) > len(best):
+                best = os.path.realpath(p)
+    return best
+
+
+def _replace_why_not(agent, here, digest, code, shut):
+    """None when the folder may get a fresh agent by itself; else why not, in plain words ("" for a code that never
+    replaces)."""
+    if code not in HEAL_REPLACE_CODES:
+        return ""
+    if shut or agent_private(agent):
+        return "the plugin never replaces a private agent by itself"
+    f = _own_folder(agent, here)
+    if f is None:
+        return "the plugin gives a fresh agent only in the agent's own linked folder"
+    if is_off(f) or is_private(f) or main_root(f) is not None or _folder_uninstalled(f) or throwaway_folder(f) \
+            or not linkable(f):
+        return "the plugin never replaces an agent in a private, off or main folder"
+    if not email_login():
+        return "this computer is not signed in to datastash"
+    rec = read_json(_replace_mark_path(f), {})
+    if isinstance(rec, dict) and rec.get("digest") == digest:
+        return "the plugin already tried once for this refused key"
+    return None
+
+
+def _heal_replace(agent, here, digest, code):
+    """The folder's FRESH agent (its config), or None. The mark goes first (at most one try per folder per refused key)."""
+    f = _own_folder(agent, here)
+    old, olds = agent["name"], agent["slug"]
+    mark = {"digest": digest, "folder": f, "old": old, "old_slug": olds, "why": _heal_why(code), "code": code,
+            "state": "trying", "at": int(time.time())}
+    write_private(_replace_mark_path(f), json.dumps(mark))
+    with _FolderSetupLock(f) as held:
+        line = _login_install(old, f, auto=True, fresh_only=True) if held else INSTALL_FAILED_LINE
+    new = None
+    if _login_done(line):
+        rec = read_json(_made_path(f), None)
+        aid = rec.get("agent_id") if isinstance(rec, dict) and rec.get("folder") == f else None
+        new = next((a for a in all_agents() if isinstance(aid, str) and isinstance(a.get("agent_id"), str)
+                    and a["agent_id"].lower() == aid and a["slug"] != olds), None)
+    if new is None:
+        log(olds, "key heal: no fresh agent for its folder; nothing on datastash changed for this agent")
+        write_private(_replace_mark_path(f), json.dumps(dict(mark, state="failed")))
+        return None
+    moved = _move_status(olds, new)
+    _stop_listener(olds)
+    try:
+        _trash_agent_files(olds)  # moved, never deleted
+    except OSError as e:
+        log(olds, f"key heal: local files not moved ({type(e).__name__})")
+    clear_notices(notice_causes({"slug": olds}))
+    write_private(_replace_mark_path(f), json.dumps(dict(mark, state="done", new=new["name"], new_slug=new["slug"],
+                                                         status_moved=moved, done_at=int(time.time()))))
+    with ConfLock(new["slug"]):
+        c = read_json(conf_path(new["slug"]), {})
+        if isinstance(c, dict) and c:
+            c["replaces"] = old  # XLI-516: kept on this computer only
+            write_private(conf_path(new["slug"]), json.dumps(c, indent=2))
+    raise_notice(notice_cause("replaced", new["slug"]), notice_text("replaced", agent=new, names=[old, _heal_why(code)]))
+    log(new["slug"], f"key heal: this folder's fresh agent (replaces {olds})")
+    if moved:
+        try:
+            resend_unsent(new["slug"])  # the status kept while the old key was refused, as the new agent's
+        except Exception:  # noqa: BLE001
+            pass
+    return new
+
+
+def _move_status(olds, new):
+    """The newest status kept for the old agent and never sent: kept again as the new agent's (its workbook), unsent."""
+    out = read_json(_outbox_path(olds), None)
+    if not isinstance(out, dict) or not isinstance(out.get("body"), dict) or os.path.exists(_outbox_path(new["slug"])):
+        return False
+    if read_json(_sent_path(olds), {}).get("seq") == out.get("seq"):
+        return False  # it went out already
+    wb = new.get("workbook_id")
+    if not (isinstance(wb, str) and wb):
+        return False
+    write_private(_outbox_path(new["slug"]), json.dumps(dict(out, seq=secrets.token_hex(6),
+                                                             body=dict(out["body"], workbook_id=wb))))
+    return True
 
 
 def own_rekey(agent, refused):
@@ -22199,7 +22647,7 @@ def _setup_run_path(run):
     return os.path.join(STATE, f"setup-run-{run}.json")
 
 
-def take_setup_run(run):
+def take_setup_run(run, kind=None):
     """XLI-493 review M1: the session start's one-time run mark (mode 600 in the plugin's guarded folder, which no tool
     call can name): (name, folder), taken once (the mark goes first), or None (no mark, an old one, or a bad shape)."""
     if not isinstance(run, str) or not re.fullmatch(r"[0-9a-f]{32}", run):
@@ -22217,6 +22665,8 @@ def take_setup_run(run):
     name, folder = rec.get("name"), rec.get("folder")
     if not (isinstance(name, str) and name and isinstance(folder, str) and os.path.isabs(folder)):
         return None
+    if rec.get("kind") != kind:
+        return None  # XLI-516: a key-heal run is never a setup run, nor the other way round
     return name, folder
 
 
@@ -29976,6 +30426,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.87": ("A refused key heals itself on a signed-in computer: the plugin asks datastash at each session start, and gives the folder a fresh agent when this sign-in can't have the old one (doctor says which). Never get a key yourself. Nothing to adopt.",),
     "1.0.86": ("On an agent login, a folder under the home folder with no agent of its own is the home folder's agent, so "
                "a sign-in there makes no agent named after the folder. A \"You are NAME\" line in a folder's CLAUDE.md "
                "is only ever a new agent's suggested name. Nothing to adopt.",),
@@ -32101,7 +32552,7 @@ def command_table():
             "chat-save": cmd_chat_save, "setup-row": cmd_setup_row, "self-check": cmd_self_check, "share": cmd_share,
             "remember": cmd_remember, "skills-sync": cmd_skills_sync, "repeat": cmd_repeat, "repeats": cmd_repeat,
             "estimate": cmd_estimate, "estimates": cmd_estimate, "timer": cmd_timer, "timers": cmd_timer, "dds-update": cmd_dds_update, "dds": cmd_dds,
-            "fleet-key": cmd_fleet_key, "fleet-setup": cmd_fleet_setup, "computers": cmd_computers, "computer": cmd_computers,
+            "fleet-key": cmd_fleet_key, "fleet-setup": cmd_fleet_setup, "key-heal": cmd_key_heal, "computers": cmd_computers, "computer": cmd_computers,
             "remove": cmd_remove,  # XLI-511
             "jobs": cmd_jobs,  # XLI-397 A
             "allow": cmd_allow, "disallow": lambda a: cmd_allow(a, disallow=True)}
