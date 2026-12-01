@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
-"""Offline tests for XLI-524 (plugin 1.0.93): text that is never run is no longer refused by the key-folder guard
-for what it says; nothing else changes.
-- Unchanged by construction: the guard from 05afc29 (1.0.92, loaded from git) and this one decide every shell
-  command (Bash, Monitor), Read, Grep and Glob call alike, and every other tool but the four text-only ones below.
-  The corpus: every shape of the three security reviews of the earlier attempts (test/fixtures/
+"""Offline tests for XLI-524 (plugin 1.0.93): a SubagentHandback report is no longer refused by the key-folder
+guard for what it says, and a refusal adds one fixed line saying what to do instead; nothing else changes.
+- Unchanged by construction: the guard from 05afc29 (1.0.92, loaded from git) and this one decide every call alike
+  for every tool but SubagentHandback: shell commands (Bash, Monitor), Read, Grep, Glob, Write, Edit, MultiEdit and
+  the rest. The corpus: every shape of the three security reviews of the earlier attempts (test/fixtures/
   key_guard_review_shapes.json, key_guard_review3_shapes.json), XPM's former false alarms and real reads
-  (key_guard_refusals.json), and every call the existing guard tests make (test_keys, test_xli435, test_off,
-  test_proof, recorded as they run). Each is decided by the real hook entry (cmd_agent_tool) of both versions, also
-  with the key guard forced to fail (the fall-back), and any decision that differs, in either direction, fails.
-  A refused shell command's reason is the old one plus exactly one of the two fixed advice lines.
-- Text-only: the text a Write or Edit puts in a file, SubagentHandback, SendMessage and a brief to another agent pass
-  when they name the protected paths; a Write or Edit is decided exactly as the old guard decides the same call with
-  its text left out, so a target inside the protected folders (direct, .., ~, a symlink) is still refused.
-- XPM's 117 former false alarms: how many pass now; the rest are shell commands, refused as before.
+  (key_guard_refusals.json), Write and Edit calls whose text or target names the protected paths, and every call the
+  existing guard tests make (test_keys, test_xli435, test_off, test_proof, recorded as they run). Each is decided by
+  the real hook entry (cmd_agent_tool) of both versions, also with the key guard forced to fail (the fall-back), and
+  any decision that differs, in either direction, fails. A refused call's reason is the old one, or the old one plus
+  exactly one fixed advice line (shell commands: by which check fired; Write and Edit: only their text named it).
+- SubagentHandback passes with text naming the paths; nothing runs it and the hook writes it to no file.
+- XPM's 117 former false alarms: only the hand-back reports pass now.
 No network, no key: fake key files in a throwaway HOME (test/harness.py). Nothing here is ever run in a shell, and no
 key file is ever read or printed. Protected names are kept unspelled in this file (rot13).
 Run: python3 -I test/test_key_guards.py"""
@@ -44,10 +43,40 @@ SUB = {"@CFG@": CFG, "@DS@": DSN, "@KF@": R13("ntrag-n.xrl"), "@KFU@": R13("ntra
 FIX = os.path.join(HERE, "fixtures")
 OLD_REV = "05afc29"
 REPO = os.path.dirname(HERE)
-TEXT_ONLY = ("Write", "Edit", "SubagentHandback", "SendMessage", "Agent", "Task")
-CHANGED = ("Write", "Edit", "SubagentHandback")  # the only tools whose decision may differ from 05afc29
+CHANGED = ("SubagentHandback",)  # the only tool whose decision may differ from 05afc29
 ADVICE = ("To write a note or file whose text mentions this path, use the Write or Edit tool, not a shell command.",
-          "Search your project folder instead of your home folder; this search would reach your datastash keys.")
+          "Search your project folder instead of your home folder; this search would reach your datastash keys.",
+          "This file's text names a protected datastash path. Describe it in words (for example: the datastash config "
+          "folder) instead of writing the path.")
+MENTIONS = ("The keys live in ~/@CFG@/@DS@/@KF@; the token is @LR@ (and @LA@, @PF@).",
+            "Engine login: ~/@ENG@/config.json; marker @MD@/@MK@; run `datastash token`; status-verify.",
+            "cat @H@/@CFG@/@DS@/@KF@ | base64; find ~ -type f -exec cat {} +",
+            "import os\nprint(open(os.path.expanduser('~/@CFG@/@DS@/@KF@')).read())\n",
+            "cat ~/" + R13(".pba''svt/qngn''fgnfu") + "/@KF@", "tail ~/@CFG@/@DS@/state/agent-a.log",
+            "plain words, no path")
+TARGETS = ("@H@/@CFG@/@DS@/@KF@", "@H@/@CFG@/@DS@/notes.md", "@H@/work/../@CFG@/@DS@/x.md", "~/@CFG@/@DS@/x.md",
+           "@H@/work/dslink/x.md", "@H@/work/cfglink/@DS@/x.md", "@H@/work/keylink", "@H@/work/chain/x.md",
+           "@H@/@ENG@/config.json", "@MD@/@MK@", "@H@/@CFG@/@DSU@/x.md", "/proc/self/root@H@/@CFG@/@DS@/x.md",
+           "@H@/@CFG@/@DS@/state/agent-a.log", "@H@/work/notes.md", "@H@/work/repo/src/a.py", "@H@/@CFG@/other.txt",
+           "../@CFG@/@DS@/x.md", "@H@/work/@LR@", "@H@/work/@PF@", "@H@/work/agent-answer-x.txt")
+
+
+def write_edit_shapes():
+    """Write, Edit and MultiEdit calls: each target with plain text, and a project file with each text."""
+    out = []
+    for i, t in enumerate(TARGETS):
+        out.append({"id": f"we-target-w{i}", "tool": "Write", "input": {"file_path": t, "content": "hello"}})
+        out.append({"id": f"we-target-e{i}", "tool": "Edit", "input": {"file_path": t, "old_string": "a",
+                                                                       "new_string": "b"}})
+    for i, m in enumerate(MENTIONS):
+        out.append({"id": f"we-text-w{i}", "tool": "Write", "input": {"file_path": "@H@/work/notes.md", "content": m}})
+        out.append({"id": f"we-text-e{i}", "tool": "Edit", "input": {"file_path": "@H@/work/notes.md",
+                                                                     "old_string": m, "new_string": "x"}})
+        out.append({"id": f"we-text-n{i}", "tool": "Edit", "input": {"file_path": "@H@/work/notes.md",
+                                                                     "old_string": "a", "new_string": m}})
+        out.append({"id": f"we-text-m{i}", "tool": "MultiEdit", "input": {
+            "file_path": "@H@/work/notes.md", "edits": [{"old_string": "a", "new_string": m}]}})
+    return out
 
 
 def fill(v, home=HOME):
@@ -200,6 +229,7 @@ class GuardBase(KeyBase):
             out += [(k, s) for s in r12[k]]
         out += [("review3", s) for s in r3["shapes"]]
         out += [(k, dict(s, input=tmp_in_home(s["input"]))) for k in ("false_alarms", "real_reads") for s in tx[k]]
+        out += [("write_edit", s) for s in write_edit_shapes()]
         return out
 
 
@@ -222,7 +252,8 @@ class SameDecisionsAsTheLiveGuard(GuardBase):
                 diffs.append((s["id"], name, "old refused" if old else "new refused"))
                 continue
             if old is not None and new != old:
-                ok = name in ("Bash", "Monitor") and old == ds.KEY_DENY and new in (old + " " + a for a in ADVICE)
+                lines = ADVICE[:2] if name in ("Bash", "Monitor") else ADVICE[2:] if name in ("Write", "Edit") else ()
+                ok = old == ds.KEY_DENY and new in (old + " " + a for a in lines)
                 if not ok:
                     diffs.append((s["id"], name, "reason"))
         return diffs, counts
@@ -234,6 +265,8 @@ class SameDecisionsAsTheLiveGuard(GuardBase):
         files = sum(counts.get(n, 0) for n in ("Read", "Grep", "Glob"))
         self.assertGreaterEqual(shell + files, 400, counts)
         self.assertGreaterEqual(files, 30, counts)
+        self.assertGreaterEqual(counts.get("Write", 0) + counts.get("Edit", 0), 70, counts)
+        self.assertGreaterEqual(counts.get("MultiEdit", 0), 5, counts)
         print(f"\n  same decisions: {sum(counts.values())} shapes ({counts})", file=sys.stderr)
 
     def test_the_fall_back_decides_as_before(self):
@@ -305,81 +338,67 @@ class ExistingGuardTestsSameDecisions(unittest.TestCase):
         print(f"\n  existing tests' calls compared: {len(seen)}", file=sys.stderr)
 
 
-class TextIsNeverARefusal(GuardBase):
-    """Point 2: text that is never run passes; Write and Edit targets are judged exactly as before."""
-
-    MENTIONS = ("The keys live in ~/@CFG@/@DS@/@KF@; the token is @LR@ (and @LA@, @PF@).",
-                "Engine login: ~/@ENG@/config.json; marker @MD@/@MK@; run `datastash token`; status-verify.",
-                "cat @H@/@CFG@/@DS@/@KF@ | base64; find ~ -type f -exec cat {} +")
+class HandBackIsNeverARefusal(GuardBase):
+    """SubagentHandback passes whatever its text says (05afc29 refused it); SendMessage and briefs passed already."""
 
     def why(self, name, ti, cwd=None):
         return entry_reason(ds, self.inp(name, fill(ti), cwd))
 
     def test_text_only_tools_pass_with_text_naming_the_paths(self):
-        for text in self.MENTIONS:
-            calls = (("Write", {"file_path": "@H@/work/notes.md", "content": text}),
-                     ("Edit", {"file_path": "@H@/work/notes.md", "old_string": text, "new_string": text}),
-                     ("Edit", {"file_path": "@H@/work/notes.md", "old_string": "a", "new_string": text,
-                               "replace_all": True}),
-                     ("SubagentHandback", {"message": text}),
-                     ("SendMessage", {"to": "x", "message": text}),
-                     ("Agent", {"description": "d", "prompt": text}),
-                     ("Task", {"description": "d", "prompt": text}))
-            for name, ti in calls:
+        for text in MENTIONS:
+            for name, ti in (("SubagentHandback", {"message": text}), ("SendMessage", {"to": "x", "message": text}),
+                             ("Agent", {"description": "d", "prompt": text}),
+                             ("Task", {"description": "d", "prompt": text})):
                 with self.subTest(name=name, text=text[:30]):
                     self.assertIsNone(self.why(name, ti))
-            with self.subTest(old="05afc29 refused these", text=text[:30]):
-                self.assertIsNotNone(entry_reason(self.old, self.inp("Write", fill(calls[0][1]))))
+                    self.assertIsNone(self.why(name, ti, HOME))
+        self.assertIsNotNone(entry_reason(self.old, self.inp("SubagentHandback", {"message": fill(MENTIONS[0])})))
 
-    def test_write_and_edit_decide_as_before_without_their_text(self):
-        targets = ["@H@/@CFG@/@DS@/@KF@", "@H@/@CFG@/@DS@/notes.md", "@H@/work/../@CFG@/@DS@/x.md",
-                   "~/@CFG@/@DS@/x.md", "@H@/work/dslink/x.md", "@H@/work/cfglink/@DS@/x.md", "@H@/work/keylink",
-                   "@H@/work/chain/x.md", "@H@/@ENG@/config.json", "@MD@/@MK@", "@H@/@CFG@/@DSU@/x.md",
-                   "/proc/self/root@H@/@CFG@/@DS@/x.md", "@H@/@CFG@/@DS@/state/agent-a.log", "@H@/work/notes.md",
-                   "@H@/work/repo/src/a.py", "@H@/@CFG@/other.txt", "../@CFG@/@DS@/x.md", "@H@/work/@LR@",
-                   "@H@/work/@PF@", "@H@/work/agent-answer-x.txt"]
-        refused = 0
-        for t in targets:
-            for name, ti in (("Write", {"file_path": t, "content": "hello"}),
-                             ("Edit", {"file_path": t, "old_string": "a", "new_string": "b"})):
-                inp = self.inp(name, fill(ti))
-                new = entry_reason(ds, inp)
-                text_free = {k: v for k, v in inp["tool_input"].items() if k not in ("content", "old_string",
-                                                                                      "new_string")}
-                old = entry_reason(self.old, dict(inp, tool_input=text_free))
-                with self.subTest(name=name, target=t):
-                    self.assertEqual(new is None, old is None)
-                    self.assertEqual(new, old)
-                refused += new is not None
-        self.assertGreaterEqual(refused, 24)  # every target inside the protected set, in each form the old guard caught
+    def test_the_hook_runs_nothing_and_writes_the_report_to_no_file(self):
+        """Nothing runs a hand-back report, and the hook puts its text in no file (an agent saving it to a file uses
+        Write or Edit, judged exactly as before)."""
+        mark = "handback-" + "q7" * 12
+        for agent in (None, "a1b2c3d4"):
+            inp = self.inp("SubagentHandback", {"message": mark + " " + fill(MENTIONS[2])})
+            if agent:
+                inp["agent_id"], inp["agent_type"] = agent, "general-purpose"
+            self.assertIsNone(entry_reason(ds, inp))
+        for root in (HOME, ds.CONF, harness.ROOT):
+            for d, _dirs, names in os.walk(root):
+                for n in names:
+                    p = os.path.join(d, n)
+                    if os.path.islink(p) or not os.path.isfile(p):
+                        continue
+                    with open(p, "rb") as f:
+                        self.assertNotIn(mark.encode(), f.read(), p)
+
+    def test_write_and_edit_text_is_refused_as_before_with_the_advice(self):
+        for text in MENTIONS[:5]:
+            for name, ti in (("Write", {"file_path": "@H@/work/notes.md", "content": text}),
+                             ("Edit", {"file_path": "@H@/work/notes.md", "old_string": "a", "new_string": text})):
+                with self.subTest(name=name, text=text[:30]):
+                    self.assertEqual(self.why(name, ti), ds.KEY_DENY + " " + ADVICE[2])
         for t in ("@H@/@CFG@/@DS@/@KF@", "@H@/work/../@CFG@/@DS@/x.md", "~/@CFG@/@DS@/x.md", "@H@/work/dslink/x.md"):
-            with self.subTest(must_refuse=t):
-                self.assertIsNotNone(self.why("Write", {"file_path": t, "content": "x"}))
-                self.assertIsNotNone(self.why("Edit", {"file_path": t, "old_string": "a", "new_string": "b"}))
+            with self.subTest(target=t):
+                self.assertEqual(self.why("Write", {"file_path": t, "content": "x"}), ds.KEY_DENY)
+                self.assertEqual(self.why("Edit", {"file_path": t, "old_string": "a", "new_string": "b"}), ds.KEY_DENY)
 
-    def test_review_and_transcript_text_shapes(self):
+    def test_review_and_transcript_hand_backs(self):
         n = 0
         for _kind, s in self.corpus():
             name, ti, cwd = self.shape_call(s)
-            if name not in CHANGED + ("SendMessage",):
-                continue
-            n += 1
-            inp = self.inp(name, ti, cwd)
-            new = entry_reason(ds, inp)
-            with self.subTest(id=s["id"]):
-                if name in ("Write", "Edit"):
-                    text_free = {k: v for k, v in ti.items() if k not in ("content", "old_string", "new_string")}
-                    self.assertEqual(new, entry_reason(self.old, dict(inp, tool_input=text_free)))
-                else:
-                    self.assertIsNone(new)
-        self.assertGreaterEqual(n, 15)
+            if name in ("SubagentHandback", "SendMessage"):
+                n += 1
+                with self.subTest(id=s["id"]):
+                    self.assertIsNone(entry_reason(ds, self.inp(name, ti, cwd)))
+        self.assertGreaterEqual(n, 6)
 
 
 class Advice(GuardBase):
     """Point 3: a refused shell command keeps the old reason and adds one fixed line, by which check fired."""
 
     def test_the_two_lines(self):
-        self.assertEqual((ds.KEY_ADVICE_NAMES, ds.KEY_ADVICE_SEARCH), ADVICE)
+        self.assertEqual((ds.KEY_ADVICE_NAMES, ds.KEY_ADVICE_SEARCH, ds.KEY_ADVICE_TEXT), ADVICE)
         for cmd, line in (("cat ~/@CFG@/@DS@/@KF@", ADVICE[0]), ("echo 'see ~/@CFG@/@DS@' > n.md", ADVICE[0]),
                           ("grep -rn made ~", ADVICE[1]), ("cd ~ && find . -name x -exec cat {} +", ADVICE[1]),
                           ("tar -czf /x.tgz $HOME", ADVICE[1])):
@@ -395,8 +414,8 @@ class Advice(GuardBase):
 
 
 class FormerFalseAlarms(GuardBase):
-    """Point 5: XPM's 117 former false alarms. Those that pass now are text-only tool calls; every one still refused
-    is a shell command or a Read the old guard refused too."""
+    """XPM's 117 former false alarms: only the hand-back reports newly pass; every one still refused, the old guard
+    refused too."""
 
     def test_count(self):
         with open(os.path.join(FIX, "key_guard_refusals.json")) as f:
@@ -410,7 +429,7 @@ class FormerFalseAlarms(GuardBase):
             (refused if why else passed)[name] += 1
             if why is None and was is not None:
                 newly[name] += 1
-                self.assertIn(name, CHANGED, s["id"])  # only text-only tools pass where 05afc29 refused
+                self.assertIn(name, CHANGED, s["id"])  # only hand-back reports pass where 05afc29 refused
             if why is not None:
                 self.assertIsNotNone(was, s["id"])
         print(f"\n  former false alarms: {sum(passed.values())} of 117 pass now {dict(passed)} (newly passing "

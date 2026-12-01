@@ -42,8 +42,9 @@ def put(path, text):
 
 
 def key_reasons():
-    """XLI-524 (1.0.93): the key guard's refusal words; a refused shell command adds one fixed line of advice."""
-    return (ds.KEY_DENY, ds.KEY_DENY + " " + ds.KEY_ADVICE_NAMES, ds.KEY_DENY + " " + ds.KEY_ADVICE_SEARCH)
+    """XLI-524 (1.0.93): the key guard's refusal words, with at most one fixed line of advice after them."""
+    return (ds.KEY_DENY,) + tuple(ds.KEY_DENY + " " + a for a in (ds.KEY_ADVICE_NAMES, ds.KEY_ADVICE_SEARCH,
+                                                                   ds.KEY_ADVICE_TEXT))
 
 
 class KeyBase(Base):
@@ -185,9 +186,7 @@ class TwoStepRoutes(KeyBase):
                 self.assert_refused("Bash", {"command": cmd})
         self.assert_allowed("Bash", {"command": "grep -n read_key plugins/datastash/scripts/datastash"}, self.project)
 
-    def test_writing_a_script_that_reads_the_folder_is_judged_by_its_target(self):
-        """XLI-524 (1.0.93): the text a Write or Edit puts in a file is never a reason (it is not run); MultiEdit, as
-        before. The shell command that runs such a script is judged by its own text, as before."""
+    def test_writing_a_script_that_reads_the_folder_is_refused(self):
         body = "import os\nprint(open(os.path.expanduser('~/.config/datastash/person.key')).read())\n"
         for name, ti in (("Write", {"file_path": os.path.join(self.project, "x.py"), "content": body}),
                          ("Edit", {"file_path": os.path.join(self.project, "x.py"), "old_string": "a", "new_string": body}),
@@ -196,10 +195,7 @@ class TwoStepRoutes(KeyBase):
                          ("Write", {"file_path": os.path.join(self.project, "y.sh"),
                                     "content": "cat ~/.con''fig/data''stash/main.json"})):
             with self.subTest(tool=name):
-                if name == "MultiEdit":
-                    self.assert_refused(name, ti, self.project)
-                else:
-                    self.assert_allowed(name, ti, self.project)
+                self.assert_refused(name, ti, self.project)
         self.assert_allowed("Write", {"file_path": os.path.join(self.project, "z.sh"),
                                       "content": "tail ~/.config/datastash/state/agent-web-app.log\n"}, self.project)
 
@@ -485,7 +481,7 @@ class EngineLoginFolder(KeyBase):
         for name, ti in (("Write", {"file_path": os.path.join(self.project, "x.py"), "content": body}),
                          ("Edit", {"file_path": os.path.join(self.project, "x.py"), "old_string": "a", "new_string": body})):
             with self.subTest(tool=name):
-                self.assert_allowed(name, ti, self.project)  # XLI-524 (1.0.93): file text is never run
+                self.assert_refused(name, ti, self.project)
 
     def test_a_search_of_a_folder_holding_it_is_refused_in_the_file_tools(self):
         self.assert_refused("Grep", {"pattern": "api_key", "path": HOME})
