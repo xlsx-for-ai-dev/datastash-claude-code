@@ -26,7 +26,7 @@ I_O = "cccccccc-0000-4000-8000-000000000002"
 LABEL = "datastash-typed-answer/v1"
 ASKS = {"open": 4, "note": "n", "items": [
     {"n": 1, "agent": "Alpha", "of": "Beta", "ask": "Pick up this hand-off: Ship it", "blocking": False, "kind": "handoff"},
-    {"n": 2, "agent": "Beta", "of": "Alpha", "ask": "the schema", "blocking": True, "kind": "wait"},
+    {"n": 2, "agent": "Beta", "of": "you", "ask": "the schema", "blocking": True, "kind": "wait"},
     {"n": 3, "agent": "Gamma", "of": "you", "ask": "Ship today?", "blocking": True, "kind": "person",
      "workbook_id": WB2, "instance": I_P},
     {"n": 4, "agent": "Gamma", "of": "you", "ask": "Which region?", "blocking": False, "kind": "person",
@@ -105,6 +105,8 @@ class AnswerFromList(AsksBase):
 class WelcomeBack(AsksBase):
     def setUp(self):
         super().setUp()
+        for i in self.asks["items"]:  # XLI-519: an agent's session shows only its own asks (this folder's agent)
+            i["agent"] = "web-app"
         self.env.setdefault("CLAUDE_CODE_ENTRYPOINT", os.environ.get("CLAUDE_CODE_ENTRYPOINT"))
         os.environ["CLAUDE_CODE_ENTRYPOINT"] = "cli"  # a person at an interactive Claude Code session
 
@@ -156,12 +158,13 @@ class WelcomeBack(AsksBase):
         self.assert_no_welcome_after_a_gap()
 
     def test_the_list_is_blocking_first_and_short(self):
-        t = ds.welcome_text(self.asks)
+        t = ds.welcome_text(ASKS)
         lines = t.split("\n")
         self.assertEqual(lines[0], ds.WELCOME_HEAD)
-        self.assertTrue(lines[1].startswith("  - **2. Beta**") and lines[2].startswith("  - **3. Gamma**"))
-        self.assertTrue(lines[3].startswith("  - **1. Alpha**"))
-        many = {"items": [dict(ASKS["items"][1], n=i) for i in range(1, 9)]}
+        self.assertTrue(lines[1].startswith("  - **3. Gamma**") and lines[2].startswith("  - **2. Beta**"))
+        self.assertTrue(lines[3].startswith("  - **4. Gamma**"))
+        self.assertNotIn("**1. Alpha**", t)  # XLI-519: a hand-off between two agents stays between them
+        many = {"items": [dict(ASKS["items"][2], n=i) for i in range(1, 9)]}
         self.assertIn(f"  - 3 more: type **show asks**.", ds.welcome_text(many))
         self.assertIsNone(ds.welcome_text({"open": 0, "items": []}))
         self.assertIsNone(ds.welcome_text("datastash didn't answer just now"))

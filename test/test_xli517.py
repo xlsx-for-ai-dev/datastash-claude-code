@@ -37,12 +37,12 @@ def iso(days_ago):
 
 
 ASKS = {"open": 4, "current": 2, "old": 2, "note": "n", "items": [
-    {"n": 1, "agent": "Beta", "of": "Alpha", "ask": "the schema", "blocking": True, "kind": "wait", "since": iso(0.1),
+    {"n": 1, "agent": "Beta", "of": "you", "ask": "the schema", "blocking": True, "kind": "wait", "since": iso(0.1),
      "age": "2 hours", "age_days": 0, "old": False, "workbook_id": WB2, "item": IT[0]},
     {"n": 2, "agent": "Gamma", "of": "you", "ask": "Ship today?", "blocking": True, "kind": "person", "since": iso(1),
      "age": "1 day", "age_days": 1, "old": False, "workbook_id": WB2, "instance": I_P, "item": I_P},
     {"n": 3, "agent": "Alpha", "of": "Beta", "ask": "Pick up this hand-off: Ship it", "blocking": True, "kind": "handoff",
-     "since": iso(6), "age": "6 days", "age_days": 6, "old": True, "workbook_id": WB2, "item": IT[2]},
+     "since": iso(6), "age": "6 days", "age_days": 6, "old": True, "workbook_id": WB2, "instance": IT[2], "item": IT[2]},
     {"n": 4, "agent": "Delta", "of": "you", "ask": "Rotate the token?", "blocking": True, "kind": "wait", "since": iso(9),
      "age": "9 days", "age_days": 9, "old": True, "quiet": "last update 8 days ago", "workbook_id": WB2, "item": IT[3]}]}
 
@@ -63,8 +63,8 @@ class Lists(AsksBase):
         t = ds.welcome_text(self.asks)
         lines = t.split("\n")
         self.assertEqual(lines[0], ds.WELCOME_HEAD)
-        self.assertEqual(lines[1], "  - **1. Beta** (of Alpha, blocking, 2 hours): the schema")
-        self.assertEqual(lines[2], "  - **2. Gamma** (of you, blocking, 1 day): Ship today?")
+        self.assertEqual(lines[1], "  - **2. Gamma** (of you, blocking, 1 day): Ship today?")  # XLI-519: asks marked first
+        self.assertEqual(lines[2], "  - **1. Beta** (of you, 2 hours): the schema")  # a wait is never "blocking"
         self.assertIn("  - 2 older items: type **show asks**.", lines)
         self.assertNotIn("Ship it", t)
         self.assertNotIn("Rotate the token", t)
@@ -76,10 +76,11 @@ class Lists(AsksBase):
         t = ds.asks_text(self.asks)
         lines = t.split("\n")
         self.assertEqual(lines[0], ds.ASKS_HEAD)
-        self.assertEqual(lines[1], "  - **1. Beta** (of Alpha, blocking, 2 hours): the schema")
+        self.assertEqual(lines[1], "  - **1. Beta** (of you, 2 hours): the schema")
         self.assertEqual(lines[3], ds.ASKS_OLD_HEAD)
-        self.assertEqual(lines[4], "    - **3. Alpha** (of Beta, blocking, 6 days): Pick up this hand-off: Ship it")
-        self.assertEqual(lines[5], "    - **4. Delta** (of you, blocking, 9 days; last update 8 days ago): Rotate the token?")
+        self.assertEqual(lines[4], "    - **3. Alpha** (of Beta, 6 days; stalled: to give it to another agent, type **3: that "
+                                   "agent's name**): Pick up this hand-off: Ship it")
+        self.assertEqual(lines[5], "    - **4. Delta** (of you, 9 days; last update 8 days ago): Rotate the token?")
         self.assertIn(ds.ASKS_CLEAR_LINE, lines)
 
     def test_an_older_server_without_age_or_old_shows_every_item_with_its_age(self):
@@ -87,14 +88,14 @@ class Lists(AsksBase):
             for k in ("age", "age_days", "old", "item", "quiet"):
                 i.pop(k, None)
         t = ds.welcome_text(self.asks)
-        self.assertIn("**1. Beta** (of Alpha, blocking, 2 hours)", t)
+        self.assertIn("**1. Beta** (of you, 2 hours)", t)
         self.assertIn("**2. Gamma** (of you, blocking, 1 day)", t)
-        self.assertIn("**3. Alpha** (of Beta, blocking, 6 days)", t)  # no old mark: current, with its age
-        self.assertIn("**4. Delta** (of you, blocking, 9 days)", t)
+        self.assertIn("**3. Alpha** (of Beta, 6 days; stalled", t)  # no old mark: current, with its age
+        self.assertIn("**4. Delta** (of you, 9 days)", t)
         self.assertNotIn("older item", t)
         self.assertNotIn(ds.ASKS_CLEAR_LINE, t)  # no item ids: nothing to clear
         self.assertNotIn(ds.ASKS_OLD_HEAD, ds.asks_text(self.asks))
-        no_since = {"items": [{"n": 1, "agent": "A", "of": "you", "ask": "x", "blocking": True}]}
+        no_since = {"items": [{"n": 1, "agent": "A", "of": "you", "ask": "x", "blocking": True, "kind": "person"}]}
         self.assertEqual(ds.welcome_text(no_since).split("\n")[1], "  - **1. A** (of you, blocking): x")
 
     def test_review_repro_a_current_blocking_ask_open_4_days_with_no_old_field_stays_on_the_welcome_list(self):

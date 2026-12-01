@@ -367,6 +367,8 @@ class HookOrder(AsksBase):
         self.assertLess(note.index("ask 3, from Gamma"), note.index("datastash estimates:"))
 
     def test_the_welcome_back_list_still_shows_on_a_build_list_prompt(self):
+        for i in self.asks["items"]:  # XLI-519: an agent's session shows only its own asks
+            i["agent"] = "web-app"
         self.prompt("hello")
         old = time.time() - ds.WELCOME_GAP - 5
         os.utime(ds._turn_path("sess1"), (old, old))
