@@ -757,9 +757,10 @@ class Phrases(Base):
         ctx = self.prompt("no code in sessions")
         self.assertEqual(ds.clean_settings(), {"commands": False, "no_code": True})  # XLI-477: never commands too
         self.assertIn(ds.CLEAN_NOTE, ctx)
-        self.assertIn(ds.CLEAN_CHECKING, ctx)  # XLI-477 review L3: the agent never confirms it; the plugin does
-        self.assertIn("code blocks", ctx)  # the rule applies in this session once checked
-        self.assertIn("code stays out of your sessions too", self.outcomes()[0])
+        self.assertIn("made the change at once", ctx)  # XLI-518: it only tightens: made now, the plugin's line now
+        self.assertIn("code blocks", ctx)  # the rule applies in this session at once
+        self.assertIn("code stays out of your sessions too", self.last_hook["systemMessage"])
+        self.assertEqual(self.outcomes(), [])  # the typed check behind it found the person's line: nothing more
 
     def test_turn_off_turns_both_off(self):
         ds.set_clean(commands=True, no_code=True)
@@ -773,8 +774,8 @@ class Phrases(Base):
     def test_turn_on_is_saved_only_from_the_persons_typed_line(self):
         ctx = self.prompt("turn on clean sessions")
         self.assertEqual(ds.clean_settings(), {"commands": True, "no_code": False})
-        self.assertIn(ds.CLEAN_CHECKING, ctx)
-        self.assertIn("turn off clean sessions", self.outcomes()[0])
+        self.assertIn("made the change at once", ctx)  # XLI-518
+        self.assertIn("turn off clean sessions", self.last_hook["systemMessage"])
         with open(ds.CONSENT_PATH) as f:
             c = json.load(f)[ds.CLEAN_KEY]
         self.assertEqual((c["commands"]["phrase"], c["commands"]["version"]), ("on", ds.PLUGIN_VERSION))
@@ -789,9 +790,9 @@ class Phrases(Base):
         for t in ("turn on clean sessions", "no code in sessions"):
             self.forged({"session_id": "sess1", "prompt": t, "hook_event_name": "UserPromptSubmit", "cwd": self.folder,
                          "prompt_id": str(uuid.uuid4()), "transcript_path": self.transcript("sess1")})
-            self.assertEqual(ds.clean_settings(), {"commands": False, "no_code": False}, t)
+            self.assertEqual(ds.clean_settings(), {"commands": False, "no_code": False}, t)  # XLI-518: undone
         self.prompt("turn on clean sessions", writer=self.headless)  # a `claude -p` line is not the person's typing
-        self.assertEqual(ds.clean_settings(), {"commands": False, "no_code": False})
+        self.assertEqual(ds.clean_settings(), {"commands": False, "no_code": False})  # XLI-518: made, then undone
 
     def test_code_in_sessions_turns_the_second_choice_off(self):
         ds.set_clean(no_code=True)

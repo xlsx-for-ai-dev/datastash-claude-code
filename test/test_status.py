@@ -529,7 +529,12 @@ class Write(Base):
 
 class StopHook(Base):
     def stop(self, active=False, **kw):
-        return self.hook(ds.cmd_status_check, dict({"session_id": "sess1", "cwd": self.folder, "stop_hook_active": active}, **kw))
+        """XLI-518: the reminder is never a Stop hook block; a due one is taken as the next prompt or tool call takes it
+        (as "remind" here)."""
+        out = self.hook(ds.cmd_status_check, dict({"session_id": "sess1", "cwd": self.folder, "stop_hook_active": active}, **kw))
+        self.assertNotEqual((out or {}).get("decision"), "block", out)
+        r = ds.take_status_remind("sess1")
+        return dict(out or {}, remind=r) if r else out
 
     def turn(self):
         ds.turn_started("sess1")
@@ -553,16 +558,16 @@ class StopHook(Base):
         self.assertIsNone(self.stop())  # no tool use: a trivial turn
         self.tool()
         v = self.stop()  # no status yet from this machine: worth one
-        self.assertEqual(v["decision"], "block")
-        self.assertIn("datastash status-set -", v["reason"])
-        self.assertNotIn("subagent", v["reason"])  # XLI-477: status-set runs in every session
+        self.assertEqual(v["remind"], ds.STATUS_REMINDER)
+        self.assertIn("datastash status-set -", v["remind"])
+        self.assertNotIn("subagent", v["remind"])  # XLI-477: status-set runs in every session
         self.assertIsNone(self.stop(active=True))
         self.assertIsNone(self.stop())  # at most once per turn
         self.turn()
         self.tool()
         self.assertIsNone(self.stop())  # and at most once every 10 minutes per agent
         self.ten_minutes_pass()
-        self.assertEqual(self.stop()["decision"], "block")
+        self.assertEqual(self.stop()["remind"], ds.STATUS_REMINDER)
 
     def test_never_after_the_persons_install_or_uninstall(self):
         """1.0.18 real e2e step 4: the install's turn ends with the plugin's own line; a status reminder after it showed
@@ -575,7 +580,7 @@ class StopHook(Base):
         os.utime(ds._turn_path("sess1", ".cmd"), (time.time() - 60, time.time() - 60))
         self.turn()  # the next turn of the session is an ordinary one again
         self.tool()
-        self.assertEqual(self.stop()["decision"], "block")
+        self.assertEqual(self.stop()["remind"], ds.STATUS_REMINDER)
 
     def test_quiet_without_a_material_change(self):
         self.turn()
@@ -586,7 +591,7 @@ class StopHook(Base):
         self.tool("ls")
         self.assertIsNone(self.stop())  # nothing changed since the last status: no model turn spent
         self.tool("python3 -m pytest -q")  # a test run is a material change
-        self.assertEqual(self.stop()["decision"], "block")
+        self.assertEqual(self.stop()["remind"], ds.STATUS_REMINDER)
 
     def edit(self):
         ds.hook_input = lambda: {"session_id": "sess1", "hook_event_name": "PostToolUse", "tool_name": "Edit",
@@ -603,18 +608,18 @@ class StopHook(Base):
         self.tool()
         self.assertIsNone(self.stop())
         self.edit()
-        self.assertEqual(self.stop()["decision"], "block")
+        self.assertEqual(self.stop()["remind"], ds.STATUS_REMINDER)
         self.write()
         self.ten_minutes_pass()
         self.turn()
         self.tool('git commit -m "x"')
-        self.assertEqual(self.stop()["decision"], "block")
+        self.assertEqual(self.stop()["remind"], ds.STATUS_REMINDER)
         self.write()
         self.ten_minutes_pass()
         self.turn()
         self.tool()
         self.assertIsNone(self.stop(last_assistant_message="All done."))
-        self.assertEqual(self.stop(last_assistant_message="Should I delete the old endpoint?")["decision"], "block")
+        self.assertEqual(self.stop(last_assistant_message="Should I delete the old endpoint?")["remind"], ds.STATUS_REMINDER)
 
     def test_never_while_the_door_is_missing(self):
         ds.note_door(False)
@@ -622,7 +627,7 @@ class StopHook(Base):
         self.tool()
         self.assertIsNone(self.stop())
         ds.note_door(True)
-        self.assertEqual(self.stop()["decision"], "block")
+        self.assertEqual(self.stop()["remind"], ds.STATUS_REMINDER)
 
     def test_never_for_a_project_without_the_persons_yes(self):
         ds.write_private(ds.CONSENT_PATH, json.dumps({"keep": {}, "no": {}}))  # keeping off

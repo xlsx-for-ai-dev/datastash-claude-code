@@ -76,6 +76,7 @@ class NeedsAuthMark(Patch):
     def test_a_symlink_is_never_followed(self):
         self.patch("login_present", lambda: True)
         target = os.path.join(os.path.dirname(CACHE), "elsewhere.json")
+        os.makedirs(os.path.dirname(CACHE), exist_ok=True)  # XLI-518: the test made no folder of its own (order-dependent)
         with open(target, "w") as f:
             json.dump({ds.CONNECTOR_SERVER_KEY: OTHER}, f)
         self.addCleanup(os.unlink, target)

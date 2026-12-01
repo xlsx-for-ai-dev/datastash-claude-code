@@ -81,7 +81,8 @@ class SignInTurnNoReminder(t492.EmailInstallOnboarding):
         v, pid = self.prompt("fix the failing test", sid="s4")
         self.tool_call("s4")
         out = self.stop("s4")
-        self.assertEqual((out or {}).get("reason"), ds.STATUS_REMINDER)
+        self.no_reminder(out)  # XLI-518: never a Stop hook block; it comes with the next prompt or tool call
+        self.assertEqual(ds.take_status_remind("s4"), ds.STATUS_REMINDER)
 
 
 for _n in [n for c in t492.EmailInstallOnboarding.__mro__ for n in vars(c) if n.startswith("test_")]:

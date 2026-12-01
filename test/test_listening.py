@@ -167,10 +167,11 @@ class StandingYesWords(Base):
         self.addCleanup(lambda: ds.set_standing_yes(True))
 
     def test_off_and_on_once_typed(self):
-        ctx = self.prompt("Turn off the standing yes")  # XLI-489: off is the person's typed line too (the checker)
+        ctx = self.prompt("Turn off the standing yes")  # XLI-518: off only tightens: made at once, the check behind it
         self.assertFalse(ds.standing_yes())
-        self.assertIn(ds.CLEAN_CHECKING, ctx)
-        self.assertEqual(self.outcomes(), [ds.STANDING_OFF_SAY])
+        self.assertIn("made the change at once", ctx)
+        self.assertEqual(self.last_hook["systemMessage"], "datastash: " + ds.STANDING_OFF_SAY)
+        self.assertEqual(self.outcomes(), [])
         ctx = self.prompt("turn on the standing yes.")
         self.assertTrue(ds.standing_yes())
         self.assertIn("standing yes is on", ctx)

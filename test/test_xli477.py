@@ -391,7 +391,12 @@ class ReviewH2(Base):
 class ReviewL3(Base):
     """L3: the change is confirmed to the person only after the typed check passed, by the plugin itself."""
     def test_the_agent_never_confirms_before_the_check(self):
-        for text in ("turn on clean sessions", "no code in sessions", "turn off clean sessions", "code in sessions"):
+        for text in ("turn on clean sessions", "no code in sessions"):  # XLI-518: they only tighten: made, then undone
+            ctx = self.prompt(text, writer=self.headless)
+            self.assertIn("made the change at once", ctx)
+            self.assertEqual(ds.clean_settings(), {"commands": False, "no_code": False}, text)
+            self.assertEqual(self.outcomes(), [ds.NOT_PERSON_LINE], text)
+        for text in ("turn off clean sessions", "code in sessions"):
             ctx = self.prompt(text, writer=self.headless)
             self.assertIn(ds.CLEAN_CHECKING, ctx)
             for said in ("Clean sessions is off", "Clean sessions for all your agents"):
@@ -399,10 +404,11 @@ class ReviewL3(Base):
             self.assertEqual(self.outcomes(), [ds.NOT_PERSON_LINE], text)
 
     def test_the_plugins_line_shows_at_the_turns_end(self):
-        self.prompt("turn on clean sessions")
+        ds.set_clean(commands=True, phrase="on")
+        self.prompt("turn off clean sessions")  # XLI-518: a loosening change: checked, its line at the turn's end
         out = self.hook(ds.cmd_status_check, {"session_id": "sess1", "hook_event_name": "Stop", "cwd": self.folder,
                                               "stop_hook_active": True})
-        self.assertIn("Clean sessions for all your agents: commands run in subagents", out["systemMessage"])
+        self.assertIn("Clean sessions is off for all your agents", out["systemMessage"])
         self.assertTrue(out["systemMessage"].startswith("datastash: "))
 
     def test_the_stop_hook_waits_only_briefly(self):

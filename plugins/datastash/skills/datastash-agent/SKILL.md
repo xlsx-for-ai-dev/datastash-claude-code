@@ -121,7 +121,7 @@ Use datastash for the team work itself, without being told each time:
 
 ## Your status line
 
-Every agent keeps one live status so the person never has to open your terminal to know what is going on. Write it as the last step of your normal answer whenever your work changed (a commit, changed files, a test run, a new ask), in the same turn, so no extra turn is needed. If you forget, a hook may remind you once (at most every 10 minutes); then do it in one command and stop.
+Every agent keeps one live status so the person never has to open your terminal to know what is going on. Write it as the last step of your normal answer whenever your work changed (a commit, changed files, a test run, a new ask), in the same turn, so no extra turn is needed. If you forget, a hook may remind you once (at most every 10 minutes) with your next prompt or tool call; then do it in one command and go on. It needs no approval and runs in every session, clean sessions or not.
 
 - Write: pipe one JSON object to `datastash status-set -`. It is saved on this machine at once and sent in the background, so it never slows you down, and only while keeping is on for this project (otherwise it stays on this machine). Nothing changed since the last one: `datastash status-set --same`.
 - `doing`: two or three plain sentences, the way a person updates their boss: what you are doing, why, and where it stands. Never tool names, commands or code.

@@ -368,12 +368,14 @@ class OnAHost(Base):
             with Patched(patches()):
                 ds.record_sessions(True)
                 self.prompt("do not save my sessions", writer=self.host_line(ep))
-                self.assertFalse(ds.sessions_on(), where)
-                self.assertEqual(self.outcomes(), [ds._plain_typed(ds.SESSIONS_OFF_LINE)], where)
+                self.assertFalse(ds.sessions_on(), where)  # XLI-518: made at once, the line in the same turn
+                self.assertIn(ds._plain_typed(ds.SESSIONS_OFF_LINE), self.last_hook["systemMessage"], where)
+                self.assertEqual(self.outcomes(), [], where)  # the host's own line confirmed it: nothing undone
                 ds.set_standing_yes(True)
                 self.prompt("standing yes off", writer=self.host_line(ep))
                 self.assertFalse(ds.standing_yes(), where)
-                self.assertEqual(self.outcomes(), [ds.STANDING_OFF_SAY], where)
+                self.assertIn(ds.STANDING_OFF_SAY, self.last_hook["systemMessage"], where)
+                self.assertEqual(self.outcomes(), [], where)
 
     def test_the_vscode_panel_is_typed_in_a_terminal_for_now(self):
         """PM ruling (M1 + M3): with VS Code off, the two opt-outs from the panel's own line change nothing and say to

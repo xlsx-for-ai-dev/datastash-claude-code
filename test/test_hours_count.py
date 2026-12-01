@@ -177,7 +177,8 @@ class Tests(Base):
         out = os.path.join(self.home, "out.json")
         self.assertEqual(hc.main(["--out", out, "--dirs", self.cfg()]), 0)
         self.assertEqual(json.load(open(out)), {"none": True})
-        self.write(self.cfg(), "a.jsonl", [user(time.time() - 60, "hi"), assistant(time.time() - 50, "Hello.")])
+        p = self.write(self.cfg(), "a.jsonl", [user(time.time() - 60, "hi"), assistant(time.time() - 50, "Hello.")])
+        os.utime(p, None)  # XLI-518: the file time was the fixed NOW (11-23), so it fell out of the live 7-day window
         self.assertEqual(hc.main(["--out", out, "--dirs", self.cfg()]), 0)
         data = json.load(open(out))
         self.assertEqual(data["files"], 1)

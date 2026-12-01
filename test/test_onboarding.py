@@ -233,11 +233,11 @@ class SyncOn(OnboardBase):
             out = self.typed_phrase(phrase)
             ai = out["hookSpecificOutput"]["additionalContext"]
             self.assertIn('"stop_chatstash"', ai)
-            self.assertIn(ds.CLEAN_CHECKING, ai)  # XLI-489: saved by the checker, then the plugin's own line
+            self.assertIn("made the change at once", ai)  # XLI-518: off only stops something: saved now, line now
+            self.assertIn(ds._plain_typed(ds.SESSIONS_OFF_LINE), out["systemMessage"])
             self.assertFalse(ds.sessions_on())
-            pre = self.sync_call("PreToolUse", "stop_chatstash")  # the one call goes out, with the plugin's line
-            self.assertNotIn("permissionDecision", pre["hookSpecificOutput"])
-            self.assertIn(ds._plain_typed(ds.SESSIONS_OFF_LINE), pre["systemMessage"])
+            pre = self.sync_call("PreToolUse", "stop_chatstash")  # the one call goes out
+            self.assertTrue(pre is None or "permissionDecision" not in pre["hookSpecificOutput"])
             ds.record_sessions(True)
         self.assertEqual(ds.SESSIONS_OFF_LINE, "Session saving is off. To turn it back on, type **save my sessions**.")
         self.typed_phrase("save my sessions")
@@ -339,10 +339,11 @@ class Timers(OnboardBase):
         ds.set_timers(True, "sync")
         out = self.typed_phrase("turn off timers")
         ai = out["hookSpecificOutput"]["additionalContext"]
-        self.assertIn(ds.CLEAN_CHECKING, ai)  # XLI-489: saved by the checker once it found the typed line
+        self.assertIn("made the change at once", ai)  # XLI-518: off only tightens: saved now, the check behind it
         self.assertIn('action "timers_off"', ai)  # x-live #519: the server clears its timers yes too
         self.assertEqual(ds.timers_rule(), ds.TIMERS_OFF_RULE)
-        self.assertEqual(ds.take_outcomes("s1"), [ds._plain_typed(ds.TIMERS_OFF_LINE)])
+        self.assertEqual(out["systemMessage"], "datastash: " + ds._plain_typed(ds.TIMERS_OFF_LINE))
+        self.assertEqual(ds.take_outcomes("s1"), [])
         out = self.typed_phrase("Turn on timers.")
         self.assertIn(ds.TIMERS_ON_LINE, out["hookSpecificOutput"]["additionalContext"])
         self.assertEqual(ds.timers_rule(), ds.TIMERS_ON_RULE)
@@ -363,8 +364,8 @@ class Timers(OnboardBase):
         self.assertTrue(ds.server_takes_timers())
         out = self.typed_phrase("turn off timers")
         self.assertIn('action "timers_off"', out["hookSpecificOutput"]["additionalContext"])
-        self.assertEqual(ds.take_outcomes("s1"), [ds._plain_typed(ds.TIMERS_OFF_LINE)])
-        pre = self.sync_call("PreToolUse", "timers_off")  # XLI-489: goes out once the checker found the typed line
+        self.assertEqual(out["systemMessage"], "datastash: " + ds._plain_typed(ds.TIMERS_OFF_LINE))  # XLI-518: now
+        pre = self.sync_call("PreToolUse", "timers_off")  # XLI-518: open at once; undone if no typed line is found
         self.assertTrue(pre is None or "permissionDecision" not in pre["hookSpecificOutput"])
         self.assertIsNone(self.sync_call("PostToolUse", "timers_off", {"timers": "off"}))
         self.assertEqual(self.sync_call("PreToolUse", "timers_off")["hookSpecificOutput"]["permissionDecision"], "deny")
