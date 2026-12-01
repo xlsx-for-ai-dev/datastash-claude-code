@@ -135,6 +135,15 @@ class SkillText(unittest.TestCase):
         self.assertIn("Never put personal data in datastash without the person's yes", body)
         self.assertLess(len(body.splitlines()), 500)
 
+    def test_the_six_are_claude_code_only_today(self):
+        # XLI-466 / XLI-468: on the Claude address the six data-out steps answer "not in the app yet"; the skill never
+        # claims they run on a yes in the app.
+        _, _, body = skill()
+        self.assertIn("## Not in the app yet: done in Claude Code", body)
+        self.assertIn("Say plainly that they're done in Claude Code.", body)
+        self.assertIn("don't ask for a yes to run them", body)
+        self.assertNotIn("Go ahead only on the person's own yes for that step", body)
+
 
 if __name__ == "__main__":
     unittest.main()
