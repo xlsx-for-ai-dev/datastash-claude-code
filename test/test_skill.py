@@ -94,6 +94,42 @@ class SkillText(unittest.TestCase):
         for needle in ("128 KB", "@FILE", "stdin", "ledger_import"):
             self.assertIn(needle, readme, needle)
 
+    def test_xli466_app_chat_section(self):
+        """XLI-466 (V3-19) D1: Part 1 has the app chat section naming each live Claude-address tool and action, in the
+        owner's format (group headers, one-line "Name: what" bullets, bold on what to type). D2: the one optional
+        preferences line, once, only as an offer for the person's own Claude preferences."""
+        _, body = parts()
+        part1 = body.split("# Part 1: everywhere")[1].split("# Part 2:")[0]
+        self.assertIn("## In app chat (claude.ai, desktop and mobile chat)", part1)
+        app = part1.split("## In app chat")[1]
+        for needle in ("the person's own session, never an agent",
+                       "read datastash before you answer any list, status or ask",
+                       "**show asks** is `ledger_agent_status` action `list`",
+                       "`ledger_repeats` action `list`), answer at once",
+                       "when `ledger_estimate` is on this connection",
+                       "**DDS update** or **morning update**: `ledger_agent_status` action `dds_update`",
+                       "**show dds stats**: `ledger_agent_status` action `stats`",
+                       "never turn them into minutes, hours or time saved",
+                       "**datastash functions**: `ledger_help` topic `menu`",
+                       "### The one Yes", "say **yes**", "call `sync` action `allow` with exactly what they typed",
+                       "Never say yes for them", "Six steps are not in the app yet",
+                       "### Claude Code only", "Install, signing in a computer or agent, hooks",
+                       "Never ask the person to fix setup"):
+            self.assertIn(needle, app, needle)
+        # Short grouped bullets: every bullet is one line, no paragraph piles.
+        for line in app.splitlines():
+            if line.startswith("- "):
+                self.assertLess(len(line), 400, line)
+        # D2: the preferences line, once in the whole skill, offered only for the person to paste.
+        pref = "**Use datastash first for any list, plan, status or ask.**"
+        self.assertEqual(body.count(pref), 1)
+        offer = [l for l in app.splitlines() if pref in l][0]
+        self.assertIn("offer this one line for their own Claude preferences, to paste there themselves", offer)
+        self.assertIn("Don't add it for them", app)
+        # Same line as the Claude app bundle's skill offers.
+        with open(os.path.join(HERE, "..", "plugins", "datastash-app", "skills", "datastash", "SKILL.md")) as f:
+            self.assertIn(pref, f.read())
+
 
 if __name__ == "__main__":
     unittest.main()

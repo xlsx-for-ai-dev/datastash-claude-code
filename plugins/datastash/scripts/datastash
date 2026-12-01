@@ -29835,6 +29835,9 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.85": ("The skill now has a part for Claude app chat (no shell, no hooks): there the model is the person's own "
+               "session, uses datastash first for lists, status and asks, and uses the app's own tools for the morning update "
+               "and the DDS stats. Nothing changes in Claude Code. Nothing to adopt.",),
     "1.0.84": ("Your subagents and background commands are now kept on this computer only: nothing about them goes to "
                "datastash any more, and the private \"Jobs\" tab version 1.0.83 made is deleted once by the plugin. The "
                "session start note and `datastash jobs` work as before, from this computer's own files. Nothing to adopt.",),
