@@ -41,6 +41,11 @@ def put(path, text):
         f.write(text)
 
 
+def key_reasons():
+    """XLI-524 (1.0.93): the key guard's refusal words; a refused shell command adds one fixed line of advice."""
+    return (ds.KEY_DENY, ds.KEY_DENY + " " + ds.KEY_ADVICE_NAMES, ds.KEY_DENY + " " + ds.KEY_ADVICE_SEARCH)
+
+
 class KeyBase(Base):
     def setUp(self):
         super().setUp()
@@ -69,7 +74,7 @@ class KeyBase(Base):
     def assert_refused(self, name, ti, cwd=None):
         out = ds.key_path_deny(self.call(name, ti, cwd))
         self.assertTrue(self.key_denied(out), f"{name} {ti} cwd={cwd}: not refused")
-        self.assertEqual(out["hookSpecificOutput"]["permissionDecisionReason"], ds.KEY_DENY)
+        self.assertIn(out["hookSpecificOutput"]["permissionDecisionReason"], key_reasons())
 
     def assert_allowed(self, name, ti, cwd=None):
         self.assertIsNone(ds.key_path_deny(self.call(name, ti, cwd)), f"{name} {ti} cwd={cwd}: refused")
@@ -180,7 +185,9 @@ class TwoStepRoutes(KeyBase):
                 self.assert_refused("Bash", {"command": cmd})
         self.assert_allowed("Bash", {"command": "grep -n read_key plugins/datastash/scripts/datastash"}, self.project)
 
-    def test_writing_a_script_that_reads_the_folder_is_refused(self):
+    def test_writing_a_script_that_reads_the_folder_is_judged_by_its_target(self):
+        """XLI-524 (1.0.93): the text a Write or Edit puts in a file is never a reason (it is not run); MultiEdit, as
+        before. The shell command that runs such a script is judged by its own text, as before."""
         body = "import os\nprint(open(os.path.expanduser('~/.config/datastash/person.key')).read())\n"
         for name, ti in (("Write", {"file_path": os.path.join(self.project, "x.py"), "content": body}),
                          ("Edit", {"file_path": os.path.join(self.project, "x.py"), "old_string": "a", "new_string": body}),
@@ -189,7 +196,10 @@ class TwoStepRoutes(KeyBase):
                          ("Write", {"file_path": os.path.join(self.project, "y.sh"),
                                     "content": "cat ~/.con''fig/data''stash/main.json"})):
             with self.subTest(tool=name):
-                self.assert_refused(name, ti, self.project)
+                if name == "MultiEdit":
+                    self.assert_refused(name, ti, self.project)
+                else:
+                    self.assert_allowed(name, ti, self.project)
         self.assert_allowed("Write", {"file_path": os.path.join(self.project, "z.sh"),
                                       "content": "tail ~/.config/datastash/state/agent-web-app.log\n"}, self.project)
 
@@ -336,7 +346,7 @@ class EverySession(KeyBase):
                     with self.subTest(clean=clean, subagent=bool(agent_id), tool=name):
                         out = self.hook(ds.cmd_agent_tool, self.call(name, ti, agent_id=agent_id))
                         self.assertTrue(self.key_denied(out), out)
-                        self.assertEqual(out["hookSpecificOutput"]["permissionDecisionReason"], ds.KEY_DENY)
+                        self.assertIn(out["hookSpecificOutput"]["permissionDecisionReason"], key_reasons())
                         self.assertNotIn("made-up", json.dumps(out))
         ds.set_clean(commands=False, no_code=False)
 
@@ -475,7 +485,7 @@ class EngineLoginFolder(KeyBase):
         for name, ti in (("Write", {"file_path": os.path.join(self.project, "x.py"), "content": body}),
                          ("Edit", {"file_path": os.path.join(self.project, "x.py"), "old_string": "a", "new_string": body})):
             with self.subTest(tool=name):
-                self.assert_refused(name, ti, self.project)
+                self.assert_allowed(name, ti, self.project)  # XLI-524 (1.0.93): file text is never run
 
     def test_a_search_of_a_folder_holding_it_is_refused_in_the_file_tools(self):
         self.assert_refused("Grep", {"pattern": "api_key", "path": HOME})
@@ -492,7 +502,7 @@ class EngineLoginFolder(KeyBase):
                     with self.subTest(clean=clean, subagent=bool(agent_id), tool=name):
                         out = self.hook(ds.cmd_agent_tool, self.call(name, ti, agent_id=agent_id))
                         self.assertTrue(self.key_denied(out), out)
-                        self.assertEqual(out["hookSpecificOutput"]["permissionDecisionReason"], ds.KEY_DENY)
+                        self.assertIn(out["hookSpecificOutput"]["permissionDecisionReason"], key_reasons())
                         self.assertNotIn(FAKE_ENGINE_KEY, json.dumps(out))
         ds.set_clean(commands=False, no_code=False)
 
@@ -618,12 +628,12 @@ class Xli450RefusalText(KeyBase):
                     out = self.hook(ds.cmd_agent_tool, self.call("Bash", {"command": repro}, self.project,
                                                                  agent_id=agent_id))
                     why = (out or {}).get("hookSpecificOutput", {}).get("permissionDecisionReason", "")
-                    self.assertEqual(why, ds.KEY_DENY, out)
+                    self.assertIn(why, key_reasons(), out)
                     self.assertIn(self.SENTENCE, why)
                     out = self.hook(ds.cmd_agent_tool, self.call("Bash", {"command": reworded}, self.project,
                                                                  agent_id=agent_id))
                     why = (out or {}).get("hookSpecificOutput", {}).get("permissionDecisionReason", "")
-                    self.assertNotEqual(why, ds.KEY_DENY, out)
+                    self.assertNotIn(why, key_reasons(), out)
         ds.set_clean(commands=False, no_code=False)
 
 

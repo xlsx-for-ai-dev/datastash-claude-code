@@ -715,8 +715,12 @@ whatever form the path takes: absolute, relative to the session's folder or a `c
 there) is refused too; give a narrower path. Bash and Monitor are refused only when the command's text names the
 folder or a key file (in any of the forms above); a search of a folder above it in Bash (`grep -r`, `rg`, `find -exec`,
 `xargs`, `tar`, `cp -r`, `os.walk`) is not refused, so normal repo work after a `cd` is never blocked. A command that
-loads the plugin's script to call its key readers is refused too, and so is a Write or Edit whose text names the
-folder (a script to run later). Only the listener logs (`state/agent-<name>.log`) stay readable.
+loads the plugin's script to call its key readers is refused too. Since 1.0.93 (XLI-524), text that is never run is
+not a reason: the text a Write or Edit puts in a file, a SubagentHandback report, SendMessage and a brief to another
+agent pass; a Write or Edit whose target is in the folder is still refused, and shell commands, Read, Grep and Glob
+are judged exactly as in 1.0.92. A refused shell command adds one fixed line of advice: use the Write or Edit tool for
+text that mentions the path, or search the project folder instead of the home folder. Only the listener logs
+(`state/agent-<name>.log`) stay readable.
 The plugin's own scripts read the keys themselves, outside any tool call. The refusal looks at the call's text, so a
 command that searches a folder above it, or builds the path at run time (shell variables, `base64 -d`, `git -C` or
 `env -C`, an `ln -s` made in the same call), can still get past it: it is a guard for the model, not a wall against a
@@ -1068,6 +1072,11 @@ An agent can send datastash a capability request, an error report or anything el
   is said again by the listener. X6: "make <name> private" / "make <name> public" signed over the list's agent id like uninstall,
   the server's fixed line shown only over names on the list, model-typed text refused, unknown names left as ordinary
   prompts, and the after-install lines.
+- `python3 -I test/test_key_guards.py`: XLI-524 (1.0.93): the guard from 05afc29 (1.0.92, loaded from git) and this
+  one decide every shell, Read, Grep and Glob shape of the three security reviews, the former false alarms and every
+  call the existing guard tests make, in throwaway homes with fake keys; any decision that differs fails. Write and
+  Edit text, SubagentHandback, SendMessage and briefs pass; Write and Edit targets in the protected folders are still
+  refused; the two advice lines.
 - `python3 -I test/test_keys.py`: the key folder refusal (plugin 1.0.4, XLI-399): every tool (Read, Write, Edit,
   MultiEdit, NotebookEdit, Grep, Glob, Bash, Monitor, another MCP server, an unknown tool) and every path form
   (absolute, relative, `..`, `cd`, `~`, `$HOME`, `${HOME}`, `$XDG_CONFIG_HOME`, globs, braces, symlinks to the folder and

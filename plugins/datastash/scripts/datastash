@@ -8596,10 +8596,29 @@ KEY_DENY = ("datastash: the datastash folder (~/.config/datastash) and the engin
             "listener logs (state/agent-<name>.log), and search a narrower folder. To change one of your own files, use "
             "the Edit tool instead of sed, perl or awk. If you only named the folder in message text, say 'the "
             "datastash config folder' instead of its path and run it again.")
-# Tools whose input is only prose or ids (a subagent's own tool calls are checked by its own hook calls)
+# XLI-524 (1.0.93): one fixed line of advice added to a refused shell command (Bash, Monitor), by which check fired.
+KEY_ADVICE_NAMES = ("To write a note or file whose text mentions this path, use the Write or Edit tool, not a shell "
+                    "command.")
+KEY_ADVICE_SEARCH = "Search your project folder instead of your home folder; this search would reach your datastash keys."
+# Tools whose input is only prose or ids (a subagent's own tool calls are checked by its own hook calls). XLI-524
+# (1.0.93): SubagentHandback too (a subagent's report to its caller: text, never run).
 KEY_PROSE_TOOLS = frozenset(("Agent", "Task", "SendMessage", "AskUserQuestion", "TodoWrite", "TaskCreate", "TaskUpdate",
                              "TaskGet", "TaskList", "TaskStop", "TaskOutput", "ToolSearch", "ListAgents",
-                             "ReadNotifications", "WebSearch", "ExitPlanMode", "EnterPlanMode", "Skill"))
+                             "ReadNotifications", "WebSearch", "ExitPlanMode", "EnterPlanMode", "Skill",
+                             "SubagentHandback"))
+# XLI-524 (1.0.93): the text the Write and Edit tools put in a file is never run, so it is never a reason to refuse;
+# their target path is judged exactly as before.
+KEY_TEXT_ONLY_FILE_TOOLS = ("Write", "Edit")
+KEY_TEXT_ARGS = ("content", "new_string", "old_string")
+
+
+def _key_scanned_args(name, args):
+    """The tool input the key guard reads: all of it, except the text a Write or Edit puts in a file (XLI-524)."""
+    if name in KEY_TEXT_ONLY_FILE_TOOLS and isinstance(args, dict):
+        return {k: v for k, v in args.items() if k not in KEY_TEXT_ARGS}
+    return args
+
+
 KEY_LOG_OK_RE = re.compile(r"state/agent-[a-z0-9@][a-z0-9@\-]{0,99}\.log(?:\.1)?")  # the only readable files in there
 KEY_NAME_RE = re.compile(r"(?:agent-[^\s/\\'\"]*\.(?:key|proof|answer|verifier|chatkey)|login\.(?:refresh|answer|access"
                          r"|pending)|(?:main|watch)\.verifier|\.datastash-main)(?![\w-])", re.I)
@@ -9002,7 +9021,7 @@ def key_path_deny(inp):
     args = args if isinstance(args, dict) else {}
     cwd = inp.get("cwd") if isinstance(inp.get("cwd"), str) and os.path.isabs(inp["cwd"]) else os.getcwd()
     roots = _key_roots()
-    hit = False
+    hit, advice = False, None
     if name in FILE_TOOLS:
         # Each path field is one path (spaces and all), from the session's folder; a Grep searches its path (or the
         # session's folder) with every file under it, so a folder holding the keys is refused too.
@@ -9018,21 +9037,23 @@ def key_path_deny(inp):
             for f in _key_forms(x, [cwd]):
                 k = _key_glob_class(f[1], roots) if isinstance(f, tuple) else _key_class(f, roots)
                 hit = hit or k in worst
-        hit = hit or KEY_NAME_RE.search(json.dumps(args)) is not None
+        hit = hit or KEY_NAME_RE.search(json.dumps(_key_scanned_args(name, args))) is not None
         written = [v for k, v in args.items() if k in ("content", "new_string", "new_source") and isinstance(v, str)]
         written += [e.get("new_string") for e in args.get("edits") or [] if isinstance(e, dict)
                     and isinstance(e.get("new_string"), str)] if isinstance(args.get("edits"), list) else []
-        hit = hit or any(KEY_FOLDER_TEXT_RE.search(_key_norm(w)) or KEY_FOLDER_TEXT_RE.search(
-            re.sub(r"[\s'\"\\+,`]", "", w)) for w in written)
+        hit = hit or (name not in KEY_TEXT_ONLY_FILE_TOOLS and any(KEY_FOLDER_TEXT_RE.search(_key_norm(w))
+                      or KEY_FOLDER_TEXT_RE.search(re.sub(r"[\s'\"\\+,`]", "", w)) for w in written))
     else:
         ancestors = name not in ("Bash", "Monitor")  # those two: a literal name only (see _key_text_deny)
         hit = any(_key_text_deny(x, cwd, roots, ancestors=ancestors) for x in _strings(args, []))
+        advice = KEY_ADVICE_NAMES if not ancestors else None
         if not ancestors and not hit:  # XLI-419 exposure #4: a search or copy of the home folder or ~/.config by name
             hit = _key_parent_search(args.get("command"), cwd)
+            advice = KEY_ADVICE_SEARCH
     if not hit:
         return None
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                   "permissionDecisionReason": KEY_DENY}}
+                                   "permissionDecisionReason": KEY_DENY + (" " + advice if advice else "")}}
 
 
 def cmd_agent_tool(_args):
@@ -9073,7 +9094,8 @@ def cmd_agent_tool(_args):
     except Exception:  # noqa: BLE001  can't tell: a call that names datastash at all is refused (fails closed)
         ti = inp.get("tool_input") if isinstance(inp, dict) else None
         if tdeny is None and isinstance(inp, dict) and inp.get("hook_event_name") == "PreToolUse" \
-                and inp.get("tool_name") not in KEY_PROSE_TOOLS and _touches_datastash_text(json.dumps(ti, default=str)):
+                and inp.get("tool_name") not in KEY_PROSE_TOOLS \
+                and _touches_datastash_text(json.dumps(_key_scanned_args(inp.get("tool_name"), ti), default=str)):
             tdeny = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                             "permissionDecisionReason": KEY_DENY}}
     if tdeny is not None:
@@ -31551,6 +31573,9 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.93": ("Write and Edit file text, your hand-back report, SendMessage and a brief to another agent are no longer "
+               "refused for mentioning the datastash config folder or the login token. Shell commands are refused exactly "
+               "as before; to write a note that mentions such a path, use the Write or Edit tool. Nothing to adopt.",),
     "1.0.92": ("datastash updates itself while you run: at every session start, from your listener once an hour, and at "
                "a typed prompt after the hour; you still move to the new copy only between turns. `datastash version` "
                "shows the versions and the last check and changes nothing. Nothing to adopt.",),
