@@ -706,23 +706,26 @@ signing the computer in (`datastash login`), and "datastash main". Detailed how-
 ## What is stored where
 
 All in `~/.config/datastash/` (folder mode 700, files mode 600). The model never reads this folder (plugin 1.0.4,
-XLI-399): the PreToolUse hook refuses, in every session (the main session and every subagent, clean sessions on or
-off), any tool call (Read, Write, Edit, Grep, Glob, Bash, Monitor, another MCP server's tools, an unknown tool) that
-names the folder or anything in it, the main folder's `.datastash-main`, or a keychain read of the `datastash` items,
-whatever form the path takes: absolute, relative to the session's folder or a `cd`, `~`, `$HOME` or
-`$XDG_CONFIG_HOME`, a glob or brace, a symlink, any letter case, or a path split into quoted pieces. In the file tools
-(Read, Grep, Glob and the rest), a search of a folder holding it (home, `~/.config`, `/`, or a Grep with no path
-there) is refused too; give a narrower path. Bash and Monitor are refused only when the command's text names the
-folder or a key file (in any of the forms above); a search of a folder above it in Bash (`grep -r`, `rg`, `find -exec`,
-`xargs`, `tar`, `cp -r`, `os.walk`) is not refused, so normal repo work after a `cd` is never blocked. A command that
-loads the plugin's script to call its key readers is refused too, and so is a Write or Edit whose text names the
-folder (a script to run later). Only the listener logs (`state/agent-<name>.log`) stay readable.
-The plugin's own scripts read the keys themselves, outside any tool call. The refusal looks at the call's text, so a
-command that searches a folder above it, or builds the path at run time (shell variables, `base64 -d`, `git -C` or
-`env -C`, an `ln -s` made in the same call), can still get past it: it is a guard for the model, not a wall against a
-process running as you (see "What a process in your terminal can reach"). Where a system keychain works (macOS
-Keychain, libsecret's `secret-tool` on Linux), the login's refresh token, its answer key and each agent's answer key
-are kept there and not in a file at all.
+XLI-399; reworked in 1.0.93, XLI-524): the PreToolUse hook refuses, in every session (the main session and every
+subagent, clean sessions on or off), a tool call that would really open, list the contents of, copy, move, change the
+permissions of or write inside the protected set: this folder (all of it but the listener logs,
+`state/agent-<name>.log`), the engine login's folder (`.xlsx-for-ai` in your home folder, all of it) and each main
+folder's marker; and a keychain read of the `datastash` items, the token helper (`datastash token`) and the typed
+checker. Each path is resolved first, as the shell or the tool would: absolute, relative to the session's folder or to
+a `cd` in the same command, `~`, `$HOME` and the command's own variables, globs as the shell expands them, braces,
+symlinks, `..`, any letter case. Inline code (`python -c`, `node -e`, a here-doc or pipe into an interpreter,
+`bash -c`, `eval`) is read the same way, and so is a command that loads the plugin's script to call its key readers.
+Text is never a reason: a command, note, commit message, grep pattern, `echo`, a file's contents, or a SubagentHandback
+or SendMessage that only names a path or the token passes. A walk rooted above the set (the home folder, `.config`,
+`/`) that only reports names or sizes (`find` without `-exec`, `ls -R`, `du`, `rg --files`, the Glob tool) passes. One
+that reads or copies contents (`grep -r`, `rg`, `tar`, `zip`, `cp -r`, `rsync`, `find -exec`, `| xargs`, the Grep
+tool) passes only when its own rules leave the set out (`rg` and `ag` skip hidden folders unless told otherwise;
+`--include`, `--exclude-dir`, `-g`, `-t`, `find -prune`, `--exclude`) and is refused otherwise. The refusal names the
+protected path the call would touch. The plugin's own scripts read the keys themselves, outside any tool call. It is a
+guard for the model, not a wall against a process running as you: a script written now and run later, or a path built
+at run time, can still get past it (see "What a process in your terminal can reach"). Where a system keychain works
+(macOS Keychain, libsecret's `secret-tool` on Linux), the login's refresh token, its answer key and each agent's answer
+key are kept there and not in a file at all.
 
 | File | Holds |
 |---|---|
@@ -1079,6 +1082,13 @@ An agent can send datastash a capability request, an error report or anything el
   a key; ordinary project work, the listener logs, the datastash command and connector, and the plugin's own key reads
   still work. 1.0.9: the same refusal for the engine login's folder (`~/.xlsx-for-ai`, all of it) in every path form; a
   bare `*` in the home folder is not a read of it unless dotglob is on.
+- `python3 -I test/test_key_guards.py`: XLI-524 (1.0.93): the key-folder and login-token guards refuse only a real
+  read, listing, copy, move, permission change or write of the protected set, naming the path: XPM's own refused
+  calls from its transcripts (test/fixtures/key_guard_refusals.json, masked) pass, the real reads among them stay
+  refused; more than 20 real-read shapes (readers, copies, archives, encoders, redirection, interpreters, find -exec,
+  xargs, globs, symlinks, variables, ~, cd, the plugin's key readers, the token helper, the typed checker, the
+  keychain) are refused; walks above the set pass when they report names only or leave the set out by their own
+  rules, and are refused otherwise; SubagentHandback, SendMessage and file contents are never refused.
 - `python3 -I test/test_clean.py`: clean sessions (plugin 0.8.0; enforced in 1.0.3, XLI-396): the two choices and their
   phrases, the session-start rules, and the refusal: deny by default (Monitor, PowerShell, an unknown tool and an MCP
   write refused; the allowed tools and the datastash connector's reads still run; a glob or brace refused), the main

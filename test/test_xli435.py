@@ -379,14 +379,14 @@ class GuardReadsPaths(OffBase):
         for name, ti in (("Read", {"file_path": os.path.join(ds.CONF, "login.refresh")}),
                          ("Read", {"file_path": os.path.join(ds.CONF, "login.answer")}),
                          ("Write", {"file_path": os.path.join(ds.CONF, "login.access.json"), "content": "x"}),
-                         ("Glob", {"pattern": "**/login.refresh"}),
+                         ("Glob", {"pattern": os.path.basename(ds.LOGIN_REFRESH_FILE), "path": ds.CONF}),  # XLI-524: in it
                          ("Grep", {"pattern": "x", "path": os.path.join(ds.CONF, "login.answer")}),
                          ("Bash", {"command": "datastash status-verify 0123456789ab"}),
                          ("Bash", {"command": "datastash token --header"})):
             with self.subTest(name=name, ti=ti):
                 out = self.tool(name, tool_input=ti)
                 self.assertTrue(self.denied(out), out)
-                self.assertEqual(out["hookSpecificOutput"]["permissionDecisionReason"], ds.TOKEN_DENY)
+                self.assertTrue(out["hookSpecificOutput"]["permissionDecisionReason"].startswith(ds.TOKEN_DENY), out)  # XLI-524: names what it reads
         out = self.tool("Read", tool_input={"file_path": os.path.join(ds.CONF, "agent-web-app.proof")})
         self.assertTrue(self.denied(out), out)
 
