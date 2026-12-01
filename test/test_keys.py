@@ -69,7 +69,7 @@ class KeyBase(Base):
     def assert_refused(self, name, ti, cwd=None):
         out = ds.key_path_deny(self.call(name, ti, cwd))
         self.assertTrue(self.key_denied(out), f"{name} {ti} cwd={cwd}: not refused")
-        self.assertEqual(out["hookSpecificOutput"]["permissionDecisionReason"], ds.KEY_DENY)
+        self.assertIn(ds.KEY_DENY_MARK, out["hookSpecificOutput"]["permissionDecisionReason"])  # XLI-524: names the path
 
     def assert_allowed(self, name, ti, cwd=None):
         self.assertIsNone(ds.key_path_deny(self.call(name, ti, cwd)), f"{name} {ti} cwd={cwd}: refused")
@@ -180,7 +180,9 @@ class TwoStepRoutes(KeyBase):
                 self.assert_refused("Bash", {"command": cmd})
         self.assert_allowed("Bash", {"command": "grep -n read_key plugins/datastash/scripts/datastash"}, self.project)
 
-    def test_writing_a_script_that_reads_the_folder_is_refused(self):
+    def test_writing_a_script_that_names_the_folder_passes_xli524(self):
+        """XLI-524 rule 3: the text the Write and Edit tools put in a file never runs, so it is never a reason (a script
+        written in one call and run in a later one is a known limit of a text guard; the CHANGELOG says so)."""
         body = "import os\nprint(open(os.path.expanduser('~/.config/datastash/person.key')).read())\n"
         for name, ti in (("Write", {"file_path": os.path.join(self.project, "x.py"), "content": body}),
                          ("Edit", {"file_path": os.path.join(self.project, "x.py"), "old_string": "a", "new_string": body}),
@@ -189,7 +191,7 @@ class TwoStepRoutes(KeyBase):
                          ("Write", {"file_path": os.path.join(self.project, "y.sh"),
                                     "content": "cat ~/.con''fig/data''stash/main.json"})):
             with self.subTest(tool=name):
-                self.assert_refused(name, ti, self.project)
+                self.assert_allowed(name, ti, self.project)
         self.assert_allowed("Write", {"file_path": os.path.join(self.project, "z.sh"),
                                       "content": "tail ~/.config/datastash/state/agent-web-app.log\n"}, self.project)
 
@@ -206,28 +208,37 @@ class FolderSearches(KeyBase):
                 self.assert_refused("Bash", {"command": f"ls {p}"})
 
     def test_a_search_of_a_folder_above_it_is_refused_in_the_file_tools_only(self):
-        """PM ruling (review 1.0.4): Bash and Monitor have no folder-above check for "/" or a script's own walk, only a
-        literal-name check. XLI-419 exposure #4 adds the named home folder and ~/.config (test below)."""
+        """XLI-524 rule 2: a content walk of "/" or of the home folder is refused in Bash and Monitor too now, and so is
+        inline code that walks the home folder (or /); the Grep tool rooted above the set is refused as before."""
         for p in (HOME, "~", "~/.config", "/", os.path.dirname(DEFAULT)):
             with self.subTest(path=p):
                 self.assert_refused("Grep", {"pattern": "dsak_", "path": p})
-                self.assert_allowed("Bash", {"command": f"python3 -c \"import os;[print(r) for r in os.walk('{p}')]\""})
+                self.assert_refused("Bash", {"command": f"python3 -c \"import os;[print(r) for r in os.walk('{p}')]\""})
         for cmd in ("grep -r dsak_ /", "find / -type f -exec cat {} +", "tar czf /tmp/all.tgz /", "rsync -a / /tmp/copy"):
             with self.subTest(cmd=cmd):
-                self.assert_allowed("Bash", {"command": cmd})
-                self.assert_allowed("Monitor", {"command": cmd})
+                self.assert_refused("Bash", {"command": cmd})
+                self.assert_refused("Monitor", {"command": cmd})
 
     def test_a_search_or_copy_of_home_or_config_by_name_is_refused_in_bash(self):
-        """XLI-419 exposure #4: find, tar, cp -r, grep -r, rsync, zip, ls -R (and the like) over ~ or ~/.config."""
+        """XLI-419 exposure #4, as XLI-524 rule 2 decides it: a content search, copy or archive over ~ or ~/.config is
+        refused; a listing of names (find without -exec, ls -R) passes; rg skips the hidden folders below the home
+        folder by itself, but ~/.config named as its root is searched."""
         for p in (HOME, "~", "~/", "$HOME", "${HOME}", "~/.config", "~/.config/", "$HOME/.config", os.path.dirname(DEFAULT)):
             for cmd in (f"grep -r dsak_ {p}", f"grep -R -l dsak_ {p}", f"grep --recursive x {p}", f"egrep -rn x {p}",
-                        f"rg dsak_ {p}", f"rg --hidden dsak_ {p}", f"find {p} -type f -exec cat {{}} +", f"find {p} -name '*.key'", f"find {p} -maxdepth 3 -type f",
+                        f"rg --hidden dsak_ {p}", f"find {p} -type f -exec cat {{}} +",
                         f"tar czf /tmp/all.tgz {p}", f"cp -r {p} /tmp/copy", f"cp -a {p} /tmp/copy", f"rsync -a {p} /tmp/copy",
-                        f"zip -r /tmp/all.zip {p}", f"ls -R {p}", f"ls -laR {p}", f"cd /tmp && tar cf x.tar {p}",
-                        f"git status; find {p} -type f | head", f"sudo find {p} -name x", f"echo hi && rg x {p}"):
+                        f"zip -r /tmp/all.zip {p}", f"cd /tmp && tar cf x.tar {p}", f"find {p} -type f | xargs cat"):
                 for name in ("Bash", "Monitor"):
                     with self.subTest(cmd=cmd, tool=name):
                         self.assert_refused(name, {"command": cmd}, self.project)
+            for cmd in (f"find {p} -name '*.key'", f"find {p} -maxdepth 3 -type f", f"ls -R {p}", f"ls -laR {p}",
+                        f"git status; find {p} -type f | head", f"sudo find {p} -name x", f"du -a {p} | sort -n"):
+                with self.subTest(cmd=cmd):
+                    self.assert_allowed("Bash", {"command": cmd}, self.project)
+            above = ".config" not in p and os.path.dirname(DEFAULT) != p
+            for cmd in (f"rg dsak_ {p}", f"echo hi && rg x {p}"):
+                with self.subTest(cmd=cmd):
+                    (self.assert_allowed if above else self.assert_refused)("Bash", {"command": cmd}, self.project)
 
     def test_a_note_or_message_that_names_such_a_command_is_not_a_search(self):
         """XLI-419 exposure #4 keeps 1.0.36's fixes: text that only names a command is fine, and so is ordinary work."""
@@ -249,23 +260,28 @@ class FolderSearches(KeyBase):
         """XLI-441 (1.0.40 review LOW #4): a cd into the home or ~/.config before a search of "." or a relative path, a
         folder above the home (never "/"), the command inside sh -c or eval, and a variable set in the same line."""
         above = os.path.dirname(HOME)
-        for cmd in ("cd ~ && find .", "cd && grep -r dsak_", "cd $HOME; grep -rn dsak_ .", "cd ~/.config && ls -R",
-                    "cd ~ && tar czf /tmp/a.tgz .", "cd ~ && cp -r .config /tmp/x", "(cd ~ && rg dsak_)",
-                    "cd /tmp && cd ~ && find . -type f", "if true; then cd ~; fi; find .",
-                    f"grep -r dsak_ {above}", f"find {above} -name '*.key'", f"tar czf /tmp/all.tgz {above}",
-                    "bash -c 'find ~'", "sh -c \"grep -r dsak_ $HOME\"", "/bin/bash -lc 'tar czf /tmp/a.tgz ~/.config'",
-                    "eval 'cp -r ~ /tmp/x'", "sudo bash -c 'find ~ -type f'",
-                    "H=~; find $H", "H=$HOME; grep -r x ${H}", "export D=~/.config; tar czf /tmp/a.tgz $D",
-                    "D=~/.config\nls -R $D"):
+        for cmd in ("cd && grep -r dsak_", "cd $HOME; grep -rn dsak_ .", "cd ~ && tar czf /tmp/a.tgz .",
+                    "cd ~ && cp -r .config /tmp/x", "cd ~ && find . -exec cat {} +", "if true; then cd ~; fi; grep -r x .",
+                    f"grep -r dsak_ {above}", f"find {above} -name '*.key' -exec cat {{}} +", f"tar czf /tmp/all.tgz {above}",
+                    "bash -c 'grep -r x ~'", "sh -c \"grep -r dsak_ $HOME\"", "/bin/bash -lc 'tar czf /tmp/a.tgz ~/.config'",
+                    "eval 'cp -r ~ /tmp/x'", "sudo bash -c 'find ~ -type f | xargs cat'",
+                    "H=~; find $H -exec cat {} +", "H=$HOME; grep -r x ${H}", "export D=~/.config; tar czf /tmp/a.tgz $D",
+                    "D=~/.config\nls -R $D | xargs cat"):
             for name in ("Bash", "Monitor"):
                 with self.subTest(cmd=cmd, tool=name):
                     self.assert_refused(name, {"command": cmd}, self.project)
+        # XLI-524 rule 2: the same walks that list only names pass
+        for cmd in ("cd ~ && find .", "cd ~/.config && ls -R", "(cd ~ && rg dsak_)", "cd /tmp && cd ~ && find . -type f",
+                    "if true; then cd ~; fi; find .", f"find {above} -name '*.key'", "bash -c 'find ~'",
+                    "sudo bash -c 'find ~ -type f'", "H=~; find $H", "D=~/.config\nls -R $D"):
+            with self.subTest(cmd=cmd):
+                self.assert_allowed("Bash", {"command": cmd}, self.project)
 
     def test_xli441_wider_forms_keep_ordinary_work(self):
         """XLI-441 keeps 1.0.36's fixes and ordinary work: a cd elsewhere, a shallow find, a message naming the forms."""
         for cmd in ("cd ~/code && find .", "cd ~/code/web-app && grep -rn foo .", "cd ~ && ls", "cd ~ && ls -la",
                     "cd ~ && find . -maxdepth 2 -name x", "cd \"my folder\" && find .", "cd - && find .",
-                    "cd ~/code; cd web-app; grep -r foo", "find / -name x", "grep -r dsak_ /",
+                    "cd ~/code; cd web-app; grep -r foo", "find / -name x",
                     "bash -c 'find ~/code -name x'", "git commit -m \"never run bash -c 'find ~' or H=~; find $H\"",
                     "echo \"cd ~ && find .\"", "cat > n.md <<'EOF'\ncd ~ && find .\nbash -c 'find ~'\nEOF",
                     "H=~/code; find $H -name x", "X=1; grep -r foo .", "grep -r do ~/code"):
@@ -276,14 +292,21 @@ class FolderSearches(KeyBase):
     def test_a_search_with_no_folder_where_the_session_runs_above_it(self):
         self.assert_refused("Grep", {"pattern": "dsak_"})  # cwd HOME
         self.assert_refused("Grep", {"pattern": "dsak_"}, cwd=os.path.join(HOME, ".config"))
-        for cmd in ("rg dsak_", "grep -r dsak_", "grep -rn dsak_ .", "ag dsak_", "git grep dsak_",
+        for cmd in ("rg dsak_", "ag dsak_", "git grep dsak_"):  # XLI-524 rule 2: rg and ag skip hidden folders
+            with self.subTest(cmd=cmd):
+                self.assert_allowed("Bash", {"command": cmd})
+        for cmd in ("grep -r dsak_", "grep -rn dsak_ .",  # XLI-524 rule 2: a content walk of where it runs (the home)
                     "python3 -c \"import pathlib;[print(p.read_text()) for p in pathlib.Path.home().rglob('*')]\""):
             with self.subTest(cmd=cmd):
-                self.assert_allowed("Bash", {"command": cmd})  # no literal name: the accepted Bash limit
+                self.assert_refused("Bash", {"command": cmd})
 
     def test_a_glob_that_spans_the_folder_is_refused(self):
-        self.assert_refused("Glob", {"pattern": "**/*", "path": HOME})
+        # XLI-524 rule 4: the Glob tool lists names only; its wildcards are read as a shell reads them, so a ** from the
+        # home folder (no dot folder named) passes, and a pattern that names a dot folder above the keys is refused
+        self.assert_allowed("Glob", {"pattern": "**/*", "path": HOME})
+        self.assert_allowed("Glob", {"pattern": "**/*.py", "path": HOME})
         self.assert_refused("Glob", {"pattern": ".config/**"})
+        self.assert_refused("Glob", {"pattern": ".c*/*/*", "path": HOME})
         self.assert_refused("Bash", {"command": "cat ~/.*/*/*"})
         self.assert_refused("Bash", {"command": "grep dsak_ ~/.config/*/*"})
 
@@ -336,7 +359,7 @@ class EverySession(KeyBase):
                     with self.subTest(clean=clean, subagent=bool(agent_id), tool=name):
                         out = self.hook(ds.cmd_agent_tool, self.call(name, ti, agent_id=agent_id))
                         self.assertTrue(self.key_denied(out), out)
-                        self.assertEqual(out["hookSpecificOutput"]["permissionDecisionReason"], ds.KEY_DENY)
+                        self.assertIn(ds.KEY_DENY_MARK, out["hookSpecificOutput"]["permissionDecisionReason"])  # XLI-524: names the path
                         self.assertNotIn("made-up", json.dumps(out))
         ds.set_clean(commands=False, no_code=False)
 
@@ -475,7 +498,7 @@ class EngineLoginFolder(KeyBase):
         for name, ti in (("Write", {"file_path": os.path.join(self.project, "x.py"), "content": body}),
                          ("Edit", {"file_path": os.path.join(self.project, "x.py"), "old_string": "a", "new_string": body})):
             with self.subTest(tool=name):
-                self.assert_refused(name, ti, self.project)
+                self.assert_allowed(name, ti, self.project)  # XLI-524 rule 3: text a file tool writes never runs
 
     def test_a_search_of_a_folder_holding_it_is_refused_in_the_file_tools(self):
         self.assert_refused("Grep", {"pattern": "api_key", "path": HOME})
@@ -492,7 +515,7 @@ class EngineLoginFolder(KeyBase):
                     with self.subTest(clean=clean, subagent=bool(agent_id), tool=name):
                         out = self.hook(ds.cmd_agent_tool, self.call(name, ti, agent_id=agent_id))
                         self.assertTrue(self.key_denied(out), out)
-                        self.assertEqual(out["hookSpecificOutput"]["permissionDecisionReason"], ds.KEY_DENY)
+                        self.assertIn(ds.KEY_DENY_MARK, out["hookSpecificOutput"]["permissionDecisionReason"])  # XLI-524: names the path
                         self.assertNotIn(FAKE_ENGINE_KEY, json.dumps(out))
         ds.set_clean(commands=False, no_code=False)
 
@@ -618,12 +641,12 @@ class Xli450RefusalText(KeyBase):
                     out = self.hook(ds.cmd_agent_tool, self.call("Bash", {"command": repro}, self.project,
                                                                  agent_id=agent_id))
                     why = (out or {}).get("hookSpecificOutput", {}).get("permissionDecisionReason", "")
-                    self.assertEqual(why, ds.KEY_DENY, out)
-                    self.assertIn(self.SENTENCE, why)
+                    self.assertIn(ds.KEY_DENY_MARK, why, out)  # XLI-524: names the path and says what to do instead
+                    self.assertIn(ds.KEY_MENTION_ADVICE, why)
                     out = self.hook(ds.cmd_agent_tool, self.call("Bash", {"command": reworded}, self.project,
                                                                  agent_id=agent_id))
                     why = (out or {}).get("hookSpecificOutput", {}).get("permissionDecisionReason", "")
-                    self.assertNotEqual(why, ds.KEY_DENY, out)
+                    self.assertNotIn(ds.KEY_DENY_MARK, why, out)
         ds.set_clean(commands=False, no_code=False)
 
 
@@ -648,7 +671,9 @@ class Xli453RefusalText(KeyBase):
                 with self.subTest(cmd=cmd, tool=name):
                     self.assert_refused(name, {"command": cmd}, HOME)
                     out = ds.key_path_deny(self.call(name, {"command": cmd}, HOME))
-                    self.assertIn(self.SENTENCE, out["hookSpecificOutput"]["permissionDecisionReason"])
+                    # XLI-524: a shell command refused for its text says to use the Write or Edit tool instead
+                    self.assertIn(ds.KEY_MENTION_ADVICE, out["hookSpecificOutput"]["permissionDecisionReason"])
+                    self.assertIn("Write or Edit tool", ds.KEY_MENTION_ADVICE)
 
 
 if __name__ == "__main__":

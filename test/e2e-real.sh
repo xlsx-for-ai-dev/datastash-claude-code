@@ -25,6 +25,9 @@
 #      D-cmd: the datastash command writes a row to a second new tab and reads it back (datastash api).
 #      D-doctor: "0 problems", the version line ok, auto-update on, the connector line says it loads. D-dds: "datastash
 #      dds list" shows this agent's checklist. D-status: status-set (doing + one ask), read back with status --all.
+#      D-guard (XLI-524): the installed plugin's key guard, on this signed-in computer's real key files: a Write of a
+#      note that only names the agent's key path passes; a real read of the key is refused, naming its path, never
+#      showing it.
 #   U  computer B starts on the previous published tag (E2E_OLD_TAG, default the highest tag below the target) from a
 #      local copy of the catalog pinned to it; then the catalog moves to the target (what a release does):
 #      when the target is the newest release tag, the old copy updates ITSELF at the next session start (self-update)
@@ -530,6 +533,12 @@ step_D() {
   out="$(ds A status --all 2>&1)"; sed 's/^/    | /' <<<"$out" | head -n 20
   grep -qF "e2e run $RS" <<<"$out" && pass "D-status: the status set is read back" || fail "D-status: the status set is not in status --all"
   grep -qF "is the tab there" <<<"$out" && pass "D-status: the ask shows in the status list" || fail "D-status: the ask is not in the status list"
+  STEP=D-guard; say "D-guard (XLI-524): the installed plugin's key guard on this signed-in computer, with its real key files"
+  local g
+  g="$(ds_py A '(lambda here, s: (lambda fa, rr: ("FA-PASS" if fa is None else "FA-REFUSED") + " " + ("RR-REFUSED" if rr and m.os.path.realpath(m.key_path(s)) in rr["hookSpecificOutput"]["permissionDecisionReason"] and m.read_key(s) not in rr["hookSpecificOutput"]["permissionDecisionReason"] else "RR-PASSED"))(m.key_guards_deny(dict(hook_event_name="PreToolUse", tool_name="Write", tool_input=dict(file_path=m.os.path.join(here, "xli524-note.md"), content="the agent key is in " + m.key_path(s)), cwd=here)), m.key_guards_deny(dict(hook_event_name="PreToolUse", tool_name="Bash", tool_input=dict(command="cat " + m.key_path(s)), cwd=here))))(m.os.environ["CLAUDE_PROJECT_DIR"], m.agent_for(m.os.environ["CLAUDE_PROJECT_DIR"])["slug"])' 2>&1 | tail -n 1)"
+  say "D-guard: $g"
+  grep -q "FA-PASS" <<<"$g" && pass "D-guard: a note that only names the agent's key path passes (false alarm gone)" || fail "D-guard: a note that only names the key path was refused"
+  grep -q "RR-REFUSED" <<<"$g" && pass "D-guard: a real read of the agent's key is refused, naming its path, never showing it" || fail "D-guard: a real read of the agent's key was not refused as it should be"
 }
 
 step_U() {

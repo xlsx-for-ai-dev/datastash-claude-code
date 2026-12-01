@@ -493,7 +493,7 @@ class ReviewFixes(Faked):
 
 class Release(unittest.TestCase):
     def test_version_and_notes(self):
-        self.assertEqual(ds.PLUGIN_VERSION, "1.0.92")
+        self.assertGreaterEqual(ds.version_tuple(ds.PLUGIN_VERSION), (1, 0, 92))  # 1.0.93 (XLI-524) came after it
         self.assertIn("1.0.92", ds.WHATS_NEW)
         self.assertIn("datastash version", ds.WHATS_NEW["1.0.92"][0])
         self.assertEqual(ds.SELF_UPDATE_START_GAP, 5 * MIN)

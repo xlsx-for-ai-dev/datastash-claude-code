@@ -8710,6 +8710,7 @@ def _key_glob(pattern, shell=False):
     parts = [x for x in pattern.split("/") if x]
     found, todo = [], [("/", 0)]
     while todo and len(found) + len(todo) < KEY_MAX_GLOB:
+        _key_tick()
         base, i = todo.pop()
         if i == len(parts):
             found.append(base)
@@ -8836,17 +8837,18 @@ def _key_text_deny(text, cwd, roots, recurse_tool=False, ancestors=True):
     low = t.lower()
     shell = not ancestors  # XLI-422: Bash and Monitor: globs as the shell expands them
     squashed = _key_squash(text)
-    if KEY_NAME_RE.search(squashed) or KEY_NAME_RE.search(low):
-        return True
-    for r in list(roots[0]) + list(roots[1]) + ["/.config/datastash", "/" + KEY_ENGINE_DIR]:
+    m = KEY_NAME_RE.search(t) or KEY_NAME_RE.search(squashed) or KEY_NAME_RE.search(low)
+    if m:
+        return _key_name_path(m.group(0), t)
+    for r in list(roots[0]) + list(roots[1]) + [KEY_CONF_TAIL, "/" + KEY_ENGINE_DIR]:
         if squashed.count(r) > re.sub(r"\s", "", low).count(r):
-            return True  # the folder's path split into pieces
+            return _key_named(r)  # the folder's path split into pieces
     if re.search(r"dotglob|globstar|globignore|\bglob_dots\b|\bsetopt\b", low) and any(c in t for c in KEY_GLOB_CHARS):
-        return True  # a wildcard that matches dot folders (or crosses folders) could name a key folder
+        return _key_named(low)  # a wildcard that matches dot folders (or crosses folders) could name a key folder
     if KEYCHAIN_READ_RE.search(low) and ("datastash" in low or re.search(r"dump-keychain|\bsearch\b", low)):
-        return True
+        return CONF
     if KEY_FUNC_RE.search(t) and KEY_RUN_RE.search(low):
-        return True
+        return CONF
     bases = [cwd]
     for m in re.finditer(r"(?:^|[;&|(\s])(?:cd|pushd)\s+([^\s;&|()]+)", t):
         d = _key_expand(m.group(1))
@@ -8860,21 +8862,22 @@ def _key_text_deny(text, cwd, roots, recurse_tool=False, ancestors=True):
         words.append(HOME)
     named = False
     for w in words:
+        _key_tick()
         for f in _key_forms(w, bases, shell):
             if isinstance(f, tuple):
                 k = _key_glob_class(f[1], roots, shell)
                 if k == "secret" or (k == "holds" and recursive):
-                    return True
+                    return _key_named(f[1])
                 continue
             k = _key_class(f, roots)
             if k == "secret":
-                return True
+                return f
             if k == "holds" and recursive:
-                return True
+                return _key_named(f)
             named = named or (os.path.lexists(f) and f not in bases)
     if recursive and not named:  # a search with no folder named searches where it runs
-        return any(_key_class(b, roots) is not None for b in bases)
-    return False
+        return next((_key_named(b) for b in bases if _key_class(b, roots) is not None), None)
+    return None
 
 
 # XLI-419 exposure #4: in Bash and Monitor, a copying or searching command (find, tar, zip, rsync, rg, cp -r, grep -r,
@@ -8989,9 +8992,820 @@ def _key_parent_search(command, cwd=None, _depth=0):
     return False
 
 
+# XLI-524 (1.0.93, rebuilt after two failed security reviews). The rules, in plain words (the CHANGELOG has them too):
+# 1. A shell command (Bash, Monitor, and the code it hands to an interpreter) is a program: no word in it is provably
+#    data. It is refused when its text names a protected path or the login token, by the matching the guard had before
+#    1.0.93 (_key_text_deny, token_tool_deny, proof_file_deny), run on the command as written and once more after
+#    undoing the forms a path can hide in (_key_shell_forms): ~ after "=" or ":", $'...' (ANSI-C) quoting and backslash
+#    escapes, // and /./, /proc/<pid>/root and /proc/<pid>/cwd, a file:// URL, the variables the command sets itself.
+#    Nothing is exempt: not echo, a here-document, a commit message, a search pattern or a comment.
+# 2. The one relaxation (_key_above): a command that does not name a protected path but searches, lists or measures a
+#    folder above the set (the home folder, .config, a parent, /) passes when it cannot return key contents. A listing
+#    of names and sizes (ls, tree, du, find without -exec or -delete, fd) passes, unless its names are fed to something
+#    that reads them (a pipe into anything but a plain text filter, $(...), a file read back in the same command). A
+#    content search, copy or change passes only when its own options leave every protected path out: rg, ag and fd
+#    skip hidden folders unless told otherwise (--hidden, -uu, a -g glob that matches a dot folder); grep -r and ugrep
+#    with --exclude-dir; ack with --ignore-dir; tar and rsync with --exclude; zip with -x; find with -prune or
+#    -not -path; a -maxdepth too shallow to reach. Anything else rooted above the set is refused, and so is a link to a
+#    folder that holds it; the refusal names the protected path.
+# 3. Text that never runs is never a reason: the content of Write and Edit, SubagentHandback, SendMessage, a brief to
+#    another agent. Their own target path still counts: writing or editing a file in the protected set is refused.
+# 4. Read, Grep and Glob are judged by their path arguments after resolving them (symlinks, .., ~), never their pattern.
+# 5. Fail closed: if the guard errors, runs out of time or can't parse a command, the call is refused when it names the
+#    datastash folder's name, the engine login's folder or a key file's name, and allowed otherwise (key_guard_fallback).
+# Known and accepted (the guard before 1.0.93 did not stop them either): a path encoded (base64, hex) and decoded at run
+# time, and a script or a tool's own settings file written in one call and used in a later one.
+KEY_SHELL_TOOLS = ("Bash", "Monitor")
+KEY_PROSE_TOOLS = KEY_PROSE_TOOLS | frozenset(("SubagentHandback",))  # never executed
+KEY_CONF_TAIL = "/" + os.path.join(".config", "datastash")
+KEY_TIME_LIMIT = 2.0  # seconds: a call the guard can't judge in time goes to key_guard_fallback
+_KEY_DEADLINE = [None]
+KEY_DENY_MARK = "is one of this computer's key files or folders"
+KEY_MENTION_ADVICE = ("A shell command is refused when its text names that path, even in a message, a pattern or a "
+                      "comment: write notes and files that name it with the Write or Edit tool, and pass paths to tests "
+                      "through fixture files.")
+KEY_ABOVE_ADVICE = ("This command walks a folder that holds it and could return what is inside: leave it out with the "
+                    "command's own options (rg skips hidden folders unless told otherwise; grep --exclude-dir='.*'; "
+                    "find -path '*/.*' -prune), or search a narrower folder.")
+
+
+class KeyGuardTimeout(Exception):
+    pass
+
+
+class KeyGuardCantParse(Exception):
+    pass
+
+
+def _key_tick():
+    d = _KEY_DEADLINE[0]
+    if d is not None and time.monotonic() > d:
+        raise KeyGuardTimeout()
+
+
+def _key_named(text):
+    """The protected path a refused call is about, from its text: the engine login's folder, a main folder's marker,
+    or the datastash folder."""
+    low = str(text).lower()
+    if KEY_ENGINE_DIR in low:
+        return os.path.join(HOME, KEY_ENGINE_DIR)
+    if MAIN_MARKER in low:
+        return os.path.join(MAIN_DIR, MAIN_MARKER)
+    return CONF
+
+
+def _key_name_path(name, text=""):
+    """Where a key file named in a call lives: the path the call's text gives for it, else a main folder's marker or a
+    file in the datastash folder."""
+    m = re.search(r"([^\s'\"=:<>|;&()`]*/)" + re.escape(name), text)
+    if m:
+        p = _key_expand(m.group(0))
+        if os.path.isabs(p):
+            return os.path.realpath(p)
+    if name.lower() == MAIN_MARKER:
+        return os.path.join(MAIN_DIR, MAIN_MARKER)
+    return os.path.realpath(os.path.join(CONF, name))
+
+
+def _key_deny_out(path, mention=False, above=False):
+    why = f"datastash: {path} {KEY_DENY_MARK}, so no tool call reads, lists, copies, moves or writes it."
+    if above:
+        why += " " + KEY_ABOVE_ADVICE
+    elif mention:
+        why += " " + KEY_MENTION_ADVICE
+    why += (" Don't work around it: `datastash status` shows your own state, and only the listener logs "
+            "(state/agent-<name>.log) can be read.")
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                   "permissionDecisionReason": why}}
+
+
+KEY_PROC_RE = re.compile(r"/proc/+(?:self|thread-self|\d+|\$\$|\$!|\$\{?[A-Za-z_]\w*\}?)(?:/+task/+[^/\s]+)?/+(root|cwd)"
+                         r"(?=/|$|[\s'\";|&)<>])")
+KEY_ESC_RE = re.compile(r"\\(?:[xX][0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3})")
+KEY_END = r"(?=/|$|[\s'\";|&)<>])"
+
+
+def _key_unescape(t):
+    """\\xHH, \\uHHHH and octal escapes decoded (as $'...' quoting, printf and echo -e would)."""
+    def one(m):
+        e = m.group(0)[1:]
+        try:
+            return chr(int(e[1:], 16)) if e[0] in "xXuU" else chr(int(e, 8) & 0xFF)
+        except (ValueError, OverflowError):
+            return m.group(0)
+    return KEY_ESC_RE.sub(one, t)
+
+
+def _key_shell_forms(cmd, cwd):
+    """XLI-524 rule 1: the command as written, and (when different) once more with the forms a path hides in undone:
+    a backslash-newline joined, the command line's own variables filled in, escapes decoded, $'...' read as '...', a
+    file:// URL read as its path, /proc/<pid>/root dropped and /proc/<pid>/cwd read as the folder the command is in,
+    ~ after "=" or ":" and ~+ filled in, // and /./ collapsed. Each form is checked as the old guard checked a command."""
+    t = cmd.replace("\\\n", "")
+    own = _key_assigned(t)
+    if own:
+        t = re.sub(r"\$\{(\w+)\}|\$(\w+)", lambda x: own.get(x.group(1) or x.group(2), x.group(0)), t)
+    t = _key_unescape(t)
+    t = re.sub(r"\$(?=['\"])", "", t)
+    t = re.sub(r"(?i)\bfile:(?://(?:localhost)?)?(?=/)", "", t)
+    t = KEY_PROC_RE.sub(lambda m: "" if m.group(1) == "root" else ".", t)
+    t = re.sub(r"(?<=[=:])~" + KEY_END, lambda _m: HOME, t)
+    t = re.sub(r"(?<![\w~])~\+" + KEY_END, lambda _m: cwd, t)
+    t = re.sub(r"/(?:\.?/)+", "/", t)
+    return [cmd] if t == cmd else [cmd, t]
+
+
+def _key_targets():
+    """The protected paths as (path, is a folder): the datastash folder, the engine login's folder, each main folder's
+    marker; each as written and real."""
+    out, seen = [], set()
+
+    def put(p, is_dir):
+        for f in (os.path.normpath(os.path.abspath(p)), os.path.realpath(p)):
+            if f.lower() not in seen:
+                seen.add(f.lower())
+                out.append((f, is_dir))
+    for d in (CONF, os.path.join(HOME, ".config", "datastash")):
+        put(d, True)
+    put(os.path.join(HOME, KEY_ENGINE_DIR), True)
+    mains = {MAIN_DIR}
+    rec = read_json(MAIN_CONF, {})
+    if isinstance(rec, dict) and isinstance(rec.get("dir"), str) and rec["dir"]:
+        mains.add(rec["dir"])
+    for m in mains:
+        put(os.path.join(m, MAIN_MARKER), False)
+    return out
+
+
+def _key_split_ops(t):
+    """A command line cut at ; & && || | and newlines outside quotes: [(statement, [stage, ...]), ...]."""
+    stmts, stages, cur, q, i, n = [], [], [], None, 0, len(t)
+
+    def end_stage():
+        stages.append("".join(cur))
+        cur.clear()
+
+    def end_stmt():
+        nonlocal stages
+        end_stage()
+        stmts.append(stages)
+        stages = []
+    while i < n:
+        c, nxt = t[i], t[i + 1:i + 2]
+        if q == "'":
+            cur.append(c)
+            q = None if c == "'" else q
+        elif q == '"':
+            cur.append(c)
+            if c == "\\" and nxt:
+                cur.append(nxt)
+                i += 1
+            elif c == '"':
+                q = None
+        elif c == "\\" and nxt:
+            cur.extend((c, nxt))
+            i += 1
+        elif c in "'\"":
+            q = c
+            cur.append(c)
+        elif c == "|":
+            if nxt == "|":
+                end_stmt()
+            else:
+                end_stage()
+            if nxt in ("|", "&"):
+                i += 1
+        elif c == "&":
+            if nxt == "&":
+                end_stmt()
+                i += 1
+            elif t[i - 1:i] in (">", "<") or nxt == ">":
+                cur.append(c)
+            else:
+                end_stmt()
+        elif c in ";\n":
+            end_stmt()
+        else:
+            cur.append(c)
+        i += 1
+    end_stmt()
+    return [st for st in stmts if any(x.strip() for x in st)]
+
+
+KEY_WRAPPERS = frozenset(("sudo", "doas", "command", "builtin", "nice", "nohup", "time", "env", "exec", "timeout",
+                          "stdbuf", "ionice", "chronic", "unbuffer", "then", "do", "else", "!", "{", "(", "xargs"))
+KEY_SAFE_FILTERS = frozenset(("wc", "sort", "uniq", "head", "tail", "cut", "tr", "column", "nl", "less", "more", "cat",
+                              "grep", "egrep", "fgrep", "fold", "fmt", "rev", "tee", "true", ":"))
+KEY_NAMES_CMDS = frozenset(("ls", "tree", "du", "exa", "eza", "lsd", "find", "gfind", "fd", "fdfind"))
+KEY_NEVER_CMDS = frozenset(("cpio", "pax", "7z", "7za", "7zr", "ditto", "mv", "shred", "ln", "mount", "bindfs", "rclone",
+                            "restic", "borg", "duplicity"))
+KEY_RECURSE_FLAG = {  # these act on a folder's contents only with one of these flags
+    "cp": r"-[a-zA-Z]*[rRa][a-zA-Z]*|--recursive|--archive", "gcp": r"-[a-zA-Z]*[rRa][a-zA-Z]*|--recursive|--archive",
+    "scp": r"-[a-zA-Z]*r[a-zA-Z]*", "rm": r"-[a-zA-Z]*[rR][a-zA-Z]*|--recursive",
+    "chmod": r"-[a-zA-Z]*R[a-zA-Z]*|--recursive", "chown": r"-[a-zA-Z]*R[a-zA-Z]*|--recursive",
+    "chgrp": r"-[a-zA-Z]*R[a-zA-Z]*|--recursive", "setfacl": r"-[a-zA-Z]*R[a-zA-Z]*|--recursive",
+    "grep": r"-[a-zA-Z]*[rR][a-zA-Z]*|--recursive|--dereference-recursive|--directories=recurse|-d|--directories",
+    "zip": r"-[a-zA-Z]*[rR][a-zA-Z]*|--recurse-paths|--recurse-patterns",
+}
+KEY_VALUE_OPTS = {  # options that take the next word as their value (so it is not a folder to search)
+    "grep": {"-e", "-f", "-m", "-A", "-B", "-C", "-d", "-D", "--exclude-dir", "--exclude", "--include", "--exclude-from",
+             "--label", "--regexp", "--file", "--max-count", "--context", "--after-context", "--before-context",
+             "--directories", "--devices", "--binary-files", "--color", "--colour"},
+    "rg": {"-g", "--glob", "--iglob", "-e", "-f", "-t", "-T", "--type", "--type-not", "-m", "-A", "-B", "-C", "-j", "-M",
+           "--pre", "--pre-glob", "-r", "--replace", "--ignore-file", "--max-depth", "-d", "--sort", "--sortr",
+           "--colors", "--type-add", "--engine", "--encoding", "-E", "--path-separator", "--max-filesize", "--regexp",
+           "--file", "--context", "--max-count", "--threads", "--color", "--max-columns"},
+    "ag": {"--ignore", "--ignore-dir", "-G", "-g", "--depth", "-A", "-B", "-C", "-m", "--pager", "-p",
+           "--path-to-ignore", "--file-search-regex", "--max-count", "--context"},
+    "ack": {"--ignore-dir", "--ignore-directory", "--noignore-dir", "--type", "-t", "-A", "-B", "-C", "-m", "--match",
+            "--output", "--ignore-file", "-g", "-G"},
+    "tar": {"-f", "--file", "-X", "--exclude-from", "-T", "--files-from", "-b", "-H", "--format", "-g", "-K", "-L",
+            "-N", "-V", "--exclude", "--transform", "--owner", "--group", "--mode", "--mtime", "-I",
+            "--use-compress-program", "--label"},
+    "rsync": {"--exclude", "--include", "--filter", "-f", "--files-from", "--exclude-from", "--include-from", "-e",
+              "--rsh", "--rsync-path", "-T", "--temp-dir", "--log-file", "--link-dest", "--compare-dest", "--copy-dest",
+              "-B", "--bwlimit", "--chmod", "--chown", "--timeout", "--port", "--password-file", "--backup-dir",
+              "--suffix", "--partial-dir"},
+    "zip": {"-b", "-n", "-t", "-tt", "-O", "--output-file", "-P", "--password"},
+    "fd": {"-e", "--extension", "-E", "--exclude", "-t", "--type", "-d", "--max-depth", "--min-depth", "-S", "--size",
+           "--changed-within", "--changed-before", "-j", "--threads", "-c", "--color", "--base-directory", "--owner",
+           "--search-path", "--ignore-file"},
+    "du": {"-d", "--max-depth", "-B", "--block-size", "-t", "--threshold", "--exclude", "-X", "--exclude-from",
+           "--time-style"},
+    "tree": {"-L", "-P", "-I", "-o", "--filelimit", "--charset", "--sort", "--timefmt"},
+    "ls": {"-I", "--ignore", "--hide", "-w", "--width", "-T", "--tabsize", "--block-size", "--sort", "--time-style",
+           "--format", "--color", "--indicator-style", "--quoting-style", "--time"},
+}
+for _k, _v in (("egrep", "grep"), ("fgrep", "grep"), ("zgrep", "grep"), ("ugrep", "grep"), ("ack-grep", "ack"),
+               ("bsdtar", "tar"), ("gtar", "tar"), ("fdfind", "fd"), ("gfind", "find"), ("exa", "ls"), ("eza", "ls"),
+               ("lsd", "ls")):
+    KEY_VALUE_OPTS.setdefault(_k, KEY_VALUE_OPTS.get(_v, set()))
+    if _v in KEY_RECURSE_FLAG and _k not in ("ugrep", "ack-grep"):
+        KEY_RECURSE_FLAG.setdefault(_k, KEY_RECURSE_FLAG[_v])
+KEY_REDIR_RE = re.compile(r"\d*(?:>>?|<<?<?|&>>?|>&|<&|>\|)(\S*)", re.S)
+KEY_BATCH_RE = re.compile(r"\b(?:xargs|parallel|read|mapfile|readarray|source|eval|exec|sh|bash|zsh|dash|ksh|fish|"
+                          r"python[0-9.]*|perl|ruby|node|php|awk|gawk|mawk|sed|tar|zip|cpio|rsync|while|for)\b|\$\(|`|<\(|"
+                          r"(?:^|[\s;&|])\.\s|--files-from|\s-T\s|\s-@")
+KEY_HEREDOC_RE = re.compile(r"^([^\n]*?)<<-?\s*(['\"]?)(\w+)\2[^\n]*\n(.*?)(?:\n[ \t]*\3[ \t]*(?:\n|$)|$)", re.S | re.M)
+KEY_SHELL_NAME_RE = re.compile(r"(?:^|[\s;&|(])(?:\S*/)?(?:ba|z|da|k|fi)?sh(?:\s|$)")
+
+
+def _key_env_fill(w, here):
+    env = dict(os.environ)
+    env["HOME"] = HOME
+    env.setdefault("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))
+    w = re.sub(r"\$\{(\w+)(?:[:-][^}]*)?\}|\$(\w+)", lambda m: env.get(m.group(1) or m.group(2), m.group(0)), w)
+    if w == "~+" or w.startswith("~+/"):
+        w = (here or "") + w[2:]
+    return _key_expand(w)
+
+
+def _key_pat_hits(pat, comps, upto, anchored, ci=False):
+    """True when a glob pattern matches a folder on the way to a protected path (or the path itself): comps are the
+    names from the walk's root to it, upto how many of them are folders the walk could skip (all, for a folder)."""
+    if ci:
+        pat, comps = pat.lower(), [c.lower() for c in comps]
+    pat = pat.rstrip("/")
+    if pat.endswith("/**"):
+        pat = pat[:-3]
+    if pat.startswith("**/"):
+        pat, anchored = pat[3:], False
+    if pat.startswith("/"):
+        pat, anchored = pat.lstrip("/"), True
+    if not pat:
+        return False
+    slash = "/" in pat
+    for j in range(upto):
+        if not slash:
+            if fnmatch.fnmatchcase(comps[j], pat):
+                return True
+            continue
+        for i in ([0] if anchored else range(j + 1)):
+            if fnmatch.fnmatchcase("/".join(comps[i:j + 1]), pat):
+                return True
+    return False
+
+
+def _key_find_expr(expr):
+    """find's expression as top-level clauses joined by -o: [[token, ...], ...] (each -exec's own words kept)."""
+    clauses, cur, depth, i = [], [], 0, 0
+    while i < len(expr):
+        w = expr[i]
+        if w in ("-exec", "-execdir", "-ok", "-okdir"):
+            j = i + 1
+            while j < len(expr) and expr[j] not in (";", "+"):
+                j += 1
+            cur.append(w)
+            i = j + 1
+            continue
+        if w == "(":
+            depth += 1
+        elif w == ")":
+            depth -= 1
+        if depth == 0 and w in ("-o", "-or", ","):
+            clauses.append(cur)
+            cur = []
+        else:
+            cur.append(w)
+        i += 1
+    clauses.append(cur)
+    return clauses
+
+
+KEY_FIND_ACTIONS = frozenset(("-exec", "-execdir", "-ok", "-okdir", "-delete"))
+KEY_FIND_TESTS = {"-name": "name", "-iname": "iname", "-path": "path", "-ipath": "ipath", "-wholename": "path",
+                  "-iwholename": "ipath"}
+
+
+def _key_find_chain_ok(chain, cand, is_dir):
+    """True when every test of an AND chain of find tests surely matches a candidate (its printed path)."""
+    i, n = 0, 0
+    while i < len(chain):
+        w = chain[i]
+        if w in ("-a", "-and"):
+            i += 1
+            continue
+        if w in KEY_FIND_TESTS and i + 1 < len(chain):
+            kind, pat = KEY_FIND_TESTS[w], chain[i + 1]
+            subj = os.path.basename(cand.rstrip("/")) if kind in ("name", "iname") else cand
+            if kind.startswith("i"):
+                subj, pat = subj.lower(), pat.lower()
+            if not fnmatch.fnmatchcase(subj, pat):
+                return False
+            i, n = i + 2, n + 1
+            continue
+        if w == "-type" and i + 1 < len(chain):
+            if (chain[i + 1] == "d") != is_dir:
+                return False
+            i += 2
+            continue
+        return False
+    return n > 0
+
+
+def _key_find_covered(o, rootw, comps, is_dir):
+    """find: the protected path is out of reach when a -prune before every action skips a folder on the way to it (or
+    it), or every action's clause has a -not -path (or ! -name) that leaves it out."""
+    base = rootw.rstrip("/") if rootw not in ("/", "") else ""
+    printed = [base + "/" + "/".join(comps[:j + 1]) for j in range(len(comps))]
+    inner = printed[-1] + "/\x01" if is_dir else printed[-1]
+    clauses = _key_find_expr(o["expr"])
+    acts = [k for k, c in enumerate(clauses) if any(w in KEY_FIND_ACTIONS for w in c)]
+    pruned_at = None
+    for k, c in enumerate(clauses):
+        if "-prune" not in c:
+            continue
+        pre = c[:c.index("-prune")]
+        chains = [pre]
+        if pre and pre[0] == "(" and pre[-1] == ")":
+            chains, cur, depth = [], [], 0
+            for w in pre[1:-1]:
+                depth += (w == "(") - (w == ")")
+                if depth == 0 and w in ("-o", "-or"):
+                    chains.append(cur)
+                    cur = []
+                else:
+                    cur.append(w)
+            chains.append(cur)
+        cands = [(printed[j], True) for j in range(len(comps) - (0 if is_dir else 1))]
+        if not is_dir:
+            cands.append((printed[-1], False))
+        if any(_key_find_chain_ok(ch, p, d) for ch in chains for p, d in cands):
+            pruned_at = k if pruned_at is None else min(pruned_at, k)
+    if pruned_at is not None and all(pruned_at < k for k in acts):
+        return True
+    for k in acts:
+        c, ok = clauses[k], False
+        for i, w in enumerate(c[:-2]):
+            if w in ("!", "-not") and c[i + 1] in KEY_FIND_TESTS:
+                kind, pat = KEY_FIND_TESTS[c[i + 1]], c[i + 2]
+                subj = os.path.basename(inner) if kind in ("name", "iname") else inner
+                if kind.startswith("i"):
+                    subj, pat = subj.lower(), pat.lower()
+                if fnmatch.fnmatchcase(subj, pat):
+                    ok = True
+        if not ok:
+            return False
+    return True
+
+
+def _key_covered(name, o, rootw, comps, is_dir):
+    """XLI-524 rule 2: True when this command, walking from rootw, cannot return or change the protected path whose
+    names from the root are comps (a folder: everything in it)."""
+    if o["names"]:
+        return True
+    if o["never"] or o["follow"]:
+        return False
+    need = len(comps) + (1 if is_dir else 0)
+    if o["maxdepth"] is not None and o["maxdepth"] < need:
+        return True
+    upto = len(comps)
+    dirs_upto = len(comps) if is_dir else len(comps) - 1
+    if o["hidden_skip"] and not o["hidden"]:
+        for j, c in enumerate(comps):
+            if c.startswith("."):
+                if not any(_key_pat_hits(g, comps, j + 1, True, ci) for g, ci in o["pos_globs"]):
+                    return True
+                break
+    if any(_key_pat_hits(g, comps, upto, o["anchored"], ci) for g, ci in o["neg_globs"]):
+        return True
+    if any(_key_pat_hits(g, comps, dirs_upto, False) for g in o["exclude_dir"]):
+        return True
+    if not is_dir and any(fnmatch.fnmatchcase(comps[-1], g) for g in o["exclude"]):
+        return True
+    if o["include"] and not any(fnmatch.fnmatchcase(n, g) for n in _key_names_in(comps, is_dir, o) for g in o["include"]):
+        return True  # it reads only files whose names match, and no file in the protected path does
+    if o["zip_x"]:
+        stored = (rootw.strip("/") + "/" if rootw not in (".", "", "/") else "") + "/".join(comps)
+        stored = stored + "/\x01" if is_dir else stored
+        if any(fnmatch.fnmatchcase(stored, g) or fnmatch.fnmatchcase(stored.lstrip("./"), g) for g in o["zip_x"]):
+            return True
+    if name in ("find", "gfind") and o["expr"] is not None:
+        return _key_find_covered(o, rootw, comps, is_dir)
+    return False
+
+
+def _key_names_in(comps, is_dir, o):
+    """The names of the files in a protected path (names only, never their contents; bounded), for --include."""
+    if not is_dir:
+        return [comps[-1]]
+    out = []
+    for _d, _sub, files in os.walk(o["target"]):
+        out.extend(files)
+        if len(out) > 5000:
+            return ["*"]
+    return out
+
+
+def _key_opts(name, args):
+    """What a walking command's own options say: names only, hidden folders skipped or not, links followed, the
+    patterns it leaves out, how deep it goes; and its roots (folders it walks) as written."""
+    o = {"names": False, "never": False, "follow": False, "maxdepth": None, "hidden_skip": False, "hidden": False,
+         "pos_globs": [], "neg_globs": [], "exclude_dir": [], "exclude": [], "zip_x": [], "expr": None,
+         "anchored": True, "include": []}
+    vals = KEY_VALUE_OPTS.get(name, set())
+    roots, plain, opts = [], [], []
+    i, pattern_given, ended = 0, False, False
+    if name in ("find", "gfind"):
+        while i < len(args) and (args[i] in ("-H", "-L", "-P", "-D") or re.fullmatch(r"-O\d*|-D\S+", args[i])):
+            if args[i] == "-L":
+                o["follow"] = True
+            i += 2 if args[i] == "-D" else 1
+        while i < len(args) and not args[i].startswith("-") and args[i] not in ("(", "!", ")", ","):
+            roots.append(args[i])
+            i += 1
+        expr = args[i:]
+        o["expr"] = expr
+        o["follow"] = o["follow"] or "-follow" in expr
+        for k, w in enumerate(expr[:-1]):
+            if w == "-maxdepth" and re.fullmatch(r"\d+", expr[k + 1]):
+                o["maxdepth"] = int(expr[k + 1])
+        acting = any(w in KEY_FIND_ACTIONS for w in expr)
+        o["names"] = not acting
+        return o, roots or ["."]
+    while i < len(args):
+        w = args[i]
+        i += 1
+        if ended or not w.startswith("-") or w == "-":
+            plain.append(w)
+            continue
+        if w == "--":
+            ended = True
+            continue
+        key, eq, val = w.partition("=")
+        if not eq and key in vals and not (name in ("zip",) and key == "-x"):
+            val = args[i] if i < len(args) else ""
+            i += 1
+        opts.append((key, val))
+        if name == "zip" and key in ("-x", "--exclude"):
+            while i < len(args) and not args[i].startswith("-"):
+                o["zip_x"].append(args[i])
+                i += 1
+            if eq:
+                o["zip_x"].append(val)
+        if name == "fd" and key in ("-x", "--exec", "-X", "--exec-batch"):
+            o["fd_exec"] = True
+            break
+    short = "".join(k[1:] for k, _v in opts if not k.startswith("--"))
+    longs = {k for k, _v in opts if k.startswith("--")}
+    base = name
+    if name in ("egrep", "fgrep", "zgrep", "ugrep"):
+        base = "grep"
+    if name in ("bsdtar", "gtar"):
+        base = "tar"
+    if name in ("fdfind",):
+        base = "fd"
+    if name in ("exa", "eza", "lsd"):
+        base = "ls"
+    if name in ("ack-grep",):
+        base = "ack"
+    if base in ("ls", "tree", "du"):
+        o["names"] = True
+        return o, plain or ["."]
+    if base == "fd":
+        o["names"] = not o.get("fd_exec")
+        o["hidden_skip"] = True
+        o["hidden"] = "H" in short or "u" in short or bool(longs & {"--hidden", "--unrestricted"})
+        o["follow"] = "L" in short or "--follow" in longs
+        o["neg_globs"] = [(v, False) for k, v in opts if k in ("-E", "--exclude")]
+        o["anchored"] = False
+        return o, plain[1:] or ["."]
+    if base in ("grep", "rg", "ag", "ack"):
+        pattern_given = any(k in ("-e", "-f", "--regexp", "--file") for k, _v in opts)
+        listing = (base == "rg" and "--files" in longs) or (base == "ag" and ("-g" in [k for k, _ in opts]))
+        paths = plain if pattern_given or listing else plain[1:]
+        if listing:
+            o["names"] = True
+        if base == "grep":
+            o["follow"] = "R" in short or "--dereference-recursive" in longs
+            o["exclude_dir"] = [v for k, v in opts if k == "--exclude-dir"]
+            o["exclude"] = [v for k, v in opts if k == "--exclude"]
+            o["include"] = [v for k, v in opts if k == "--include"]
+        elif base == "ack":
+            o["exclude_dir"] = [re.sub(r"^is:", "", v) for k, v in opts if k in ("--ignore-dir", "--ignore-directory")
+                                and not v.startswith("match:")]
+            o["follow"] = "--follow" in longs
+        else:
+            o["hidden_skip"] = True
+            ucount = short.count("u") + sum(1 for k, _v in opts if k == "--unrestricted")
+            if base == "rg":
+                o["hidden"] = "." in short or "--hidden" in longs or ucount >= 2
+                cfg = os.environ.get("RIPGREP_CONFIG_PATH")
+                if cfg and "--no-config" not in longs:
+                    try:
+                        with open(cfg, encoding="utf-8", errors="replace") as f:
+                            text = f.read(65536)
+                    except OSError:
+                        text = "--hidden"
+                    if re.search(r"--hidden|unrestricted|^-[a-zA-Z]*[.u]|--glob|^-g|--follow|^-[a-zA-Z]*L", text, re.M):
+                        o["hidden"] = True
+                globs = [(v, k == "--iglob") for k, v in opts if k in ("-g", "--glob", "--iglob")]
+                o["follow"] = "L" in short or "--follow" in longs
+            else:
+                o["hidden"] = ucount >= 1 or "--hidden" in longs or "--unrestricted" in longs or "a" in short
+                globs = [("!" + v, False) for k, v in opts if k in ("--ignore", "--ignore-dir")]
+                o["follow"] = "f" in short or "--follow" in longs
+            o["pos_globs"] = [(g, ci) for g, ci in globs if not g.startswith("!")]
+            o["neg_globs"] = [(g[1:], ci) for g, ci in globs if g.startswith("!")]
+            o["anchored"] = True
+        return o, paths or ["."]
+    if base == "tar":
+        o["follow"] = "h" in short.replace("-", "") or "--dereference" in longs
+        o["neg_globs"] = [(v, False) for k, v in opts if k == "--exclude"]
+        o["anchored"] = False
+        roots = plain + [v for k, v in opts if k in ("-C", "--directory")]
+        # the archive file (-f) is written or read, not walked
+        return o, roots
+    if base == "rsync":
+        o["follow"] = "L" in short or bool(longs & {"--copy-links", "--copy-unsafe-links", "--copy-dirlinks"})
+        if any(k in ("--include", "--include-from", "--files-from", "--exclude-from") for k, _v in opts) or any(
+                k in ("--filter", "-f") and v.lstrip()[:1] in ("+", "i") for k, v in opts):
+            o["never"] = True
+        o["neg_globs"] = [(v, False) for k, v in opts if k == "--exclude"]
+        o["neg_globs"] += [(re.sub(r"^(?:-|exclude)[,/!]*\s+", "", v.strip()), False) for k, v in opts
+                           if k in ("--filter", "-f") and re.match(r"(?:-|exclude)[,/!]*\s", v.strip())]
+        o["anchored"] = False
+        return o, plain
+    if base == "zip":
+        if any(k in ("-i", "--include") for k, _v in opts):
+            o["never"] = True
+        return o, plain[1:]  # the first word is the archive
+    o["never"] = True
+    return o, plain
+
+
+def _key_above(command, cwd, _depth=0):
+    """XLI-524 rule 2: the protected path a shell command could reach by walking, copying or changing a folder that
+    holds it (or by feeding the names it lists to a reader), when its own options don't leave it out; else None."""
+    if not isinstance(command, str) or not command or _depth > 3:
+        return None
+    t = command.replace("\\\n", " ")
+    for m in KEY_HEREDOC_RE.finditer(t):  # a here-document fed to a shell is a command line too
+        if KEY_SHELL_NAME_RE.search(m.group(1)):
+            hit = _key_above(m.group(4), cwd, _depth + 1)
+            if hit:
+                return hit
+    t = KEY_HEREDOC_RE.sub(lambda m: m.group(1) + "\n", t)
+    for m in KEY_SHELL_C_RE.finditer(t):  # bash -c '...', eval '...'
+        inner = m.group(1)[1:-1]
+        if m.group(1)[0] == '"':
+            inner = re.sub(r"\\(.)", r"\1", inner)
+        hit = _key_above(inner, cwd, _depth + 1)
+        if hit:
+            return hit
+    for _n in range(16):  # $(...), `...`, <(...), >(...): what they print is read by the command around them
+        m = re.search(r"\$\(([^()]*)\)|`([^`]*)`|[<>]\(([^()]*)\)", t)
+        if m is None:
+            break
+        inner = next(g for g in m.groups() if g is not None)
+        hit = _key_above_line(inner, cwd, fed=True, whole=command)
+        if hit:
+            return hit
+        t = t[:m.start()] + " _sub_ " + t[m.end():]
+    run = KEY_INLINE_RUN_RE.search(command)
+    code = command[run.end():] if run else ""
+    if code and KEY_WALK_RE.search(code) and (KEY_HOME_RE.search(code) or KEY_HOME_WORD_RE.search(code) or HOME in code):
+        return CONF  # inline code that walks the home folder (or /) and can open what it finds
+    return _key_above_line(t, cwd, fed=False, whole=command)
+
+
+KEY_INLINE_RUN_RE = re.compile(r"(?:^|[\s;&|(/])(?:python[0-9.]*|node|perl|ruby|php|deno|bun)(?=\s|$)")
+KEY_WALK_RE = re.compile(r"os\.walk|\bwalk\(|\brglob\b|\biglob\b|\bglob\b|scandir|listdir|readdir|walkdir|walksync"
+                         r"|File::Find|Dir\.glob|Dir\[")
+KEY_HOME_WORD_RE = re.compile(r"~(?=/|['\"\s)]|$)|\$\{?HOME\b|walk\(\s*['\"]/['\"]")
+
+
+def _key_above_line(t, cwd, fed, whole):
+    own = _key_assigned(t)
+    if own:
+        t = re.sub(r"\$\{(\w+)\}|\$(\w+)", lambda x: own.get(x.group(1) or x.group(2), x.group(0)), t)
+    targets = _key_targets()
+    here = cwd if isinstance(cwd, str) and os.path.isabs(cwd) else None
+    for stages in _key_split_ops(t):
+        for si, seg in enumerate(stages):
+            _key_tick()
+            seg0 = re.sub(r"^[\s(){}!]*(?:(?:then|do|else|time)\s+)*", "", seg).rstrip(" \t")
+            while seg0[-1:] in (")", "}") and seg0.count({")": "(", "}": "{"}[seg0[-1]]) < seg0.count(seg0[-1]):
+                seg0 = seg0[:-1].rstrip(" \t")  # the end of a ( ... ) or { ...; } group, not of ${VAR}
+            cd = KEY_CD_RE.match(seg0)
+            if cd:
+                to = cd.group(1)
+                if to is None or to == "~":
+                    here = HOME
+                elif to != "-":
+                    to = _key_env_fill(re.sub(r"^['\"]|['\"]$", "", to), here)
+                    here = to if os.path.isabs(to) else (os.path.join(here, to) if here else None)
+                continue
+            if not seg0.strip():
+                continue
+            try:
+                words = shlex.split(seg0)
+            except ValueError:
+                raise KeyGuardCantParse()
+            kept, redirected, skip = [], False, False
+            for w in words:
+                if skip:
+                    skip = False
+                    if not re.fullmatch(r"&?\d*|/dev/null", w):
+                        redirected = True
+                    continue
+                m = KEY_REDIR_RE.fullmatch(w)
+                if m:
+                    if m.group(1) == "":
+                        skip = w.endswith(">") or w.endswith(">>") or w.endswith(">|")
+                    elif ">" in w and not re.fullmatch(r"&?\d*-?|/dev/null", m.group(1)):
+                        redirected = True
+                    continue
+                kept.append(w)
+            hit = _key_stage(kept, here, targets, fed, stages[si + 1:], redirected, whole, si)
+            if hit:
+                return hit
+    return None
+
+
+def _key_stage(words, here, targets, fed, later, redirected, whole, pos):
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if re.fullmatch(r"[A-Za-z_]\w*\+?=.*", w, re.S):
+            i += 1
+            continue
+        b = os.path.basename(w).lower()
+        if b in KEY_WRAPPERS:
+            i += 1
+            while i < len(words) and (words[i].startswith("-") or (b == "timeout" and re.fullmatch(r"[\d.]+[smhd]?", words[i]))
+                                      or (b == "env" and "=" in words[i])):
+                i += 1
+            continue
+        break
+    if i >= len(words):
+        return None
+    name = os.path.basename(words[i]).lower()
+    args = [_key_env_fill(a, here) for a in words[i + 1:]]
+    walkers = KEY_NAMES_CMDS | KEY_NEVER_CMDS | set(KEY_RECURSE_FLAG) | set(KEY_VALUE_OPTS) | {"rg", "ag", "ack", "ugrep"}
+    if name not in walkers:
+        return None
+    flag = KEY_RECURSE_FLAG.get(name)
+    if flag and not (any(re.fullmatch(flag, a) or re.fullmatch(flag, a.split("=")[0]) for a in args if a.startswith("-"))
+                     or re.search(r"(?:^| )(?:-d|--directories) recurse(?: |$)", " ".join(args))):
+        return None
+    if flag and name.endswith("grep") and not re.search(r"(?:^| )(?:-[a-zA-Z]*[rR]|--recursive|--dereference-recursive|"
+                                                         r"--directories=recurse|-d recurse|--directories recurse)",
+                                                         " ".join(args)):
+        return None
+    o, rootw = _key_opts(name, args)
+    if pos > 0 and name in ("rg", "ag", "ack", "ack-grep") and rootw == ["."] and not any(a in (".", "./") for a in args):
+        return None  # a search at the end of a pipe reads the pipe, not a folder
+    if any(_key_first_word(s) == "tee" for s in later):
+        redirected = True
+    roots = []
+    for r in rootw:
+        for x in _key_braces(r):
+            x = x if os.path.isabs(x) else (os.path.join(here, x) if here else None)
+            if x is None:
+                continue
+            x = os.path.normpath(x)
+            if any(c in x for c in KEY_GLOB_CHARS):
+                roots.extend((g, g) for g in _key_glob(x, shell=True)[:256])
+            else:
+                roots.append((x, r))
+    for root, written in roots:
+        forms = {os.path.normpath(root)}
+        try:
+            forms.add(os.path.realpath(root))
+        except (OSError, ValueError):
+            pass
+        for f in forms:
+            fl = f.lower().rstrip("/") or "/"
+            for tpath, is_dir in targets:
+                tl = tpath.lower()
+                if fl == tl or (is_dir and fl.startswith(tl + "/")):
+                    if _key_class(f, _key_roots()) == "secret":
+                        return f  # it walks inside the protected set itself
+                    continue  # a folder in there the plugin never makes (a test's own project folder)
+                if not (fl == "/" or tl.startswith(fl + "/")):
+                    continue
+                comps = tpath[len(f.rstrip("/")):].strip("/").split("/") if fl != "/" else tpath.strip("/").split("/")
+                o["target"] = tpath
+                if not _key_covered(name, o, written if f == os.path.normpath(root) else f, comps, is_dir):
+                    return tpath
+                if o["names"] and (fed or redirected and KEY_BATCH_RE.search(whole) or any(
+                        _key_first_word(s) not in KEY_SAFE_FILTERS for s in later)):
+                    return tpath  # its names are fed to something that reads them
+    return None
+
+
+def _key_first_word(seg):
+    try:
+        words = shlex.split(seg)
+    except ValueError:
+        return ""
+    for w in words:
+        if re.fullmatch(r"[A-Za-z_]\w*=.*", w, re.S) or w in ("(", "{", "!"):
+            continue
+        return os.path.basename(w).lower()
+    return ""
+
+
+KEY_FALLBACK_RE = re.compile(r"datastash|" + re.escape(KEY_ENGINE_DIR) + r"|" + r"|".join(re.escape(n) for n in
+                                                                                         TOKEN_FILE_NAMES), re.I)
+
+
+def key_guard_fallback(inp):
+    """XLI-524 rule 5 (fail closed): when the guards error, time out or can't parse a call, refuse it when its own
+    command or paths name the datastash folder's name, the engine login's folder or a key file; else allow it."""
+    name = inp.get("tool_name") if isinstance(inp, dict) else None
+    try:
+        if not isinstance(inp, dict) or inp.get("hook_event_name") != "PreToolUse":
+            return None
+        if isinstance(name, str) and name in KEY_PROSE_TOOLS:
+            return None
+        args = inp.get("tool_input") if isinstance(inp.get("tool_input"), dict) else {}
+        if name in FILE_TOOLS:
+            text = _file_tool_paths(name, args)
+        elif name == "Bash":
+            text = str(args.get("command") or "")
+        else:
+            text = json.dumps(args, default=str)
+        forms = (text, _key_squash(text), _key_unescape(text))
+    except Exception:  # noqa: BLE001
+        text = json.dumps(inp, default=str)
+        forms = (text,)
+    if any(KEY_FALLBACK_RE.search(f) or KEY_NAME_RE.search(f) for f in forms):
+        return _key_deny_out(_key_named(text), mention=name in KEY_SHELL_TOOLS)
+    return None
+
+
+def key_guards_deny(inp):
+    """PreToolUse: the login token's, an agent proof's and the key files' guards, in that order, else None. A shell
+    command is also checked in its normalised form (_key_shell_forms). Any error or time-out: key_guard_fallback."""
+    try:
+        out = token_tool_deny(inp) or proof_file_deny(inp)
+        if out is not None and isinstance(inp, dict) and inp.get("tool_name") in FILE_TOOLS and key_path_deny(inp) is None:
+            out = None  # XLI-524 rule 4: a file tool is judged by where its path really is, not by a name in it
+        shell = isinstance(inp, dict) and inp.get("tool_name") in KEY_SHELL_TOOLS \
+            and inp.get("hook_event_name") == "PreToolUse"
+        if out is None and shell:
+            ti = inp.get("tool_input") if isinstance(inp.get("tool_input"), dict) else {}
+            cwd = inp.get("cwd") if isinstance(inp.get("cwd"), str) and os.path.isabs(inp["cwd"]) else os.getcwd()
+            if isinstance(ti.get("command"), str):
+                for form in _key_shell_forms(ti["command"], cwd)[1:]:
+                    alt = dict(inp, tool_input=dict(ti, command=form))
+                    out = token_tool_deny(alt) or proof_file_deny(alt)
+                    if out is not None:
+                        break
+        if out is not None and shell:
+            out["hookSpecificOutput"]["permissionDecisionReason"] += (
+                f" This command names the login's or an agent's key files in {CONF}, or their helper. " + KEY_MENTION_ADVICE)
+        return out or key_path_deny(inp)
+    except Exception:  # noqa: BLE001  can't tell: fail closed
+        return key_guard_fallback(inp)
+
+
 def key_path_deny(inp):
     """PreToolUse, every tool and every session: the deny for a call that could reach a datastash key file (see
-    KEY_DENY), else None. Never reads a key file: it looks at paths and names only."""
+    XLI-524 above), else None. Never reads a key file: it looks at paths and names only. Raises on an error or a
+    time-out: the caller then fails closed (key_guard_fallback)."""
     if not isinstance(inp, dict) or inp.get("hook_event_name") != "PreToolUse":
         return None
     name, args = inp.get("tool_name"), inp.get("tool_input")
@@ -9001,8 +9815,16 @@ def key_path_deny(inp):
         return None  # datastash's own connector reads no local file
     args = args if isinstance(args, dict) else {}
     cwd = inp.get("cwd") if isinstance(inp.get("cwd"), str) and os.path.isabs(inp["cwd"]) else os.getcwd()
+    _KEY_DEADLINE[0] = time.monotonic() + KEY_TIME_LIMIT
+    try:
+        return _key_path_deny(name, args, cwd)
+    finally:
+        _KEY_DEADLINE[0] = None
+
+
+def _key_path_deny(name, args, cwd):
     roots = _key_roots()
-    hit = False
+    hit = None
     if name in FILE_TOOLS:
         # Each path field is one path (spaces and all), from the session's folder; a Grep searches its path (or the
         # session's folder) with every file under it, so a folder holding the keys is refused too.
@@ -9015,24 +9837,31 @@ def key_path_deny(inp):
             paths.append(os.path.join(where, _key_norm(args["pattern"]).strip()))
         worst = {"secret"} | ({"holds"} if name == "Grep" else set())
         for x in [b for x in paths for b in _key_braces(_key_norm(x).strip())]:
-            for f in _key_forms(x, [cwd]):
-                k = _key_glob_class(f[1], roots) if isinstance(f, tuple) else _key_class(f, roots)
-                hit = hit or k in worst
-        hit = hit or KEY_NAME_RE.search(json.dumps(args)) is not None
-        written = [v for k, v in args.items() if k in ("content", "new_string", "new_source") and isinstance(v, str)]
-        written += [e.get("new_string") for e in args.get("edits") or [] if isinstance(e, dict)
-                    and isinstance(e.get("new_string"), str)] if isinstance(args.get("edits"), list) else []
-        hit = hit or any(KEY_FOLDER_TEXT_RE.search(_key_norm(w)) or KEY_FOLDER_TEXT_RE.search(
-            re.sub(r"[\s'\"\\+,`]", "", w)) for w in written)
-    else:
-        ancestors = name not in ("Bash", "Monitor")  # those two: a literal name only (see _key_text_deny)
-        hit = any(_key_text_deny(x, cwd, roots, ancestors=ancestors) for x in _strings(args, []))
-        if not ancestors and not hit:  # XLI-419 exposure #4: a search or copy of the home folder or ~/.config by name
-            hit = _key_parent_search(args.get("command"), cwd)
-    if not hit:
-        return None
-    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                   "permissionDecisionReason": KEY_DENY}}
+            for f in _key_forms(x, [cwd], shell=name == "Glob"):
+                # XLI-524 rule 4: the Glob tool lists names only, so its wildcards are read as a shell reads them
+                k = _key_glob_class(f[1], roots, shell=name == "Glob") if isinstance(f, tuple) else _key_class(f, roots)
+                if hit is None and k in worst:
+                    hit = _key_named(f[1]) if isinstance(f, tuple) else (f if k == "secret" else _key_named(f))
+        # XLI-524 rules 3 and 4: only the call's own paths count, never the text it writes or the pattern it searches for
+        m = KEY_NAME_RE.search(_file_tool_paths(name, args))
+        hit = hit or (_key_name_path(m.group(0)) if m else None)
+        return _key_deny_out(hit) if hit else None
+    if name in KEY_SHELL_TOOLS:  # XLI-524 rules 1 and 2
+        texts = [args.get("command")] if name == "Bash" else _strings(args, [])
+        for x in texts:
+            if not isinstance(x, str):
+                continue
+            for form in _key_shell_forms(x, cwd):
+                hit = _key_text_deny(form, cwd, roots, ancestors=False)
+                if hit:
+                    return _key_deny_out(hit, mention=True)
+        hit = _key_above(args.get("command"), cwd)
+        return _key_deny_out(hit, above=True) if hit else None
+    for x in _strings(args, []):  # another MCP server's tools, an unknown tool: as before
+        hit = _key_text_deny(x, cwd, roots, ancestors=True)
+        if hit:
+            return _key_deny_out(hit)
+    return None
 
 
 def cmd_agent_tool(_args):
@@ -9060,22 +9889,8 @@ def cmd_agent_tool(_args):
     if deny is not None:
         print(json.dumps(deny), flush=True)
         return 0
-    try:
-        tdeny = token_tool_deny(inp)  # XLI-310: the login token never reaches a tool call
-    except Exception:  # noqa: BLE001 (can't read the call: nothing to deny on)
-        tdeny = None
-    try:
-        tdeny = tdeny or proof_file_deny(inp)  # XLI-351: nor an agent's proof
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        tdeny = tdeny or key_path_deny(inp)  # XLI-399: nor any datastash key file, in any form, in any session
-    except Exception:  # noqa: BLE001  can't tell: a call that names datastash at all is refused (fails closed)
-        ti = inp.get("tool_input") if isinstance(inp, dict) else None
-        if tdeny is None and isinstance(inp, dict) and inp.get("hook_event_name") == "PreToolUse" \
-                and inp.get("tool_name") not in KEY_PROSE_TOOLS and _touches_datastash_text(json.dumps(ti, default=str)):
-            tdeny = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                            "permissionDecisionReason": KEY_DENY}}
+    # XLI-310 the login token, XLI-351 an agent's proof, XLI-399 / XLI-524 the key files: never reach a tool call
+    tdeny = key_guards_deny(inp)
     if tdeny is not None:
         print(json.dumps(tdeny), flush=True)
         return _agent_tool(inp)
@@ -31551,6 +32366,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.93": ("The key guard is simpler. A shell command whose text names a key path or the login token is refused, even in an echo, a here-doc, a commit message or a search pattern: write such text into a file with the Write or Edit tool, and pass paths to tests through fixture files. Write and Edit content, reports and messages are never refused for what they say. A search of your home folder passes when it cannot show a key's contents (names and sizes, rg, or grep -r --exclude-dir='.*'). Nothing to adopt.",),
     "1.0.92": ("datastash updates itself while you run: at every session start, from your listener once an hour, and at "
                "a typed prompt after the hour; you still move to the new copy only between turns. `datastash version` "
                "shows the versions and the last check and changes nothing. Nothing to adopt.",),

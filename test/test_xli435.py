@@ -386,7 +386,7 @@ class GuardReadsPaths(OffBase):
             with self.subTest(name=name, ti=ti):
                 out = self.tool(name, tool_input=ti)
                 self.assertTrue(self.denied(out), out)
-                self.assertEqual(out["hookSpecificOutput"]["permissionDecisionReason"], ds.TOKEN_DENY)
+                self.assertTrue(out["hookSpecificOutput"]["permissionDecisionReason"].startswith(ds.TOKEN_DENY), out)  # XLI-524: says what to do instead
         out = self.tool("Read", tool_input={"file_path": os.path.join(ds.CONF, "agent-web-app.proof")})
         self.assertTrue(self.denied(out), out)
 

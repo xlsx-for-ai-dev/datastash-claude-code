@@ -545,7 +545,7 @@ class TokenHelperDeny(OffBase):
                 text = json.dumps(out)
                 self.assertNotIn(self.TOKEN, text)
                 self.assertNotIn("dsat_", text)
-                self.assertEqual(out["hookSpecificOutput"]["permissionDecisionReason"], ds.TOKEN_DENY)
+                self.assertTrue(out["hookSpecificOutput"]["permissionDecisionReason"].startswith(ds.TOKEN_DENY), out)  # XLI-524: says what to do instead
 
     def test_a_tool_call_that_reads_the_login_token_files_is_denied(self):
         for name, ti in (("Bash", {"command": f"cat {ds.LOGIN_ACCESS_FILE}"}),
@@ -571,7 +571,7 @@ class TokenHelperDeny(OffBase):
             with self.subTest(name=name, ti=ti):
                 out = self.tool(name, tool_input=ti)
                 self.assertTrue(self.denied(out), out)
-                self.assertEqual(out["hookSpecificOutput"]["permissionDecisionReason"], ds.TOKEN_DENY)
+                self.assertTrue(out["hookSpecificOutput"]["permissionDecisionReason"].startswith(ds.TOKEN_DENY), out)  # XLI-524: says what to do instead
 
     def test_other_datastash_commands_and_other_tools_are_not_denied(self):
         ds.set_clean(commands=False)  # XLI-396: this checks the token deny only, not the clean sessions refusal
