@@ -400,7 +400,8 @@ class ReviewFollowUps(Base):
             self.assertNotIn("whole reply is exactly", ai)
         self.addCleanup(setattr, ds, "start_check", ds.start_check)
         ds.start_check = lambda *a, **k: True
-        line, ai, block = ds.login_step_prompt({"cwd": self.folder}, None, "datastash sync sam.rivera@northwind-labs.com")
+        line, ai, block = ds.login_step_prompt({"cwd": self.folder}, ("sess1", "/nope", "p1"),  # XLI-530: the hook always gives the shape
+                                                 "datastash sync sam.rivera@northwind-labs.com")
         self.assertEqual((line, block), (ds.ASKING_CODE_LINE, False))  # XLI-488
         self.assertEqual(ai, ds.LOGIN_SHOWN_AI.format(line=ds.ASKING_CODE_LINE))
 
