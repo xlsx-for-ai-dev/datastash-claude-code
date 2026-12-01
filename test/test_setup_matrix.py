@@ -121,5 +121,47 @@ class TableTest(unittest.TestCase):
             self.assertIn("| FAIL |", text)
 
 
+class OwnedTest(unittest.TestCase):
+    """The runner deletes only accounts it made (the local ledger), and makes a new label per run."""
+
+    def run_owned(self, ledger, *args):
+        return subprocess.run([sys.executable, "-I", os.path.join(HERE, "setup_matrix.py"), "owned", ledger, *args],
+                              capture_output=True, text=True)
+
+    def test_labels_are_new_per_run_and_never_a_shared_label(self):
+        self.assertEqual(sm.make_label("261201203015", "a", 1), "sm-261201203015-a1")
+        for bad in (("x", "a", 1), ("261201203015", "A", 1), ("261201203015", "a-b", 1)):
+            with self.assertRaises(ValueError):
+                sm.make_label(*bad)
+        for shared in ("plugin-e2e", "plugin-e2e-408a", "default", "probe", "setup-matrix-a"):
+            self.assertIsNone(sm.LABEL_RE.match(shared))
+
+    def test_only_made_and_not_deleted_is_mine(self):
+        with tempfile.TemporaryDirectory() as d:
+            led = os.path.join(d, "owned.tsv")
+            self.assertEqual(self.run_owned(led, "mine", "sm-261201203015-a1").returncode, 1)
+            self.assertEqual(self.run_owned(led, "made", "sm-261201203015-a1").returncode, 0)
+            self.assertEqual(self.run_owned(led, "made", "sm-261201203015-b2").returncode, 0)
+            self.assertEqual(self.run_owned(led, "mine", "sm-261201203015-a1").returncode, 0)
+            self.assertEqual(self.run_owned(led, "deleted", "sm-261201203015-a1").returncode, 0)
+            self.assertEqual(self.run_owned(led, "mine", "sm-261201203015-a1").returncode, 1)
+            self.assertEqual(self.run_owned(led, "left").stdout.split(), ["sm-261201203015-b2"])
+            # a label the runner did not make is never noted, so never "mine"
+            self.assertEqual(self.run_owned(led, "made", "plugin-e2e-408a").returncode, 2)
+            self.assertEqual(self.run_owned(led, "mine", "plugin-e2e-408a").returncode, 1)
+            self.assertEqual(self.run_owned(led, "mine", "plugin-e2e").returncode, 1)
+            self.assertEqual(os.stat(led).st_mode & 0o777, 0o600)
+
+    def test_runner_guards_every_delete_with_the_ledger(self):
+        with open(os.path.join(HERE, "setup-matrix.sh")) as f:
+            text = f.read()
+        body = text[text.index("delete_account() {"):text.index("# ---------------------------------------------------------------- the Mac rows")]
+        guard = body.find('owned_mine "$ACCOUNT" ||')
+        self.assertGreater(guard, 0)
+        self.assertLess(guard, body.index("typed_uninstall"))
+        self.assertNotIn("SM_LABEL_", text)
+        self.assertIn('owned_note deleted "$ACCOUNT"', text)
+
+
 if __name__ == "__main__":
     unittest.main()

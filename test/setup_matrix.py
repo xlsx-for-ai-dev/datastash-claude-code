@@ -12,12 +12,21 @@ classifier (review A numbers), the result table, and the secret scan the run end
   scan SECRETS_FILE PATH... exit 1 when any secret or secret-shaped text is in any PATH (file or folder); prints only
                             "<file>:<line>: <kind>", never the text. SECRETS_FILE (mode 600, may be missing) holds
                             exact values, one per line, gathered by the run from its own throwaway HOMEs.
+  label STAMP LANE N        the selftest label of a lane account this run makes: "sm-<STAMP>-<LANE><N>" (new per run,
+                            so it can only be an account this runner made)
+  owned LEDGER made LABEL   note that this runner made LABEL's account (the selftest sign-in that made it answered ok)
+  owned LEDGER deleted LABEL  note that LABEL's account was deleted (the typed uninstall said so)
+  owned LEDGER mine LABEL   exit 0 when LABEL is an account this runner made and has not deleted, else 1
+  owned LEDGER left         the labels this runner made and has not deleted, one per line (a killed run's leftovers)
+The runner deletes only labels "owned ... mine" accepts: never an account it did not make.
 Run with python3 -I. Never prints a secret.
 """
+import fcntl
 import json
 import os
 import re
 import sys
+import time
 
 # --- the rows (the plan's matrix, review B section 3). lane: which throwaway account and process runs the row; rows of
 # one lane run one after another, lanes run side by side. needs: linux (this box) or mac (a Mac test user, SM_MAC_SSH).
@@ -196,6 +205,62 @@ def cmd_scan(secrets_file, paths):
     return 1 if found else 0
 
 
+# --- the accounts this runner made (a local ledger: the selftest door has no list). Lines "<epoch>\t<made|deleted>\t<label>".
+LABEL_RE = re.compile(r"^sm-[0-9]{12}-[a-z][0-9]{1,3}$")
+
+
+def make_label(stamp, lane, n):
+    label = f"sm-{stamp}-{lane}{int(n)}"
+    if not LABEL_RE.match(label) or len(label) > 32:
+        raise ValueError("not a setup-matrix label")
+    return label
+
+
+def _ledger_lines(path):
+    try:
+        with open(path, errors="replace") as f:
+            return [l.rstrip("\n").split("\t") for l in f if l.count("\t") == 2]
+    except OSError:
+        return []
+
+
+def owned_left(path):
+    state = {}
+    for _t, what, label in _ledger_lines(path):
+        if LABEL_RE.match(label) and what in ("made", "deleted"):
+            state[label] = what
+    return [l for l, w in state.items() if w == "made"]
+
+
+def owned_note(path, what, label):
+    if what not in ("made", "deleted") or not LABEL_RE.match(label):
+        raise ValueError("bad ledger entry")
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    with os.fdopen(fd, "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.write(f"{int(time.time())}\t{what}\t{label}\n")
+
+
+def cmd_owned(path, what, label=None):
+    if what in ("made", "deleted"):
+        if not label:
+            return 2
+        try:
+            owned_note(path, what, label)
+        except ValueError:
+            print("not a setup-matrix label: nothing noted")
+            return 2
+        return 0
+    if what == "mine":
+        return 0 if label and label in owned_left(path) else 1
+    if what == "left":
+        for l in owned_left(path):
+            print(l)
+        return 0
+    return 2
+
+
 def main(argv):
     if not argv:
         print(__doc__)
@@ -217,6 +282,14 @@ def main(argv):
         return cmd_report(args[0], args[1], args[2], float(args[3]), args[4:])
     if cmd == "scan":
         return cmd_scan(args[0], args[1:])
+    if cmd == "label":
+        try:
+            print(make_label(args[0], args[1], args[2]))
+        except (ValueError, IndexError):
+            return 2
+        return 0
+    if cmd == "owned" and len(args) >= 2:
+        return cmd_owned(args[0], args[1], args[2] if len(args) > 2 else None)
     print(__doc__)
     return 2
 
