@@ -44,7 +44,8 @@ FIX = os.path.join(HERE, "fixtures")
 OLD_REV = "05afc29"
 REPO = os.path.dirname(HERE)
 CHANGED = ("SubagentHandback",)  # the only tool whose decision may differ from 05afc29
-ADVICE = ("To write a note or file whose text mentions this path, use the Write or Edit tool, not a shell command.",
+ADVICE = ("This command names a protected datastash path. If you only need to mention it, describe it in words (for "
+          "example: the datastash config folder) instead of writing the path.",
           "Search your project folder instead of your home folder; this search would reach your datastash keys.",
           "This file's text names a protected datastash path. Describe it in words (for example: the datastash config "
           "folder) instead of writing the path.")

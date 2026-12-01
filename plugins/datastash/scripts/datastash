@@ -8597,8 +8597,8 @@ KEY_DENY = ("datastash: the datastash folder (~/.config/datastash) and the engin
             "the Edit tool instead of sed, perl or awk. If you only named the folder in message text, say 'the "
             "datastash config folder' instead of its path and run it again.")
 # XLI-524 (1.0.93): one fixed line of advice added to a refused shell command (Bash, Monitor), by which check fired.
-KEY_ADVICE_NAMES = ("To write a note or file whose text mentions this path, use the Write or Edit tool, not a shell "
-                    "command.")
+KEY_ADVICE_NAMES = ("This command names a protected datastash path. If you only need to mention it, describe it in "
+                    "words (for example: the datastash config folder) instead of writing the path.")
 KEY_ADVICE_SEARCH = "Search your project folder instead of your home folder; this search would reach your datastash keys."
 # Tools whose input is only prose or ids (a subagent's own tool calls are checked by its own hook calls). XLI-524
 # (1.0.93): SubagentHandback too: a subagent's final report, handed to its caller as message text. Nothing runs it and
