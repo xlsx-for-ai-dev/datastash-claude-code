@@ -92,12 +92,16 @@ class TableTest(unittest.TestCase):
         want = {"new-computer", "second-computer-same-folder", "home-folder", "main-view", "many-sessions",
                 "subfolders-worktrees", "second-signin", "reinstall", "uninstall", "restart-mid-signin",
                 "update-mid-session", "fleet-key", "private-agent", "rename", "connector-and-command",
-                "expired-credential", "migration", "fresh-mac", "laptop-sleep", "both-forms"}
+                "expired-credential", "migration", "fresh-mac", "laptop-sleep", "both-forms",
+                "x530-first-start", "x530-signin-again", "x530-not-now", "x530-uninstall-clean"}
         self.assertEqual(set(sm.ROW_NAMES), want)
         self.assertEqual(len(sm.ROW_NAMES), len(want))
         self.assertEqual({r[0] for r in sm.ROWS if r[2] == "mac"}, {"fresh-mac", "laptop-sleep"})
-        letters = sorted(r[3].split(".")[0] for r in sm.ROWS)
-        self.assertEqual(letters, sorted(list("abcdefghijklmnopq") + ["r1", "r2", "s"]))
+        letters = sorted(r[3].split(" ")[0].rstrip(".") for r in sm.ROWS)
+        self.assertEqual(letters, sorted(list("abcdefghijklmnopq") + ["r1", "r2", "s", "530.1", "530.2", "530.3", "530.4"]))
+        names = [r[0] for r in sm.ROWS]
+        self.assertLess(names.index("x530-first-start"), names.index("x530-signin-again"))
+        self.assertLess(names.index("uninstall"), names.index("x530-uninstall-clean"))  # 530.4 reads row i's uninstall
 
     def test_every_row_fail_names_a_research_state(self):
         for r in sm.ROWS:
@@ -126,7 +130,7 @@ class TableTest(unittest.TestCase):
             with open(os.path.join(d, "rename.tsv"), "w") as f:
                 f.write("rename\tFAIL\t1\t-\t?\tno answer\n")
             rows = sm.table(sm.read_results(d))
-            by = {r[0].split(".")[0]: r for r in rows}
+            by = {r[0].split(" ")[0].rstrip("."): r for r in rows}
             self.assertEqual(by["a"][1], "PASS")
             self.assertEqual(by["a"][4], "")
             self.assertEqual(by["r1"][1], "NOT RUN")
@@ -203,6 +207,14 @@ class RunnerRulesTest(unittest.TestCase):
         self.assertIn('removed "account $ACCOUNT', self.body("typed_uninstall"))
         self.assertIn('removed "agent $nm', self.body("row_both_forms"))
         self.assertIn("removed-zz.txt", self.text)
+
+    def test_the_530_rows_make_their_own_account_first(self):
+        # the release's card-check script never made its throwaway account; here every lane's account is made by the
+        # selftest sign-in (acquire) before the lane starts, and the lane refuses a label it did not make
+        main = self.text[self.text.index("\nmain() {"):]
+        self.assertLess(main.index('acquire "$label"'), main.index('exec "$0" --lane $line'))
+        self.assertIn("owned_mine \"$ACCOUNT\"", self.body("lane_setup"))
+        self.assertIn('signin x1 "530.1: the bare email" "$EMAIL"', self.text)
 
     def test_a_dds_line_the_plugin_does_not_take_is_stopped_not_run_by_the_model(self):
         ts = self.body("typed_step")

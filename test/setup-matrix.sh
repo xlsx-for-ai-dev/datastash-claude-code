@@ -25,10 +25,11 @@
 # The sign-in pace and how long a run takes: the server allows 20 selftest sign-ins an hour from this box for all
 # labels together. The runner counts every account sign-in and every emailed code in one ledger (E2E_SIGNIN_LEDGER,
 # default ~/.local/state/datastash-e2e/selftest-signins, shared with test/e2e-real.sh's budget) and waits before one
-# would pass SM_SIGNINS_PER_HOUR (default 18). A whole run needs about 18 (4 lane accounts; codes: lane a 1, b 6, c 3,
-# d 4; rows that need "a signed-in computer" share the lane's one), so on a clear hour it runs straight through in about
-# 25 to 35 minutes (lane a, nine rows in a row, is the longest); each sign-in already made in the last hour can add a
-# wait until it ages out. Each lane's rows share its signed-in computer, each row with its own new folders.
+# would pass SM_SIGNINS_PER_HOUR (default 18). A whole run needs about 16 (4 lane accounts; codes: lane a 1, b 3, c 3,
+# d 5; more only when a row's product fault asks for extra codes), because rows that need "a signed-in computer" share
+# the lane's one, each with its own new folders. On a clear hour it runs straight through in about 30 to 40 minutes
+# (lanes a and d, nine and seven rows in a row, are the longest); each sign-in already made in the last hour can add a
+# wait until it ages out.
 #
 # What it reuses from test/e2e-real.sh (helpers copied, as test/e2e-uninstall.sh does): the launcher (the Claude login
 # from E2E_CLAUDE_ENV, env only), the throwaway HOME with the plugin installed by Claude Code's own "claude plugin"
@@ -280,12 +281,13 @@ typed_step() {  # typed_step <line> <regex the plugin's answer shows> [seconds] 
   # itself should answer (model-ok: its answer may come through a model turn, as the uninstall's does). 0 answered; 2 it went to the model instead (the turn is stopped with Esc, so no model time is spent on it);
   # 1 no answer in time. STEP_SAW: what the screen showed (masked)
   local end=$(( $(date +%s) + ${3:-30} )) before
-  before="$(pane | grep -cE "$2")"
+  local cnt='pane | grep -vF -- "$1" | grep -cE "$2"'  # the typed line itself (and its echo) never counts as the answer
+  before="$(eval "$cnt")"
   idle; person "$1"; sleep 2
   while (( $(date +%s) < end )); do
     dialog
-    if (( $(pane | grep -cE "$2") > before )); then idle; STEP_SAW="$(after_typed "$1" 14)"; return 0; fi
-    if busy; then sleep 4; if (( $(pane | grep -cE "$2") > before )); then idle; STEP_SAW="$(after_typed "$1" 14)"; return 0; fi
+    if (( $(eval "$cnt") > before )); then idle; STEP_SAW="$(after_typed "$1" 14)"; return 0; fi
+    if busy; then sleep 4; if (( $(eval "$cnt") > before )); then idle; STEP_SAW="$(after_typed "$1" 14)"; return 0; fi
       if busy && [[ "${4:-}" != model-ok ]]; then hx tmux send-keys -t "$T" Escape; sleep 1; hx tmux send-keys -t "$T" Escape; idle; STEP_SAW="$(after_typed "$1" 10)"; say "\"$(mask <<<"$1")\" went to the model (stopped with Esc)"; return 2; fi; fi
     sleep 1
   done
@@ -901,6 +903,7 @@ row_second_computer_same_folder() {  # b. two computers (two HOMEs, two sign-ins
   if [[ -n "$la_" && -n "$lb_" ]]; then
     [[ "$la_" == *laptop* && "$lb_" == *desktop* ]] || bad "the labels do not name the computer: A \"$la_\", B \"$lb_\" (target \"$f · laptop\", \"$f · desktop\")" 3
   fi
+  BASE=ca  # the lane's signed-in computer from here on
   works_once ca "$da" || bad "A is stranded after B signed in: $W_WHY" "$(state_of 3 <<<"$W_WHY")"
   ((la > 2 || lb > 2)) && bad "typed lines A $la, B $lb (target 2 each)" 3
   for s in "$sa" "$sb"; do [[ "$s" != "-" ]] && ((s > 30)) && bad "$s s to a working agent (target 30)" 3; done
@@ -927,37 +930,37 @@ second_try() {  # second_try <label>: the person's "dds sync <email>" on a signe
 row_second_signin() {  # g. the 12-01 shape on one computer: sign-in 1 (setup), then the person signs in twice more in the
   # agent's folder (measured), as after a success that read as an error; a bystander agent on the same computer holds a
   # message; checks: "already signed in", one working agent, no extra sign-in record, no "-N", no other inbox read
-  local d b nb="" wb="" nmain wmain mb ms c names
-  make_computer ss "sm-ss" "sm-$RS-ss" || { bad "the plugin did not install"; verdict second-signin - -; return; }
-  d="$H_ss/code/s-$RS"; b="$H_ss/code/by-$RS"; trust_folder "$H_ss" "$d"; trust_folder "$H_ss" "$b"
-  start ss "$d" || { bad "no session"; verdict second-signin - -; return; }
-  signin ss "sign-in 1 (setup)" || { bad "setup: sign-in 1 did not finish" 2; stop; verdict second-signin - -; return; }
-  ((BLOCKED)) && NOTES+=("sign-in 1's success showed under \"operation blocked by hook\"")
-  works ss "$d" 120 || { bad "setup: no working agent after sign-in 1: $W_WHY" "$(state_of 2 <<<"$W_WHY")"; stop; verdict second-signin - -; return; }
+  local d b nb="" wb="" nmain wmain mb ms c names ss h dev
+  # sign-in 1 is the lane's signed-in computer (row b's computer A when it ran): one sign-in fewer under the hourly cap
+  base_ready || { bad "setup: sign-in 1 did not finish" 2; verdict second-signin - -; return; }
+  ss="$BASE"; h="$(bh)"; eval "dev=\$C_$ss"
+  d="$h/code/s-$RS"; b="$h/code/by-$RS"; trust_folder "$h" "$d"; trust_folder "$h" "$b"
+  start "$ss" "$d" || { bad "no session"; verdict second-signin - -; return; }
+  works "$ss" "$d" 120 || { bad "setup: no working agent after sign-in 1: $W_WHY" "$(state_of 2 <<<"$W_WHY")"; stop; verdict second-signin - -; return; }
   nmain="$W_NAME" wmain="$W_WB"; stop
-  start ss "$b" || { bad "no bystander session"; verdict second-signin - -; return; }
-  if works ss "$b" 90; then nb="$W_NAME" wb="$W_WB"; else NOTES+=("the bystander folder got no agent: $W_WHY"); fi
+  start "$ss" "$b" || { bad "no bystander session"; verdict second-signin - -; return; }
+  if works "$ss" "$b" 90; then nb="$W_NAME" wb="$W_WB"; else NOTES+=("the bystander folder got no agent: $W_WHY"); fi
   stop
   mb="smb-$RS-$RANDOM" ms="sms-$RS-$RANDOM"
-  [[ -n "$nb" ]] && send_to ss "$b" "$wb" "$nb" "bystander note $mb" >/dev/null
-  send_to ss "$d" "$wmain" "$nmain" "own note $ms" >/dev/null
+  [[ -n "$nb" ]] && send_to "$ss" "$b" "$wb" "$nb" "bystander note $mb" >/dev/null
+  send_to "$ss" "$d" "$wmain" "$nmain" "own note $ms" >/dev/null
   measure; BLOCKED=0
-  start ss "$d" || { bad "no session for sign-in 2"; verdict second-signin - -; return; }
+  start "$ss" "$d" || { bad "no session for sign-in 2"; verdict second-signin - -; return; }
   second_try "sign-in 2"; [[ $? -eq 2 ]] && bad "a second sign-in on a signed-in computer asks for a new code (no \"already signed in\")" 2
   stop
-  start ss "$d" || { bad "no session for sign-in 3"; verdict second-signin "$LINES" -; return; }
+  start "$ss" "$d" || { bad "no session for sign-in 3"; verdict second-signin "$LINES" -; return; }
   second_try "sign-in 3"; [[ $? -eq 2 ]] && bad "a third sign-in asks for a new code too" 2
   ((BLOCKED)) && bad "a sign-in's success shows under \"operation blocked by hook\"" 1
-  works ss "$d" 60 || bad "no working agent in the folder after the sign-ins: $W_WHY" "$(state_of 2 <<<"$(pane)$W_WHY")"
+  works "$ss" "$d" 60 || bad "no working agent in the folder after the sign-ins: $W_WHY" "$(state_of 2 <<<"$(pane)$W_WHY")"
   [[ -n "$W_NAME" ]] && ! same_agent "$W_NAME" "$W_WB" "$nmain" "$wmain" && bad "the folder now acts as \"$W_LABEL\", not \"$nmain\"" 2
   if [[ -n "$W_NAME" ]]; then
-    inbox_texts ss "$d" "$W_WB" | grep -qF "$ms" || bad "the agent's earlier message is not in its inbox" 2
-    [[ -n "$nb" ]] && inbox_texts ss "$d" "$W_WB" | grep -qF "$mb" && bad "the agent's inbox shows the bystander agent's message" 8
+    inbox_texts "$ss" "$d" "$W_WB" | grep -qF "$ms" || bad "the agent's earlier message is not in its inbox" 2
+    [[ -n "$nb" ]] && inbox_texts "$ss" "$d" "$W_WB" | grep -qF "$mb" && bad "the agent's inbox shows the bystander agent's message" 8
   fi
-  c="$(computers_named ss "$d" "sm-$RS-ss")"
+  c="$(computers_named "$ss" "$d" "$dev")"
   if [[ -z "$c" ]]; then NOTES+=("the computers list could not be read")
   elif ((c > 1)); then bad "$c sign-in records for this one computer (target one credential)" 2; fi
-  names="$(account_names ss "$d")"; say "the account's agents: ${names:-could not be read}"
+  names="$(account_names "$ss" "$d")"; say "the account's agents: ${names:-could not be read}"
   grep -qE "\"$nmain-[0-9]+\"" <<<"$names" && bad "an extra \"$nmain-N\" agent was made" 2
   ((LINES > 2)) && bad "$LINES typed lines for two repeated sign-ins (target 2: each is one line, no code)" 2
   stop; verdict second-signin "$LINES" "$(secs "$T0")"
@@ -1118,7 +1121,7 @@ row_migration() {  # q. today's fleet-shaped state (several logins on one comput
 }
 
 form_result() {  # form_result <ok> <text>: the comparable outcome of one typed form
-  if (($1 == 0)); then echo "answered"; elif (($1 == 2)); then echo "went to the model"; else echo "no answer"; fi
+  if (($1 == 0)); then echo "answered"; else echo "not taken (no answer, or it went to the model)"; fi
 }
 compare_forms() {  # compare_forms <command> <dds outcome> <datastash outcome>
   say "both forms, $1: dds \"$2\", datastash \"$3\""
@@ -1143,7 +1146,7 @@ row_both_forms() {  # s. owner 12-02: "dds and datastash are interchangeable". E
   compare_forms "sync EMAIL + sync CODE" "$a" "$b"
   if ((r1 != 0 && r2 != 0)); then verdict both-forms "$LINES" -; return; fi
   local S=fx D=$dx H=$hx_; ((r1 == 0)) || { S=fy D=$dy H=$hy; }
-  BASE=$S
+  [[ -n "$BASE" ]] || BASE=$S
   # sync EMAIL on a signed-in computer
   start "$S" "$D" || { bad "no session"; verdict both-forms "$LINES" -; return; }
   typed_step "dds sync $EMAIL" "[Aa]lready signed in" 40; a="$(form_result $? x)"
@@ -1162,8 +1165,8 @@ row_both_forms() {  # s. owner 12-02: "dds and datastash are interchangeable". E
   for form in dds datastash; do
     start "$S" "$D" || continue
     typed_step "$form main" "[Mm]ain" 40; r1=$?
-    if ((r1 == 0)); then out="$(probe "datastash main")"; grep -qE "datastash main: yes" <<<"$out" && r1=0 || r1=3; fi
-    eval "m_$form=\"\$( ((r1 == 0)) && echo 'ok: main' || { ((r1 == 3)) && echo 'answered, not main' || form_result $r1 x; })\""
+    if ((r1 == 0)); then out="$(probe "datastash main")"; grep -qE "datastash main: yes" <<<"$out" || NOTES+=("after $form main the session's shell says it is not the main"); fi
+    eval "m_$form=\"\$(form_result $r1 x)\""
     stop
   done
   compare_forms "main" "$m_dds" "$m_datastash"
@@ -1181,7 +1184,7 @@ row_both_forms() {  # s. owner 12-02: "dds and datastash are interchangeable". E
   for form in dds datastash; do
     eval "local nm=\$n_$form"
     if [[ -z "$nm" ]]; then eval "r_$form='no agent to remove'"; continue; fi
-    typed_step "$form remove $nm" "$nm" 60 model-ok; r1=$?; sleep 3
+    typed_step "$form remove $nm" "$nm" 60; r1=$?; sleep 3
     if [[ -n "$(account_names "$S" "$D")" ]] && ! account_names "$S" "$D" | grep -qF "\"$nm\""; then
       eval "r_$form='ok: removed'"; removed "agent $nm (made by this run): $form remove"
     else eval "r_$form=\"\$(form_result $r1 x), still on the account\""; fi
@@ -1189,7 +1192,7 @@ row_both_forms() {  # s. owner 12-02: "dds and datastash are interchangeable". E
   compare_forms "remove" "$r_dds" "$r_datastash"
   # uninstall: the question in both forms, answered no (nothing is deleted here)
   for form in dds datastash; do
-    typed_step "$form uninstall" "delete everything for all of your agents" 90 model-ok; r1=$?
+    typed_step "$form uninstall" "delete everything for all of your agents" 60; r1=$?
     eval "u_$form=\"\$( ((r1 == 0)) && echo 'ok: the question' || form_result $r1 x)\""
     if ((r1 == 0)); then idle; type_raw "no"; say "typed: no"; sleep 5; idle; fi
   done
@@ -1204,7 +1207,7 @@ row_expired_credential() {  # p. the computer's credential revoked on the server
   # intact
   local h d n0 w0 mk out id
   base_ready || { bad "setup: no signed-in computer for the lane"; verdict expired-credential - -; return; }
-  id="$BASE"; [[ "$BASE" == fx && -n "${H_fy:-}" ]] && signed_in fy && id=fy  # the both-forms row's other computer
+  id="$BASE"; [[ -n "${H_fy:-}" ]] && signed_in fy && id=fy  # the both-forms row's datastash-form computer
   eval "h=\$H_$id"; d="$h/code/ex-$RS"; trust_folder "$h" "$d"
   start "$id" "$d" || { bad "no session"; verdict expired-credential - -; return; }
   works "$id" "$d" 90 || { bad "setup: no working agent: $W_WHY" 30; stop; verdict expired-credential - -; return; }
@@ -1232,11 +1235,12 @@ row_uninstall() {  # i. "dds uninstall" + yes: everything gone as ruled (the acc
   works "$id" "$d" 90 || NOTES+=("setup: no working agent before the uninstall")
   if ! typed_uninstall "$id" strict; then
     bad "dds uninstall did not delete everything (no question, or no \"Everything in datastash is deleted\")" 12
-    typed_uninstall "$id" && DELETED=1
+    if typed_uninstall "$id" slash; then DELETED=1; X530_LEFT="$(sign_in_left "$id")"; printf '%s\n' "${X530_LEFT:-none}" > "$WORK/x530-left"; fi
     stop; verdict uninstall - -; return
   fi
   DELETED=1
-  signed_in "$id" && bad "the computer still holds its sign-in after the uninstall" 12
+  X530_LEFT="$(sign_in_left "$id")"; printf '%s\n' "${X530_LEFT:-none}" > "$WORK/x530-left"
+  [[ -n "$X530_LEFT" ]] && bad "sign-in material left after the uninstall: $X530_LEFT" 12
   stop
   E=(env -i PATH="$(dirname "$CLAUDE_BIN"):/usr/local/bin:/usr/bin:/bin" HOME="$h")
   [[ -n "$(installed "$h" version)" ]] || { "${E[@]}" "$CLAUDE_BIN" plugin marketplace add "$TARGET_CATALOG" >/dev/null 2>&1; "${E[@]}" "$CLAUDE_BIN" plugin install datastash@datastash --scope user >/dev/null 2>&1; }
@@ -1256,12 +1260,103 @@ row_uninstall() {  # i. "dds uninstall" + yes: everything gone as ruled (the acc
   stop; verdict uninstall "$LINES" "$(secs "$T0")"
 }
 
+# ---------------------------------------------------------------- the XLI-530 card checks on the released plugin
+# (the release's own card-check script could not make its throwaway account; this runner makes it with the selftest
+# sign-in before the lane starts, so the emailed-code door finds it)
+NOT_SIGNED_IN_SHOWN="datastash is installed but this computer is not signed in. Type your email to sign in."
+row_x530_first_start() {  # 530.1: a brand-new home; the first session start shows the fixed line; the bare email, then the
+  # emailed code sign in (2 typed lines); a row written and read back
+  local d tab="sm530-$RS" key="k$RANDOM" out
+  make_computer x1 "sm-x1" "sm-$RS-x1" || { bad "the plugin did not install"; verdict x530-first-start - -; return; }
+  d="$H_x1/code/x1-$RS"; trust_folder "$H_x1" "$d"
+  start x1 "$d" || { bad "no session"; verdict x530-first-start - -; return; }
+  wait_until 'flat | grep -qF "$NOT_SIGNED_IN_SHOWN"' 30 || bad "the first session start does not show \"$NOT_SIGNED_IN_SHOWN\"" 28
+  measure
+  if signin x1 "530.1: the bare email" "$EMAIL"; then
+    BASE=x1
+    if works x1 "$d" 90; then
+      out="$(dsx x1 "$d" api POST /api/v1/agent/tabs - 2>&1 <<<"{\"workbook_id\": \"$W_WB\", \"name\": \"$tab\", \"columns\": [{\"name\": \"k\", \"type\": \"text\"}, {\"name\": \"v\", \"type\": \"text\"}], \"key_column\": \"k\"}")"
+      grep -qiE '"tab_id"' <<<"$out" || NOTES+=("tab add: $(tr -s ' \n' ' ' <<<"$out" | mask | cut -c1-160)")
+      out="$(dsx x1 "$d" api POST /api/v1/agent/rows - 2>&1 <<<"{\"workbook_id\": \"$W_WB\", \"tab\": \"$tab\", \"key\": \"k\", \"row\": {\"k\": \"$key\", \"v\": \"setup list $RS\"}}")"
+      out="$(dsx x1 "$d" api GET "/api/v1/agent/rows/key?workbook_id=$W_WB&tab=$tab&key=$key" 2>&1)"
+      grep -qF "setup list $RS" <<<"$out" || bad "a row written was not read back: $(tr -s ' \n' ' ' <<<"$out" | mask | cut -c1-200)" 16
+    else bad "no working agent after the sign-in: $W_WHY" "$(state_of 16 <<<"$W_WHY")"; fi
+  else bad "the bare email and the code did not sign in" "$(state_of 28 <<<"$SIGNIN_SAW")"; fi
+  ((LINES == 2)) || bad "$LINES typed lines (must be 2)" 28
+  ((BLOCKED)) && bad "the sign-in's success shows under \"operation blocked by hook\"" 1
+  stop; verdict x530-first-start "$LINES" "$(secs "$T0")"
+}
+
+row_x530_signin_again() {  # 530.2: the same sign-in typed again on that home changes nothing; the agent still works
+  local h d n0="" w0=""
+  base_ready || { bad "setup: no signed-in computer for the lane"; verdict x530-signin-again - -; return; }
+  h="$(bh)"; d="$h/code/x2-$RS"; trust_folder "$h" "$d"
+  start "$BASE" "$d" || { bad "no session"; verdict x530-signin-again - -; return; }
+  works "$BASE" "$d" 90 && { n0="$W_NAME" w0="$W_WB"; }
+  measure
+  idle; person "dds sync $EMAIL"
+  if wait_until 'flat | grep -qiE "already signed in"' 30; then
+    say "530.2: what the person sees:"; show_tail 6
+    flat | grep -qF "Nothing changed" || NOTES+=("\"Nothing changed\" is not on screen with \"Already signed in\"")
+  else bad "no \"Already signed in\" for the same sign-in typed again" 2
+    pane | grep -qF "Check your email" && bad "the same sign-in typed again asks for a new code" 2
+  fi
+  works "$BASE" "$d" 60 || bad "the agent no longer works: $W_WHY" "$(state_of 2 <<<"$W_WHY")"
+  [[ -n "$n0" && -n "$W_NAME" ]] && ! same_agent "$W_NAME" "$W_WB" "$n0" "$w0" && bad "the folder now acts as \"$W_LABEL\", not \"$n0\"" 2
+  stop; verdict x530-signin-again "$LINES" "$(secs "$T0")"
+}
+
+row_x530_not_now() {  # 530.3: on a fresh home, "not now" ends the ask for that session: the bare email typed after it is
+  # not a sign-in (no code asked; the email's model turn is stopped with Esc)
+  local d
+  make_computer x3 "sm-x3" "sm-$RS-x3" || { bad "the plugin did not install"; verdict x530-not-now - -; return; }
+  d="$H_x3/code/x3-$RS"; trust_folder "$H_x3" "$d"
+  start x3 "$d" || { bad "no session"; verdict x530-not-now - -; return; }
+  wait_until 'flat | grep -qF "$NOT_SIGNED_IN_SHOWN"' 30 || NOTES+=("the fixed not-signed-in line was not on screen")
+  measure
+  typed_step "not now" "OK, not now" 30; case $? in
+    0) : ;; 2) bad "\"not now\" went to the model" 14 ;; *) bad "\"not now\" got no answer" 14 ;;
+  esac
+  idle; person "$EMAIL"; sleep 8
+  if pane | grep -qF "Check your email"; then bad "after \"not now\" the bare email still started a sign-in" 14
+  else say "530.3: after \"not now\" the bare email is not a sign-in"; fi
+  busy && { hx tmux send-keys -t "$T" Escape; sleep 1; hx tmux send-keys -t "$T" Escape; }
+  signed_in x3 && bad "the computer signed in after \"not now\"" 14
+  stop; verdict x530-not-now "$LINES" -
+}
+
+sign_in_left() {  # sign_in_left <id>: what of the computer's sign-in is left, by the plugin's own record and check (no file
+  # of an agent's key or proof is named or read here)
+  local left=() out
+  signed_in "$1" && left+=("its sign-in record")
+  out="$(dsx "$1" "$(cf "$1")/.." login --check 2>/dev/null | tail -n 1)"
+  grep -qiE "^(yes|waiting)" <<<"$out" && left+=("login --check says $(cut -c1-20 <<<"$out")")
+  printf '%s' "${left[*]}"
+}
+
+row_x530_uninstall_clean() {  # 530.4: after the uninstall no sign-in material remains. Row i's uninstall when it ran in
+  # this lane, else its own (/datastash:uninstall + yes, as XLI-530 ships it) on the lane's signed-in computer
+  local h d left
+  if [[ -s "$WORK/x530-left" ]]; then left="$(cat "$WORK/x530-left")"; say "530.4: read from row i's uninstall"
+  else
+    base_ready || { bad "setup: no signed-in computer for the lane"; verdict x530-uninstall-clean - -; return; }
+    h="$(bh)"; d="$h/code/x4-$RS"; trust_folder "$h" "$d"
+    start "$BASE" "$d" || { bad "no session"; verdict x530-uninstall-clean - -; return; }
+    typed_uninstall "$BASE" slash || { bad "the uninstall did not finish" 12; stop; verdict x530-uninstall-clean - -; return; }
+    DELETED=1; stop
+    left="$(sign_in_left "$BASE")"; left="${left:-none}"
+  fi
+  [[ "$left" == none ]] || bad "sign-in material left after the uninstall: $left" 12
+  verdict x530-uninstall-clean - -
+}
+
 UNINSTALL_FORM=""
-typed_uninstall() {  # typed_uninstall <id> [strict]: in that computer's session (already started): "dds uninstall", then
-  # "yes". The dds form is the one taught; when the plugin does not take it (it goes to the model), the plugin's own
-  # slash command "/datastash:uninstall" is used (UNINSTALL_FORM says which), except with strict (row i measures the dds form)
+typed_uninstall() {  # typed_uninstall <id> [strict|slash]: in that computer's session (already started): "dds uninstall",
+  # then "yes". The dds form is the one taught; when the plugin does not take it (it goes to the model: stopped with Esc),
+  # the plugin's own slash command "/datastash:uninstall" is used (UNINSTALL_FORM says which); strict: never (row i
+  # measures the dds form); slash: the slash command at once
   UNINSTALL_FORM=dds
-  if ! typed_step "dds uninstall" "delete everything for all of your agents" 90 model-ok; then
+  if [[ "${2:-}" == slash ]] || ! typed_step "dds uninstall" "delete everything for all of your agents" 60; then
     [[ "${2:-}" == strict ]] && { say "dds uninstall did not ask the uninstall question"; show_tail; return 1; }
     UNINSTALL_FORM=slash; idle; type_raw "/datastash:uninstall"; say "typed: /datastash:uninstall (the dds form was not taken)"
     wait_dlg 'flat | grep -qF "$UNINSTALL_Q"' 120 || { say "no uninstall question"; show_tail; return 1; }

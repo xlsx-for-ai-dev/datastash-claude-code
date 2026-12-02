@@ -71,6 +71,14 @@ ROWS = [
      "0 lines; a working agent <= 30 s in a project folder, in the home folder, and over a stale or refused credential", "30"),
     ("migration", "c", "linux", "q. Migration (adopt dry run on a fleet-shaped copy)",
      "migration dry run maps every agent and changes nothing; then the switch keeps every inbox", "2"),
+    # the four XLI-530 card checks on the released plugin (coordinator 12-02: the release's own check script could not
+    # make its throwaway account); 530.4 reads row i's uninstall, so it runs after it in the same lane
+    ("x530-first-start", "d", "linux", "530.1 Brand-new home: the first-start line, bare email + code",
+     "the first session start shows the not-signed-in line; the bare email, then the code sign in; 2 typed lines; a row written and read back", "28"),
+    ("x530-not-now", "d", "linux", "530.3 \"not now\" ends the ask for that session",
+     "\"OK, not now\"; a bare email typed after it is not a sign-in", "14"),
+    ("x530-signin-again", "d", "linux", "530.2 The same sign-in typed again",
+     "\"Already signed in ... Nothing changed.\"; no new code; the agent still works", "2"),
     ("both-forms", "d", "linux", "s. dds and datastash forms (owner 12-02)",
      "every typed command gives the same result typed as dds ... and as datastash ... (sync EMAIL, sync CODE, install, "
      "status, main, remove, uninstall; and the command in the session's shell)", "10"),
@@ -78,6 +86,8 @@ ROWS = [
      "2 lines; the same agents, their inboxes intact", "30"),
     ("uninstall", "d", "linux", "i. Uninstall (dds uninstall)",
      "everything gone as ruled; reinstall is 2 lines and a new account works", "12"),
+    ("x530-uninstall-clean", "d", "linux", "530.4 After the uninstall no sign-in material remains",
+     "no sign-in record and the plugin's login check says no", "12"),
     ("fresh-mac", "m", "mac", "r1. Fresh Mac user", "2 lines, a working agent <= 30 s", "28"),
     ("laptop-sleep", "m", "mac", "r2. Laptop sleep / network change", "0 lines; the agent works on wake <= 60 s", "30"),
 ]
