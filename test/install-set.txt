@@ -42,3 +42,4 @@ test_xli515.py
 test_xli521.py
 test_xli530.py
 test_command_table.py
+test_xli556.py

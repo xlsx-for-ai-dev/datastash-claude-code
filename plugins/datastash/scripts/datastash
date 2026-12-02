@@ -714,7 +714,7 @@ def signed_in():
     return refresh_token() is not None
 
 
-def _save_login(refresh, access, expires_in, answer_key=None, grant_id=None):
+def _save_login(refresh, access, expires_in, answer_key=None, grant_id=None, computer=False):
     ensure_dirs()
     _drop(SIGNED_OUT_FILE)  # XLI-419: signed in again
     forget_answer_key()  # a new login (a new grant): an earlier login's answer key is no use any more
@@ -725,7 +725,9 @@ def _save_login(refresh, access, expires_in, answer_key=None, grant_id=None):
         write_private(LOGIN_REFRESH_FILE, _key_file_text(refresh))  # XLI-419 exposure #2
         store = "file"
     # A new login (a new grant at datastash): its own id, so agents registered on an earlier login are dropped here.
-    write_private(LOGIN_FILE, json.dumps({"store": store, "at": int(time.time()), "login_id": _new_login_id()}))
+    write_private(LOGIN_FILE, json.dumps(dict({"store": store, "at": int(time.time()), "login_id": _new_login_id()},
+                                              **({"computer": True} if computer else {}))))  # XLI-556
+    _drop(LOGIN_PREVIOUS_FILE)  # XLI-556: the earlier sign-in is named by this one from now on
     _save_access(access, expires_in)
     try:
         save_answer_key(answer_key, grant_id)  # XLI-310 item 2: given once with the first tokens
@@ -777,6 +779,10 @@ def _save_access(access, expires_in):
 
 
 def _forget_login():
+    try:
+        keep_previous(refresh_token())  # XLI-556: the next sign-in names this computer's grant again
+    except Exception:  # noqa: BLE001  never in the way of a sign-out
+        pass
     _keychain_del()
     forget_answer_key()
     _forget_enrolled()  # agents registered on this login wait for it no more
@@ -813,6 +819,8 @@ def _store_refresh(refresh):
         if where != "file":
             rec = read_json(LOGIN_FILE, {})
             keep = {"login_id": rec["login_id"]} if isinstance(rec.get("login_id"), str) else {}
+            if rec.get("computer") is True:
+                keep["computer"] = True  # XLI-556: still the computer credential
             write_private(LOGIN_FILE, json.dumps({"store": "file", "at": int(time.time()), **keep}))
         return True
     except OSError:
@@ -1028,6 +1036,230 @@ def die(msg, code=1):
     sys.exit(code)
 
 
+# ------------------------------------------------------------------ the computer's one sign-in (XLI-556 part 1)
+# Server XLI-547/548 (live): the typed email + code (or a fleet key) signs the COMPUTER in once; every call then sends that
+# sign-in plus DDS-Folder (the folder) and DDS-Session (the Claude Code session), and datastash works out the agent from
+# account + computer + folder (made on its first call; no register, key or approval). A sign-in this plugin version made
+# is recorded as the computer's credential (login.json "computer": true); with it, the dds command, the connector and the
+# listener use this path. The per-agent key code stays as it is (XLI-556 part 2 deletes it). The person's "datastash main"
+# folder and a marked main session send no folder header, so they stay the person's, exactly as before (XLI-557 adds dds
+# main's server mark). Every new sign-in sends the computer's earlier sign-in (previous_refresh_token: current, or the
+# one kept when it was signed out), so datastash keeps one sign-in per computer (same grant, same agents).
+LOGIN_PREVIOUS_FILE = os.path.join(CONF, "login.previous")  # the earlier sign-in's refresh token (mode 600), never sent elsewhere
+FOLDER_HEADER = "DDS-Folder"
+SESSION_HEADER = "DDS-Session"
+DDS_SESSION_RE = r"[A-Za-z0-9._:-]{8,128}"
+COMPUTER_SESSIONS = "computer-session-"  # STATE/computer-session-<pid>-<start>.json: {sid, folder} of a Claude Code process
+
+
+def computer_cred():
+    """True when this computer's sign-in is the computer credential (made by this plugin's email code or fleet key on
+    1.0.97 or later) and is still recorded. Cheap: one private file read, no keychain call."""
+    rec = read_json(LOGIN_FILE, {})
+    return rec.get("store") in ("keychain", "file") and rec.get("computer") is True
+
+
+def previous_refresh():
+    """The computer's earlier sign-in to name in a new one: the current refresh token, else the one kept when this
+    computer was signed out. None when there is none. Never printed."""
+    try:
+        return refresh_token() or _read_key_file(LOGIN_PREVIOUS_FILE, REFRESH_RE, PERSON_SLUG)
+    except Exception:  # noqa: BLE001  never in the way of a sign-in
+        return None
+
+
+def keep_previous(rt):
+    """Keeps a refresh token that is about to be dropped, only so the next sign-in names this computer's grant."""
+    if not (isinstance(rt, str) and re.fullmatch(REFRESH_RE, rt)):
+        return
+    try:
+        ensure_dirs()
+        write_private(LOGIN_PREVIOUS_FILE, _key_file_text(rt))
+    except (OSError, GoneError):
+        pass
+
+
+def with_previous(body):
+    """body plus previous_refresh_token when the computer has an earlier sign-in."""
+    prev = previous_refresh()
+    return dict(body, previous_refresh_token=prev) if prev else body
+
+
+_FOLDER_KEYS = {}
+
+
+def folder_key(project):
+    """The folder an agent is: inside a git repo, its main checkout's root (a worktree or a subfolder is the repo's
+    agent); else the folder itself. A real path, or None."""
+    if not isinstance(project, str) or not project:
+        return None
+    here = os.path.realpath(project)
+    if here in _FOLDER_KEYS:
+        return _FOLDER_KEYS[here]
+    out = here
+    common = _git(here, "rev-parse", "--path-format=absolute", "--git-common-dir")  # the plugin's one git helper
+    if common and os.path.basename(common.rstrip("/")) == ".git":
+        out = os.path.realpath(os.path.dirname(common.rstrip("/")))
+    _FOLDER_KEYS[here] = out
+    return out
+
+
+def folder_header_value(folder):
+    """DDS-Folder's value: the absolute path, percent-encoded as encodeURIComponent does (the server decodes it)."""
+    return urllib.parse.quote(folder, safe="-_.!~*'()")
+
+
+def computer_headers(project, sid):
+    """The folder and session headers for a call from project (a folder) in session sid. {} in the person's "datastash
+    main" folder (the person's, as before) or with no folder."""
+    if not project or main_root(project) is not None:
+        return {}
+    fk = folder_key(project)
+    if not fk:
+        return {}
+    head = {FOLDER_HEADER: folder_header_value(fk)}
+    if isinstance(sid, str) and re.fullmatch(DDS_SESSION_RE, sid):
+        head[SESSION_HEADER] = sid
+    return head
+
+
+class ComputerCall:
+    """The credential of one call on the computer's sign-in: http() sends the sign-in's live token plus these headers."""
+
+    def __init__(self, project, sid):
+        self.headers = computer_headers(project, sid)
+
+    def __repr__(self):  # never a token in a log or a traceback
+        return "ComputerCall()"
+
+
+def _proc_map_path(proc):
+    return os.path.join(STATE, f"{COMPUTER_SESSIONS}{int(proc[0])}-{re.sub(r'[^A-Za-z0-9]', '_', str(proc[1]))[:40]}.json")
+
+
+def note_session_folder(inp, project):
+    """SessionStart: records this Claude Code process's session id and folder, so its connector's helper (which Claude
+    Code runs with no folder) sends the right folder and session headers."""
+    if not computer_cred():
+        return
+    me = this_session(inp)
+    if me["proc"] is None or not project:
+        return
+    try:
+        ensure_dirs()
+        write_private(_proc_map_path(me["proc"]), json.dumps(
+            {"sid": me["sid"], "folder": os.path.realpath(project), "at": int(time.time())}))
+    except (OSError, GoneError):
+        pass
+
+
+def helper_computer_headers():
+    """token --header on the computer credential: the folder and session headers of the Claude Code process that runs
+    this helper (from its SessionStart record), else of CLAUDE_PROJECT_DIR; {} when neither is known."""
+    chain = _claude_chain()
+    rec = read_json(_proc_map_path(chain[0]), None) if chain else None
+    if isinstance(rec, dict) and isinstance(rec.get("folder"), str) and os.path.isabs(rec["folder"]):
+        return computer_headers(rec["folder"], rec.get("sid"))
+    project = os.environ.get("CLAUDE_PROJECT_DIR")
+    return computer_headers(project, os.environ.get("CLAUDE_CODE_SESSION_ID")) if project else {}
+
+
+def computer_agent(project):
+    """The listener's local record for this folder's agent on the computer credential (state and lock only; the agent
+    itself is datastash's): {slug, name, workbook_id, computer}."""
+    fk = folder_key(project)
+    h = hashlib.sha256(fk.encode()).hexdigest()[:16]
+    return {"slug": f"c-{h}", "name": os.path.basename(fk) or "/", "workbook_id": None, "computer": fk}
+
+
+def computer_workbook(call):
+    """The account's agent workbook for a folder agent (its inbox lives there), by one connector call on the computer's
+    sign-in (ledger_workbook_list; datastash makes the free one on a folder agent's first tool call). None when it
+    can't be told."""
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "ledger_workbook_list", "arguments": {}}}
+    _st, _ct, text = http("POST", "/mcp", key=call, body=body, timeout=30, accept="application/json, text/event-stream")
+    try:
+        got = json.loads(json.loads(text)["result"]["content"][0]["text"])
+    except (ValueError, KeyError, IndexError, TypeError):
+        return None
+    for w in got.get("workbooks") or [] if isinstance(got, dict) else []:
+        if isinstance(w, dict) and w.get("agent_workbook") is True and isinstance(w.get("workbook_id"), str) \
+                and re.fullmatch(GRANT_ID_RE, w["workbook_id"].lower()):
+            return w["workbook_id"].lower()
+    return None
+
+
+COMPUTER_LISTEN_WAIT = 25  # seconds per long poll
+COMPUTER_STANDBY_SECONDS = 30  # a second session in the same folder checks this often whether the listener is free
+
+
+def computer_listen(inp, project, me, printer=None):
+    """The listener on the computer credential: long-polls this folder's agent's inbox (the sign-in plus the folder and
+    session headers) and wakes the session (exit 2) on new messages, paced as the agent listener is. One listener per
+    folder on this computer: another session in the same folder waits beside it and takes over when it ends."""
+    if main_root(project) is not None or is_main_session(me):
+        return 0
+    agent = computer_agent(project)
+    s, sid = agent["slug"], str(inp.get("session_id") or "")
+    parent = _session_pid() if printer is None else None
+    lock = _take_listener_lock(s, sid)
+    while lock is None:
+        if printer is not None:
+            printer(f'datastash: a listener for "{disp(agent["name"])}" is already running here; no watch needed.')
+            return 0
+        _sleep(COMPUTER_STANDBY_SECONDS, parent)
+        if parent is not None and not _parent_alive(parent):
+            return 0
+        lock = _take_listener_lock(s, sid)
+    try:
+        log(s, f"listen: computer sign-in, session={sid[:8]}")
+        backoff = BACKOFF_START
+        wait = 0
+        while True:
+            if parent is not None and not _parent_alive(parent):
+                return 0
+            if not computer_cred():
+                log(s, "listen: no computer sign-in here any more; stops")
+                return 0
+            try:
+                if agent["workbook_id"] is None:  # the inbox lives in the account's agent workbook
+                    agent["workbook_id"] = computer_workbook(ComputerCall(project, sid))
+                    if agent["workbook_id"] is None:
+                        raise ApiError(404, {"error": "no_agent_workbook"})
+                cur = load_state(agent).get("cursor")
+                items, nxt, more = fetch_page(agent, ComputerCall(project, sid), cur, wait,
+                                              timeout=wait + 20 if wait else 20)
+            except ApiError as e:
+                log(s, f"listen: HTTP {e.status} {e.body.get('error') or ''}; waits {int(backoff)}s")
+                _sleep(backoff, parent)
+                backoff = min(backoff * 2, BACKOFF_MAX)
+                continue
+            except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
+                _sleep(backoff, parent)
+                backoff = min(backoff * 2, BACKOFF_MAX)
+                continue
+            backoff = BACKOFF_START
+            apply_page(agent, cur, items, nxt, more)
+            if more:
+                wait = 0
+                continue
+            st = load_state(agent)
+            ids = [i for i in st["new"] if i not in set(st["announced"])]
+            if ids and time.time() - (st.get("last_wake") or 0) >= WAKE_MIN_SECONDS:
+                now = time.time()
+                line = wake_text(agent, len(ids), ids)
+                announce_ids(agent, ids, now)
+                if printer is not None:
+                    printer(line)
+                else:
+                    print(line, file=sys.stderr)
+                    sys.stderr.flush()
+                    return 2
+            wait = COMPUTER_LISTEN_WAIT
+    finally:
+        os.close(lock)
+
+
 # ------------------------------------------------------------------ http
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -1054,6 +1286,11 @@ def http(method, path, key=None, body=None, form=None, timeout=40, accept="appli
     elif body is not None:
         data = json.dumps(body).encode()
         headers["Content-Type"] = "application/json"
+    if isinstance(key, ComputerCall):  # XLI-556: the computer's sign-in plus the folder and session headers
+        headers.update(key.headers)
+        key = login_token()
+        if key is None:
+            raise ApiError(401, {"error": "signed_out", "message": "this computer is not signed in to datastash"})
     if key is not None:
         headers["Authorization"] = "Bearer " + key
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
@@ -3284,6 +3521,10 @@ def cmd_check(_args):
             joined = fleet_join()
         except Exception:  # noqa: BLE001  never in the session's way
             joined = None
+        try:  # XLI-556: the connector's helper finds this session's folder and session from this record
+            note_session_folder(inp, project_of(inp))
+        except Exception:  # noqa: BLE001
+            pass
         try:
             login_setup_kick(inp)  # XLI-493: this computer's login: this folder's agent is set up on it in the background
         except Exception:  # noqa: BLE001
@@ -3851,6 +4092,8 @@ def _listen_start(inp, printer, forced):
     project = project_of(inp)
     if forced is None and (off_here(inp) or is_off(project)):
         return 0  # XLI-328: no listener, hello, heartbeat, enroll or map from a folder the person left off
+    if forced is None and computer_cred() and main_root(project) is None and not is_main_session(me):
+        return computer_listen(inp, project, me, printer)  # XLI-556: this folder's agent on the computer's sign-in
     agent = forced if forced is not None else listen_target(project, me=me)
     if (agent is None or agent.get("via")) and printer is None and forced is None:
         try:  # 1.0.21 (card 8e): a folder with no agent of its own: the plugin sets it up itself (signed in), once
@@ -7657,6 +7900,9 @@ def cmd_api(args):
         die('this is the person\'s "datastash main" folder: it never acts as an agent and never uses an agent key '
             "(the person uses the datastash connector here)")
     _no_agent_in_main(me, "uses an agent key (the person uses the datastash connector here)")
+    if computer_cred():  # XLI-556: this folder's agent, worked out by datastash from the computer's sign-in and folder
+        mark_agent_use(me, "api")
+        return plain_call(method, path, ComputerCall(here, me["sid"]), body)
     agent = agent_for(here, me=me)
     if agent is None:
         die("no agent is linked to this folder (datastash link NAME --workbook ID, or set DATASTASH_AGENT)")
@@ -10453,6 +10699,11 @@ def cmd_token(args):
         pass
     elif isinstance(tok, str) and re.fullmatch(ACCESS_RE, tok):
         head = {"Authorization": f"Bearer {tok}"}
+        try:
+            if computer_cred():  # XLI-556: the session's folder and session, so the connector is that folder's agent
+                head.update(helper_computer_headers())
+        except Exception:  # noqa: BLE001  never in the way of the token
+            pass
     else:
         try:
             placeholder = placeholder_applies()
@@ -22677,7 +22928,8 @@ def _pick_up_login(waiting, email=None, switch=None):
     as the same account: the existing sign-in is kept and the new one signed out; nothing is saved."""
     for _ in range(6):
         try:
-            got = _post_json(DEVICE_TOKEN_PATH, {"device_code": waiting})
+            # XLI-556: the computer's earlier sign-in goes with it, so datastash keeps one sign-in per computer
+            got = _post_json(DEVICE_TOKEN_PATH, with_previous({"device_code": waiting}))
         except ApiError as e:
             if e.body.get("error") in ("authorization_pending", "slow_down"):
                 time.sleep(1)
@@ -22689,6 +22941,15 @@ def _pick_up_login(waiting, email=None, switch=None):
         rt, at = got.get("refresh_token"), got.get("access_token")
         if not (isinstance(rt, str) and re.fullmatch(REFRESH_RE, rt) and isinstance(at, str) and re.fullmatch(ACCESS_RE, at)):
             return False
+        old = _answer_meta() if login_present() else None
+        if old is not None and isinstance(got.get("grant_id"), str) and got["grant_id"].lower() == old["grant_id"]:
+            # XLI-556: datastash gave this computer's own sign-in new tokens in place (the same account and computer):
+            # the earlier tokens stopped, so the new ones are kept. Its agents stay.
+            with _login_lock():
+                _save_login(rt, at, got.get("expires_in"), got.get("answer_key"), got.get("grant_id"), computer=True)
+            rt = at = None
+            _change_signin(SIGNIN_DEVICE, "email sign-in")
+            return "same"
         if login_present():  # XLI-530 (review ruling 1): never a second sign-in record of one account here
             old = _answer_meta()
             same = None
@@ -22703,7 +22964,7 @@ def _pick_up_login(waiting, email=None, switch=None):
                 rt = at = None
                 return "same" if same else "kept"
         with _login_lock():
-            _save_login(rt, at, got.get("expires_in"), got.get("answer_key"), got.get("grant_id"))
+            _save_login(rt, at, got.get("expires_in"), got.get("answer_key"), got.get("grant_id"), computer=True)
         rt = at = None
         write_private(EMAIL_LOGIN_FILE, json.dumps(dict({"at": int(time.time())}, **(
             {"email": {"salt": email["salt"], "h": email["h"]}} if isinstance(email, dict)
@@ -24371,7 +24632,8 @@ def fleet_join():
     if read_json(mark, {}).get("k") == kh:
         return None  # this key was refused before: said once, not tried at every start
     try:
-        got = _post_json(FLEET_JOIN_PATH, dict(_computer(), fleet_key=key), timeout=HOOK_START_SECONDS - 0.5)
+        got = _post_json(FLEET_JOIN_PATH, with_previous(dict(_computer(), fleet_key=key)),  # XLI-556: one per computer
+                         timeout=HOOK_START_SECONDS - 0.5)
     except ApiError as e:
         if e.status in (400, 401, 403):
             ensure_dirs()
@@ -24387,7 +24649,7 @@ def fleet_join():
     if not (isinstance(rt, str) and re.fullmatch(REFRESH_RE, rt) and isinstance(at, str) and re.fullmatch(ACCESS_RE, at)):
         return None
     with _login_lock():
-        _save_login(rt, at, got.get("expires_in"), got.get("answer_key"), got.get("grant_id"))
+        _save_login(rt, at, got.get("expires_in"), got.get("answer_key"), got.get("grant_id"), computer=True)
     rt = at = got = None
     write_private(EMAIL_LOGIN_FILE, json.dumps({"at": int(time.time())}))  # installs run on this login's REST routes
     write_private(FLEET_LOGIN_FILE, json.dumps({"fleet": fleet, "at": int(time.time())}))
@@ -32266,6 +32528,9 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.97": ("This computer signs in once (dds sync EMAIL, then dds sync CODE, or a fleet key); on that sign-in every "
+               "datastash call from a folder (the dds command, the connector, the listener) is that folder's agent, "
+               "worked out by datastash itself. Nothing to adopt.",),
     "1.0.96": ("Every line the person types works the same as dds X and as datastash X (dds uninstall, dds remove NAME, "
                "dds main and the rest); what you show and teach is the dds form. The datastash command, and dds beside "
                "it (the same program), sit at one fixed path that no update moves, so a session open across an update "
