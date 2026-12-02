@@ -1,0 +1,11 @@
+{
+  "name": "datastash-claude-code-tests",
+  "private": true,
+  "description": "Command names for the plugin's unit test sets (XLI-542); the tests themselves are Python (pytest).",
+  "scripts": {
+    "test": "test/run-sets.sh all",
+    "test:install": "test/run-sets.sh install",
+    "test:function": "test/run-sets.sh function",
+    "test:check": "test/run-sets.sh check"
+  }
+}

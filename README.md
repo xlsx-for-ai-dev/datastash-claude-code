@@ -1006,6 +1006,15 @@ An agent can send datastash a capability request, an error report or anything el
 
 ## Test
 
+- Two sets (XLI-542): **`npm run test:install`** (or `test/run-sets.sh install`) runs the install set (sign-in, keys,
+  folders and links, register/bind, updates, uninstall, doctor setup checks; the files listed in
+  `test/install-set.txt`); **`npm run test:function`** (`test/run-sets.sh function`) runs every other test file;
+  **`npm test`** (`test/run-sets.sh all`) runs both, and `npm run test:check` proves every test is in exactly one set.
+  Each test file runs in its own process, 8 at a time (`JOBS=N` to change), detached from whatever started the run.
+  Measured on the build box (16 cores): install set 41 files, 1,253 tests, about 2 minutes; function set 50 files,
+  1,209 tests, about 4 minutes (test_plugin.py alone takes most of that).
+  While building, a card runs only its own set plus the test files it changed:
+  `test/run-sets.sh function test/test_xli530.py` (with npm: `npm run test:function -- test/test_xli530.py`).
 - `python3 -I test/test_plugin.py`: offline tests (no network, no key): path guard, output framing, key-file
   checks, state shape, name collisions, listener match, backoff (410, 5xx, network, fast empty polls, the cursor race
   in the session-start count), the session-start check's short wait on a stalled network, and wake pacing, including
@@ -1168,7 +1177,7 @@ An agent can send datastash a capability request, an error report or anything el
 A plugin release goes through these gates, in order; each leaves its record in the release's proof folder
 (`~/x/ops/proofs` on the release box), named for the version:
 
-1. Unit suite (`python3 -m pytest test`) and the fingerprint line for the new version in `test/plugin-release.json`.
+1. Unit suite, both sets (`npm test`, i.e. `test/run-sets.sh all`, plus `npm run test:check`) and the fingerprint line for the new version in `test/plugin-release.json`.
 2. The real signed-in e2e matrix on the candidate: `E2E_CANDIDATE=<the release branch> test/e2e-real.sh` (everything
    but self-update, which moves only to a release tag).
 3. An independent review of the release commit (`opus review: PASS at <sha>`), then `tools/release-gate tag` and the

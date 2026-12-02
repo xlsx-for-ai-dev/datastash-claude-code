@@ -47,6 +47,12 @@ class Patch(unittest.TestCase):
 
 
 class NeedsAuthMark(Patch):
+    def setUp(self):
+        # XLI-542: start with no needs-auth cache, whatever an earlier test file left in the shared throwaway HOME
+        # (test_key_guards does, and the install set runs it right before this file)
+        if os.path.lexists(CACHE):
+            os.unlink(CACHE)
+
     def test_signed_in_removes_only_this_connectors_entry(self):
         self.patch("login_present", lambda: True)
         self.write_cache({ds.CONNECTOR_SERVER_KEY: dict(OTHER), "plugin:other:other": dict(OTHER)})
