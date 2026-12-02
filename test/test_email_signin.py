@@ -36,6 +36,10 @@ class EmailSignIn(Base):
         ds._keychain_set = lambda token: False  # the refresh token goes to the mode-600 file here
         ds.setup_row_kick = lambda agent, here: None
         ds.computer_signed_in = lambda deep=False: None  # a fresh computer: no sign-in known here
+        # XLI-556 ruling: these tests cover a sign-in made before 1.0.97 (no computer credential), whose per-agent key
+        # path stays until XLI-556 part 2; test/test_xli556.py covers the computer credential (it puts this back)
+        self.saved_files["computer_cred"] = ds.computer_cred
+        ds.computer_cred = lambda: False
         try:  # the sign-in turns this computer's keep and sync on; later test files in this process start from what was here
             with open(ds.CONSENT_PATH, "rb") as f:
                 self.saved_consent = f.read()

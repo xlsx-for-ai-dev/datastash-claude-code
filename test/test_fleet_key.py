@@ -41,6 +41,10 @@ class FleetKey(Base):
         ds._keychain_set = lambda token: False
         ds.setup_row_kick = lambda agent, here: None
         ds.computer_signed_in = lambda deep=False: None
+        # XLI-556 ruling: these tests cover a sign-in made before 1.0.97 (no computer credential), whose per-agent key
+        # path stays until XLI-556 part 2; test/test_xli556.py covers the computer credential (it puts this back)
+        self.saved.setdefault("computer_cred", ds.computer_cred)
+        ds.computer_cred = lambda: False
         self.saved_env = os.environ.pop("DATASTASH_FLEET_KEY", None)
         try:
             with open(ds.CONSENT_PATH, "rb") as f:

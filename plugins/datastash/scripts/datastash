@@ -1587,6 +1587,12 @@ def _resolve(project_dir, me):
         return person, warn
     if project_dir and is_off(project_dir):
         return None, []  # XLI-328: a folder the person left off has no agent here, whatever DATASTASH_AGENT says
+    if computer_cred():
+        # XLI-556 ruling: on the computer's own sign-in a folder's agent is datastash's folder agent only (the listener,
+        # dds api, the connector and status send the folder header). An agent keyed here before is no folder's agent any
+        # more: nothing listens on it or writes as it. A folder the person linked stays the person's, as before.
+        own = _link_owner(os.path.realpath(project_dir), agents, person) if project_dir else None
+        return (own if own is not None and is_person(own) else None), []
     want = os.environ.get("DATASTASH_AGENT", "").strip()
     if want:
         s = slug(want)
@@ -2238,7 +2244,8 @@ def _unreadable_agent_configs():
 def _fallback_allowed(project_dir, me):
     """Never in the person's main session or "datastash main" folder, and never when DATASTASH_AGENT names an agent."""
     return bool(project_dir) and not is_main_session(me) and main_root(project_dir) is None \
-        and not os.environ.get("DATASTASH_AGENT", "").strip() and not is_off(project_dir)
+        and not os.environ.get("DATASTASH_AGENT", "").strip() and not is_off(project_dir) \
+        and not computer_cred()  # XLI-556: never a keyed agent on the computer's own sign-in
 
 
 def listen_target(project_dir, me=None):
@@ -4650,6 +4657,8 @@ def _acts_as_agent(me, here):
     if is_main_session(me):
         return False
     sess = session_for(here, me=me)
+    if sess is None and here and computer_cred() and main_root(here) is None and not is_off(here):
+        return True  # XLI-556: on the computer's own sign-in every folder outside "datastash main" is its folder agent
     if sess is not None:
         return not is_person(sess)  # a folder the person linked (the earlier "datastash main" folder) stays the person's
     return bool(me and (os.environ.get("DATASTASH_AGENT", "").strip() or any(os.path.exists(p) for p in _used_paths(me))))
@@ -8205,6 +8214,14 @@ def _timer_flags(args):
 
 def _timer_workbook(wb):
     if wb is not None:
+        return wb
+    if computer_cred():  # XLI-556: the folder agent's workbook, from datastash on the computer's sign-in
+        try:
+            wb = computer_workbook(ComputerCall(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd(), this_session()["sid"]))
+        except (ApiError, urllib.error.URLError, httpclient.HTTPException, OSError):
+            wb = None
+        if not wb:
+            die("datastash can't tell this folder's agent workbook right now: try again shortly, or give --workbook ID")
         return wb
     agent = agent_for(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd(), me=this_session())
     wb = (agent or {}).get("workbook_id")
@@ -14566,8 +14583,9 @@ def save_own_status(agent, here, data):
     seq = secrets.token_hex(6)
     ctx_given = data.get("context") if isinstance(data.get("context"), dict) else {}
     last_given = bool(_clean(data.get("last_change") or ctx_given.get("last_change"), 80))
-    write_private(_outbox_path(s), json.dumps({"seq": seq, "here": here, "body": status_body(whole, agent["workbook_id"],
-                                                                                         setup=setup_for_status(s)),
+    via = {"computer": agent["computer"], "sid": agent.get("sid")} if isinstance(agent.get("computer"), str) else {}
+    write_private(_outbox_path(s), json.dumps({"seq": seq, "here": here, **via,  # XLI-556: sent on the computer's sign-in
+                                               "body": status_body(whole, agent["workbook_id"], setup=setup_for_status(s)),
                                                "pr_given": bool(row["context"]["pr"]), "cards_given": bool(row["cards"]),
                                                "last_given": last_given, "consent": ok, "written_at": row["updated_at"]}))
     if not private:
@@ -14610,6 +14628,17 @@ def cmd_status_set(args):
     _no_agent_in_main(me, "writes an agent status")
     if main_root(here) is not None:
         die('this is the person\'s "datastash main" folder: it has no agent status')
+    if computer_cred():  # XLI-556: the status of this folder's agent, worked out by datastash from the computer's sign-in
+        if opts.get("--project") and folder_key(here) != folder_key(cur):
+            die("--project works only for this folder's own agent; that folder is another agent")
+        agent = dict(computer_agent(cur), sid=me["sid"])
+        try:
+            agent["workbook_id"] = computer_workbook(ComputerCall(cur, me["sid"]))
+        except (ApiError, urllib.error.URLError, httpclient.HTTPException, OSError):
+            agent["workbook_id"] = None
+        if not agent["workbook_id"]:
+            die("datastash can't tell this folder's agent workbook right now; nothing was saved. Try again shortly.")
+        return _status_set_as(agent, here, me, opts)
     agent = agent_for(cur, me=me)
     if agent is None and not opts.get("--project"):  # 1.0.18 real e2e: the home folder's agent (it has no link) or
         agent = session_agent({"session_id": me["sid"], "cwd": cur})  # this session's own install's, so no link is made
@@ -14621,6 +14650,11 @@ def cmd_status_set(args):
             die(f'--project works only for this folder\'s own agent ("{disp(agent["name"])}"); {here} is not one of its folders')
     if read_key(agent["slug"]) is None:
         die(f"no usable key file for \"{agent['name']}\" ({key_path(agent['slug'])})")
+    return _status_set_as(agent, here, me, opts)
+
+
+def _status_set_as(agent, here, me, opts):
+    """cmd_status_set's save and send, as agent (a keyed agent's config, or the folder agent on the computer's sign-in)."""
     mark_agent_use(me, "status")
     if opts.get("--same"):
         last = read_json(_outbox_path(agent["slug"]), {}).get("body")
@@ -14648,6 +14682,9 @@ def cmd_status_send(args):
     s, seq = args
     out = read_json(_outbox_path(s), None)
     c = read_json(conf_path(s), None)
+    via = out.get("computer") if isinstance(out, dict) and isinstance(out.get("computer"), str) else None
+    if via is not None:  # XLI-556: the folder agent on the computer's sign-in (no local config, no key)
+        c = {"slug": s, "computer": via} if computer_cred() else None
     if not out or out.get("seq") != seq or not c:
         return 0
     body = out.get("body") if isinstance(out.get("body"), dict) else None
@@ -14661,7 +14698,7 @@ def cmd_status_send(args):
         time.sleep(pause)
         if (read_json(_outbox_path(s), {}) or {}).get("seq") != seq:
             return 0  # a newer status was written; its sender sends it
-        key = read_key(s)
+        key = ComputerCall(out["here"], out.get("sid")) if via is not None else read_key(s)
         if key is None:
             log(s, "status: no usable key file; not sent")
             return 0
@@ -14673,7 +14710,7 @@ def cmd_status_send(args):
             return 0
         except ApiError as e:
             log(s, f"status: HTTP {e.status} {_code(e)}" + ("" if 500 <= e.status or e.status == 429 else "; not retried"))
-            if e.status == 401:
+            if e.status == 401 and via is None:
                 _mark_refused(s)  # XLI-516: the next hook asks for a new key by itself
             if e.status == 404:
                 note_door(False)
@@ -23079,6 +23116,10 @@ def signed_in_block(sid, name, here):
     if not name:
         lines.append(SIGNED_IN_NO_AGENT)
         return "\n".join(lines + [NEXT_SESSION_LINE])
+    if computer_cred():  # XLI-556: this folder's agent is datastash's folder agent; nothing registered or keyed here
+        fk = folder_key(here) if isinstance(here, str) and here else None
+        lines.append(SIGNED_IN_AGENT.format(agent=disp(os.path.basename(fk) or name) if fk else name))
+        return "\n".join(lines + [NEXT_SESSION_LINE] + onboard_lines(sid))
     line = login_install(name, here)
     if not _login_done(line):
         return "\n".join(lines + [line, NEXT_SESSION_LINE])
@@ -23139,6 +23180,10 @@ def login_install(name, here, auto=False):
     off, private or uninstalled meanwhile. The person's line."""
     if not (isinstance(name, str) and name and isinstance(here, str) and here):
         return INSTALL_FAILED_LINE
+    if computer_cred():
+        # XLI-556: on the computer's own sign-in this folder already is its agent (datastash's folder agent): nothing to
+        # register, key or link here
+        return DONE_LINE
     line = _login_install_locked(name, here, auto)
     if not auto and _login_done(line):
         # XLI-515 D: the person's own install here: never an automatic setup's to unlink. XLI-518 (515 review M1): on
@@ -24664,8 +24709,8 @@ def login_setup_kick(inp):
     """On this computer's own login (the emailed code, or a fleet key's join), a folder with no agent of its own: set it
     up on the login in the background (once per folder per AUTO_SETUP_RETRY), as /datastash:install does. XLI-493: the
     plugin's own code registers, gets the bound key and saves it (mode 600); no model step, so no model can stall it."""
-    if not email_login():
-        return
+    if not email_login() or computer_cred():
+        return  # XLI-556: on the computer's own sign-in no agent is registered or keyed here
     project, me = project_of(inp), this_session(inp)
     name = auto_setup_name(project, me, inp)
     if name is None or not auto_setup_due(project):
@@ -24722,6 +24767,8 @@ def cmd_fleet_setup(args):
     name, here = got[0], os.path.realpath(got[1])
     if not email_login():
         return 1
+    if computer_cred():
+        return 0  # XLI-556: the computer's own sign-in: datastash's folder agent, nothing registered or keyed here
     if auto_setup_name(here, None) != name:
         return 0  # set up meanwhile (the person's typed install), or no longer a folder to set up
     line = login_install(name, here, auto=True)
@@ -32530,7 +32577,8 @@ FULL_DDS = (
 WHATS_NEW = {
     "1.0.97": ("This computer signs in once (dds sync EMAIL, then dds sync CODE, or a fleet key); on that sign-in every "
                "datastash call from a folder (the dds command, the connector, the listener) is that folder's agent, "
-               "worked out by datastash itself. Nothing to adopt.",),
+               "worked out by datastash itself. Nothing to adopt.",
+               "After the new sign-in, each folder is one agent; agents set up before it are reinstalled."),
     "1.0.96": ("Every line the person types works the same as dds X and as datastash X (dds uninstall, dds remove NAME, "
                "dds main and the rest); what you show and teach is the dds form. The datastash command, and dds beside "
                "it (the same program), sit at one fixed path that no update moves, so a session open across an update "
@@ -33138,6 +33186,8 @@ def throwaway_folder(here):
 
 def auto_setup_name(project, me, inp=None):
     """The name this folder's agent is set up under by itself, or None when the plugin must not set it up here."""
+    if computer_cred():
+        return None  # XLI-556: datastash makes the folder agent itself on the computer's sign-in; nothing is set up here
     if not project or not linkable(project) or is_main_session(me) or main_root(project) is not None:
         return None
     if throwaway_folder(project):
