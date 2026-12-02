@@ -10,7 +10,7 @@
 #   test/setup-matrix.sh                 every row (the Mac rows only with SM_MAC_SSH; on Linux they are NOT RUN)
 #   test/setup-matrix.sh --row NAME ...  only those rows (one row alone runs in under 5 minutes plus any sign-in pace wait)
 #   test/setup-matrix.sh --list          the rows
-#   test/setup-matrix.sh --cleanup       delete this runner's own leftover accounts (after a killed run); nobody else's
+#   test/setup-matrix.sh --cleanup       delete this runner's own leftovers after a killed run (its accounts, its temp roots); nobody else's
 # Exit 0 every row run passed and the leftover scan is clean; 1 a row did not pass or the scan found something; 2 can't run.
 #
 # How a typed line is judged (never the status line, never a key press). The harness types a person's line and then only
@@ -1176,6 +1176,7 @@ main() {
   say "Claude Code $("$CLAUDE_BIN" --version 2>/dev/null | head -n 1); logs: $LOGDIR"
   local left label k=0 pids=() queue=() line lane l rc p still waiting="" last=0
   local deadline=$(( T_START + ${SM_DEADLINE_MIN:-60} * 60 )) slot_wait=$(( ${SM_SLOT_WAIT_MIN:-20} * 60 ))
+  stale_roots
   left="$(sm owned "$OWNED" left)"
   if [[ -n "$left" ]]; then
     say "this runner's own leftover accounts (an earlier run made them and did not delete them): deleting"
@@ -1223,12 +1224,28 @@ main() {
   RUN_SECONDS=$(( $(date +%s) - T_START ))
   sm report "$LOGDIR/results" "$PROOF" "$STAMP" "$RUN_SECONDS" "${rows[@]}"
 }
+drop_root() {  # drop_root <root> <run id>: that run's lanes' tmux servers and processes stop, its HOMEs and root go
+  local root="$1" run="$2" f h
+  for f in "$root"/*-tmux/; do [[ -S "${f}tmux-$(id -u)/sm" ]] && TMUX_TMPDIR="${f%/}" tmux -L sm kill-server 2>/dev/null; done
+  pkill -f "$root/" 2>/dev/null; sleep 1; pkill -9 -f "$root/" 2>/dev/null
+  for f in "$root"/*/; do [[ -d "$f" ]] || continue; for h in "$f"*/; do [[ -d "$h" ]] && sm remove-home "$root" "$run" "$h" 2>/dev/null && say "removed a HOME a stopped lane left: ${h#$root/}"; done; sm remove-home "$root" "$run" "${f%/}" 2>/dev/null; done
+  sm remove-root "$root" "$run"
+}
+stale_roots() {  # the roots a killed run of this runner left (its marker names a process that is gone): removed
+  local r run pid
+  for r in /tmp/ds-sm-*/; do
+    r="${r%/}"; [[ -O "$r" && -f "$r/.setup-matrix-home" ]] || continue
+    run="$(cat "$r/.setup-matrix-home")"; [[ "$run" =~ ^sm-[0-9]{8}-[0-9]{6}Z-([0-9]+)$ ]] || continue
+    pid="${BASH_REMATCH[1]}"; [[ "$r" == "${ROOT:-}" ]] && continue
+    tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q 'setup-matrix\.sh' && continue
+    if drop_root "$r" "$run"; then say "removed the root a killed run left ($run): its sessions, HOMEs and sign-ins"
+    else say "the root a killed run left ($run) is NOT removed (it still holds files)"; fi
+  done
+}
 main_end() {  # always: the root goes (only this run's), then the list of every file the run left and the secret scan
   trap - EXIT
   local rc=0 f left scanrc
-  pkill -f "$ROOT/" 2>/dev/null; sleep 1
-  for f in "$ROOT"/*/; do [[ -d "$f" ]] || continue; for h in "$f"*/; do [[ -d "$h" ]] && sm remove-home "$ROOT" "$RUNID" "$h" 2>/dev/null && say "removed a HOME a stopped lane left: ${h#$ROOT/}"; done; sm remove-home "$ROOT" "$RUNID" "${f%/}" 2>/dev/null; done
-  sm remove-root "$ROOT" "$RUNID" && say "the run's root is removed" || { say "the run's root is NOT removed (it still holds files)"; rc=1; }
+  drop_root "$ROOT" "$RUNID" && say "the run's root is removed" || { say "the run's root is NOT removed (it still holds files)"; rc=1; }
   left="$(sm leftovers "$T_START" "$LOGDIR" ${PROOF:+"$PROOF"} "$STATE_DIR" "$ROOT" $(ls -d "$REAL_HOME"/trash/*ds-sm-"${ROOT##*ds-sm-}"* 2>/dev/null) $(ls -d /tmp/claude-"$(id -u)"/*ds-sm-"${ROOT##*ds-sm-}"* 2>/dev/null))"
   say "files this run left ($(grep -c . <<<"$left")):"; sed "s#^$REAL_HOME#~#; s/^/    /" <<<"$left"
   { cat "$SECRET_FILE" 2>/dev/null; echo; sed -n 's/^CLAUDE_CODE_OAUTH_TOKEN=//p' "$CLAUDE_ENV" | tr -d "\"'\r"; } \
