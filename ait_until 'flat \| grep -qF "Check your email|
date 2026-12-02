@@ -1,1 +1,0 @@
-  if  grep -qF "Check your email| grep -qF "Check your email for a 6-digit code. Then type just the code here."' 60; then pass "$tag: shown \"Check your email for a 6-digit code. Then type just the code here.\""
