@@ -668,23 +668,40 @@ step_R() {  # the owner's install, remove, reinstall gate on computer A (the sha
 # T (XLI-545): every typed command as dds X and as datastash X gives the same result. Typed here: the commands that only
 # read (safe on the shared test account), each in both forms, each answer must show the same marker line and no refusal;
 # "dds uninstall" is R-dds, "dds remove NAME" and "datastash remove NAME" are both typed in Z. Every other command in
-# both forms: offline, test/test_command_table.py (the one command table).
+# both forms: offline, test/test_command_table.py (the one command table). A command datastash answers by BLOCKING the
+# prompt (UserPromptSubmit, e.g. "allow watcher --list") never puts the typed line on screen, so after_typed finds
+# nothing: for those the answer compared is the whole text of the new "operation blocked by hook" box (blocked_answer),
+# word for word in both forms; the others are read after the typed line, as before.
 T_COMMANDS=("functions|Seeing your agents|Everything in that list is already turned on"
             "computers|Computers:"
             "fleet-key list|Fleet keys:|No fleet keys yet"
             "allow watcher --list|[Ww]atcher")
+BLOCKED="operation blocked by hook"
+blocked_answer() {  # the text of the last "blocked by hook" box on screen (the answer of a line datastash answered by
+  # blocking the prompt), its lines joined by one space: from the line after the box's title to the next box or rule
+  pane | awk -v t="$BLOCKED" 'index($0, t) { buf=""; on=1; next }
+    on && (/^[[:space:]]*$/ || /^ *[●❯]/ || /^[─━ ]+$/) { on=0 } on { buf = buf $0 "\n" } END { printf "%s", buf }' \
+    | sed -E 's/^[[:space:]⎿]+//; s/[[:space:]]+$//' | grep -v '^$' | tr '\n' ' ' | sed 's/ $//' | mask
+}
 step_T() {
-  STEP=T; local row cmd marker form a b
+  STEP=T; local row cmd marker form a b ans n_blocked
   say "T: every typed command as dds X and as datastash X (the read-only ones here; the rest offline)"
   for row in "${T_COMMANDS[@]}"; do
     cmd="${row%%|*}"; marker="${row#*|}"; a=""; b=""
     for form in datastash dds; do
-      idle; type_line "$form $cmd"
-      wait_until "after_typed '$form $cmd' | tail -n +2 | grep -qE '$marker'" 120
+      idle; n_blocked="$(seen "$BLOCKED")"; type_line "$form $cmd"
+      # answered after the typed line (a Stop or model answer), or by a new blocked-prompt box (typed line not shown)
+      wait_until "(( \$(seen '$BLOCKED') > n_blocked )) || after_typed '$form $cmd' | tail -n +2 | grep -qE '$marker'" 120
       idle
-      if [[ "$form" == datastash ]]; then a="$(after_typed "$form $cmd" | tail -n +2 | grep -m 1 -E "$marker" | tr -d '0-9' | tr -s ' ')"
-      else b="$(after_typed "$form $cmd" | tail -n +2 | grep -m 1 -E "$marker" | tr -d '0-9' | tr -s ' ')"; fi
-      after_typed "$form $cmd" | grep -qE "Not done|Not run" && fail "T: \"$form $cmd\" was refused"
+      if (( $(seen "$BLOCKED") > n_blocked )); then
+        ans="$(blocked_answer)"; grep -qE "$marker" <<<"$ans" || ans=""
+        say "T: \"$form $cmd\" answered by blocking the prompt: ${ans:-nothing}"
+        grep -qE "Not done|Not run" <<<"$ans" && fail "T: \"$form $cmd\" was refused"
+      else
+        ans="$(after_typed "$form $cmd" | tail -n +2 | grep -m 1 -E "$marker" | tr -d '0-9' | tr -s ' ')"
+        after_typed "$form $cmd" | grep -qE "Not done|Not run" && fail "T: \"$form $cmd\" was refused"
+      fi
+      if [[ "$form" == datastash ]]; then a="$ans"; else b="$ans"; fi
     done
     if [[ -n "$a" && "$a" == "$b" ]]; then pass "T: \"dds $cmd\" and \"datastash $cmd\" give the same result ($a)"
     else fail "T: \"dds $cmd\" and \"datastash $cmd\" differ (datastash: ${a:-nothing}; dds: ${b:-nothing})"; show_tail; fi

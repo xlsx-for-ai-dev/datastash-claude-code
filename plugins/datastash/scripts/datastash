@@ -32266,6 +32266,10 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.96": ("Every line the person types works the same as dds X and as datastash X (dds uninstall, dds remove NAME, "
+               "dds main and the rest); what you show and teach is the dds form. The datastash command, and dds beside "
+               "it (the same program), sit at one fixed path that no update moves, so a session open across an update "
+               "keeps the command. Nothing to adopt.",),
     "1.0.95": ("Every line the person types works the same as dds X and as datastash X (dds uninstall, dds remove NAME, "
                "dds main and the rest); what you show and teach is the dds form. The datastash command, and dds beside "
                "it (the same program), sit at one fixed path that no update moves, so a session open across an update "
