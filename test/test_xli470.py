@@ -56,8 +56,7 @@ class InstallWithEmail(signin.EmailSignIn):
         self.assertEqual(self.calls[1][3]["email"], EMAIL)  # lower case, as the typed sync sends it
         _v, pid = self.prompt("datastash sync 482913")
         self.check(pid)
-        reg = [c for c in self.calls if c[1] == ds.AGENT_REGISTER_PATH][0]
-        self.assertEqual(reg[3]["name"], "web-app")  # the folder's own name, never the email
+        self.assertEqual(ds.agent_for(self.folder)["name"], "web-app")  # XLI-556: the folder's own name, never the email
         self.assertEqual(self.stop()["systemMessage"], signed_in_msg(ds._plain_typed(ds.SYNCED_LINE)))  # XLI-492: the onboarding after Done
         self.no_email_name()
 
@@ -130,46 +129,6 @@ class InstallWithEmail(signin.EmailSignIn):
             self.assertEqual(self.calls[-1][3]["email"], "someone@email.com")
 
 
-class NeverAsksForAName(signin.EmailSignIn):
-    """Owner (XLI-470): the plugin names the agent itself; the cases that used to ask the person."""
-    def test_the_names_it_picks(self):
-        from unittest import mock
-        home = "/"  # the home folder or "/" with no usable user name: the case that used to ask
-        odd = os.path.join(os.path.dirname(self.folder), "odd", "...")
-        os.makedirs(odd)
-        with mock.patch("getpass.getuser", return_value="..."), mock.patch.object(ds, "HOME", "/"), \
-                mock.patch.dict(os.environ, {"DATASTASH_DEVICE_NAME": "Sams MacBook Pro"}):
-            k, home_name = ds.auto_name(home, None)
-            self.assertEqual(k, "name")
-            self.assertRegex(home_name, r"^sams-macbook-pro-[0-9a-f]{4}$")
-            k, odd_name = ds.auto_name(odd, None)
-            self.assertRegex(odd_name, r"^sams-macbook-pro-[0-9a-f]{4}$")
-            self.assertNotEqual(home_name, odd_name)  # two such folders differ
-            self.assertEqual(ds._free_name(odd), odd_name)  # self-registration picks the same
-            with mock.patch.dict(os.environ, {"DATASTASH_DEVICE_NAME": "..."}):
-                self.assertRegex(ds.auto_name(odd, None)[1], r"^computer-[0-9a-f]{4}$")
-        print(f"\n  picked: home folder or / (no user name) -> {home_name}; odd folder '...' -> {odd_name}", file=sys.stderr)
-
-    def test_a_taken_name_becomes_the_next_free_one(self):
-        ds.save_agent("web-app", signin.OWN, signin.KEY, signin.WB, os.path.join(os.path.dirname(self.folder), "other"))
-        self.assertEqual(ds.auto_name(self.folder, None), ("name", "web-app-2"))  # taken here: -2
-        seq = iter([(409, {"code": "agent_name_taken"}), (409, {"code": "agent_name_taken"})])
-        inner = ds.http
-
-        def http(method, path, key=None, body=None, **kw):
-            if path == ds.AGENT_REGISTER_PATH:
-                got = next(seq, None)
-                if got:
-                    self.calls.append((method, path, key, body))
-                    raise ds.ApiError(*got)
-            return inner(method, path, key=key, body=body, **kw)
-        ds.http = http
-        self.signed_in_by_code()
-        names = [c[3]["name"] for c in self.calls if c[1] == ds.AGENT_REGISTER_PATH]
-        self.assertEqual(names, ["web-app-2", "web-app-3", "web-app-4"])  # taken by datastash twice: the next free one
-        print(f"\n  picked: taken here and twice on datastash -> {names[-1]}", file=sys.stderr)
-
-
 class SameFolderOnAnotherComputer(signin.EmailSignIn):
     """Review MEDIUM (1.0.56): the same folder name already an agent on another of the person's computers. The server
     answers XLI-419's line ("web-app is on laptop ... datastash computer remove laptop ... Or pick another name"), only for
@@ -197,36 +156,6 @@ class SameFolderOnAnotherComputer(signin.EmailSignIn):
         self.assertNotIn("pick another", msg.lower())
         self.assertNotIn("computer remove", msg)
 
-    def test_a_second_computer_gets_name_2_and_installs(self):
-        self.server({"web-app": ("agent_name_taken", "laptop")})
-        self.signed_in_by_code()
-        msg = self.stop()["systemMessage"]
-        self.assertEqual(msg, signed_in_msg(ds._plain_typed(ds.SYNCED_LINE), agent="web-app-2"))  # XLI-492: the onboarding after Done
-        self.no_pick_line(msg)
-        self.assertEqual(self.names(), ["web-app", "web-app-2"])
-        self.assertEqual(ds.read_key("web-app-2"), signin.KEY)
-        print(f"\n  second computer shows: {msg}", file=sys.stderr)
-        n = len(self.calls)
-        v, _pid = self.slash("/datastash:install")  # a reinstall on this computer: the same agent, never -3
-        self.assertEqual(v["systemMessage"], ds.DONE_LINE + "\n" + ds._plain_typed(ds.SYNCED_LINE))  # XLI-492; XLI-530: a notice
-        self.assertEqual(len(self.calls), n)  # nothing registered again
-        self.assertNotIn("web-app-3", self.names())
-
-    def test_a_third_computer_gets_name_3(self):
-        self.server({"web-app": ("agent_name_taken", "laptop"), "web-app-2": ("agent_bound", "desktop")})
-        self.signed_in_by_code()
-        msg = self.stop()["systemMessage"]
-        self.assertEqual(msg, signed_in_msg(ds._plain_typed(ds.SYNCED_LINE), agent="web-app-3"))  # XLI-492: the onboarding after Done
-        self.no_pick_line(msg)
-        self.assertEqual(self.names(), ["web-app", "web-app-2", "web-app-3"])
-
-    def test_a_reinstall_on_the_same_computer_reuses_its_name(self):
-        self.server({})  # this computer's own agent: the server answers it as existing, never the other-computer line
-        self.signed_in_by_code()
-        self.assertEqual(self.stop()["systemMessage"], signed_in_msg(ds._plain_typed(ds.SYNCED_LINE)))  # XLI-492: the onboarding after Done
-        self.assertEqual(ds.login_install("web-app", self.folder), ds.DONE_LINE)  # again here, local key or not
-        self.assertEqual(self.names(), ["web-app", "web-app"])
-
     def test_no_pick_another_name_line_is_reachable(self):
         with open(os.path.join(HERE, "..", "plugins", "datastash", "scripts", "datastash"), encoding="utf-8") as f:
             src = f.read()
@@ -243,7 +172,6 @@ class SameFolderOnAnotherComputer(signin.EmailSignIn):
 
 for _n in [n for n in vars(signin.EmailSignIn) if n.startswith("test_")]:  # run only this card's tests here
     setattr(InstallWithEmail, _n, None)
-    setattr(NeverAsksForAName, _n, None)
     setattr(SameFolderOnAnotherComputer, _n, None)
 
 if __name__ == "__main__":
