@@ -12,7 +12,7 @@
 #   4. /mcp, datastash: it must say it needs sign-in and offer Authenticate (1.0.1: "failed", the helper's placeholder
 #      header turned Claude Code's OAuth off). Authenticate is chosen: the sign-in link Claude Code makes must open
 #      datastash's own sign-in page (the page a person signs in on). The run stops there (Esc).
-#   5. (1.0.23+: a not-signed-in computer shows "datastash sync you@email.com" and records no install.) /datastash:install: the plugin's own prompt hook takes the typed command and picks the agent's name: "agent" in
+#   5. (1.0.23+: a not-signed-in computer shows the sign-in line and records no install; 1.0.94+ in the dds form the plugin teaches, "dds sync you@email.com".) /datastash:install: the plugin's own prompt hook takes the typed command and picks the agent's name: "agent" in
 #      the home folder (1.0.1: the computer user's name), "web-app" in the repo.
 #   6. /datastash:uninstall in that same session, on a computer that is not signed in (XLI-511, 1.0.79: the uninstall
 #      deletes everything for the account, so it needs this computer's own login): the plugin's prompt hook answers it
@@ -211,13 +211,13 @@ check_install_hook() {  # step 5, the plugin's half: the typed /datastash:instal
   # line asking for the email, and records no install. That is the intended behavior and what this step now expects.
   local i ok=0
   for ((i = 0; i < 30; i++)); do
-    if pane | grep -qF -- "datastash sync you@email.com"; then ok=1; break; fi
+    if pane | grep -qF -- "dds sync you@email.com"; then ok=1; break; fi
     sleep 1
   done
   if ((ok)); then
-    pass "$where step 5: /datastash:install on a not-signed-in computer shows \"datastash sync you@email.com\""
+    pass "$where step 5: /datastash:install on a not-signed-in computer shows \"dds sync you@email.com\""
   else
-    fail "$where step 5: /datastash:install did not show \"datastash sync you@email.com\" (command record: $(command_record "$h" 2>/dev/null || true))"
+    fail "$where step 5: /datastash:install did not show \"dds sync you@email.com\" (command record: $(command_record "$h" 2>/dev/null || true))"
   fi
   # Review 1 LOW (XLI-420): the agent name the plugin picks for this folder, as before 1.0.23 ("sam" in the home folder,
   # "web-app" in the repo), from the installed plugin's own name picker in this HOME and folder.
