@@ -32104,6 +32104,8 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.95": ("Nothing changes in how datastash works. A new setup test list checks every way of installing and "
+               "signing in before each release. Nothing to adopt.",),
     "1.0.94": ("Sign-in can no longer break: a second sign-in on a signed-in computer changes nothing and says who it is "
                "signed in as; after a code one block says Signed in, with the computer and your agent. If neither your key "
                "nor the connector can read your own inbox, say so in one line; never read mail through the person's "

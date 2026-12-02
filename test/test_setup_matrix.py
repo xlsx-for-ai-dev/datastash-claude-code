@@ -1,5 +1,7 @@
-"""XLI-529: the pure parts of the setup matrix (test/setup_matrix.py): the mask, the secret scan, the review A state
-classifier, the table, and that the runner's rows match the plan's matrix. No network, no Claude session."""
+"""XLI-529: the pure parts of the setup test list (test/setup_matrix.py) and the runner's own rules (test/setup-matrix.sh):
+the mask, the secret scan, the research section 4 state classifier, the table and the removals, that the rows are the
+card's list (a to r, plus s for the 12-02 dds/datastash ruling), that every typed line uses dds, that sign-ins are paced
+under the server's hourly cap, and that cleanup only uses the product's own commands. No network, no Claude session."""
 import os
 import subprocess
 import sys
@@ -24,6 +26,13 @@ class MaskTest(unittest.TestCase):
             self.assertNotIn(s, out)
         self.assertIn("datastash sync <code>", out)
         self.assertIn("<test email>", out)
+
+    def test_a_bare_code_is_masked(self):
+        # 1.0.94 teaches the code typed alone ("Then type just the code here")
+        for line in ("typed: 482913", "> 482913", "❯ 482913 ", "code was 482913."):
+            self.assertNotIn("482913", sm.mask_line(line), line)
+        for keep in ("sm-261201211011-a1", "12345678", "run 20261202-101500Z", "1.0.94", "19:52:54"):
+            self.assertEqual(sm.mask_line(keep), keep)
 
     def test_plain_lines_and_example_address_stay(self):
         line = "Type /datastash:install you@email.com to install and sign in; 18 s; port 443; row 123"
@@ -79,12 +88,30 @@ class ClassifyTest(unittest.TestCase):
 
 
 class TableTest(unittest.TestCase):
-    def test_rows_are_the_plans_matrix(self):
-        want = {"fresh-mac", "fresh-linux", "home-folder", "main-view", "same-folder-two-computers", "second-signin",
-                "restart-mid-signin", "update-mid-session", "two-agents", "signed-out-then-in", "fleet-key",
-                "laptop-sleep", "uninstall-reinstall"}
+    def test_rows_are_the_cards_list(self):
+        want = {"new-computer", "second-computer-same-folder", "home-folder", "main-view", "many-sessions",
+                "subfolders-worktrees", "second-signin", "reinstall", "uninstall", "restart-mid-signin",
+                "update-mid-session", "fleet-key", "private-agent", "rename", "connector-and-command",
+                "expired-credential", "migration", "fresh-mac", "laptop-sleep", "both-forms"}
         self.assertEqual(set(sm.ROW_NAMES), want)
+        self.assertEqual(len(sm.ROW_NAMES), len(want))
         self.assertEqual({r[0] for r in sm.ROWS if r[2] == "mac"}, {"fresh-mac", "laptop-sleep"})
+        letters = sorted(r[3].split(".")[0] for r in sm.ROWS)
+        self.assertEqual(letters, sorted(list("abcdefghijklmnopq") + ["r1", "r2", "s"]))
+
+    def test_every_row_fail_names_a_research_state(self):
+        for r in sm.ROWS:
+            self.assertRegex(r[5], r"^\d{1,2}$", r[0])
+            self.assertTrue(1 <= int(r[5]) <= 30, r[0])
+
+    def test_the_cards_dod_lines_are_in_this_file(self):
+        with open(os.path.join(HERE, "setup_matrix.py")) as f:
+            text = f.read()
+        for line in ("update mid-session: the dds command still resolves in the running session",
+                     "second computer, same folder name: two agents labelled by computer, no -2",
+                     "migration dry run maps every agent and changes nothing",
+                     "no secret in any output"):
+            self.assertIn(line, text)
 
     def test_every_row_has_a_function_in_the_runner(self):
         with open(os.path.join(HERE, "setup-matrix.sh")) as f:
@@ -92,33 +119,104 @@ class TableTest(unittest.TestCase):
         for name in sm.ROW_NAMES:
             self.assertIn(f"row_{name.replace('-', '_')}() {{", text)
 
-    def test_missing_rows_fail_and_mac_rows_are_not_run_never_pass(self):
+    def test_missing_rows_fail_with_their_state_and_mac_rows_are_not_run_never_pass(self):
         with tempfile.TemporaryDirectory() as d:
-            with open(os.path.join(d, "fresh-linux.tsv"), "w") as f:
-                f.write("fresh-linux\tPASS\t2\t18\t\t\n")
+            with open(os.path.join(d, "new-computer.tsv"), "w") as f:
+                f.write("new-computer\tPASS\t2\t18\t\t\n")
+            with open(os.path.join(d, "rename.tsv"), "w") as f:
+                f.write("rename\tFAIL\t1\t-\t?\tno answer\n")
             rows = sm.table(sm.read_results(d))
-            by = {r[0]: r for r in rows}
-            self.assertEqual(by["Fresh Linux user"][1], "PASS")
-            self.assertEqual(by["Fresh Mac user"][1], "NOT RUN")
-            self.assertEqual(by["Laptop sleep / network change"][1], "NOT RUN")
-            self.assertEqual(by["Second sign-in (the 12-01 three sign-ins)"][1], "FAIL")
-            self.assertEqual(by["Second sign-in (the 12-01 three sign-ins)"][4], "?")
+            by = {r[0].split(".")[0]: r for r in rows}
+            self.assertEqual(by["a"][1], "PASS")
+            self.assertEqual(by["a"][4], "")
+            self.assertEqual(by["r1"][1], "NOT RUN")
+            self.assertEqual(by["r2"][1], "NOT RUN")
+            self.assertEqual(by["g"][1], "FAIL")
+            self.assertEqual(by["g"][4], "2")
+            self.assertEqual(by["n"][4], "26")  # "?" from the row: its own state instead
 
-    def test_report_writes_the_proof_and_masks_it(self):
+    def test_report_writes_the_proof_masks_it_and_lists_what_was_removed(self):
         with tempfile.TemporaryDirectory() as d:
             res = os.path.join(d, "results")
             os.mkdir(res)
             with open(os.path.join(res, "second-signin.tsv"), "w") as f:
                 f.write(f"second-signin\tFAIL\t4\t95\t2,1\tasked a new code; key {FAKE_TOKEN}\n")
+            with open(os.path.join(res, "removed-b.txt"), "w") as f:
+                f.write("account sm-261202101500-b1 (made by this run): everything in it\n")
             out = os.path.join(d, "proof.md")
             p = subprocess.run([sys.executable, "-I", os.path.join(HERE, "setup_matrix.py"), "report", res, out,
-                                "20261201-000000Z", "300", "second-signin"], capture_output=True, text=True, check=True)
-            self.assertIn("| Second sign-in (the 12-01 three sign-ins) | FAIL | 4 | 95 | 2,1 |", p.stdout)
+                                "20261202-000000Z", "300", "second-signin"], capture_output=True, text=True, check=True)
+            self.assertIn("| g. Second sign-in on a signed-in computer (the 12-01 three sign-ins) | FAIL | 4 | 95 | 2,1 |",
+                          p.stdout)
             self.assertIn("0 PASS, 1 FAIL, 0 NOT RUN; 5 min 0 s", p.stdout)
+            self.assertIn("- account sm-261202101500-b1 (made by this run)", p.stdout)
             with open(out) as f:
                 text = f.read()
             self.assertNotIn(FAKE_TOKEN, text)
             self.assertIn("| FAIL |", text)
+            self.assertIn("Removed by this run", text)
+
+
+class RunnerRulesTest(unittest.TestCase):
+    """The runner's own rules, read from test/setup-matrix.sh."""
+
+    @classmethod
+    def setUpClass(cls):
+        with open(os.path.join(HERE, "setup-matrix.sh")) as f:
+            cls.text = f.read()
+
+    def body(self, fn):
+        t = self.text
+        a = t.index(f"\n{fn}() {{")
+        b = t.find("\n}\n", a)
+        return t[a:b]
+
+    def test_every_typed_line_uses_dds_except_row_s_and_named_fallbacks(self):
+        import re
+        bad = []
+        for m in re.finditer(r'(?m)^(.*?)\b(person|typed_step|type_raw|signin [^"]*)\s+"(datastash[ :]|/datastash:install)', self.text):
+            line_start = self.text.rfind("\n", 0, m.start()) + 1
+            fn = self.text[:m.start()].rfind("\nrow_")
+            fname = self.text[fn + 1:self.text.index("(", fn)] if fn >= 0 else ""
+            line = self.text[line_start:self.text.find("\n", m.start())]
+            if fname == "row_both_forms" and "row_both_forms" == self.text[fn + 1:].split("(")[0]:
+                continue
+            if "fleet-key create" in line or "/datastash:uninstall" in line:
+                continue  # the named fallbacks: the row has already FAILed on the dds form
+            bad.append(line.strip())
+        self.assertEqual(bad, [])
+        self.assertIn('first="${3:-dds sync $EMAIL}"', self.text)
+
+    def test_sign_ins_are_paced_under_the_hourly_cap(self):
+        acq = self.body("acquire")
+        self.assertLess(acq.index("pace_signin"), acq.index("e2e_server.py"))
+        self.assertIn('E2E_SIGNIN_LEDGER=""', acq)  # counted once, by the runner's own ledger
+        self.assertIn("pace_signin", self.body("pace_codes"))
+        self.assertIn("SM_SIGNINS_PER_HOUR:-18", self.text)
+        self.assertIn("pace_signin", self.body("ensure_account"))
+
+    def test_cleanup_uses_only_the_products_own_commands_and_records_removals(self):
+        import re
+        for forbidden in (r"tab_delete", r"workbook_delete", r"drop-tab", r"DELETE\s+/api/v1/agent/tabs",
+                          r"api DELETE", r"disconnect-all", r"disconnect-others", r"\brm\s+-"):
+            self.assertIsNone(re.search(forbidden, self.text), forbidden)
+        self.assertIn('removed "account $ACCOUNT', self.body("typed_uninstall"))
+        self.assertIn('removed "agent $nm', self.body("row_both_forms"))
+        self.assertIn("removed-zz.txt", self.text)
+
+    def test_a_dds_line_the_plugin_does_not_take_is_stopped_not_run_by_the_model(self):
+        ts = self.body("typed_step")
+        self.assertIn("Escape", ts)
+        self.assertIn("return 2", ts)
+
+    def test_the_install_e2e_step5_expects_the_dds_line_the_plugin_shows(self):
+        with open(os.path.join(HERE, "e2e-install.sh")) as f:
+            e2e = f.read()
+        self.assertIn('grep -qF -- "dds sync you@email.com"', e2e)
+        self.assertNotIn('grep -qF -- "datastash sync you@email.com"', e2e)
+        with open(os.path.join(HERE, "..", "plugins", "datastash", "scripts", "datastash")) as f:
+            plugin = f.read()
+        self.assertIn('SIGN_IN_FIRST_LINE = "Type **dds sync you@email.com**', plugin)
 
 
 class OwnedTest(unittest.TestCase):

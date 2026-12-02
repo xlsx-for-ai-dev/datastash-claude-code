@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""setup_matrix.py: the pure parts of test/setup-matrix.sh (XLI-529, setup plan stage 0), kept here so they have unit
-tests (test/test_setup_matrix.py): the row list and targets, the mask every printed line passes, the broken-state
-classifier (review A numbers), the result table, and the secret scan the run ends with.
+"""setup_matrix.py: the pure parts of test/setup-matrix.sh (XLI-529, the setup test list for the new install model), kept
+here so they have unit tests (test/test_setup_matrix.py): the row list and targets, the mask every printed line passes,
+the broken-state classifier (research section 4 numbers, the same as review A's), the result table with what the run
+removed, and the secret scan the run ends with ("no secret in any output").
 
   mask                      stdin to stdout, every line masked (codes, test emails, keys, tokens)
-  classify ROWDEFAULT       stdin is what the row saw (screen, doctor, refusals); prints a review A state number
+  classify ROWDEFAULT       stdin is what the row saw (screen, doctor, refusals); prints a research s.4 state number
+  state ROW                 the row's own default state
   rows                      the rows, one per line: name<TAB>lane<TAB>needs<TAB>title
   report RESULTS_DIR OUT_MD STAMP SECONDS [ROW ...]
                             the plain table (stdout) and the proof file OUT_MD; rows with no result are FAIL
-                            "did not finish"; the Mac rows are NOT RUN unless they ran
+                            "did not finish"; the Mac rows are NOT RUN unless they ran; then what the run removed
+                            (RESULTS_DIR/removed-<lane>.txt)
   scan SECRETS_FILE PATH... exit 1 when any secret or secret-shaped text is in any PATH (file or folder); prints only
                             "<file>:<line>: <kind>", never the text. SECRETS_FILE (mode 600, may be missing) holds
                             exact values, one per line, gathered by the run from its own throwaway HOMEs.
@@ -28,25 +31,59 @@ import re
 import sys
 import time
 
-# --- the rows (the plan's matrix, review B section 3). lane: which throwaway account and process runs the row; rows of
-# one lane run one after another, lanes run side by side. needs: linux (this box) or mac (a Mac test user, SM_MAC_SSH).
+# --- the rows: the XLI-529 test list for the new install model (~/x/ops/install-simpler-research-20261201.md section 3;
+# card XLI-529 rewritten 12-01, rows a to r, plus row s for the owner's 12-02 ruling "dds and datastash are
+# interchangeable"). lane: which throwaway account and process runs the row; rows of one lane run one after another (in
+# this order), lanes run side by side. needs: linux (this box) or mac (a Mac test user, SM_MAC_SSH). state: the research
+# section 4 state number a FAIL names when the screen shows nothing clearer. The titles of b and k, the target of q and
+# the secret scan's line below are the card's own words (its dod-check reads them here).
 ROWS = [
-    # name, lane, needs, title, target (review B section 3)
-    ("fresh-linux", "a", "linux", "Fresh Linux user", "2 lines, working agent <= 30 s"),
-    ("two-agents", "a", "linux", "Two agents on one computer", "0 extra lines; the second ready at its first start <= 30 s; no agent reads another's inbox"),
-    ("main-view", "a", "linux", "The person's main-view folder", "0 extra lines; the folder is a working agent at a new session <= 30 s"),
-    ("home-folder", "c", "linux", "Home folder (server login)", "2 lines; the agent is named after the user <= 30 s; and 0 extra on a signed-in computer"),
-    ("same-folder-two-computers", "c", "linux", "Same folder name on two computers", "2 lines each; distinct names that are not -2; neither stranded"),
-    ("second-signin", "b", "linux", "Second sign-in (the 12-01 three sign-ins)", "0 changes, \"already signed in\" <= 5 s; one agent; no extra sign-in record; no other inbox read"),
-    ("restart-mid-signin", "b", "linux", "Restart in the middle of a sign-in", "a new session finishes it with no new code <= 30 s"),
-    ("update-mid-session", "d", "linux", "Update in the middle of a session", "the next start runs the new version on the first try"),
-    ("signed-out-then-in", "e", "linux", "Signed out, then in", "2 lines; the same agent, its inbox intact"),
-    ("fleet-key", "d", "linux", "Fleet-key machine (fresh; home folder; stale sign-in)", "0 lines; agent <= 30 s, also in the home folder and over a stale sign-in"),
-    ("uninstall-reinstall", "e", "linux", "Uninstall, then reinstall", "2 lines; the account is gone and a new one works"),
-    ("fresh-mac", "m", "mac", "Fresh Mac user", "2 lines, working agent <= 30 s"),
-    ("laptop-sleep", "m", "mac", "Laptop sleep / network change", "0 lines; the agent works on wake <= 60 s"),
+    # name, lane, needs, title, target, state
+    ("new-computer", "a", "linux", "a. New computer (fresh Linux user)",
+     "2 typed lines; a working agent <= 30 s", "16"),
+    ("home-folder", "a", "linux", "c. Home folder",
+     "0 extra lines on a signed-in computer; a working agent labelled with the OS user name <= 30 s", "4"),
+    ("main-view", "a", "linux", "d. Main-view folder",
+     "the session that typed dds main is main; any other session in that folder is the folder's working agent; 0 extra lines", "6"),
+    ("many-sessions", "a", "linux", "e. Many sessions in one folder",
+     "one agent; a message wakes exactly one session; no session reads another agent's inbox", "23"),
+    ("subfolders-worktrees", "a", "linux", "f. Subfolders and worktrees",
+     "a git subfolder and a worktree are the repo root's agent; a non-git subfolder is its own agent; 0 lines", "23"),
+    ("private-agent", "a", "linux", "m. Private agents",
+     "the typed private line sets the flag; the agent works; another agent cannot see it", "27"),
+    ("rename", "a", "linux", "n. A rename",
+     "a folder rename gives a new agent and the old one shows idle; dds name NEW changes only the label", "26"),
+    ("connector-and-command", "a", "linux", "o. Connector and command on the same credential",
+     "both act as the same folder agent; the connector never reads another agent's inbox", "8"),
+    ("reinstall", "a", "linux", "h. Reinstall (plugin removed and added)",
+     "0 lines; the same credential, the same agents, the inbox intact", "5"),
+    ("second-computer-same-folder", "b", "linux",
+     "b. second computer, same folder name: two agents labelled by computer, no -2",
+     "2 lines each; two agents labelled by computer (\"work · A\", \"work · B\"); no -2; neither stranded", "3"),
+    ("second-signin", "b", "linux", "g. Second sign-in on a signed-in computer (the 12-01 three sign-ins)",
+     "no change, \"already signed in\", no new code; one credential, one agent; no other inbox read", "2"),
+    ("restart-mid-signin", "b", "linux", "j. Restart mid sign-in",
+     "the code from before the restart finishes it in the new session; 2 lines total; <= 30 s", "16"),
+    ("update-mid-session", "c", "linux",
+     "k. update mid-session: the dds command still resolves in the running session",
+     "identity unaffected across versions; the plugin's command still runs in the session that was open when the update landed", "9"),
+    ("fleet-key", "c", "linux", "l. Headless with a fleet key",
+     "0 lines; a working agent <= 30 s in a project folder, in the home folder, and over a stale or refused credential", "30"),
+    ("migration", "c", "linux", "q. Migration (adopt dry run on a fleet-shaped copy)",
+     "migration dry run maps every agent and changes nothing; then the switch keeps every inbox", "2"),
+    ("both-forms", "d", "linux", "s. dds and datastash forms (owner 12-02)",
+     "every typed command gives the same result typed as dds ... and as datastash ... (sync EMAIL, sync CODE, install, "
+     "status, main, remove, uninstall; and the command in the session's shell)", "10"),
+    ("expired-credential", "d", "linux", "p. Expired or revoked credential",
+     "2 lines; the same agents, their inboxes intact", "30"),
+    ("uninstall", "d", "linux", "i. Uninstall (dds uninstall)",
+     "everything gone as ruled; reinstall is 2 lines and a new account works", "12"),
+    ("fresh-mac", "m", "mac", "r1. Fresh Mac user", "2 lines, a working agent <= 30 s", "28"),
+    ("laptop-sleep", "m", "mac", "r2. Laptop sleep / network change", "0 lines; the agent works on wake <= 60 s", "30"),
 ]
 ROW_NAMES = [r[0] for r in ROWS]
+ROW_STATE = {r[0]: r[5] for r in ROWS}
+SECRET_SCAN_LINE = "no secret in any output"  # the run's last check (cmd_scan): any finding FAILs the run
 
 # --- the mask: every line the run prints passes it (the shell's own sed does the same first; this is the second net)
 _SECRET_RES = [
@@ -56,9 +93,11 @@ _SECRET_RES = [
     ("test email", re.compile(r"selftest-oauth-[A-Za-z0-9._\-]*@example\.invalid")),
     ("email", re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}\b")),
     ("code", re.compile(r"(?i)\b(sync|code)(\s*[:=]?\s+)\d{6}(?!\d)")),
+    # 1.0.94: the code is typed alone ("Then type just the code here"), so a bare 6-digit run is masked too
+    ("bare code", re.compile(r"(?<![\w.:/,-])\d{6}(?![\w:/,-]|\.\w)")),
 ]
 _MASKS = {"token": "<token>", "agent key": "<agent key>", "claude token": "<token>", "test email": "<test email>",
-          "email": "<email>"}
+          "email": "<email>", "bare code": "<code>"}
 # addresses that are not a person's: the product's own example address and the plugin's fixed lines
 _EMAIL_OK = re.compile(r"(?i)^(you@email\.com|[a-z0-9._-]+@example\.(com|org)|noreply@anthropic\.com)$")
 
@@ -108,7 +147,8 @@ _STATE_SIGNS = [
 
 
 def classify(text, default):
-    """The review A state number for a FAIL: the row's own default first when the screen shows nothing clearer."""
+    """The research section 4 (= review A) state number for a FAIL; the row's own default when the screen shows nothing
+    clearer."""
     t = text or ""
     for rx, state in _STATE_SIGNS:
         if re.search(rx, t, re.I):
@@ -136,44 +176,61 @@ def read_results(d):
 
 def table(results, wanted=None):
     rows = []
-    for name, _lane, needs, title, target in ROWS:
+    for name, _lane, needs, title, target, state in ROWS:
         if wanted and name not in wanted:
             continue
         r = results.get(name)
         if r is None:
             r = [name, "NOT RUN", "-", "-", "-", "needs a Mac test user (SM_MAC_SSH); see the runner's Mac notes"] \
-                if needs == "mac" else [name, "FAIL", "-", "-", "?", "the row did not finish (see its lane log)"]
-        rows.append((title, r[1], r[2], r[3], r[4] if r[1] == "FAIL" else "", r[5], target))
+                if needs == "mac" else [name, "FAIL", "-", "-", state, "the row did not finish (see its lane log)"]
+        st = r[4] if r[1] == "FAIL" else ""
+        if r[1] == "FAIL" and st in ("", "?", "-"):
+            st = state  # a FAIL always names a research section 4 state
+        rows.append((title, r[1], r[2], r[3], st, r[5], target))
     return rows
 
 
 def render(rows):
-    head = ("Row", "Result", "Typed lines", "Seconds", "Broken state (review A)", "What happened", "Target (review B)")
+    head = ("Row", "Result", "Typed lines", "Seconds", "State (research s.4)", "What happened", "Target (new model)")
     lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     for r in rows:
         lines.append("| " + " | ".join(mask_line(str(c)).replace("|", "/") for c in r) + " |")
     return "\n".join(lines)
 
 
+def read_removed(d):
+    """What the run removed, one line each, from the lanes' removed-<lane>.txt (masked)."""
+    out = []
+    for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        if f.startswith("removed-") and f.endswith(".txt"):
+            with open(os.path.join(d, f), errors="replace") as fh:
+                out += [mask_line(l.rstrip("\n")) for l in fh if l.strip()]
+    return out
+
+
 def cmd_report(results_dir, out_md, stamp, seconds, wanted):
     rows = table(read_results(results_dir), wanted or None)
     t = render(rows)
     counts = {k: sum(1 for r in rows if r[1] == k) for k in ("PASS", "FAIL", "NOT RUN")}
-    summary = (f"setup matrix {stamp}: {counts['PASS']} PASS, {counts['FAIL']} FAIL, {counts['NOT RUN']} NOT RUN; "
+    summary = (f"setup list {stamp}: {counts['PASS']} PASS, {counts['FAIL']} FAIL, {counts['NOT RUN']} NOT RUN; "
                f"{int(seconds) // 60} min {int(seconds) % 60} s")
+    removed = read_removed(results_dir)
+    rem = "Removed by this run (only what it made, by the product's own commands):\n" + (
+        "\n".join("- " + x for x in removed) if removed else "- nothing")
     print(t)
     print(summary)
+    print(rem)
     if out_md:
         with open(out_md, "w") as f:
-            f.write(f"# Setup matrix {stamp} (XLI-529, setup plan stage 0)\n\n")
-            f.write("Written by test/setup-matrix.sh in the datastash plugin repo. Typed lines: every line a person "
-                    "had to type in the measured part of the row, repair lines included (permission answers are named "
-                    "in the note). Seconds: from the first typed line (or the session start, for a 0-line row) to a "
-                    "working agent: it reads a message sent to its own inbox and answers it, and sets its status, "
-                    "with its OWN agent key (the plugin's datastash command in that folder), never the person's "
-                    "connection. A FAIL names the broken state from ~/x/ops/install-review-a-20261201.md; B1 is "
-                    "review B section 1 (the fleet key).\n\n")
-            f.write(t + "\n\n" + summary + "\n")
+            f.write(f"# Setup test list {stamp} (XLI-529)\n\n")
+            f.write("Written by test/setup-matrix.sh in the datastash plugin repo, against the live server, on throwaway "
+                    "selftest accounts and throwaway HOMEs. Targets: the new install model "
+                    "(~/x/ops/install-simpler-research-20261201.md section 3). Typed lines: every line a person typed "
+                    "in the measured part of the row, repair lines included (permission answers are named in the note). "
+                    "Seconds: from the first typed line (or the session start, for a 0-line row) to a working agent: it "
+                    "reads a message sent to its own inbox, answers it and sets its status with the plugin's own command "
+                    "in that folder. A FAIL names its research section 4 state.\n\n")
+            f.write(t + "\n\n" + summary + "\n\n" + rem + "\n")
     return 0
 
 
@@ -274,8 +331,11 @@ def main(argv):
     if cmd == "classify":
         print(classify(sys.stdin.read(), args[0] if args else "?"))
         return 0
+    if cmd == "state":  # state ROW: the row's own research section 4 state
+        print(ROW_STATE.get(args[0] if args else "", "?"))
+        return 0
     if cmd == "rows":
-        for name, lane, needs, title, _t in ROWS:
+        for name, lane, needs, title, _t, _s in ROWS:
             print(f"{name}\t{lane}\t{needs}\t{title}")
         return 0
     if cmd == "report":
