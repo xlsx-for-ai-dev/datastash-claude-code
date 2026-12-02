@@ -303,5 +303,101 @@ class Implement(Base):
         self.assertEqual((rc, out.strip()), (1, ds.IMPLEMENT_NO_AGENT_LINE))
 
 
+FA_WB = "47ed563c-fce4-4caf-a362-ceea97b28161"
+
+
+class FolderTabServer(TabServer):
+    """The DDS tab of a folder agent: datastash names its rows by the folder (its agent), never "web-app"."""
+    def __init__(self, name):
+        super().__init__()
+        self.name, self.keys = name, []
+
+    def put(self, _name, r):
+        super().put(self.name, r)
+
+    def api_json(self, method, path, key, body=None, timeout=40):
+        self.keys.append(key)
+        return super().api_json(method, path, key, body, timeout)
+
+    def mcp_tool(self, key, name, args, timeout=60, path=None):
+        self.keys.append(key)
+        return super().mcp_tool(key, name, args, timeout, path)
+
+
+class FolderAgentImplement(Base):
+    """XLI-556 piece 6d (the 1.0.97 e2e-implement red): on a computer signed in by the computer sign-in, the typed
+    "datastash implement" runs as this folder's folder agent (no keyed agent, no key file), also in the session that did
+    the sign-in; its first call (the agent workbook) makes the agent when it is not made yet."""
+    dds, refused = Implement.dds, Implement.refused
+
+    def setUp(self):
+        super().setUp()
+        self.name = os.path.basename(self.folder)
+        self.srv = FolderTabServer(self.name)
+        self.wb_calls = []
+
+        def workbook(call):
+            self.wb_calls.append(call)
+            return FA_WB
+        self.p2 = [mock.patch.object(ds, "VERIFY_WAIT", 0.5), mock.patch.object(ds, "IMPLEMENT_WAIT", 2.0),
+                   mock.patch.object(ds, "process_chain", lambda: [dict(c) for c in TERMINAL]),
+                   mock.patch.object(ds, "computer_cred", lambda: True),
+                   mock.patch.object(ds, "computer_workbook", workbook),
+                   mock.patch.object(ds, "api_json", self.srv.api_json), mock.patch.object(ds, "mcp_tool", self.srv.mcp_tool),
+                   mock.patch.object(ds, "read_key", lambda s: None)]  # no key file on this computer
+        for x in self.p2:
+            x.start()
+        self.assertIsNone(ds.agent_for(self.folder))  # no keyed agent here: the folder agent only
+
+    def tearDown(self):
+        for x in self.p2:
+            x.stop()
+        super().tearDown()
+
+    def agent(self):
+        return ds.computer_agent(self.folder)
+
+    def test_the_typed_line_runs_as_the_folder_agent(self):
+        note = self.prompt("datastash implement")
+        self.assertTrue(note.startswith(ds.IMPLEMENT_NOTE), note)
+        self.assertNotIn(ds.IMPLEMENT_NO_AGENT_LINE, note)
+        self.assertIn("`datastash dds implement`", note)
+        self.assertIn("`datastash dds summary`", note)
+        rc, out, _e = self.dds("implement")
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(self.wb_calls)  # the first call: datastash makes the folder agent and its workbook
+        open_ids = [it[0] for it in ds.dds_items() if it[0] not in ds.DDS_REQUIRED]
+        for iid in open_ids:
+            self.assertIn(f"  - {iid} (adopt or decline): ", out)
+        for iid in open_ids:
+            rc, o, _e = self.dds("adopt", iid)
+            self.assertEqual(rc, 0, o)
+        rc, summary, _e = self.dds("summary")
+        self.assertEqual(rc, 0, summary)
+        lines = summary.strip().split("\n")
+        self.assertEqual(lines[0], f"**DDS implementation: {self.name}**")
+        self.assertIn("Adopted:", lines)
+        self.assertNotIn("Not decided yet:", lines)
+        self.assertTrue(self.srv.keys)
+        for k in self.srv.keys:  # every call: the computer's sign-in with this folder, never an agent key
+            self.assertIsInstance(k, ds.ComputerCall)
+            self.assertEqual(k.headers["DDS-Folder"], ds.folder_header_value(self.folder))
+
+    def test_still_only_when_typed_by_the_person(self):
+        self.prompt("datastash implement", writer=self.headless)
+        self.refused()
+
+    def test_the_datastash_main_folder_keeps_the_install_line(self):
+        with mock.patch.object(ds, "main_root", lambda p: p):
+            note = self.prompt("datastash implement")
+        self.assertIn(ds.IMPLEMENT_NO_AGENT_LINE, note)
+
+    def test_a_computer_without_the_new_sign_in_keeps_the_keyed_agent(self):
+        with mock.patch.object(ds, "computer_cred", lambda: False), \
+                mock.patch.object(ds, "read_key", lambda s: "ldgr_ag_test"):
+            note = self.prompt("datastash implement")
+        self.assertIn("datastash --agent web-app dds implement", note)  # 1.0.96: the keyed agent, as before
+
+
 if __name__ == "__main__":
     unittest.main()

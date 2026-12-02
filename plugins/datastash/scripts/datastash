@@ -1210,6 +1210,15 @@ def computer_agent(project):
     return {"slug": f"c-{h}", "name": os.path.basename(fk) or "/", "workbook_id": None, "computer": fk}
 
 
+def folder_agent_here(here, me=None):
+    """XLI-556 piece 6d: on the computer's sign-in, this folder's agent (datastash's folder agent; its local record, no
+    network), else None: no computer sign-in, the person's "datastash main" folder or main session, or a folder left off.
+    Every "is there an agent here" check counts it, also in a session that started before the computer was signed in."""
+    if not here or not computer_cred() or main_root(here) is not None or is_off(here) or is_main_session(me):
+        return None
+    return computer_agent(here)
+
+
 def computer_workbook(call):
     """The account's agent workbook for a folder agent (its inbox lives there), by one connector call on the computer's
     sign-in (ledger_workbook_list; datastash makes the free one on a folder agent's first tool call). None when it
@@ -3687,7 +3696,8 @@ def cmd_check(_args):
     except Exception:
         tail = ""
     if agent is None:
-        if main_root(project) is None and not is_main_session(me):
+        # XLI-556 6d: on the computer's sign-in this folder is its folder agent: no "not an agent yet" line or setup
+        if main_root(project) is None and not is_main_session(me) and folder_agent_here(project, me) is None:
             w = waiting_record(project, me)
             if w is not None:
                 # XLI-375: the person's one notice that this folder's agent waits for their OK (told once)
@@ -4154,6 +4164,10 @@ def _listen_start(inp, printer, forced):
             print(wake, file=sys.stderr)
             sys.stderr.flush()
             return 2
+    if agent is None and forced is None and folder_agent_here(project, me) is not None:
+        # XLI-556 6d: the computer sign-in finished after this listener's first look (the session that typed the code):
+        # this folder is its folder agent, never "no agent here"
+        return computer_listen(inp, project, me, printer)
     if (agent is None or agent.get("via")) and printer is None and forced is None and signed_in() \
             and main_root(project) is None and not is_main_session(me):
         # This folder has no agent here yet on a signed-in computer. The listener never registers one itself; an agent
@@ -34208,6 +34222,8 @@ def _implement_name(iid):
 
 
 def _implement_cmd(agent):
+    if isinstance(agent.get("computer"), str):
+        return "datastash"  # XLI-556 6d: the folder agent is the folder itself (its folder runs it; no --agent)
     return "datastash --agent " + shlex.quote(agent["name"])
 
 
@@ -34266,9 +34282,11 @@ def implement_prompt_context(inp):
         agent, _warn = resolve(project, me=me)
         if agent is None and _fallback_allowed(project, me):
             agent = only_agent()  # XLI-374: the one agent with no folder of its own, as at session start
+        if agent is None:
+            agent = folder_agent_here(project, me)  # XLI-556 6d: the folder agent on the computer's sign-in
     if agent is None or is_person(agent):
         return ONBOARD_RELAY_AI.format(text=IMPLEMENT_NO_AGENT_LINE)
-    if not read_key(agent["slug"]) and not_signed_in(agent):
+    if not isinstance(agent.get("computer"), str) and not read_key(agent["slug"]) and not_signed_in(agent):
         return ONBOARD_RELAY_AI.format(text=SIGN_IN_FIRST_LINE)
     shape = hook_shape(inp)
     if shape is None or not start_check(shape, IMPLEMENT_KIND, inp["prompt"], {"agent": agent["name"]}):
@@ -34295,6 +34313,8 @@ def _implement_granted(agent, sid):
         return False
     t = read_json(_grant_path(IMPLEMENT_KIND, sid), {}).get("typed")
     a = t.get("agent") if isinstance(t, dict) else None
+    if isinstance(agent.get("computer"), str):  # XLI-556 6d: a folder agent's slug is its folder's, not its name's
+        return isinstance(a, str) and a == agent["name"]
     return isinstance(a, str) and slug(a) == agent["slug"]
 
 
@@ -34402,6 +34422,8 @@ def implement_summary_text(agent, rows, items):
 def cmd_dds_implement(sub, args):
     """`datastash dds implement` (once the person typed "datastash implement") and `datastash dds summary`."""
     agent, here = _agent_here(args)
+    if agent is None:
+        agent = folder_agent_here(here, this_session())  # XLI-556 6d: the folder agent on the computer's sign-in
     if agent is None or is_person(agent):
         print(IMPLEMENT_NO_AGENT_LINE)
         return 1
@@ -34422,7 +34444,14 @@ def cmd_dds_implement(sub, args):
         if not isinstance(run.get("items"), list):
             print(IMPLEMENT_NOT_TYPED_LINE)
             return 1
-    key = read_key(agent["slug"])
+    if isinstance(agent.get("computer"), str):
+        try:  # XLI-556 6d: its workbook by one call, the folder agent's first call (it makes the agent if not made yet)
+            agent = dds_folder_agent(here) or agent
+        except (ApiError, urllib.error.URLError, httpclient.HTTPException, OSError, ValueError) as e:
+            log(agent["slug"], f"dds {sub}: folder agent's workbook not read ({type(e).__name__})")
+            print(IMPLEMENT_FAILED_LINE)
+            return 1
+    key = dds_key(agent)  # XLI-556 6d: a folder agent's is the computer's sign-in with its folder headers
     if not key:
         print(IMPLEMENT_KEY_LINE)
         return 1

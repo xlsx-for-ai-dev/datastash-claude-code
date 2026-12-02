@@ -468,6 +468,41 @@ class Computer(tes.EmailSignIn):
         self.assertEqual(self.keyed_calls(n), [])
         self.assertIsNone(ds.agent_for(self.folder))
 
+    # --- XLI-556 piece 6d (the 1.0.97 e2e-implement red): the session that did the computer sign-in sees its folder agent
+    def test_a_listener_started_before_the_sign_in_finished_listens_as_the_folder_agent(self):
+        """The Stop hook's listener starts while the typed code's sign-in is still being saved: it must never tell the
+        session this folder has no agent (type /datastash:install); it listens as the folder agent."""
+        self.signed_in_by_code()
+        self.stop()
+        real, seen = ds.computer_cred, []
+
+        def cred():
+            seen.append(1)
+            return len(seen) > 1 and real()  # the first look: the sign-in was not saved yet
+        took = []
+        for k in ("computer_cred", "computer_listen", "auto_setup_wake"):
+            self.addCleanup(setattr, ds, k, getattr(ds, k))
+        ds.computer_cred = cred
+        ds.computer_listen = lambda inp, project, me, printer=None: took.append(project) or 0
+        ds.auto_setup_wake = lambda inp, project, me: None  # the computer's login: nothing set up by the model
+        err = io.StringIO()
+        sys_err, sys.stderr = sys.stderr, err
+        try:
+            r = ds._listen_start({"session_id": SID, "cwd": self.folder}, None, None)
+        finally:
+            sys.stderr = sys_err
+        self.assertEqual((r, took), (0, [self.folder]))
+        self.assertNotIn("/datastash:install", err.getvalue())
+        self.assertNotIn("oldlogin", ds._read_notices())
+
+    def test_the_session_start_on_the_computer_sign_in_never_says_this_folder_has_no_agent(self):
+        self.signed_in_by_code()
+        self.stop()
+        ctx = self.session_start(sid=SID)["hookSpecificOutput"]["additionalContext"]
+        self.assertNotIn("not a datastash agent yet", ctx)
+        self.assertNotIn("/datastash:install", ctx)
+        self.assertNotIn("no datastash agent", ctx)
+
 
 class FleetComputer(tfk.FleetKey):
     def setUp(self):
