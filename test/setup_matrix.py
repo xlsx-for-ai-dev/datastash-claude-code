@@ -90,7 +90,7 @@ ROWS = [
      "2 typed lines make a new account and a working agent (open owner decision: should the emailed code create an "
      "account)", "12"),
     ("x530-uninstall-clean", "d", "linux", "530.4 The uninstall leaves nothing",
-     "no sign-in record, and the plugin's own login check says no", "12"),
+     "the plugin's own word (its login check and doctor, in the row's temp HOME) says no sign-in is left on this computer; the uninstall says everything is deleted", "12"),
     ("fresh-mac", "m", "mac", "r1. Fresh Mac user", "2 lines, a working agent <= 30 s", "28"),
     ("laptop-sleep", "m", "mac", "r2. Laptop sleep / network change", "0 lines; the agent works on wake <= 60 s", "30"),
 ]
@@ -393,6 +393,30 @@ def remove_root(root, run):
     shutil.rmtree(root)
 
 
+# ---------------------------------------------------------------- after the uninstall (530.4, i1): the product's own word
+# No file is opened: what is left of the computer's sign-in is what the plugin's own login check and doctor say.
+STILL_SIGNED_IN_RE = re.compile(r"^\s*(signed in: (yes|waiting)\b|ok: sign-in: this computer is signed in)", re.M)
+NONE_LEFT_RE = re.compile(r"no sign-in (material )?(is )?left on this computer", re.I)
+GAP = "product gap (XLI-538): "
+
+
+def after_uninstall(text, installed):
+    """The reason the computer is not clean after the uninstall, or "" when the plugin's own word says nothing of its
+    sign-in is left. TEXT: the installed plugin's "login --check" and "doctor" output; INSTALLED: whether the plugin was
+    still there to ask. Never echoes TEXT."""
+    m = STILL_SIGNED_IN_RE.search(text or "")
+    if m:
+        return "a sign-in is still present: the plugin's own " + ("login check says " + m.group(1) if m.group(2)
+                                                                   else "doctor says this computer is signed in")
+    if NONE_LEFT_RE.search(text or ""):
+        return ""
+    if not installed:
+        return GAP + ("the uninstall removed the plugin, so no plugin command is left to say that no sign-in "
+                      "material is left on this computer")
+    return GAP + ("the plugin's own login check and doctor never say that no sign-in material is left on this "
+                  "computer (only whether it is signed in)")
+
+
 # ---------------------------------------------------------------- the accounts this runner made
 LABEL_RE = re.compile(r"^sm-[0-9]{12}-[a-z][0-9]{1,3}$")
 
@@ -561,6 +585,9 @@ def main(argv):
         except (ValueError, OSError) as e:
             print(f"refused: {e}", file=sys.stderr)
             return 1
+        return 0
+    if cmd == "after-uninstall" and len(a) == 1:  # the plugin's own check and doctor output on stdin
+        print(after_uninstall(sys.stdin.read(), a[0] == "1"))
         return 0
     if cmd == "label" and len(a) == 3:
         try:

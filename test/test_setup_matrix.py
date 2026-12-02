@@ -147,6 +147,55 @@ class JudgeRecordedTranscripts(unittest.TestCase):
             self.assertEqual(out.split(), ["verdict=plugin", "done=1", "answered=1"])
 
 
+class Fix530(unittest.TestCase):
+    """Review fixes: 530.2 is judged from the plugin's own answer in the transcript; 530.4 from the product's word."""
+
+    def j(self, ls, typed, answer=""):
+        return sm.judge_lines(ls, typed, answer)
+
+    def test_530_2_nothing_changed_is_read_from_the_transcript_even_after_a_wake(self):
+        ls = lines("signed-in-sync-and-status.jsonl")
+        rx = "[Aa]lready signed in.*Nothing changed"
+        self.assertTrue(self.j(ls, "dds sync you@example.com", rx)["answered"])
+        # a wake the runner causes right after (a model turn with its own output) never hides the line's answer
+        wake = [l for l in lines("bare-email-signin.jsonl") if "task-notification" in l]
+        self.assertTrue(wake)
+        r = self.j(ls + wake, "dds sync you@example.com", rx)
+        self.assertEqual((r["verdict"], r["answered"]), ("plugin", True))
+        # an answer without "Nothing changed" does not match
+        cut = [l.replace("Nothing changed", "Something changed") for l in ls]
+        self.assertFalse(self.j(cut, "dds sync you@example.com", rx)["answered"])
+
+    def test_530_2_row_uses_no_screen_tail(self):
+        with open(RUNNER) as f:
+            src = f.read()
+        row = src[src.index("row_x530_signin_again() {"):src.index("row_x530_not_now() {")]
+        self.assertIn('typed_step "dds sync $EMAIL" "[Aa]lready signed in.*Nothing changed"', row)
+        self.assertNotIn("$STEP", row)
+
+    CHECK_YES = "signed in: yes (this computer is signed in to datastash)\nif the datastash connector's tools ...\n"
+    CHECK_NO = "signed in: no (run datastash login)\n"
+    DOCTOR_YES = "datastash doctor (local setup checks; information only)\nok: sign-in: this computer is signed in to datastash.\n"
+    DOCTOR_NO = "datastash doctor (local setup checks; information only)\nnote: uninstall: the last one finished; everything was deleted.\n"
+
+    def test_530_4_sign_in_still_present_fails(self):
+        for text in (self.CHECK_YES + self.DOCTOR_YES, self.CHECK_NO + self.DOCTOR_YES,
+                     "signed in: waiting (the person has not approved the code yet)\n"):
+            why = sm.after_uninstall(text, True)
+            self.assertTrue(why.startswith("a sign-in is still present"), why)
+
+    def test_530_4_signed_out_without_the_products_word_is_a_gap_not_a_pass(self):
+        self.assertTrue(sm.after_uninstall(self.CHECK_NO + self.DOCTOR_NO, True).startswith(sm.GAP))
+        self.assertTrue(sm.after_uninstall("", False).startswith(sm.GAP))
+        self.assertEqual(sm.after_uninstall("note: no sign-in material is left on this computer.\n", True), "")
+
+    def test_530_4_never_echoes_the_output(self):
+        out = subprocess.run([sys.executable, "-I", os.path.join(HERE, "setup_matrix.py"), "after-uninstall", "1"],
+                             input=self.CHECK_YES + "secretish-zzz\n", capture_output=True, text=True).stdout
+        self.assertIn("a sign-in is still present", out)
+        self.assertNotIn("secretish-zzz", out)
+
+
 class JudgeFromASnap(unittest.TestCase):
     def test_only_lines_after_the_snap_count_and_new_files_count_whole(self):
         with tempfile.TemporaryDirectory() as d:

@@ -927,9 +927,13 @@ row_x530_signin_again() {  # 530.2: the same sign-in again on a signed-in comput
   start "$BASE" "$d" || { bad "no session"; verdict x530-signin-again - -; return; }
   works "$BASE" "$d" 90 && { n0="$W_NAME" w0="$W_WB"; }
   measure
-  typed_step "dds sync $EMAIL" "[Aa]lready signed in" 120; rc=$?
-  ((rc == 0)) || bad "$(why $rc '"dds sync EMAIL" typed again')" 2
-  grep -qF "Nothing changed" <<<"$STEP" || bad "\"Nothing changed\" is not shown with the answer" 2
+  # the plugin's own answer, read from the transcript (a later wake can push it off the screen, never out of the transcript)
+  typed_step "dds sync $EMAIL" "[Aa]lready signed in.*Nothing changed" 120; rc=$?
+  case $rc in
+    0) ;;
+    3) bad "the plugin's answer to \"dds sync EMAIL\" typed again does not say \"Already signed in ... Nothing changed\"" 2 ;;
+    *) bad "$(why $rc '"dds sync EMAIL" typed again')" 2 ;;
+  esac
   pane | grep -qF "Check your email" && bad "the same sign-in typed again asks for a new code" 2
   works "$BASE" "$d" 60 || bad "the agent no longer works: $W_WHY" 2
   [[ -n "$n0" && -n "$W_NAME" ]] && ! same_agent "$W_NAME" "$W_WB" "$n0" "$w0" && bad "the folder now acts as \"$W_LABEL\", not \"$n0\"" 2
@@ -1020,12 +1024,11 @@ row_both_forms() {  # s. each typed command as "dds X" and as "datastash X" give
   verdict both-forms "$LINES" -
 }
 UNINSTALLED=""
-sign_in_left() {  # what of the computer's sign-in is left (the plugin's own record and its login check)
-  local left=() out
-  signed_in "$1" && left+=("its sign-in record")
-  out="$(dsx "$1" "$(cf "$1")/.." login --check 2>/dev/null | tail -n 1)"
-  grep -qiE "^(yes|waiting)" <<<"$out" && left+=("the login check says $(cut -c1-12 <<<"$out")")
-  printf '%s' "${left[*]}"
+sign_in_left() {  # after the uninstall, by the product's own word only (no file is read): the installed plugin's login
+  # check and doctor, inside the row's temp HOME; prints the reason the computer is not clean, nothing when it is
+  local h p inst=0 d; eval "h=\$H_$1"; p="$(installed "$h" path)"; d="$(cf "$1")/.."
+  [[ -n "$p" ]] && inst=1
+  { ((inst)) && { dsx "$1" "$d" login --check; dsx "$1" "$d" doctor; }; } 2>/dev/null | sm after-uninstall "$inst"
 }
 uninstall_yes() {  # after the uninstall question: "yes", then everything is deleted; the account noted as deleted
   idle; type_raw "yes"; say "typed: yes"
@@ -1048,7 +1051,7 @@ row_uninstall() {  # i1. "dds uninstall" + yes: everything gone; no sign-in left
     wait_until 'flat | grep -qF "$UNINSTALL_Q"' 120 && uninstall_yes "/datastash:uninstall"
   fi
   if ((DELETED)); then UNINSTALLED="$(sign_in_left "$BASE")"; UNINSTALLED="${UNINSTALLED:-none}"
-    [[ "$UNINSTALLED" == none ]] || bad "sign-in material left after the uninstall: $UNINSTALLED" 12; fi
+    [[ "$UNINSTALLED" == none ]] || bad "after the uninstall: $UNINSTALLED" 12; fi
   verdict uninstall "$LINES" -
 }
 row_reinstall_new_account() {  # i2: open owner decision; never measured (no code is asked for it)
@@ -1063,7 +1066,7 @@ row_x530_uninstall_clean() {  # 530.4: after the uninstall no sign-in material r
     wait_until 'flat | grep -qF "$UNINSTALL_Q"' 120 && uninstall_yes "/datastash:uninstall" || { bad "the uninstall did not finish" 12; verdict x530-uninstall-clean - -; return; }
     UNINSTALLED="$(sign_in_left "$BASE")"; UNINSTALLED="${UNINSTALLED:-none}"
   fi
-  [[ "$UNINSTALLED" == none ]] || bad "sign-in material left after the uninstall: $UNINSTALLED" 12
+  [[ "$UNINSTALLED" == none ]] || bad "after the uninstall: $UNINSTALLED" 12
   verdict x530-uninstall-clean - -
 }
 mac_home() {  # a temp HOME made by this run on the Mac (mktemp, with this run's marker); refused otherwise
