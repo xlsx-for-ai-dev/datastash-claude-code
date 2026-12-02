@@ -12,7 +12,8 @@
 #      gets the one short line and installs nothing; the example address (install and sync forms) gets "That's the
 #      example address" and asks for no code; "/datastash:install <test email>" shows "Asking datastash for a code.",
 #      then "Check your email for a 6-digit code" and no "datastash did not answer" line (XLI-488); the code signs the computer in and shows "datastash: Signed in. Nothing more to do."; no line sends the person to /mcp or
-#      Authenticate or asks for a name; the agent registered itself with the folder's name.
+#      Authenticate or asks for a name; XLI-556: no per-agent key file, the email sign-in and the computer sign-in are
+#      recorded and this folder is its folder agent (the plugin's own status and doctor words).
 #   O  the install onboarding (owner 11-25), right after C's Done line: the sync line while sync is off, question 1
 #      alone, question 2 only after the person answers. A hard check (XLI-492 shipped the email-code install's
 #      onboarding in 1.0.61): any of it missing FAILs.
@@ -22,6 +23,8 @@
 #      with no clean-sessions refusal and no ask to reset or rename; the session transcripts show a connector tool
 #      (mcp__plugin_datastash_datastash__*) named the tab and no Bash or file tool did; the server has the row (read
 #      back by the datastash command). This is where 1.0.56 fails (XLI-472: tab write refused) and 1.0.59+ passes.
+#      D-first (XLI-556): that fresh session's first connector call answers as the folder agent, never agent_id_needed.
+#      The workbook read back is the folder agent's: ledger_workbook_list's agent_workbook (never `datastash status`).
 #      D-cmd: the datastash command writes a row to a second new tab and reads it back (datastash api).
 #      D-doctor: "0 problems", the version line ok, auto-update on, the connector line says it loads. D-dds: "datastash
 #      dds list" shows this agent's checklist. D-status: status-set (doing + one ask), read back with status --all.
@@ -33,14 +36,14 @@
 #      U-typed: when the target is the newest tag, the typed way is tested too, on its own computer U2 (no sign-in),
 #      so one run covers both update paths. For an older tag or a candidate the run says self-update was NOT tested.
 #   E  computer B (the updated copy), the same folder name, the same account: its own "/datastash:install <email>" and
-#      code (the second and last code of the run); the agent takes the next free name "<FOLDER>-2" with no question;
-#      B's status --all lists both computers' agents.
+#      code (the second and last code of the run); no per-agent key file on B, its sign-in records present; the server
+#      lists both computers' agents as "<FOLDER> · e2e-laptop-a" and "<FOLDER> · e2e-desktop-b" (XLI-556 labels).
 #   R  computer A, on the shared test account: a second agent "keep-<run>" in another folder (signed in already: no
-#      code); "datastash remove <FOLDER>" typed in a third folder's session (a signed-in computer registers that folder
-#      as its own agent "notes-<run>" at session start; XLI-493: its key file is on A after that first session): "<FOLDER>
-#      is removed from datastash."; the server no longer lists it, "<FOLDER>-2" (B) and "keep-<run>" are left alone, its
-#      key file on A is gone, the sign-in stays; then "/datastash:install" in its own folder again: the same name (no
-#      "-2"), on the server. R-no (XLI-511): "/datastash:uninstall" shows the owner's question word for word ("Do you want
+#      code; listed after its first session); "datastash remove <FOLDER> · e2e-laptop-a" (the name shown) typed in a
+#      third folder's session (that folder's first session makes its agent "notes-<run>", listed): "... is removed from
+#      datastash."; the server no longer lists it, "<FOLDER> · e2e-desktop-b" (B) and "keep-<run>" are left alone, the
+#      sign-in records stay; then a session in its own folder again: its next call makes a new agent (a new id), and the
+#      label is listed again. No per-agent key file at any point (XLI-556). R-no (XLI-511): "/datastash:uninstall" shows the owner's question word for word ("Do you want
 #      to delete everything for all of your agents? If you just want to remove an agent, type dds remove [agent
 #      name]"), and a typed "no" shows "Nothing was deleted." and changes nothing (the server's list, the keys, the
 #      sign-in, the plugin; no uninstall run started). The uninstall's yes is NEVER typed on the shared account (it
@@ -49,8 +52,9 @@
 #      fleet-key list, allow watcher --list) shows the same result line in both forms and no refusal. R-dds: "dds
 #      uninstall" shows the same question as "/datastash:uninstall" and a typed "no" deletes nothing. Z types "dds remove"
 #      and "datastash remove" by turns. Every other command in both forms: offline, test/test_command_table.py.
-#   Z  cleanup, pass or fail: this run's agents ("<FOLDER>", "<FOLDER>-2", "keep-<run>", "notes-<run>") out of the shared
-#      test account, one typed "datastash remove NAME" each, from computer A (else B); then the account's agent list is
+#   Z  cleanup, pass or fail: this run's agents ("<FOLDER>", "<FOLDER>-2", "keep-<run>", "notes-<run>", and their
+#      "NAME · COMPUTER" labels) out of the shared test account, one typed "datastash remove NAME" each: B's labels on B
+#      (a folder agent is removed only on its own computer), the rest from computer A (else B); then the account's agent list is
 #      read from the server with that computer's login: FAIL when a remove never said it was done, the list can't be
 #      read, or one of this run's agents is left (other runs' agents are only noted).
 #   The uninstall's typed YES (delete everything) is in test/e2e-uninstall.sh, on its own throwaway account.
@@ -96,6 +100,8 @@ CODE_LEDGER="${E2E_CODE_LEDGER:-$REAL_HOME/.local/state/datastash-e2e/email-code
 CODES_NEEDED=2
 RS="r$(date -u +%m%d%H%M)"
 FOLDER="e2eapp-$RS"
+# XLI-556: one agent per folder on the computer's sign-in; two computers sharing a folder name are labelled "FOLDER · COMPUTER"
+LA="$FOLDER · e2e-laptop-a" LB="$FOLDER · e2e-desktop-b"
 UNINSTALL_Q="Do you want to delete everything for all of your agents? If you just want to remove an agent, type dds remove [agent name]"
 # the same words with the command in quotes: on a plain-text screen (a hook's message) the bold shows as quotes (ruling 11-30)
 UNINSTALL_QQ='Do you want to delete everything for all of your agents? If you just want to remove an agent, type "dds remove [agent name]"'
@@ -319,7 +325,10 @@ ds() {  # ds <id> ARGS...: the installed plugin's datastash command, as that com
   (cd "$d" && env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$h" USER="$u" DATASTASH_DEVICE_NAME="$c" CLAUDE_PROJECT_DIR="$d" python3 "$(installed "$h" path)/scripts/datastash" "$@")
 }
 agents_here() { ls "$1"/.config/datastash/ 2>/dev/null | sed -n 's/^agent-\(.*\)\.key$/\1/p' | tr '\n' ' '; }
-workbook_of() { ds "$1" status 2>&1 | grep -oE 'workbook [0-9a-f-]{36}' | head -n 1 | cut -d' ' -f2; }
+workbook_of() {  # workbook_of <id>: the folder agent's workbook: ledger_workbook_list's agent_workbook, as the plugin's own
+  # computer_workbook reads it on the computer's sign-in with this folder (never `datastash status`: it lists keyed agents only)
+  ds_py "$1" 'm.computer_workbook(m.ComputerCall(m.os.environ["CLAUDE_PROJECT_DIR"], None))' 2>/dev/null | grep -oE '^[0-9a-f-]{36}$' | tail -n 1
+}
 ds_py() {  # ds_py <id> <python expression over m>: a value from that computer's installed plugin, with its HOME
   local id="$1" h d u c; eval "h=\$H_$id d=\$D_$id u=\$U_$id c=\$C_$id"
   (cd "$d" && env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$h" USER="$u" DATASTASH_DEVICE_NAME="$c" CLAUDE_PROJECT_DIR="$d" \
@@ -337,6 +346,71 @@ account_names() {  # account_names <id>: the names on the test account's agent l
   ds_py "$1" 'm.json.dumps(sorted(a["name"] for a in m._login_list()["agents"]))' 2>/dev/null | tail -n 1 | grep -E '^\[' 
 }
 on_account() { account_names "$1" | python3 -I -c 'import json,sys; sys.exit(0 if sys.argv[1] in json.load(sys.stdin) else 1)' "$2"; }
+agent_id_of() {  # agent_id_of <id> <name>: that name's agent id on the account's list (that computer's login), else nothing
+  ds_py "$1" 'm.json.dumps({a["name"]: a["id"] for a in m._login_list()["agents"]})' 2>/dev/null | tail -n 1 \
+    | python3 -I -c 'import json,sys; print(json.loads(sys.stdin.read() or "{}").get(sys.argv[1], ""))' "$2" 2>/dev/null
+}
+run_names() {  # run_names <id> [suffix]: this run's agents on the account (the plain names and their " · COMPUTER" labels),
+  # one per line; with a suffix, only the labels that end with it
+  account_names "$1" | python3 -I -c 'import json,sys
+suf, mine = sys.argv[1], set(sys.argv[2:])
+for n in json.load(sys.stdin):
+    if (n in mine or n.split(" · ", 1)[0] in mine) and (not suf or n.endswith(suf)):
+        print(n)' "${2:-}" "$FOLDER" "$FOLDER-2" "keep-$RS" "notes-$RS"
+}
+signin_kept() {  # signin_kept <id>: in the plugin's own words: no per-agent key on this computer ("datastash status": "no
+  # linked agents on this machine"); signed in, and this folder is its folder agent on the computer's sign-in ("datastash
+  # doctor"); the email sign-in recorded (the plugin's own record, read by its own code)
+  local st doc
+  st="$(ds "$1" status 2>&1)"; doc="$(ds "$1" doctor 2>&1)"
+  grep -qx "no linked agents on this machine" <<<"$st" || { say "  status: $(head -n 2 <<<"$st" | tr '\n' ' ')"; return 1; }
+  grep -q "^ok: sign-in: this computer is signed in" <<<"$doc" && grep -qE "^ok: agent: .*its folder agent on this computer's sign-in" <<<"$doc" \
+    || { grep -E "^[a-z]+: (sign-in|agent):" <<<"$doc" | sed 's/^/    | /'; return 1; }
+  [[ "$(ds_py "$1" 'm.os.path.exists(m.EMAIL_LOGIN_FILE) and m.computer_cred()' 2>/dev/null | tail -n 1)" == True ]]
+}
+first_call() {  # first_call <HOME> <text>: the first connector call of the session whose prompt holds text: "TOOL ok", or
+  # "TOOL refused: ..." when its answer is an error or agent_id_needed, or "none: ..."; then a "later agent_id_needed:"
+  # line when another connector answer of that session says agent_id_needed
+  python3 -I - "$1/.claude/projects" "$2" <<'PY'
+import json, os, sys
+best = None
+for root, _, files in os.walk(sys.argv[1]):
+    for f in files:
+        if not f.endswith(".jsonl"):
+            continue
+        ev = []
+        for line in open(os.path.join(root, f), errors="replace"):
+            try:
+                ev.append(json.loads(line))
+            except ValueError:
+                pass
+        if any(isinstance(e, dict) and e.get("type") == "user" and sys.argv[2] in json.dumps((e.get("message") or {}).get("content")) for e in ev):
+            best = ev
+if best is None:
+    print("none: no session transcript")
+    sys.exit(0)
+calls, answers = [], {}
+for e in best:
+    c = (e.get("message") or {}).get("content") if isinstance(e, dict) else None
+    for x in c if isinstance(c, list) else []:
+        if not isinstance(x, dict):
+            continue
+        if x.get("type") == "tool_use" and str(x.get("name", "")).startswith("mcp__plugin_datastash_datastash__"):
+            calls.append((x.get("id"), x["name"]))
+        elif x.get("type") == "tool_result":
+            answers[x.get("tool_use_id")] = (bool(x.get("is_error")), json.dumps(x.get("content")))
+if not calls:
+    print("none: no connector call")
+    sys.exit(0)
+cid, name = calls[0]
+err, text = answers.get(cid, (True, "no answer"))
+print(name.rsplit("__", 1)[-1] + (" refused: " + text[:200] if cid not in answers or "agent_id_needed" in text else " ok"
+                                   + (" (an error answer, not agent_id_needed: " + text[:120] + ")" if err else "")))
+later = [n.rsplit("__", 1)[-1] for i, n in calls[1:] if "agent_id_needed" in answers.get(i, (False, ""))[1]]
+if later:
+    print("later agent_id_needed: " + " ".join(later))
+PY
+}
 tab_tools() {  # tab_tools <HOME> <tab>: the tools whose call named that tab, from the sessions' own transcripts
   python3 -I - "$1/.claude/projects" "$2" <<'PY'
 import json, os, sys
@@ -434,9 +508,10 @@ step_C() {
   [[ "$(codes_asked "$h")" == "$n0" ]] && pass "C: no code was asked for by the three lines above" || fail "C: a code was asked for ($(codes_asked "$h") requests)"
 
   signin_typed A "C install+email" || { stop; return 1; }
-  local names; names="$(agents_here "$h")"
-  [[ "$names" == "$FOLDER " ]] && pass "C: the agent registered itself with the folder's name \"$FOLDER\"" \
-    || fail "C: agent key files here: \"$names\" (wanted \"$FOLDER\")"
+  # XLI-556: no per-agent key; the computer's one sign-in, and this folder is its agent on it
+  [[ -z "$(agents_here "$h")" ]] && signin_kept A \
+    && pass "C: no per-agent key files; the email sign-in and the computer sign-in are recorded; this folder is its folder agent" \
+    || fail "C: per-agent key files here (\"$(agents_here "$h")\") or the sign-in records are not as wanted"
   step_O A
   stop
 }
@@ -499,6 +574,12 @@ step_D() {
   local readback=0; pane | grep -qE "^[[:space:]]*(●[[:space:]]*)?READBACK proof-1 hello-e2e[[:space:].]*$" && readback=1  # the reply itself
   say "D-tab: what the person sees:"; after_typed "Using only the datastash" | tail -n 20
   pane | grep -oE "mcp__plugin_datastash_datastash__[a-z_]+|datastash:datastash - [a-z_]+" | sort -u | head -n 8 | sed 's/^/    tool used: /'
+  # D-first (XLI-556): the fresh session's first connector call answers as this folder's agent (the connector's helper sent
+  # the folder from the start), never agent_id_needed; no later connector answer of the session says it either
+  local fc; fc="$(first_call "$H_A" "$TAB_C")"; say "D-first: the session's first connector call: $(head -n 1 <<<"$fc")"
+  if [[ "$(head -n 1 <<<"$fc")" =~ ^[a-z_]+\ ok ]] && ! grep -q "^later agent_id_needed" <<<"$fc"; then
+    pass "D-first: the fresh session's first connector call answered as the folder agent (no agent_id_needed)"
+  else fail "D-first: the fresh session's connector calls: $(tr '\n' ' ' <<<"$fc" | cut -c1-300)"; fi
   if pane | grep -qiE "Clean sessions is on|hand this to a subagent"; then fail "D-tab: clean sessions refused a main-session call"; else pass "D-tab: no clean-sessions refusal"; fi
   if pane | grep -iE "reset the agent|different agent name|another name|tied to another session|new name" | grep -vF "Using only" | grep -q .; then
     fail "D-tab: the agent asked the person to reset or rename"; pane | grep -iE "reset|another name|different agent name|tied to another" | grep -vF "Using only" | head -n 4 | sed 's/^/    | /'
@@ -604,34 +685,41 @@ step_R() {  # the owner's install, remove, reinstall gate on computer A (the sha
   [[ "$FROM" == local ]] && hold_self_update "$H_A"
   start A "$H_A/code/$keep" || return 1
   idle; type_line "/datastash:install"
-  wait_until "[[ -e $H_A/.config/datastash/agent-$keep.key ]]" 120 && pass "R: \"/datastash:install\" in a second folder: agent \"$keep\" (signed in already, no code)" \
-    || { fail "R: no agent \"$keep\" after /datastash:install in a second folder"; show_tail; }
+  # XLI-556: the folder's agent is made on its first call, with no key file: the server lists it after that first session
+  wait_until "[[ ! -e $H_A/.config/datastash/agent-$keep.key ]] && on_account A '$keep'" 120 \
+    && pass "R: \"/datastash:install\" in a second folder: the server lists its agent \"$keep\", no per-agent key file (signed in already, no code)" \
+    || { fail "R: the server does not list \"$keep\" (or a per-agent key file was made) after the first session in a second folder"; show_tail; }
   idle; stop
+  # the remove types the name the person is shown: A's agent is labelled "$LA" once B shares the folder name
+  local old_id; old_id="$(agent_id_of A "$LA")"
   start A "$H_A/code/notes-$RS" || return 1
-  idle; type_line "datastash remove $FOLDER"
-  removed_line "$FOLDER" 120 \
-    && pass "R: \"datastash remove $FOLDER\" from another folder's session: \"$FOLDER is removed from datastash.\"" \
-    || { fail "R: \"datastash remove $FOLDER\" did not say it was done"; show_tail; }
-  idle; say "R: what the person sees:"; after_typed "datastash remove $FOLDER" | tail -n 8
+  idle; type_line "datastash remove $LA"
+  removed_line "$LA" 120 \
+    && pass "R: \"datastash remove $LA\" from another folder's session: \"$LA is removed from datastash.\"" \
+    || { fail "R: \"datastash remove $LA\" did not say it was done"; show_tail; }
+  idle; say "R: what the person sees:"; after_typed "datastash remove $LA" | tail -n 8
   stop
-  # XLI-493: the new folder's own agent is set up by the plugin itself, its key saved here, with no model step
-  wait_until "[[ -e $H_A/.config/datastash/agent-notes-$RS.key ]]" 60 \
-    && pass "R: the new folder's first session saved its own agent's key (\"notes-$RS\"), with no step for the person or the model" \
-    || fail "R: no key file for \"notes-$RS\" after the new folder's first session (XLI-493)"
+  # XLI-493 / XLI-556: the new folder's own agent is made by its first session (no key file), with no model step
+  wait_until "[[ ! -e $H_A/.config/datastash/agent-notes-$RS.key ]] && on_account A 'notes-$RS'" 60 \
+    && pass "R: the new folder's first session made its own agent (the server lists \"notes-$RS\"), no per-agent key file, no step for the person or the model" \
+    || fail "R: the server does not list \"notes-$RS\" (or a per-agent key file was made) after the new folder's first session (XLI-493)"
   names="$(account_names A)"; say "R: the account's agent list on the server: ${names:-could not be read}"
-  [[ -n "$names" ]] && ! on_account A "$FOLDER" && pass "R: the server no longer lists \"$FOLDER\"" || fail "R: the server still lists \"$FOLDER\" (or the list could not be read)"
-  on_account A "$FOLDER-2" && on_account A "$keep" && pass "R: the other agents (\"$FOLDER-2\" on B, \"$keep\" here) are left alone" || fail "R: another agent went too"
+  [[ -n "$names" ]] && ! on_account A "$FOLDER" && ! on_account A "$LA" && pass "R: the server no longer lists \"$LA\"" || fail "R: the server still lists \"$LA\" (or the list could not be read)"
+  on_account A "$LB" && on_account A "$keep" && pass "R: the other agents (\"$LB\" on B, \"$keep\" here) are left alone" || fail "R: another agent went too"
   wait_until "[[ ! -e $H_A/.config/datastash/agent-$FOLDER.key ]]" 60 && pass "R: its key file is gone on this computer" || fail "R: its key file is still on this computer"
-  [[ -e "$H_A/.config/datastash/agent-$keep.key" && -e "$H_A/.config/datastash/login.email.json" ]] && pass "R: \"$keep\"'s key and the sign-in stay" || fail "R: \"$keep\"'s key or the sign-in went"
+  [[ ! -e "$H_A/.config/datastash/agent-$keep.key" && -e "$H_A/.config/datastash/login.email.json" ]] && signin_kept A && on_account A "$keep" \
+    && pass "R: the email sign-in and the computer sign-in stay (no per-agent key files); \"$keep\" is still listed" \
+    || fail "R: the sign-in records went (or a per-agent key file appeared), or \"$keep\" is no longer listed"
   start A || return 1
   idle; type_line "/datastash:install"
-  wait_until "[[ -e $H_A/.config/datastash/agent-$FOLDER.key ]]" 120
+  wait_until "[[ ! -e $H_A/.config/datastash/agent-$FOLDER.key ]] && on_account A '$LA'" 120
   wait_until 'pane | grep -qF "says: datastash: Done."' 60; idle
   say "R: what the person sees:"; after_typed "/datastash:install" | tail -n 8
-  names="$(agents_here "$H_A")"
-  [[ " $names" == *" $FOLDER "* && " $names" != *" $FOLDER-"* ]] && pass "R: \"/datastash:install\" in its folder again: the same name \"$FOLDER\" (no -2)" \
-    || fail "R: agent key files on A after the reinstall: \"$names\" (wanted \"$FOLDER\" again)"
-  on_account A "$FOLDER" && pass "R: the server lists \"$FOLDER\" again" || fail "R: the server does not list \"$FOLDER\" after the reinstall"
+  local new_id; new_id="$(agent_id_of A "$LA")"
+  [[ -n "$new_id" && -n "$old_id" && "$new_id" != "$old_id" && -z "$(agents_here "$H_A")" ]] \
+    && pass "R: after the remove, the folder's next call made a new agent (\"$LA\", a new id; no per-agent key file)" \
+    || fail "R: the folder's next call after the remove made no new agent (id before: ${old_id:-none}, after: ${new_id:-none}; key files: \"$(agents_here "$H_A")\")"
+  on_account A "$LA" && pass "R: the server lists \"$LA\" again after the reinstall" || fail "R: the server does not list \"$LA\" after the reinstall"
   step_T
   # R-no (XLI-511): the owner's question word for word; a typed "no" changes nothing
   STEP=R-no; local before after
@@ -646,8 +734,9 @@ step_R() {  # the owner's install, remove, reinstall gate on computer A (the sha
   idle; sleep 5
   after="$(account_names A)"; say "R-no: the account's agent list on the server after the no: ${after:-could not be read}"
   [[ -n "$after" && "$after" == "$before" ]] && pass "R-no: the server's agent list is unchanged" || fail "R-no: the server's agent list changed (before: ${before:-?})"
-  [[ -e "$H_A/.config/datastash/login.email.json" && -e "$H_A/.config/datastash/agent-$FOLDER.key" && -e "$H_A/.config/datastash/agent-$keep.key" ]] \
-    && pass "R-no: the sign-in and the agents' keys are still on this computer" || fail "R-no: the sign-in or an agent's key went"
+  [[ -z "$(agents_here "$H_A")" ]] && signin_kept A && [[ -e "$H_A/.config/datastash/login.email.json" && ! -e "$H_A/.config/datastash/agent-$FOLDER.key" && ! -e "$H_A/.config/datastash/agent-$keep.key" ]] \
+    && pass "R-no: the email sign-in and the computer sign-in are still on this computer (no per-agent key files)" \
+    || fail "R-no: the sign-in records went, or a per-agent key file appeared"
   [[ "$(installed "$H_A" version)" == "$TARGET_VERSION" ]] && pass "R-no: the plugin is still installed" || fail "R-no: the plugin is no longer installed"
   [[ ! -e "$H_A/.config/datastash-uninstall.json" ]] && pass "R-no: no uninstall run was started (no run log)" || fail "R-no: an uninstall run log was written"
   # R-dds (XLI-545): "dds uninstall" works the same as the slash form: the same question, and a typed "no" changes nothing
@@ -714,12 +803,13 @@ step_E() {
   local v; v="$(installed "$H_B" version)"
   [[ "$v" == "$TARGET_VERSION" ]] || fail "E: B runs $v, not $TARGET_VERSION"
   signin_typed B "E install+email" || { stop; return 1; }
-  local names; names="$(agents_here "$H_B")"
-  [[ "$names" == "$FOLDER-2 " ]] && pass "E: the agent took the next free name \"$FOLDER-2\" with no question" \
-    || fail "E: agent key files on B: \"$names\" (wanted \"$FOLDER-2\")"
+  [[ -z "$(agents_here "$H_B")" ]] && signin_kept B \
+    && pass "E: no per-agent key files on B; its email sign-in and computer sign-in are recorded; this folder is its folder agent" \
+    || fail "E: per-agent key files on B (\"$(agents_here "$H_B")\") or B's sign-in records are not as wanted"
   stop
   local names; names="$(account_names B)"; say "E: the account's agent list on the server (B's login): ${names:-could not be read}"
-  on_account B "$FOLDER" && on_account B "$FOLDER-2" && pass "E: the server lists both computers' agents" || fail "E: the server does not list both agents"
+  on_account B "$LA" && on_account B "$LB" && pass "E: the server lists both computers' agents as \"$LA\" and \"$LB\"" \
+    || fail "E: the server does not list both \"$LA\" and \"$LB\""
 }
 
 removed_line() {  # removed_line <name> <seconds>: the plugin's "NAME is removed from datastash." is on screen
@@ -731,13 +821,27 @@ z_computer() {  # the signed-in computer of the shared account that does the cle
 }
 cleanup_agents() {  # cleanup_agents <id> <label>: this run's agents out of the SHARED test account, one typed
   # "datastash remove NAME" each (XLI-511: the uninstall's yes would delete the whole shared account, so never here)
-  local id="$1" label="${2:-Z}" n dir form=datastash; STEP=Z
+  # XLI-556: a folder agent is removed only from its own computer, so B's " · e2e-desktop-b" labels go first, typed on B
+  # (when B signed in), then everything else of this run's (plain names and A's labels) on computer $id
+  local id="$1" label="${2:-Z}"; STEP=Z; form=datastash
+  if [[ "$id" != B && " $SIGNED " == *" B "* && -n "$(run_names B " · e2e-desktop-b")" ]]; then remove_on B "$label" " · e2e-desktop-b"; fi
+  remove_on "$id" "$label" ""
+  CLEANED=1
+  final_check "$id"
+}
+remove_on() {  # remove_on <id> <label> <suffix>: this run's agents (only the labels ending in suffix, if given) out of the
+  # shared test account, one typed remove each, in a session on that computer; the session's own folder's agent last
+  local id="$1" label="$2" n dir own names=()
   say "===== $label: this run's agents out of the shared test account, typed \"datastash remove NAME\" on computer $id"
   eval "dir=\$D_$id"
   if [[ "$id" == A ]]; then dir="$H_A/code/notes-$RS"; trust_folder "$H_A" "$dir"; fi  # removed last: no session starts after it
+  own="$(basename "$dir")"
   start "$id" "$dir" || return 1
-  for n in "$FOLDER-2" "keep-$RS" "$FOLDER" "notes-$RS"; do
-    on_account "$id" "$n" || continue
+  mapfile -t names < <(run_names "$id" "$3" | python3 -I -c 'import sys
+ns = [l.rstrip("\n") for l in sys.stdin if l.strip()]
+print("\n".join(sorted(ns, key=lambda n: n.split(" · ", 1)[0] == sys.argv[1])))' "$own")
+  for n in "${names[@]}"; do
+    [[ -n "$n" ]] && on_account "$id" "$n" || continue
     # XLI-545: the two spellings take turns (dds remove, datastash remove): the same line either way
     [[ "$form" == datastash ]] && form=dds || form=datastash
     idle; type_line "$form remove $n"
@@ -745,8 +849,6 @@ cleanup_agents() {  # cleanup_agents <id> <label>: this run's agents out of the 
     else fail "$label: \"$form remove $n\" did not say it was done"; show_tail; fi
   done
   idle; stop
-  CLEANED=1
-  final_check "$id"
 }
 final_check() {  # final_check <id>: only THIS run's own agent names must be gone; other agents on the shared test account
   # (another run's, a person's) are noted, never a FAIL
@@ -754,8 +856,8 @@ final_check() {  # final_check <id>: only THIS run's own agent names must be gon
   names="$(account_names "$id")"
   say "$label: the shared account's agent list on the server after the removes (computer $id's login): ${names:-could not be read}"
   if [[ -z "$names" ]]; then fail "$label: the account's agent list could not be read from the server"; return; fi
-  for n in "$FOLDER" "$FOLDER-2" "keep-$RS" "notes-$RS"; do on_account "$id" "$n" && mine="$mine $n"; done
-  if [[ -n "$mine" ]]; then fail "$label: this run's agents are still on the test account:$mine"
+  mine="$(run_names "$id" | tr '\n' ',' | sed 's/,$//')"  # the plain names and their " · COMPUTER" labels (XLI-556)
+  if [[ -n "$mine" ]]; then fail "$label: this run's agents are still on the test account: $mine"
   else pass "$label: none of this run's agents is on the test account"; fi
   left="$(python3 -I -c 'import json,sys; l = json.load(sys.stdin); print(len(l), " ".join(l))' <<<"$names")"
   ((${left%% *} > 0)) && say "note: ${left%% *} leftover test agents from other runs: ${left#* } (removed later by the test-account purge, not by this harness)"
