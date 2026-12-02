@@ -6,8 +6,10 @@
 # Type /datastash:install". Steps:
 #   1. a session in the home folder: datastash sync EMAIL, datastash sync CODE: the home folder's agent (named as the
 #      login, a new name every run) is set up with its key on this computer.
-#   2. a NEW session in ~/x (a plain folder, no link of its own): its session start, then datastash sync EMAIL and
-#      datastash sync CODE again (the incident), then one ordinary turn (its end runs the Stop hook).
+#   2. a NEW session in ~/x (a plain folder, no link of its own): its session start, then datastash sync EMAIL again
+#      (the incident), then one ordinary turn (its end runs the Stop hook). XLI-530 (1.0.94) item 1: the sign-in typed
+#      again with the same email changes nothing: no code, and the one line "Already signed in as <agent> on <computer>.
+#      Nothing changed; nothing more to do."
 # PASS when, after step 2: the computer holds exactly one agent (the home folder's; no "x" or any other), doctor run in
 # ~/x says the folder is that agent, and no hook line said "this folder has no datastash agent" or 0.9.x. The code is
 # read through datastash's selftest door for the selftest test account (as test/e2e-email-timing.sh; never printed).
@@ -135,6 +137,7 @@ start() {  # start <name> <folder>
   wait_until 'pane | grep -qE "for shortcuts|shift\+tab"' 60 || { fail "$1: claude did not start"; show_tail; return 1; }
   sleep 6
 }
+COMPUTER=""  # this computer's name, from step 1's success block
 sign_in() {  # sign_in <label>: the person's two typed lines; 0 when the plugin showed "Signed in. Nothing more to do."
   local code done0
   type_line "datastash sync $EMAIL"
@@ -144,6 +147,17 @@ sign_in() {  # sign_in <label>: the person's two typed lines; 0 when the plugin 
   done0="$(count "says: datastash: Signed in. Nothing more to do.")"
   type_line "datastash sync $code"; code=""
   wait_until '[[ "$(count "says: datastash: Signed in. Nothing more to do.")" -gt '"$done0"' ]]' 180 || { fail "$1: \"Signed in. Nothing more to do.\" not shown"; show_tail; return 1; }
+  COMPUTER="$(flat | grep -oE "Signed in\. Nothing more to do\. Computer: [^ ]+" | tail -n 1 | sed 's/.*Computer: //')"
+  return 0
+}
+sign_in_again() {  # sign_in_again <label>: XLI-530 item 1: the same email typed again on this signed-in computer
+  local line="says: datastash: Already signed in as $LOGIN on $COMPUTER. Nothing changed; nothing more to do." n0
+  n0="$(count "$line")"
+  type_line "datastash sync $EMAIL"
+  if wait_until '[[ "$(count "'"$line"'")" -gt '"$n0"' ]]' 180; then pass "$1: shown \"Already signed in as $LOGIN on $COMPUTER. Nothing changed; nothing more to do.\""
+  else fail "$1: the Already signed in line is not shown"; show_tail; return 1; fi
+  flat | grep -qF "Check your email for a 6-digit code" && { fail "$1: a code was asked for"; return 1; }
+  pass "$1: no code asked for"
   return 0
 }
 agents_here() { ls "$DS" 2>/dev/null | sed -n 's/^agent-\(.*\)\.key$/\1/p' | sort | tr '\n' ' ' | sed 's/ $//'; }
@@ -163,6 +177,7 @@ start home "$H" || exit 1
 say "== 1: sign-in in the home folder (agent login $LOGIN)"
 if sign_in "home"; then
   wait_until '[[ -n "$(agents_here)" ]]' 30
+  [[ -n "$COMPUTER" ]] || fail "1: the success block names no computer"
   if [[ "$(agents_here)" == "$LOGIN" ]]; then pass "1: the home folder's agent \"$LOGIN\" is set up with its key here"
   else fail "1: agents here after the home sign-in: '$(agents_here)' (want '$LOGIN')"; remove_all; exit 1; fi
 else remove_all; exit 1; fi
@@ -170,9 +185,9 @@ idle; type_line "/exit"; sleep 3; tmux kill-session -t "$T" 2>/dev/null
 
 # 2. the incident: a new session in ~/x, its session start, the emailed-code sign-in, one ordinary turn
 start sub "$SUB" || { start home2 "$H" && remove_all; exit 1; }
-say "== 2: a session in ~/x signs in by emailed code"
+say "== 2: a session in ~/x types the sign-in again"
 sleep 10  # the session start's background setup (1.0.85: registered "x" here by itself)
-sign_in "x" || true
+sign_in_again "x" || true
 sleep 8
 idle
 type_line "Reply with just the word ok."
