@@ -114,7 +114,7 @@ class UninstallAll(Base511):
         self.assertTrue(os.path.isdir(ds.CONF))
 
     def test_a_computer_that_is_not_signed_in_gets_the_sign_in_line(self):
-        self.installed()  # an agent here, but no login on this computer
+        self.keyed_leftover()  # an agent here, but no login on this computer
         v = self.ask()
         self.assertEqual(v["reason"], ds._plain_typed(ds.UNINSTALL_SIGN_IN_LINE))
         self.assertEqual(self.calls, [])

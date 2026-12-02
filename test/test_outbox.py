@@ -87,8 +87,7 @@ class Base(unittest.TestCase):
         self.spawned = []
         self.saved = {}
         for name, new in (("http", self.fake.http), ("read_key", lambda s: KEY),
-                          ("spawn_detached", lambda argv, cwd: self.spawned.append((argv, cwd))),
-                          ("auto_setup_check", lambda *a, **k: None)):
+                          ("spawn_detached", lambda argv, cwd: self.spawned.append((argv, cwd)))):
             self.saved[name] = getattr(ds, name)
             setattr(ds, name, new)
         self.env = {k: os.environ.get(k) for k in ("CLAUDE_PROJECT_DIR",)}

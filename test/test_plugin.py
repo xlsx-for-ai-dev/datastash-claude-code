@@ -3541,14 +3541,12 @@ class Xli374(Base):
 
     def setUp(self):
         super().setUp()
-        for k in ("send_beat", "BEAT_SECONDS", "_is_listener", "cmd_fetch", "login_token", "auto_setup_wake"):
+        for k in ("send_beat", "BEAT_SECONDS", "_is_listener", "login_token"):  # XLI-556: cmd_fetch, auto_setup_wake gone
             self.saved[k] = getattr(ds, k)
-        ds.auto_setup_wake = lambda inp, project, me: None  # 1.0.21 card 8e's self-setup: test/test_setup.py
         self.net = Net()
         ds.http = self.net
         ds.send_beat = lambda agent, key, project: None
         ds.login_token = lambda force=False: (_ for _ in ()).throw(AssertionError("the listener refreshed a login"))
-        ds.cmd_fetch = lambda args: (_ for _ in ()).throw(AssertionError("the listener fetched a key"))
         self._aside()
         self.addCleanup(self._aside)
         self.proj = os.path.join(ROOT, "proj-374")

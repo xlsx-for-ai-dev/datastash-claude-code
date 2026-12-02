@@ -48,7 +48,7 @@ class TimerBase(unittest.TestCase):
                 raise ds.ApiError(*self.refuse)
             return 200, "application/json", json.dumps({"timer_id": TID, "ok": True})
         self.saved = {}
-        for name, new in (("http", fake_http), ("read_key", lambda s: KEY), ("auto_setup_check", lambda *a, **k: None),
+        for name, new in (("http", fake_http), ("read_key", lambda s: KEY),
                           ("spawn_detached", lambda argv, cwd: None)):
             self.saved[name] = getattr(ds, name)
             setattr(ds, name, new)

@@ -42,7 +42,7 @@ class ShareBase(unittest.TestCase):
                                                          "shared_with": [{"agent": n, "access": body["access"]}
                                                                          for n in body["agents"]]})
         self.saved = {}
-        for name, new in (("http", fake_http), ("read_key", lambda s: KEY), ("auto_setup_check", lambda *a, **k: None),
+        for name, new in (("http", fake_http), ("read_key", lambda s: KEY),
                           ("spawn_detached", lambda argv, cwd: None)):
             self.saved[name] = getattr(ds, name)
             setattr(ds, name, new)

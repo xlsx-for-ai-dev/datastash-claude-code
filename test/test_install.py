@@ -92,6 +92,7 @@ class Base(unittest.TestCase):
 
     def setUp(self):
         self.saved = {k: getattr(ds, k) for k in PATCHED}
+        self.login_files = {}  # installed() moves the sign-in files into this test's config folder
         root = os.path.realpath(harness.tmpdir(self, prefix="install-", dir=harness.ROOT))
         ds._temp_roots = lambda: []  # the throwaway folders live in a temp folder; test_setup.py's TempAndSystem checks the real list
         # XLI-509 D1: these lists name agents set up on other computers too; the this-computer-only list is
@@ -134,6 +135,8 @@ class Base(unittest.TestCase):
 
     def tearDown(self):
         for k, v in self.saved.items():
+            setattr(ds, k, v)
+        for k, v in self.login_files.items():
             setattr(ds, k, v)
         if self.env is None:
             os.environ.pop("DATASTASH_CONFIG_DIR", None)
@@ -199,6 +202,22 @@ class Base(unittest.TestCase):
         return self.hook(ds.cmd_agent_tool, inp)
 
     def installed(self):
+        """XLI-556: this folder's agent on the computer's one sign-in (the emailed code's login, recorded as the
+        computer's; no per-agent key is kept here). Its workbook is WB. Returns the folder agent."""
+        from test_email_signin import ACCESS, FILES, GRANT, LOGIN_ANSWER, REFRESH
+        for k in FILES:
+            if k not in self.login_files:
+                self.login_files[k] = getattr(ds, k)
+                setattr(ds, k, os.path.join(ds.CONF, os.path.basename(getattr(ds, k))))
+        ds._save_login(REFRESH, ACCESS, 900, LOGIN_ANSWER, GRANT, computer=True)
+        agent = ds.computer_agent(self.folder)
+        ds.write_private(os.path.join(ds.STATE, f"{ds.COMPUTER_AGENT_FILE}{agent['slug']}.json"),
+                         json.dumps({"folder": agent["computer"], "workbook_id": WB}))
+        return dict(agent, workbook_id=WB)
+
+    def keyed_leftover(self):
+        """An agent an older plugin version set up here with its own key (no computer sign-in): what the uninstall,
+        cleanup and older-agent paths still meet on a computer that ran an earlier version."""
         ds.save_agent("web-app", OWN, KEY, WB, self.folder)
         c = ds.read_json(ds.conf_path("web-app"), {})
         c["answer_store"] = ds.save_agent_answer("web-app", ANSWER)
@@ -529,7 +548,7 @@ class ReservedWords(Base):
     is never picked by name: the command is refused and says the agent must be renamed first."""
     def setUp(self):
         super().setUp()
-        self.installed()
+        self.keyed_leftover()
 
     def picks(self, args, lst):
         self.slash("/datastash:uninstall " + args)
@@ -737,7 +756,7 @@ class PlainNames(Base):
     listed those words are refused too."""
     def setUp(self):
         super().setUp()
-        self.installed()
+        self.keyed_leftover()
 
     def mkdir(self, name):
         d = os.path.join(os.path.dirname(self.folder), name)
@@ -1049,7 +1068,7 @@ class RealSlashShape(Base):
 
     def setUp(self):
         super().setUp()
-        self.installed()
+        self.keyed_leftover()
 
     def note_after(self, **change):
         self.slash("/datastash:uninstall alpha beta web-app", **change)
@@ -1133,7 +1152,7 @@ class NothingLeft(Base):
     the workbook's status copy go."""
 
     def remove_all(self):
-        self.installed()
+        self.keyed_leftover()
         self.answers[ds.UNINSTALL_SELF_PATH] = (200, {"result": "removed", "run_id": RUN})
         self.slash("/datastash:uninstall")
         self.tool("PostToolUse", "ledger_agents_list", {}, dict(LIST, agents=LIST["agents"][:1]))
@@ -1147,7 +1166,7 @@ class NothingLeft(Base):
 
     def test_a_late_log_line_for_a_removed_agent_makes_no_file(self):
         ds.save_agent("other", str(uuid.UUID(int=5)), KEY, WB, self.folder + "-2")
-        self.installed()
+        self.keyed_leftover()
         ds.remove_agent_here("web-app")
         ds.log("web-app", "late")
         self.assertFalse(os.path.exists(ds.log_path("web-app")))
@@ -1156,7 +1175,7 @@ class NothingLeft(Base):
     def test_the_rotated_log_and_the_workbooks_status_copy_go(self):
         other_wb = "99999999-2222-3333-4444-555555555555"
         ds.save_agent("other", str(uuid.UUID(int=5)), KEY, other_wb, self.folder + "-2")
-        self.installed()
+        self.keyed_leftover()
         for p in (ds.log_path("web-app") + ".1", ds.status_cache_path(WB), ds.status_cache_path(other_wb)):
             ds.write_private(p, "x")
         ds.remove_agent_here("web-app")
@@ -1166,7 +1185,7 @@ class NothingLeft(Base):
 
     def test_a_shared_workbooks_status_copy_stays_while_an_agent_uses_it(self):
         ds.save_agent("other", str(uuid.UUID(int=5)), KEY, WB, self.folder + "-2")
-        self.installed()
+        self.keyed_leftover()
         ds.write_private(ds.status_cache_path(WB), "x")
         ds.remove_agent_here("web-app")
         self.assertTrue(os.path.exists(ds.status_cache_path(WB)))
@@ -1192,7 +1211,7 @@ class Cleanup(Base):
 
     def test_every_row_goes_and_nothing_else_until_the_last_agent(self):
         ds.save_agent("other", str(uuid.UUID(int=5)), KEY, WB, self.folder + "-2")
-        self.installed()
+        self.keyed_leftover()
         mine, theirs = self.walk("web-app"), self.walk("other")
         self.assertFalse(ds.remove_agent_here("web-app"))
         self.assertEqual([p for p in mine if os.path.exists(p)], [])
@@ -1210,7 +1229,7 @@ class Cleanup(Base):
     def test_each_session_s_standby_lock_goes_with_its_agent(self):
         """XLI-374: the standby lock (one per session, its name from the session id) is on the cleanup list too."""
         ds.save_agent("other", str(uuid.UUID(int=5)), KEY, WB, self.folder + "-2")
-        self.installed()
+        self.keyed_leftover()
         mine = [ds.standby_path("web-app", sid) for sid in ("s1", "s2")]
         theirs = ds.standby_path("other", "s1")
         stray = os.path.join(ds.STATE, "agent-web-app.standby-notours.listener.lock")
@@ -1224,7 +1243,7 @@ class Cleanup(Base):
 
     def test_the_answer_key_goes_to_the_keychain_when_there_is_one(self):
         self.kc_works = True
-        self.installed()
+        self.keyed_leftover()
         self.assertEqual((self.kc["agent-answer-web-app"], ds.read_agent_answer("web-app")), (ANSWER, ANSWER))
         self.assertFalse(os.path.exists(ds._fill("{c}/agent-{s}.answer", "web-app")))
         ds.remove_agent_here("web-app")
@@ -1248,14 +1267,14 @@ class Removed410(Base):
         return rc, lines
 
     def test_agent_removed_confirms_with_the_dead_key_then_cleans_up(self):
-        self.installed()
+        self.keyed_leftover()
         self.answers[ds.UNINSTALL_CONFIRM_PATH] = (200, {"ok": True})
         self.assertEqual(self.listen(ds.ApiError(410, {"error": "agent_removed"})), (0, [ds.REMOVED_HERE_LINE]))
         self.assertIn(("POST", ds.UNINSTALL_CONFIRM_PATH, KEY, {}), self.calls)
         self.assertFalse(os.path.exists(ds.CONF))
 
     def test_a_plain_410_is_a_cursor_reset_not_a_removal(self):
-        self.installed()
+        self.keyed_leftover()
         self.assertEqual(self.listen(ds.ApiError(410, {"error": "cursor_expired"}))[0], "kept polling")
         self.assertTrue(os.path.exists(ds.key_path("web-app")))
 

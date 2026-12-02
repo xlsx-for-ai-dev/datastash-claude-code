@@ -65,7 +65,7 @@ class Base(unittest.TestCase):
                 return 200, "application/json", json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": json.dumps(ans)}]}})
             raise AssertionError(f"unexpected call {method} {path}")
         self.saved = {}
-        for name, new in (("http", fake_http), ("read_key", lambda s: KEY), ("auto_setup_check", lambda *a, **k: None),
+        for name, new in (("http", fake_http), ("read_key", lambda s: KEY),
                           ("spawn_detached", lambda argv, cwd: None), ("_git", lambda here, *a: "")):
             self.saved[name] = getattr(ds, name)
             setattr(ds, name, new)
