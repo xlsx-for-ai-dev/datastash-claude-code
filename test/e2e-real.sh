@@ -41,10 +41,14 @@
 #      is removed from datastash."; the server no longer lists it, "<FOLDER>-2" (B) and "keep-<run>" are left alone, its
 #      key file on A is gone, the sign-in stays; then "/datastash:install" in its own folder again: the same name (no
 #      "-2"), on the server. R-no (XLI-511): "/datastash:uninstall" shows the owner's question word for word ("Do you want
-#      to delete everything for all of your agents? If you just want to remove an agent, type datastash remove [agent
+#      to delete everything for all of your agents? If you just want to remove an agent, type dds remove [agent
 #      name]"), and a typed "no" shows "Nothing was deleted." and changes nothing (the server's list, the keys, the
 #      sign-in, the plugin; no uninstall run started). The uninstall's yes is NEVER typed on the shared account (it
 #      deletes the whole account); test/e2e-uninstall.sh does it on its own throwaway account.
+#   T  (XLI-545) in R's session: every typed command as dds X and as datastash X that only reads (functions, computers,
+#      fleet-key list, allow watcher --list) shows the same result line in both forms and no refusal. R-dds: "dds
+#      uninstall" shows the same question as "/datastash:uninstall" and a typed "no" deletes nothing. Z types "dds remove"
+#      and "datastash remove" by turns. Every other command in both forms: offline, test/test_command_table.py.
 #   Z  cleanup, pass or fail: this run's agents ("<FOLDER>", "<FOLDER>-2", "keep-<run>", "notes-<run>") out of the shared
 #      test account, one typed "datastash remove NAME" each, from computer A (else B); then the account's agent list is
 #      read from the server with that computer's login: FAIL when a remove never said it was done, the list can't be
@@ -92,9 +96,9 @@ CODE_LEDGER="${E2E_CODE_LEDGER:-$REAL_HOME/.local/state/datastash-e2e/email-code
 CODES_NEEDED=2
 RS="r$(date -u +%m%d%H%M)"
 FOLDER="e2eapp-$RS"
-UNINSTALL_Q="Do you want to delete everything for all of your agents? If you just want to remove an agent, type datastash remove [agent name]"
+UNINSTALL_Q="Do you want to delete everything for all of your agents? If you just want to remove an agent, type dds remove [agent name]"
 # the same words with the command in quotes: on a plain-text screen (a hook's message) the bold shows as quotes (ruling 11-30)
-UNINSTALL_QQ='Do you want to delete everything for all of your agents? If you just want to remove an agent, type "datastash remove [agent name]"'
+UNINSTALL_QQ='Do you want to delete everything for all of your agents? If you just want to remove an agent, type "dds remove [agent name]"'
 TAB_C="e2ec$(date -u +%m%d%H%M%S)" TAB_D="e2ed$(date -u +%m%d%H%M%S)"
 RUN="dsreal-$$"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ds-e2e-real.XXXXXX")"
@@ -628,6 +632,7 @@ step_R() {  # the owner's install, remove, reinstall gate on computer A (the sha
   [[ " $names" == *" $FOLDER "* && " $names" != *" $FOLDER-"* ]] && pass "R: \"/datastash:install\" in its folder again: the same name \"$FOLDER\" (no -2)" \
     || fail "R: agent key files on A after the reinstall: \"$names\" (wanted \"$FOLDER\" again)"
   on_account A "$FOLDER" && pass "R: the server lists \"$FOLDER\" again" || fail "R: the server does not list \"$FOLDER\" after the reinstall"
+  step_T
   # R-no (XLI-511): the owner's question word for word; a typed "no" changes nothing
   STEP=R-no; local before after
   before="$(account_names A)"
@@ -645,7 +650,45 @@ step_R() {  # the owner's install, remove, reinstall gate on computer A (the sha
     && pass "R-no: the sign-in and the agents' keys are still on this computer" || fail "R-no: the sign-in or an agent's key went"
   [[ "$(installed "$H_A" version)" == "$TARGET_VERSION" ]] && pass "R-no: the plugin is still installed" || fail "R-no: the plugin is no longer installed"
   [[ ! -e "$H_A/.config/datastash-uninstall.json" ]] && pass "R-no: no uninstall run was started (no run log)" || fail "R-no: an uninstall run log was written"
+  # R-dds (XLI-545): "dds uninstall" works the same as the slash form: the same question, and a typed "no" changes nothing
+  STEP=R-dds; local n_q n_kept; n_q=$(( $(seen "$UNINSTALL_Q") + $(seen "$UNINSTALL_QQ") )); n_kept="$(seen "Nothing was deleted.")"
+  idle; type_line "dds uninstall"
+  if wait_until '(( $(seen "$UNINSTALL_Q") + $(seen "$UNINSTALL_QQ") > n_q ))' 90; then pass "R-dds: \"dds uninstall\" shows the same question as \"/datastash:uninstall\", word for word"
+  else fail "R-dds: \"dds uninstall\" did not show the owner's question"; show_tail; fi
+  idle; type_line "no"
+  wait_until '(( $(seen "Nothing was deleted.") > n_kept ))' 90 && pass "R-dds: a typed \"no\" after \"dds uninstall\" shows \"Nothing was deleted.\"" \
+    || { fail "R-dds: a typed \"no\" after \"dds uninstall\" did not show \"Nothing was deleted.\""; show_tail; }
+  idle; sleep 5
+  after="$(account_names A)"
+  [[ -n "$after" && "$after" == "$before" ]] && pass "R-dds: the server's agent list is unchanged" || fail "R-dds: the server's agent list changed"
+  [[ "$(installed "$H_A" version)" == "$TARGET_VERSION" ]] && pass "R-dds: the plugin is still installed" || fail "R-dds: the plugin is no longer installed"
   stop
+}
+
+# T (XLI-545): every typed command as dds X and as datastash X gives the same result. Typed here: the commands that only
+# read (safe on the shared test account), each in both forms, each answer must show the same marker line and no refusal;
+# "dds uninstall" is R-dds, "dds remove NAME" and "datastash remove NAME" are both typed in Z. Every other command in
+# both forms: offline, test/test_command_table.py (the one command table).
+T_COMMANDS=("functions|Seeing your agents|Everything in that list is already turned on"
+            "computers|Computers:"
+            "fleet-key list|Fleet keys:|No fleet keys yet"
+            "allow watcher --list|[Ww]atcher")
+step_T() {
+  STEP=T; local row cmd marker form a b
+  say "T: every typed command as dds X and as datastash X (the read-only ones here; the rest offline)"
+  for row in "${T_COMMANDS[@]}"; do
+    cmd="${row%%|*}"; marker="${row#*|}"; a=""; b=""
+    for form in datastash dds; do
+      idle; type_line "$form $cmd"
+      wait_until "after_typed '$form $cmd' | tail -n +2 | grep -qE '$marker'" 120
+      idle
+      if [[ "$form" == datastash ]]; then a="$(after_typed "$form $cmd" | tail -n +2 | grep -m 1 -E "$marker" | tr -d '0-9' | tr -s ' ')"
+      else b="$(after_typed "$form $cmd" | tail -n +2 | grep -m 1 -E "$marker" | tr -d '0-9' | tr -s ' ')"; fi
+      after_typed "$form $cmd" | grep -qE "Not done|Not run" && fail "T: \"$form $cmd\" was refused"
+    done
+    if [[ -n "$a" && "$a" == "$b" ]]; then pass "T: \"dds $cmd\" and \"datastash $cmd\" give the same result ($a)"
+    else fail "T: \"dds $cmd\" and \"datastash $cmd\" differ (datastash: ${a:-nothing}; dds: ${b:-nothing})"; show_tail; fi
+  done
 }
 
 step_E() {
@@ -671,16 +714,18 @@ z_computer() {  # the signed-in computer of the shared account that does the cle
 }
 cleanup_agents() {  # cleanup_agents <id> <label>: this run's agents out of the SHARED test account, one typed
   # "datastash remove NAME" each (XLI-511: the uninstall's yes would delete the whole shared account, so never here)
-  local id="$1" label="${2:-Z}" n dir; STEP=Z
+  local id="$1" label="${2:-Z}" n dir form=datastash; STEP=Z
   say "===== $label: this run's agents out of the shared test account, typed \"datastash remove NAME\" on computer $id"
   eval "dir=\$D_$id"
   if [[ "$id" == A ]]; then dir="$H_A/code/notes-$RS"; trust_folder "$H_A" "$dir"; fi  # removed last: no session starts after it
   start "$id" "$dir" || return 1
   for n in "$FOLDER-2" "keep-$RS" "$FOLDER" "notes-$RS"; do
     on_account "$id" "$n" || continue
-    idle; type_line "datastash remove $n"
-    if removed_line "$n" 120; then pass "$label: \"datastash remove $n\": \"$n is removed from datastash.\""
-    else fail "$label: \"datastash remove $n\" did not say it was done"; show_tail; fi
+    # XLI-545: the two spellings take turns (dds remove, datastash remove): the same line either way
+    [[ "$form" == datastash ]] && form=dds || form=datastash
+    idle; type_line "$form remove $n"
+    if removed_line "$n" 120; then pass "$label: \"$form remove $n\": \"$n is removed from datastash.\""
+    else fail "$label: \"$form remove $n\" did not say it was done"; show_tail; fi
   done
   idle; stop
   CLEANED=1

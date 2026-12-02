@@ -501,7 +501,8 @@ class Launcher(MapBase):
                 line = f.read()
         finally:
             os.environ.pop("CLAUDE_ENV_FILE", None)
-        self.assertIn(os.path.dirname(os.path.realpath(self.CLI)), line)
+        self.assertIn(ds.fixed_command_dir(), line)  # XLI-545: the fixed folder, never a version folder
+        self.assertIn("export DATASTASH_RUN_ROOT=" + os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(self.CLI)))), line)
 
 
 class Skill(unittest.TestCase):

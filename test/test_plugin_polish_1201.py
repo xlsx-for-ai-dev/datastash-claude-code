@@ -319,7 +319,7 @@ class WatcherHint(Base):
         out = self.hook(ds.cmd_agent_tool, inp)
         hs = out["hookSpecificOutput"]
         self.assertEqual(hs["permissionDecision"], "deny")
-        self.assertIn(f"type: datastash allow watcher {path} --wake 30", out["systemMessage"])
+        self.assertIn(f"type: dds allow watcher {path} --wake 30", out["systemMessage"])
         self.assertNotIn("**", out["systemMessage"])
         self.assertEqual(hs["permissionDecisionReason"], ds.CLEAN_BLOCK)  # the model's reason stays the fixed line
         out = self.hook(ds.cmd_agent_tool, inp)
@@ -431,7 +431,7 @@ class ReviewLows(Base):
     """Item 7."""
 
     def test_doctor_and_the_refusal_name_the_same_step(self):
-        self.assertIn("datastash remove {old}", ds.HEAL_AGAIN_STEPS)
+        self.assertIn("dds remove {old}", ds.HEAL_AGAIN_STEPS)
         self.assertIn("/datastash:install", ds.HEAL_AGAIN_STEPS)
         src = open(ds.__file__ if ds.__file__.endswith("datastash") else
                    os.path.join(HERE, "..", "plugins", "datastash", "scripts", "datastash")).read()

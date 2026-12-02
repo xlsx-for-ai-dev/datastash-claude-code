@@ -208,7 +208,7 @@ class SetupRow(SetupBase):
         self.assertEqual(row["plugin (installed / running)"], f"1.0.21 / {ds.plugin_version()}")
         self.assertIn("A3", row["full-DDS missing"])  # no typed sync yet
         self.assertEqual(row["who does it"], "the person")
-        self.assertEqual(row["next step"], 'type "datastash sync" in this session')
+        self.assertEqual(row["next step"], 'type "dds sync" in this session')
         up = [a for n, a in self.mcp if n == "ledger_rows_upsert"][0]
         self.assertEqual((up["tab"], up["key"], up["workbook_id"]), ("Setup", "agent", WB))
 
@@ -301,8 +301,8 @@ class Checklist(SetupBase):
             self.assertIn(f"{iid}: ", text)
         self.assertIn("Self-check, missing:", text)
         self.assertIn("A3: The computer is unlocked", text)
-        self.assertIn("Step: type **datastash sync** in this session (the person).", text)
-        self.assertIn("For the person to type: A3: type **datastash sync** in this session", text)
+        self.assertIn("Step: type **dds sync** in this session (the person).", text)
+        self.assertIn("For the person to type: A3: type **dds sync** in this session", text)
         self.assertIn("What's new for your agent in 1.0.21:", text)
         self.assertNotIn("A2: This folder", text.split("Self-check")[1])  # it has its key: not missing
 

@@ -12,13 +12,16 @@
 #   4. /mcp, datastash: it must say it needs sign-in and offer Authenticate (1.0.1: "failed", the helper's placeholder
 #      header turned Claude Code's OAuth off). Authenticate is chosen: the sign-in link Claude Code makes must open
 #      datastash's own sign-in page (the page a person signs in on). The run stops there (Esc).
-#   5. (1.0.23+: a not-signed-in computer shows "datastash sync you@email.com" and records no install.) /datastash:install: the plugin's own prompt hook takes the typed command and picks the agent's name: "agent" in
+#   5. (1.0.23+: a not-signed-in computer shows "dds sync you@email.com" and records no install.) /datastash:install: the plugin's own prompt hook takes the typed command and picks the agent's name: "agent" in
 #      the home folder (1.0.1: the computer user's name), "web-app" in the repo.
 #   6. /datastash:uninstall in that same session, on a computer that is not signed in (XLI-511, 1.0.79: the uninstall
 #      deletes everything for the account, so it needs this computer's own login): the plugin's prompt hook answers it
 #      with its own line, "Not done: this computer is not signed in to datastash. ... Nothing was deleted.", and never
 #      shows the delete question. The typed yes on a signed-in computer is covered by test/e2e-real.sh (step X, on a
 #      throwaway test account) and offline by test/test_xli511.py.
+#   7. (XLI-545) In the same open session, an update lands as Claude Code does it (a new version folder, the
+#      installed_plugins.json entry moved to it, the old version folder removed); "!dds version" and "!datastash version"
+#      typed as shell lines still run: the command sits at one fixed path, never in a version folder.
 # PASS only when every step passes in every folder. Exit 0 PASS, 1 FAIL, 2 can't run here (no tmux, claude, network).
 #
 # NOT covered here (said as NOT RUN at the end of every run): finishing Authenticate's sign-in, and what follows it
@@ -211,13 +214,13 @@ check_install_hook() {  # step 5, the plugin's half: the typed /datastash:instal
   # line asking for the email, and records no install. That is the intended behavior and what this step now expects.
   local i ok=0
   for ((i = 0; i < 30; i++)); do
-    if pane | grep -qF -- "datastash sync you@email.com"; then ok=1; break; fi
+    if pane | grep -qF -- "dds sync you@email.com"; then ok=1; break; fi
     sleep 1
   done
   if ((ok)); then
-    pass "$where step 5: /datastash:install on a not-signed-in computer shows \"datastash sync you@email.com\""
+    pass "$where step 5: /datastash:install on a not-signed-in computer shows \"dds sync you@email.com\""
   else
-    fail "$where step 5: /datastash:install did not show \"datastash sync you@email.com\" (command record: $(command_record "$h" 2>/dev/null || true))"
+    fail "$where step 5: /datastash:install did not show \"dds sync you@email.com\" (command record: $(command_record "$h" 2>/dev/null || true))"
   fi
   # Review 1 LOW (XLI-420): the agent name the plugin picks for this folder, as before 1.0.23 ("sam" in the home folder,
   # "web-app" in the repo), from the installed plugin's own name picker in this HOME and folder.
@@ -243,6 +246,39 @@ check_install_hook() {  # step 5, the plugin's half: the typed /datastash:instal
     fail "$where step 6: /datastash:uninstall on a computer that is not signed in did not show \"Not done: $none_line ... $kept_line\" alone"; show_tail
   fi
   tmux send-keys -t "$T" Escape; sleep 1
+  check_command_after_update "$h" "$where" "$ds_script"
+}
+
+check_command_after_update() {  # step 7 (XLI-545): dds runs in a session that was open when an update landed
+  # The update, as Claude Code does it while this session stays open: a new version folder beside the old one, its
+  # installed_plugins.json entry moved to it, and the old version folder removed (moved to this run's work folder).
+  # Then "dds version" and "datastash version", typed as shell lines (!) in the same open session, must still run.
+  local h="$1" where="$2" ds_script="$3" old new next
+  [[ -n "$ds_script" ]] || { fail "$where step 7: no installed plugin copy found"; return; }
+  old="$(dirname "$(dirname "$ds_script")")"
+  next="$(python3 -I -c 'import sys; a=sys.argv[1].split("."); a[-1]=str(int(a[-1])+1); print(".".join(a))' "$(basename "$old")")"
+  new="$(dirname "$old")/$next"
+  cp -a "$old" "$new" && python3 -I - "$h/.claude/plugins/installed_plugins.json" "$next" "$new" <<'PY'
+import json, sys
+f, v, p = sys.argv[1:]
+d = json.load(open(f))
+for e in d["plugins"]["datastash@datastash"]:
+    e["version"], e["installPath"] = v, p
+json.dump(d, open(f, "w"))
+PY
+  mkdir -p "$WORK/removed-$where" && mv "$old" "$WORK/removed-$where/"
+  local form n i ok
+  for form in dds datastash; do
+    n="$(pane | grep -cE "running: [0-9]")"; ok=0
+    type_line "!$form version"
+    for ((i = 0; i < 30; i++)); do (( $(pane | grep -cE "running: [0-9]") > n )) && { ok=1; break; }; sleep 1; done
+    if ((ok)) && ! pane | grep -qE "$form: (command )?not found|No such file"; then
+      pass "$where step 7: \"$form version\" runs in the open session after the update removed the old version folder"
+    else
+      fail "$where step 7: \"$form version\" did not run in the open session after the update"; show_tail
+    fi
+    tmux send-keys -t "$T" Escape; sleep 1
+  done
 }
 
 STARTS=0

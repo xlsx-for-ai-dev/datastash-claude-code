@@ -170,12 +170,12 @@ class Replace(Heal):
         told = ds.take_notices([ds.notice_cause("replaced", NAME + "-2")])
         self.assertEqual(len(told), 1)
         self.assertIn(f'now works as datastash agent "{NAME}-2"', told[0])
-        self.assertIn(f"**datastash remove {NAME}**", told[0])
+        self.assertIn(f"**dds remove {NAME}**", told[0])
         self.assertEqual(ds.take_notices([ds.notice_cause("replaced", NAME + "-2")]), [])
         lines = self.doctor()
         self.assertEqual([k for k, _t in lines], ["ok"])
         self.assertIn(f'now works as "{NAME}-2", because "{NAME}" can\'t be reached from this sign-in', lines[0][1])
-        self.assertIn(f"type **datastash remove {NAME}**", lines[0][1])
+        self.assertIn(f"type **dds remove {NAME}**", lines[0][1])
         self.assertNotIn(RECITE, lines[0][1])
 
     def test_the_xli515_clean_up_never_unlinks_the_replacement(self):
@@ -284,7 +284,7 @@ class Replace(Heal):
         self.assertEqual(ds.read_key(NAME), KEY)
         text = " ".join(t for _k, t in self.doctor())
         self.assertIn("problem", [k for k, _t in self.doctor()])
-        self.assertIn(f"type **datastash remove {NAME}**", text)
+        self.assertIn(f"type **dds remove {NAME}**", text)
         self.assertNotIn(RECITE, text)
 
 

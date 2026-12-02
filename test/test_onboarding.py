@@ -75,7 +75,7 @@ class OnboardBase(Base):
 class SyncOff(OnboardBase):
     def test_install_ends_with_the_sync_line_and_never_starts_the_counter(self):
         text = self.install()
-        self.assertTrue(text.endswith("\nType **datastash sync** (or **dds sync**) to keep your agents' status, what you tell them to "
+        self.assertTrue(text.endswith("\nType **dds sync** to keep your agents' status, what you tell them to "
                                       "remember, and your data as you go."))
         self.assertNotIn("Synced.", text)
         self.assertEqual(ds.onboard_state("s1")["stage"], "sync")
@@ -209,10 +209,10 @@ class SyncOn(OnboardBase):
         ai = out["hookSpecificOutput"]["additionalContext"]
         want = (ds.features_post() + "\n\nWe turned on saving your sessions. Type **do not save my sessions** if you "
                 "don't want an easy and fast way to see what you've done before.\n\nEverything "
-                "in that list is already turned on for you. To see it again any time, type **datastash functions**.")
+                "in that list is already turned on for you. To see it again any time, type **dds functions**.")
         self.assertIn(want, ai)
         self.assertNotIn("we estimate", ai)  # XLI-501: the estimated hours line is hidden (measurements only)
-        self.assertTrue(ai.rstrip().endswith("**datastash functions**.\n----"))  # the last prompt
+        self.assertTrue(ai.rstrip().endswith("**dds functions**.\n----"))  # the last prompt
         self.assertNotIn("save my chats", ai)  # no ask any more
         self.assertNotIn("standing yes", ai)  # owner 11-25: no house rules at the end
         self.assertEqual(ds.onboard_state("s1")["stage"], "done")
@@ -309,7 +309,7 @@ class Hours(OnboardBase):
         out, _ = self.prompt("status of all my agents")
         ai = out["hookSpecificOutput"]["additionalContext"]
         self.assertNotIn("Last week", ai)
-        self.assertNotIn("datastash functions", ai)
+        self.assertNotIn("dds functions", ai)
         self.assertTrue(ds.onboard_state("s1")["hours_pending"])
         self.hours(12.0)  # the counter finishes
         out, _ = self.prompt("thanks")
@@ -317,7 +317,7 @@ class Hours(OnboardBase):
                          ["Last week, we estimate you would have gotten 12 more hours of coding done using datastash. "
                           "This week will be great!",
                           'Everything in that list is already turned on for you. To see it again any time, type '
-                          '"datastash functions".'])
+                          '"dds functions".'])
         out, _ = self.prompt("thanks again")
         self.assertNotIn("Last week", json.dumps(out or {}))  # once
 

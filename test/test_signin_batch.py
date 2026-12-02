@@ -69,7 +69,7 @@ class Computers(FleetKey):
         self.assertIn("old-laptop", msg)
         self.assertIn("signed out 2026-11-20 (its sign-in was copied)", msg)
         self.assertIn("agents: notes", msg)
-        self.assertIn("datastash computer remove NAME", msg)
+        self.assertIn("dds computer remove NAME", msg)
         self.assertNotIn("/mcp", msg)
 
     def test_remove_is_signed_with_the_login_and_frees_the_names(self):
@@ -156,7 +156,7 @@ class Computers(FleetKey):
         self.assertEqual(len(got), 1)
         self.assertEqual(got[0]["agent"], "notes")
         self.assertEqual(got[0]["registered"], "signed out 2026-11-20 (its sign-in was copied)")
-        self.assertIn("datastash computer remove old-laptop", got[0]["next step"])
+        self.assertIn("dds computer remove old-laptop", got[0]["next step"])
         self.assertEqual(ds.signed_out_setup_rows({}), [])
         self.assertEqual(ds.signed_out_setup_rows({"web-app": rows["web-app"]}), [])  # no row of its own made
 

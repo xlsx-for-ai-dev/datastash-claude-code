@@ -199,12 +199,15 @@ class OneListenerAnswer(Base):
 class CleanPath(Base):
     def env_line(self, path):
         env_file = os.path.join(harness.tmpdir(self, dir=TMP), "env")
-        old = (os.environ.get("CLAUDE_ENV_FILE"), os.environ.get("PATH"))
+        keys = ("CLAUDE_ENV_FILE", "PATH", "DATASTASH_RUN_ROOT")
+        old = tuple(os.environ.get(k) for k in keys)
+        # XLI-545: the session already runs this copy (its line ran before), so only PATH decides
         os.environ["CLAUDE_ENV_FILE"], os.environ["PATH"] = env_file, path
+        os.environ["DATASTASH_RUN_ROOT"] = os.path.dirname(os.path.dirname(os.path.realpath(ds.__file__)))
         try:
             ds.put_on_path()
         finally:
-            for k, v in zip(("CLAUDE_ENV_FILE", "PATH"), old):
+            for k, v in zip(keys, old):
                 if v is None:
                     os.environ.pop(k, None)
                 else:
@@ -212,7 +215,7 @@ class CleanPath(Base):
         return env_file
 
     def test_old_versions_leave_path_and_this_copy_goes_first_once(self):
-        here = os.path.join(os.path.dirname(os.path.realpath(ds.__file__)), "cli")
+        here = ds.fixed_command_dir()  # XLI-545: the command's one fixed folder
         cache = "/h/.claude/plugins/cache/datastash/datastash"
         path = ":".join([f"{cache}/1.0.26/scripts/cli", "/usr/bin", f"{cache}/1.0.18/scripts/cli/", "/bin",
                          f"{cache}/0.1.0/scripts", here, "/opt/my tools", f"{cache}/1.0.26/scripts/cli",
@@ -229,14 +232,14 @@ class CleanPath(Base):
                                                   "/home/me/datastash/scripts"])
 
     def test_nothing_written_when_path_is_already_clean(self):
-        here = os.path.join(os.path.dirname(os.path.realpath(ds.__file__)), "cli")
+        here = ds.fixed_command_dir()  # XLI-545: the command's one fixed folder
         env_file = self.env_line(f"{here}:/usr/bin:/bin")
         self.assertFalse(os.path.exists(env_file))
         env_file = self.env_line(f"{here}:/x/.claude/plugins/cache/datastash/datastash/1.0.20/scripts/cli:/bin")
         self.assertTrue(os.path.exists(env_file))
 
     def test_only_the_plugins_own_cache_folder_leaves_path(self):
-        here = os.path.join(os.path.dirname(os.path.realpath(ds.__file__)), "cli")
+        here = ds.fixed_command_dir()  # XLI-545: the command's one fixed folder
         others = ["/home/me/src/datastash/2.0/scripts", "/home/me/datastash/1.0.20/scripts/cli",
                   "/x/cache/other/datastash/1.0.20/scripts"]
         self.assertFalse(any(ds._old_cli_entry(e) for e in others))

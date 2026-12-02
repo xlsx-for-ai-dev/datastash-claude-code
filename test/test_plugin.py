@@ -606,7 +606,7 @@ class PersonSession(Base):
         with open(os.path.join(HERE, "..", "plugins", "datastash", "skills", "datastash-agent", "SKILL.md")) as f:
             text = f.read()
         head = text.split("---")[1]
-        for phrase in ("datastash main", "main datastash", "sync datastash", "datastash sync"):
+        for phrase in ("dds main", "main dds", "sync dds", "dds sync"):  # XLI-545: the dds forms are shown
             self.assertIn(f'"{phrase}"', head, phrase)
             self.assertIn(f'"{phrase}"', text.split("## The person's phrases")[1], phrase)
 
@@ -973,7 +973,7 @@ class MainAnySession(MainBase):
         self.assertEqual(ds.session_for(self.folder, me=a)["slug"], "builder")  # before: the agent
         a, out = self.make_main()
         self.assertIn("confirmation for the person: " + ds.MAIN_READY, out)
-        self.assertEqual(ds.MAIN_READY, "Your datastash main is ready. Type 'datastash main' in any Claude Code session to open it again.")
+        self.assertEqual(ds.MAIN_READY, "Your datastash main is ready. Type 'dds main' in any Claude Code session to open it again.")
         self.assertNotIn("ldgr_pw_", out)
         self.assertTrue(ds.is_main_session(a))
         self.assertEqual(ds.session_for(self.folder, me=a)["slug"], ds.PERSON_SLUG + "-sess-A")
@@ -2444,7 +2444,7 @@ class SignInHint(Base):
             ds.put_on_path()
             with open(env) as f:
                 line = f.read()
-            self.assertIn(os.path.dirname(os.path.realpath(BIN)), line)
+            self.assertIn(ds.fixed_command_dir(), line)  # XLI-545: the command's fixed folder
             self.assertIn("; export PATH=", line)  # XLI-435 #4: after taking old datastash folders off PATH
             self.assertEqual(line.count("\n"), 1)
         finally:

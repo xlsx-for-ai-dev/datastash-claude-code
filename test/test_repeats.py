@@ -184,7 +184,7 @@ class Guidance(unittest.TestCase):
         self.assertIn("repeats", line[0][1])
         self.assertIn("1.0.24", ds.WHATS_NEW)
         skill = open(os.path.join(ds.PLUGIN_ROOT, "skills", "datastash-agent", "SKILL.md")).read()
-        self.assertIn("datastash repeat add", skill)
+        self.assertIn("dds repeat add", skill)
         self.assertIn("answer at once from its stored answer", skill)
 
 

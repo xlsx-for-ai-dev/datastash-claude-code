@@ -621,7 +621,7 @@ Code then:
 
 1. uses this computer's datastash login (see Install). Typing "datastash main" is the approval; the only page is the
    one-time OK for a new login (`/confirm`). If the computer is not signed in yet, it runs `datastash login` first;
-2. says: "Your datastash main is ready. Type 'datastash main' in any Claude Code session to open it again."
+2. says: "Your datastash main is ready. Type 'dds main' in any Claude Code session to open it again."
 
 From then on that session wakes whenever any agent writes: a message in any agent's inbox or the person's, or a new row
 in the team tab. The person never sees a command or code there: every line is plain words (who, kind, subject).

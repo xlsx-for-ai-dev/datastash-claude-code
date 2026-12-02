@@ -110,7 +110,7 @@ class Typed(DdsBase):
     def test_without_the_sync_yes_it_says_how_to_see_every_agent(self):
         self.server = update(agents=False, missed=False)
         ctx = self.prompt("DDS update")
-        self.assertIn("type **datastash sync** in this agent's session", ctx)
+        self.assertIn("type **dds sync** in this agent's session", ctx)
 
     def test_a_failed_read_says_so(self):
         self.server = None

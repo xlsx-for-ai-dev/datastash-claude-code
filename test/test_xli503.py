@@ -119,7 +119,7 @@ class Implement(Base):
         open_ids = [it[0] for it in ds.dds_items() if it[0] not in ds.DDS_REQUIRED]
         for iid in open_ids:
             self.assertIn(f"  - {iid} (adopt or decline): ", out)
-        self.assertIn("How: type **datastash time-per-card on** (the agent).", out)
+        self.assertIn("How: type **dds time-per-card on** (the agent).", out)
         self.assertIn("datastash --agent web-app dds summary", out)
         for iid in open_ids:
             if iid == "C20":
@@ -162,7 +162,7 @@ class Implement(Base):
         text = ds.implement_summary_text(self.agent(), rows, ["C12"])
         self.assertEqual(text.split("\n"), [
             "**DDS implementation: web-app**", "Adopted:", "  - Habits: C12 claims", "Only you can do:",
-            "  - A3 typed sync: type **datastash sync** in this session",
+            "  - A3 typed sync: type **dds sync** in this session",
             "  - A4 signed in: type **dds sync you@email.com** on every machine you are using"])
 
     # --- 1.0.78 (XLI-473): a person-only row that can be declined (B9) always has a clear default decision

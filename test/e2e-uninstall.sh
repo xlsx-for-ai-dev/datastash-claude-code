@@ -47,9 +47,9 @@ FOLDER="e2eapp-$RS"
 [[ "$DEL_ACCOUNT" =~ ^[a-z0-9-]{1,32}$ ]] || { echo "CAN'T RUN: E2E_DELETE_ACCOUNT is a-z, 0-9 and -, at most 32 characters"; exit 2; }
 [[ "$DEL_ACCOUNT" != "$ACCOUNT" && "$DEL_ACCOUNT" != plugin-e2e ]] \
   || { echo "CAN'T RUN: E2E_DELETE_ACCOUNT must be a throwaway label, never the shared test account ($ACCOUNT): the uninstall's yes deletes it"; exit 2; }
-UNINSTALL_Q="Do you want to delete everything for all of your agents? If you just want to remove an agent, type datastash remove [agent name]"
+UNINSTALL_Q="Do you want to delete everything for all of your agents? If you just want to remove an agent, type dds remove [agent name]"
 # the same words with the command in quotes: on a plain-text screen (a hook's message) the bold shows as quotes (ruling 11-30)
-UNINSTALL_QQ='Do you want to delete everything for all of your agents? If you just want to remove an agent, type "datastash remove [agent name]"'
+UNINSTALL_QQ='Do you want to delete everything for all of your agents? If you just want to remove an agent, type "dds remove [agent name]"'
 XPATH=""
 RUN="dsunin-$$"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ds-e2e-uninstall.XXXXXX")"

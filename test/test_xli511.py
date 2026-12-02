@@ -29,7 +29,7 @@ from test_email_signin import ACCESS, GRANT, LOGIN_ANSWER, EmailSignIn, ds  # no
 from test_install import ANSWER, KEY, OWN, WB  # noqa: E402
 
 OWNER_QUESTION = ("Do you want to delete everything for all of your agents? If you just want to remove an agent, type "
-                  "**datastash remove [agent name]**")
+                  "**dds remove [agent name]**")  # XLI-545: the dds form (owner 12-01/12-02)
 OLD = "77777777-0000-0000-0000-000000000001"  # an older agent on this computer, keyed through the connector back then
 OLD_KEY, OLD_ANSWER = "ldgr_ag_" + "o" * 40, "dsag_" + "o" * 43
 COUNTS = {"agents": 3, "workbooks": 4, "tabs": 9, "rows": 1234, "computers": 2, "skills": 0}

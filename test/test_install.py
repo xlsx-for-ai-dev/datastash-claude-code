@@ -248,7 +248,7 @@ class Install(Base):
         self.assertTrue(proof_ok(got["typed_proof"], "install", [ALPHA, BETA], pid, "/datastash:install"))
         done = self.tool("PostToolUse", "ledger_agents_note", got, {"run_id": RUN, "kind": "install", "targets": 2,
                                                                      "status_path": "/api/v1/agent/uninstall/" + RUN})["systemMessage"]
-        self.assertEqual(done, ds._plain_typed("Done. Datastash is on for web-app. Time per card is on. To turn it off, type: **datastash "
+        self.assertEqual(done, ds._plain_typed("Done. Datastash is on for web-app. Time per card is on. To turn it off, type: **dds "
                                "time-per-card off**\n"
                                "datastash is on for your agents:\n- web-app (public)\n- alpha (private)\n- beta (public)\n"
                                "To remove one or many: **/datastash:uninstall** and we'll show you the list of agents.\n"

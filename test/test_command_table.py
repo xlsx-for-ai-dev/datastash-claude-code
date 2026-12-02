@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""XLI-545 (owner 12-02: "dds and datastash are interchangeable"): every command in both forms gives the same result,
+the plugin and its skill teach only the dds form, and the datastash command (and dds) sits at one fixed path, so a
+session that updates itself while it runs never loses it.
+Run: python3 -m pytest -q test/test_command_table.py"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import harness  # noqa: E402,F401  (a throwaway HOME and datastash folder; no network)
+import test_status  # noqa: E402
+from test_status import ds  # noqa: E402
+import test_xli511  # noqa: E402
+
+PLUGIN = os.path.realpath(os.path.join(HERE, "..", "plugins", "datastash"))
+SKILL = os.path.join(PLUGIN, "skills", "datastash-agent", "SKILL.md")
+TMP = harness.ROOT
+
+# A line that tells the person to type the datastash form (what the plugin shows and the skill teaches is dds X).
+TEACHES_DATASTASH = re.compile(r"""\b[Tt]ype:? (?:\*\*|"|'|`|\\")?(?:datastash [a-z@<\[]|(?:main|sync|functions) datastash\b)""")
+
+
+def other_form(line):
+    """The datastash spelling of a dds line, word for word (what a person may type instead)."""
+    return re.sub(r"(?<![\w.-])dds(?![\w.-])", "datastash", line)
+
+
+class EveryCommandInBothForms(unittest.TestCase):
+    """every command in both forms: the one table (TYPED_COMMANDS) reaches the same handler from dds X and datastash X."""
+
+    def test_every_command_in_both_forms_reaches_the_same_handler(self):
+        self.assertGreaterEqual(len(ds.TYPED_COMMANDS), 40)
+        for dds, long_form, kind in ds.TYPED_COMMANDS:
+            with self.subTest(command=dds):
+                self.assertTrue(dds.lower().startswith("dds ") or " dds" in dds.lower(), dds)
+                self.assertEqual(ds.typed_command_kind(dds), kind)
+                self.assertEqual(ds.typed_command_kind(long_form), kind)
+                for v in (dds.upper(), "  " + dds + "  ", other_form(dds)):
+                    self.assertEqual(ds.typed_command_kind(v), kind, v)
+
+    def test_a_command_reachable_in_one_form_only_fails(self):
+        """Each row's datastash form is its dds form word for word, and the person gate sees both the same."""
+        for dds, long_form, _kind in ds.TYPED_COMMANDS:
+            with self.subTest(command=dds):
+                if dds.startswith("Keep my agents"):
+                    self.assertEqual(long_form, ds.KEEP_PHRASE)
+                else:
+                    self.assertEqual(other_form(dds), long_form)
+                self.assertEqual(ds.typed_step_phrase(dds), ds.typed_step_phrase(long_form))
+                self.assertEqual(ds.onboard_phrase(dds), ds.onboard_phrase(long_form))
+                self.assertEqual(ds.status_phrase(dds), ds.status_phrase(long_form))
+
+    def test_the_commands_list_is_all_in_the_table(self):
+        """The typed lines of the 12-01 commands list (hook-matched ones) are all rows."""
+        kinds = {k for _d, _l, k in ds.TYPED_COMMANDS}
+        for k in ("install", "uninstall", "sync", "sync_email", "sync_code", "remove", "main", "watcher_allow",
+                  "watcher_disallow", "fleet_create", "fleet_list", "fleet_revoke", "computers", "computer_remove",
+                  "cli_off", "tpc_off", "logout", "functions", "self_update_on", "self_update_off", "keep", "here_off",
+                  "leave", "back_on", "add_ds", "dds_stats", "dds_update", "dds_deliver", ds.IMPLEMENT_KIND,
+                  "dds_ab_off", "dds_ab_on", "estimates_on", "estimates_off", "estimate_cards", "estimate_recalc"):
+            self.assertIn(k, kinds)
+
+    def test_no_overlap_between_two_commands(self):
+        self.assertEqual(ds.typed_command_kind("dds off for a day"), "dds_ab_off")  # never "turn off agent 'for a day'"
+        self.assertEqual(ds.typed_command_kind("dds off here"), "here_off")
+        self.assertEqual(ds.typed_command_kind("add notes to dds"), "add_ds")  # never a folder named "notes to dds"
+        self.assertIsNone(ds.typed_command_kind("adds remove x"))
+        self.assertIsNone(ds.typed_command_kind("please dds remove x"))
+
+
+class PromptHookBothForms(test_status.Base):
+    """The prompt hook itself answers both forms the same."""
+
+    def setUp(self):
+        super().setUp()
+        self.folder = harness.tmpdir(self, dir=TMP)
+
+    def test_functions_and_stats_show_the_same_in_both_forms(self):
+        for dds in ("dds functions", "functions dds", "dds stats"):
+            with self.subTest(command=dds):
+                self.assertEqual(self.prompt(dds, sid="s-a"), self.prompt(other_form(dds), sid="s-b"))
+
+
+class UninstallBothForms(test_xli511.Base511):
+    """"dds uninstall" works the same as the slash form: the owner's question, and a typed no deletes nothing."""
+
+    def test_dds_uninstall_asks_the_same_question_and_no_deletes_nothing(self):
+        self.signed_in_with_two_agents()
+        for typed in ("/datastash:uninstall", "dds uninstall", "datastash uninstall"):
+            with self.subTest(typed=typed):
+                v, _pid = self.slash(typed) if typed.startswith("/") else self.prompt(typed)
+                self.assertEqual(v["decision"], "block")
+                self.assertEqual(v["reason"], ds._plain_typed(test_xli511.OWNER_QUESTION))
+                v, _pid = self.answer("no")
+                self.assertTrue(v["reason"].endswith("Nothing was deleted."))
+                self.assertEqual(self.sent(ds.UNINSTALL_ALL_PATH), [])
+                self.assertTrue(os.path.isdir(ds.CONF) and ds.login_present())
+
+    def test_dds_remove_takes_the_agent_out_like_datastash_remove(self):
+        self.signed_in_with_two_agents()
+        v, pid = self.answer("dds remove old-helper")
+        self.assertIn("Removing it.", v["hookSpecificOutput"]["additionalContext"])
+        sent = self.sent(ds.AGENT_REMOVE_PATH)
+        self.assertEqual([s[3]["name"] for s in sent], ["old-helper"])
+        self.assertTrue(test_xli511.mac_ok(sent[0][3]["typed_proof"], "agent_remove:old-helper", "dds remove old-helper",
+                                           pid))
+        self.assertEqual(self.stop()["systemMessage"], 'datastash: "old-helper" is removed from datastash.')
+        self.assertIsNone(ds.read_key("old-helper"))
+
+    def test_dds_uninstall_on_a_computer_not_signed_in_is_the_same_line(self):
+        out = {}
+        for typed in ("/datastash:uninstall", "dds uninstall"):
+            v, _pid = self.slash(typed) if typed.startswith("/") else self.prompt(typed)
+            out[typed] = v["reason"]
+        self.assertEqual(out["dds uninstall"], out["/datastash:uninstall"])
+        self.assertIn("Nothing was deleted.", out["dds uninstall"])
+
+
+class TeachesTheDdsForm(unittest.TestCase):
+    """A unit test that fails if the skill or the plugin's help teaches the datastash form."""
+
+    def test_the_skill_and_commands_teach_only_dds(self):
+        files = [SKILL] + [os.path.join(PLUGIN, "commands", n) for n in sorted(os.listdir(os.path.join(PLUGIN, "commands")))]
+        for p in files:
+            with open(p) as f:
+                text = f.read()
+            with self.subTest(file=os.path.basename(p)):
+                self.assertEqual(TEACHES_DATASTASH.findall(text), [])
+                self.assertNotIn("type datastash sync", text)
+        with open(SKILL) as f:
+            text = f.read()
+        self.assertIn('every line the person types works the same as "dds X" and as "datastash X"', text)
+
+    def test_the_plugins_shown_lines_teach_only_dds(self):
+        with open(os.path.join(PLUGIN, "scripts", "datastash")) as f:
+            src = f.read()
+        self.assertEqual(TEACHES_DATASTASH.findall(src), [])
+        for line in (ds.SYNC_TYPE_LINE, ds.FUNCTIONS_AGAIN_LINE, ds.MAIN_READY, ds.UNINSTALL_QUESTION, ds.REMOVE_USAGE_LINE,
+                     ds.FLEET_USAGE_LINE, ds.COMPUTER_USAGE_LINE, ds.WATCHER_BAD, ds.TPC_ON_LINE, ds.AB_OFF_DONE,
+                     ds.SYNC_NOT_TYPED_LINE, ds.IMPLEMENT_NOT_TYPED_LINE, ds.HEAL_AGAIN_STEPS):
+            with self.subTest(line=line[:40]):
+                self.assertNotRegex(line, r"\*\*datastash |'datastash |\"datastash ")
+                self.assertRegex(line, r"\bdds ")
+
+
+def make_copy(cache, version):
+    """A whole plugin copy of `version` in a Claude Code cache folder (the repo's plugin, its plugin.json at that version)."""
+    root = os.path.join(cache, version)
+    shutil.copytree(PLUGIN, root, ignore=shutil.ignore_patterns("__pycache__"))
+    pj = os.path.join(root, ".claude-plugin", "plugin.json")
+    with open(pj) as f:
+        meta = json.load(f)
+    meta["version"] = version
+    with open(pj, "w") as f:
+        json.dump(meta, f)
+    return root
+
+
+class FixedPath(unittest.TestCase):
+    """The shell command resolves after an in-place update with the old version folder removed."""
+
+    def setUp(self):
+        self.home = harness.tmpdir(self, dir=TMP)
+        self.conf = os.path.join(self.home, "ds-conf")
+        self.plugins = os.path.join(self.home, ".claude", "plugins")
+        self.cache = os.path.join(self.plugins, "cache", "datastash", "datastash")
+        os.makedirs(self.cache)
+        self.trash = harness.tmpdir(self, dir=TMP)
+        self.saved = ds.CONF, ds.STATE
+        ds.CONF, ds.STATE = self.conf, os.path.join(self.conf, "state")
+        self.addCleanup(self.restore)
+
+    def restore(self):
+        ds.CONF, ds.STATE = self.saved
+
+    def installed(self, version, root):
+        with open(os.path.join(self.plugins, "installed_plugins.json"), "w") as f:
+            json.dump({"version": 2, "plugins": {"datastash@datastash": [
+                {"scope": "user", "version": version, "installPath": root}]}}, f)
+
+    def run_cmd(self, name, run_root, *args):
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": self.home, "DATASTASH_CONFIG_DIR": self.conf,
+               "CLAUDE_CONFIG_DIR": os.path.join(self.home, ".claude"), "DATASTASH_NO_NETWORK": "1",
+               "DATASTASH_NO_SWITCH": "1", "TMPDIR": TMP}
+        if run_root:
+            env["DATASTASH_RUN_ROOT"] = run_root
+        return subprocess.run([os.path.join(ds.fixed_command_dir(), name)] + list(args), env=env, cwd=self.home,
+                              capture_output=True, text=True, timeout=60)
+
+    def session_line(self, root):
+        env_file = os.path.join(self.home, "env")
+        keep = {k: os.environ.get(k) for k in ("CLAUDE_ENV_FILE", "DATASTASH_RUN_ROOT", "PATH")}
+        os.environ["CLAUDE_ENV_FILE"] = env_file
+        os.environ.pop("DATASTASH_RUN_ROOT", None)
+        os.environ["PATH"] = f"{root}/scripts/cli:/usr/bin:/bin"
+        try:
+            ds.put_on_path()
+        finally:
+            for k, v in keep.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        with open(env_file) as f:
+            return f.read()
+
+    def test_the_session_line_puts_the_fixed_folder_first_and_names_this_copy(self):
+        line = self.session_line(PLUGIN)
+        got = subprocess.run(["sh", "-c", '. "$1"; printf "%s\\n%s" "$PATH" "$DATASTASH_RUN_ROOT"', "sh",
+                              os.path.join(self.home, "env")], env=dict(os.environ, PATH=f"{PLUGIN}/scripts/cli:/usr/bin:/bin"),
+                             capture_output=True, text=True, timeout=20).stdout.split("\n")
+        self.assertEqual(got[0].split(":")[0], ds.fixed_command_dir())
+        self.assertEqual(got[1], os.path.dirname(os.path.dirname(os.path.realpath(ds.__file__))))
+        self.assertNotIn("/plugins/cache/", got[0].split(":")[0])
+        self.assertEqual(line.count("\n"), 1)
+        d = ds.fixed_command_dir()
+        with open(os.path.join(d, "datastash")) as f:
+            self.assertEqual(f.read(), ds.FIXED_LAUNCHER_TEXT)
+        self.assertEqual(os.readlink(os.path.join(d, "dds")), "datastash")
+        self.assertEqual(os.stat(d).st_mode & 0o777, 0o700)
+        self.assertTrue(os.access(os.path.join(d, "dds"), os.X_OK))
+        self.assertIn("bin", ds.KEY_OWN_DIRS)  # kept from tool calls like the rest of the datastash folder
+
+    def test_the_command_resolves_after_an_in_place_update_with_the_old_folder_removed(self):
+        old = make_copy(self.cache, "1.0.94")
+        self.installed("1.0.94", old)
+        self.session_line(old)
+        for name in ("datastash", "dds"):
+            r = self.run_cmd(name, old, "version")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("running: 1.0.94", r.stdout)
+        new = make_copy(self.cache, "1.0.95")  # the update lands: Claude Code installs the new copy...
+        self.installed("1.0.95", new)
+        r = self.run_cmd("dds", old, "version")  # ...the session still runs the copy it loaded while it is there
+        self.assertIn("running: 1.0.94", r.stdout)
+        shutil.move(old, os.path.join(self.trash, "1.0.94"))  # ...and later removes the old version folder
+        for name in ("datastash", "dds"):
+            r = self.run_cmd(name, old, "version")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("running: 1.0.95", r.stdout)
+            self.assertIn("installed: user 1.0.95", r.stdout)
+        os.unlink(os.path.join(self.plugins, "installed_plugins.json"))  # no list: the newest whole copy there
+        self.assertIn("running: 1.0.95", self.run_cmd("dds", old, "version").stdout)
+
+    def test_no_copy_left_says_so_plainly(self):
+        self.session_line(PLUGIN)
+        r = self.run_cmd("dds", os.path.join(self.cache, "1.0.1"), "version")
+        self.assertEqual(r.returncode, 127)
+        self.assertIn("Type dds install in Claude Code.", r.stderr)
+
+    def test_dds_is_the_plugins_own_command_and_its_guards_apply(self):
+        self.session_line(PLUGIN)
+        own = ds._ds_own_files()
+        self.assertIn(os.path.realpath(os.path.join(ds.fixed_command_dir(), "dds")), own)
+        self.assertIn(os.path.realpath(os.path.join(ds.fixed_command_dir(), "datastash")), own)
+        self.assertTrue(ds._plugin_script(os.path.join(ds.fixed_command_dir(), "dds")))
+        self.assertIsNotNone(ds.TOKEN_HELPER_RE.search("dds token --header"))
+        self.assertIsNone(ds.TOKEN_HELPER_RE.search("adds token"))
+        self.assertTrue(ds._touches_datastash_text("dds api GET /api/v1/agent/rows"))
+        self.assertFalse(ds._touches_datastash_text("git log --oneline | grep adds"))
+        self.assertTrue(ds._CLEAN_DS_PREFIX.match("dds status --all"))
+
+
+if __name__ == "__main__":
+    unittest.main()

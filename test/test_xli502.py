@@ -77,7 +77,8 @@ class Parse(unittest.TestCase):
 
     def test_the_sync_line_names_the_short_form_once(self):
         self.assertEqual(ds.SYNC_TYPE_LINE.count("dds sync"), 1)
-        self.assertIn("**datastash sync** (or **dds sync**)", ds.SYNC_TYPE_LINE)
+        self.assertIn("Type **dds sync** to keep", ds.SYNC_TYPE_LINE)  # XLI-545: the dds form only
+        self.assertNotIn("datastash sync", ds.SYNC_TYPE_LINE)
 
 
 class KeepOn(tob.OnboardBase):

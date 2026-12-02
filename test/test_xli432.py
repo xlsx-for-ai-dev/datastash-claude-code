@@ -240,7 +240,7 @@ class WatcherPin(Watcher):
             f.write("echo changed\n")
         for out in (self.monitor("~/bin/inbox-new"), self.bg("~/bin/inbox-new"), self.bg(self.prog)):
             self.assertTrue(self.changed_line(out), out)
-            self.assertIn("datastash allow watcher ~/bin/inbox-new", out["systemMessage"].replace(self.prog,
+            self.assertIn("dds allow watcher ~/bin/inbox-new", out["systemMessage"].replace(self.prog,
                                                                                                 "~/bin/inbox-new"))
         self.assertFalse(ds.clean_watcher_ok("Monitor", {"command": "~/bin/inbox-new"}))
         self.allow()  # the person types it again
