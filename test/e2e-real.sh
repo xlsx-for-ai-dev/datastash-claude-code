@@ -833,8 +833,9 @@ remove_on() {  # remove_on <id> <label> <suffix>: this run's agents (only the la
   # shared test account, one typed remove each, in a session on that computer; the session's own folder's agent last
   local id="$1" label="$2" n dir own names=()
   say "===== $label: this run's agents out of the shared test account, typed \"datastash remove NAME\" on computer $id"
-  eval "dir=\$D_$id"
-  if [[ "$id" == A ]]; then dir="$H_A/code/notes-$RS"; trust_folder "$H_A" "$dir"; fi  # removed last: no session starts after it
+  # PM ruling 12-02: every remove is typed from one cleanup folder "e2e-cleanup" in the run's scratch dir, never from an
+  # agent's own folder (a call from a folder makes that folder's agent, so that agent would come back)
+  local h; eval "h=\$H_$id"; dir="$WORK/$id/e2e-cleanup"; trust_folder "$h" "$dir"
   own="$(basename "$dir")"
   start "$id" "$dir" || return 1
   mapfile -t names < <(run_names "$id" "$3" | python3 -I -c 'import sys
@@ -859,6 +860,9 @@ final_check() {  # final_check <id>: only THIS run's own agent names must be gon
   mine="$(run_names "$id" | tr '\n' ',' | sed 's/,$//')"  # the plain names and their " · COMPUTER" labels (XLI-556)
   if [[ -n "$mine" ]]; then fail "$label: this run's agents are still on the test account: $mine"
   else pass "$label: none of this run's agents is on the test account"; fi
+  # cleanup agents stay until XLI-557b; then cleanup runs as dds main (makes no agent) and the check goes back to zero left
+  say "$label: this run's cleanup agents left (allowed, exact labels only): $(python3 -I -c 'import json,sys
+print(", ".join(n for n in json.load(sys.stdin) if n in ("e2e-cleanup · e2e-laptop-a", "e2e-cleanup · e2e-desktop-b")) or "none")' <<<"$names")"
   left="$(python3 -I -c 'import json,sys; l = json.load(sys.stdin); print(len(l), " ".join(l))' <<<"$names")"
   ((${left%% *} > 0)) && say "note: ${left%% *} leftover test agents from other runs: ${left#* } (removed later by the test-account purge, not by this harness)"
   return 0
