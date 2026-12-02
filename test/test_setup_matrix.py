@@ -152,7 +152,7 @@ class TableTest(unittest.TestCase):
                                 "20261202-000000Z", "300", "second-signin"], capture_output=True, text=True, check=True)
             self.assertIn("| g. Second sign-in on a signed-in computer (the 12-01 three sign-ins) | FAIL | 4 | 95 | 2,1 |",
                           p.stdout)
-            self.assertIn("0 PASS, 1 FAIL, 0 NOT RUN; 5 min 0 s", p.stdout)
+            self.assertIn("0 PASS, 1 FAIL, 0 NOT RUN, 0 BLOCKED-ON-OWNER; 5 min 0 s", p.stdout)
             self.assertIn("- account sm-261202101500-b1 (made by this run)", p.stdout)
             with open(out) as f:
                 text = f.read()
@@ -221,6 +221,51 @@ class RunnerRulesTest(unittest.TestCase):
         self.assertIn("Escape", ts)
         self.assertIn("return 2", ts)
 
+    def test_a_model_turn_is_read_from_the_transcript_never_from_the_status_line(self):
+        # review 1, HIGH: "esc to interrupt" also shows while the plugin's own hook runs
+        ts = self.body("typed_step")
+        self.assertNotIn("esc to interrupt", ts)
+        self.assertIn("model_turn", ts)
+        self.assertIn("hook_running", ts)
+        self.assertLess(ts.index("model_turn"), ts.index("Escape"))
+        self.assertIn("! hook_running", self.body("busy"))
+        # the typed line's own echo is left out, not every line holding it ("OK, not now" holds "not now")
+        self.assertNotIn('grep -vF -- "$1"', ts)
+        self.assertIn("s == t", self.body("answer_count"))
+
+    def test_the_code_is_typed_in_the_form_the_plugin_asks_for(self):
+        si = self.body("signin")
+        self.assertIn('type "datastash sync CODE"', si)
+        self.assertIn("tested: $v1 updated to $TARGET_VERSION", self.body("row_update_mid_session"))
+
+    def test_row_i_reinstall_half_is_blocked_on_the_owner_not_a_fail(self):
+        ui = self.body("row_uninstall")
+        self.assertIn("BLOCKED-ON-OWNER", ui)
+        self.assertNotIn("signin ", ui)  # no code asked for the half that waits on the owner
+
+    def test_a_refused_account_try_never_uses_up_the_sign_in_cap(self):
+        for fn in ("acquire", "ensure_account"):
+            b = self.body(fn)
+            self.assertIn("pace_signin wait", b)
+            self.assertLess(b.index("e2e_server.py"), b.index("note_signin"))
+
+    def test_no_secret_value_is_written_to_a_file(self):
+        mc = self.body("main_cleanup")
+        self.assertNotIn('> "$sec"', mc)
+        self.assertNotIn("scan-values.done", mc)
+        self.assertIn('scan <(', mc)
+        self.assertIn(": > \"$f\"", mc)
+
+    def test_the_mac_rows_run_only_inside_a_temp_home_this_run_made(self):
+        mf = self.body("mac_fresh")
+        self.assertIn("mktemp -d", mf)
+        self.assertIn("refused", mf)
+        for never in ("_forget_login", "plugin uninstall", 'datastash main"'):
+            self.assertNotIn(never, mf)
+        ls = self.body("row_laptop_sleep")
+        self.assertNotIn("pgrep -u", ls)
+        self.assertIn("pane_pid", ls)
+
     def test_the_install_e2e_step5_expects_the_dds_line_the_plugin_shows(self):
         with open(os.path.join(HERE, "e2e-install.sh")) as f:
             e2e = f.read()
@@ -229,6 +274,23 @@ class RunnerRulesTest(unittest.TestCase):
         with open(os.path.join(HERE, "..", "plugins", "datastash", "scripts", "datastash")) as f:
             plugin = f.read()
         self.assertIn('SIGN_IN_FIRST_LINE = "Type **dds sync you@email.com**', plugin)
+
+
+class TurnTest(unittest.TestCase):
+    def test_hook_answer_and_model_message_after_the_last_typed_line(self):
+        import json
+        rec = lambda **k: json.dumps(k)
+        lines = [
+            rec(type="user", message={"role": "user", "content": "not now"}),
+            rec(type="assistant", message={"role": "assistant", "content": [{"type": "text", "text": "old"}]}),
+            rec(type="user", message={"role": "user", "content": "not now"}),
+            rec(type="attachment", attachment={"type": "hook_system_message", "content": "OK, not now."}),
+            rec(type="attachment", attachment={"type": "hook_additional_context", "content": ["say nothing"]}),
+        ]
+        self.assertEqual(sm.turn(lines, "not now"), (2, False, ["OK, not now."]))
+        lines.append(rec(type="assistant", message={"role": "assistant", "content": [{"type": "text", "text": "ok"}]}))
+        self.assertEqual(sm.turn(lines, "not now")[:2], (2, True))
+        self.assertEqual(sm.turn(lines, "dds main"), (0, False, []))
 
 
 class OwnedTest(unittest.TestCase):

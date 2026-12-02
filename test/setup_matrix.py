@@ -21,6 +21,9 @@ removed, and the secret scan the run ends with ("no secret in any output").
   owned LEDGER deleted LABEL  note that LABEL's account was deleted (the typed uninstall said so)
   owned LEDGER mine LABEL   exit 0 when LABEL is an account this runner made and has not deleted, else 1
   owned LEDGER left         the labels this runner made and has not deleted, one per line (a killed run's leftovers)
+  turn LINE                 stdin is a Claude Code session transcript (jsonl); for the LAST person's line equal to LINE:
+                            "users=N" (how many such lines), "assistant=0|1" (a model message was recorded after it:
+                            evidence a hook can never give), then "hook: TEXT" for each hook message shown after it
 The runner deletes only labels "owned ... mine" accepts: never an account it did not make.
 Run with python3 -I. Never prints a secret.
 """
@@ -85,7 +88,8 @@ ROWS = [
     ("expired-credential", "d", "linux", "p. Expired or revoked credential",
      "2 lines; the same agents, their inboxes intact", "30"),
     ("uninstall", "d", "linux", "i. Uninstall (dds uninstall)",
-     "everything gone as ruled; reinstall is 2 lines and a new account works", "12"),
+     "everything gone as ruled; reinstall is 2 lines and a new account works (BLOCKED-ON-OWNER: the owner's open "
+     "decision \"should the emailed code create an account\"; today the code door only finds an account)", "12"),
     ("x530-uninstall-clean", "d", "linux", "530.4 After the uninstall no sign-in material remains",
      "no sign-in record and the plugin's login check says no", "12"),
     ("fresh-mac", "m", "mac", "r1. Fresh Mac user", "2 lines, a working agent <= 30 s", "28"),
@@ -221,8 +225,9 @@ def read_removed(d):
 def cmd_report(results_dir, out_md, stamp, seconds, wanted):
     rows = table(read_results(results_dir), wanted or None)
     t = render(rows)
-    counts = {k: sum(1 for r in rows if r[1] == k) for k in ("PASS", "FAIL", "NOT RUN")}
-    summary = (f"setup list {stamp}: {counts['PASS']} PASS, {counts['FAIL']} FAIL, {counts['NOT RUN']} NOT RUN; "
+    counts = {k: sum(1 for r in rows if r[1] == k) for k in ("PASS", "FAIL", "NOT RUN", "BLOCKED-ON-OWNER")}
+    summary = (f"setup list {stamp}: {counts['PASS']} PASS, {counts['FAIL']} FAIL, {counts['NOT RUN']} NOT RUN, "
+               f"{counts['BLOCKED-ON-OWNER']} BLOCKED-ON-OWNER; "
                f"{int(seconds) // 60} min {int(seconds) % 60} s")
     removed = read_removed(results_dir)
     rem = "Removed by this run (only what it made, by the product's own commands):\n" + (
@@ -270,6 +275,55 @@ def cmd_scan(secrets_file, paths):
             found += 1
     print(f"secret scan: {len(files)} files, {found} findings")
     return 1 if found else 0
+
+
+# --- a person's line in a session: did the plugin's hook answer it, did a model turn run on it (from the transcript)
+def _text_of(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(_text_of(c.get("text", c.get("content", ""))) if isinstance(c, dict) else _text_of(c)
+                         for c in content)
+    return ""
+
+
+def turn(lines, typed):
+    """For the last person's line equal to TYPED: (users, assistant, hook texts). assistant is True only when a model
+    message was recorded after it (a hook running shows the same "esc to interrupt" line, but never writes one)."""
+    users, assistant, hooks = 0, False, []
+    for raw in lines:
+        try:
+            d = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(d, dict):
+            continue
+        t = d.get("type")
+        msg = d.get("message") if isinstance(d.get("message"), dict) else {}
+        if t == "user" and isinstance(msg.get("content"), str) and msg["content"].strip() == typed.strip():
+            users, assistant, hooks = users + 1, False, []
+            continue
+        if not users:
+            continue
+        if t == "assistant" and msg.get("role") == "assistant":
+            assistant = True
+        elif t == "attachment" and isinstance(d.get("attachment"), dict):
+            a = d["attachment"]
+            if str(a.get("type", "")).startswith("hook") and a.get("type") != "hook_additional_context":
+                txt = _text_of(a.get("content", ""))
+                if txt:
+                    hooks.append(txt)
+    return users, assistant, hooks
+
+
+def cmd_turn(typed):
+    users, assistant, hooks = turn(sys.stdin, typed)
+    print(f"users={users}")
+    print(f"assistant={int(assistant)}")
+    for h in hooks:
+        for l in h.splitlines():
+            print("hook: " + l)
+    return 0
 
 
 # --- the accounts this runner made (a local ledger: the selftest door has no list). Lines "<epoch>\t<made|deleted>\t<label>".
@@ -358,6 +412,8 @@ def main(argv):
         except (ValueError, IndexError):
             return 2
         return 0
+    if cmd == "turn" and args:
+        return cmd_turn(args[0])
     if cmd == "owned" and len(args) >= 2:
         return cmd_owned(args[0], args[1], args[2] if len(args) > 2 else None)
     print(__doc__)

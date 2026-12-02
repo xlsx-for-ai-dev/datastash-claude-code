@@ -17,9 +17,11 @@
 #
 # Typed lines: every line the harness types as the person uses the dds form the plugin teaches ("dds sync <email>", then
 # the code alone, "dds install", "dds main", "dds name NEW", "dds fleet-key create", "dds uninstall"); only row s also
-# types the datastash form, to compare. When the plugin does not take a dds line (it goes to the model), the turn is
-# stopped with Esc at once (no model time spent), the row FAILs naming it, and a setup step goes on with the other form
-# (noted). The harness's own looks inside a session (the command in the session's shell) use Claude Code's "!" bash
+# types the datastash form, to compare. A line counts as answered when the plugin's answer is on screen (its own echo left
+# out) or in the plugin's hook message in the session's transcript. It "went to the model" only when the transcript
+# records a model message after it and no plugin answer came (the "esc to interrupt" status line is never the evidence:
+# it shows while the plugin's own hook runs too); then the turn is stopped with Esc (never while a hook runs), the row
+# FAILs naming it, and a setup step goes on with the other form (noted). The harness's own looks inside a session (the command in the session's shell) use Claude Code's "!" bash
 # mode: no model turn, not a person's line, never counted.
 #
 # The sign-in pace and how long a run takes: the server allows 20 selftest sign-ins an hour from this box for all
@@ -93,10 +95,9 @@
 #     Code signed in as that user (its own Claude login in its keychain; this box's token never goes to the Mac);
 #   - the plugin path: the published marketplace (or, for a tag or candidate, the same pinned catalog copied over with
 #     scp), installed with "claude plugin marketplace add" + "claude plugin install datastash@datastash --scope user";
-#   - "fresh": before each Mac row the plugin signs the user out locally (its own forget-login: keychain items and login
-#     files), the user's datastash config folder and "~/datastash main" move to ~/trash/setup-matrix-<run> on the Mac,
-#     and the plugin is uninstalled and installed again; the real HOME is used (a Mac HOME can't be faked: the keychain
-#     and the "home folder is main" rule belong to the real user);
+#   - "fresh": each Mac row runs in a temp HOME this run makes on the Mac (mktemp under /tmp, with this run's marker);
+#     the row refuses to start unless every Mac command runs inside it. The Mac user's real HOME, keychain login, config
+#     and own sessions are never signed out, moved, uninstalled or frozen;
 #   - typed lines: fed into the Mac's tmux session over ssh (send-keys), the code pasted from a Mac tmux buffer loaded
 #     over ssh stdin (never a command line);
 #   - the emailed code: read from the selftest door by THIS box (the door answers only the build box's address) for the
@@ -106,7 +107,7 @@
 #     SM_MAC_NETWORK_CMD set (e.g. "networksetup -setairportnetwork en0 OTHER-SSID", run as test3 over ssh with the
 #     rights that needs), the network changes while frozen. A real lid-close sleep needs a wake source the harness can't
 #     give over ssh (pmset relative wake needs root); SM_MAC_SLEEP_CMD replaces the freeze with any command that sleeps
-#     and wakes the Mac and returns after the wake.
+#     and wakes the Mac and returns after the wake. Without it, only the processes of the row's own tmux session are frozen.
 # The Mac rows read the same pass rules as the Linux rows (fresh Mac: 2 lines, <= 30 s; sleep: 0 lines, working <= 60 s
 # after the wake). Run them with: SM_MAC_SSH=test3@<mac> test/setup-matrix.sh --row fresh-mac --row laptop-sleep
 #
@@ -219,10 +220,10 @@ owned_note() { "${SMPY[@]}" owned "$OWNED" "$1" "$2" >/dev/null; }  # owned_note
 acquire() {  # acquire LABEL: make this run's account LABEL (one selftest sign-in). 0 made (noted in the ledger);
   # 1 no free slot (too_many_accounts); 2 try again later (rate_limited, closing, no answer); 3 refused otherwise
   local out rc
-  pace_signin || { ACQ_WHY="no sign-in slot in the hour (the sign-in pace)"; return 2; }
+  pace_signin wait || { ACQ_WHY="no sign-in slot in the hour (the sign-in pace)"; return 2; }
   out="$(E2E_SIGNIN_LEDGER="" E2E_ACCOUNT="$1" E2E_SELFTEST_SECRET_FILE="$SECRET_FILE" E2E_SERVER_TOKEN_FILE="$RUNDIR/acquire-token.json" python3 -I "$HERE/e2e_server.py" signin 2>&1)"
   rc=$?
-  if ((rc == 0)); then owned_note made "$1"; return 0; fi
+  if ((rc == 0)); then note_signin; owned_note made "$1"; return 0; fi
   ACQ_WHY="$(tail -n 1 <<<"$out" | mask | cut -c1-200)"
   grep -q "too_many_accounts" <<<"$out" && return 1
   grep -qE "rate_limited|closing|timed out|URLError|Connection" <<<"$out" && return 2
@@ -233,9 +234,9 @@ ensure_account() {  # a leftover account of this runner exists to be deleted (ma
   local i out
   owned_mine "$ACCOUNT" || { say "account \"$ACCOUNT\": not an account this runner made; left alone"; return 1; }
   for ((i = 0; i < 20; i++)); do
-    pace_signin || return 1
+    pace_signin wait || return 1
     out="$(E2E_SIGNIN_LEDGER="" E2E_ACCOUNT="$ACCOUNT" E2E_SELFTEST_SECRET_FILE="$SECRET_FILE" E2E_SERVER_TOKEN_FILE="$WORK/server-token.json" python3 -I "$HERE/e2e_server.py" signin 2>&1)"
-    if [[ $? -eq 0 ]]; then say "account \"$ACCOUNT\": ready"; return 0; fi
+    if [[ $? -eq 0 ]]; then note_signin; say "account \"$ACCOUNT\": ready"; return 0; fi
     say "account \"$ACCOUNT\": $(tail -n 1 <<<"$out" | mask | cut -c1-200)"
     grep -q "too_many_accounts" <<<"$out" && { say "account \"$ACCOUNT\" is not live (no slot would be needed for a live one): noted as deleted"; owned_note deleted "$ACCOUNT"; return 1; }
     grep -qE "closing|rate_limited" <<<"$out" || return 1
@@ -258,7 +259,8 @@ lane_cleanup() {  # pass, fail or killed: the lane's account goes (typed uninsta
 local_transport() { hx() { "$@"; }; }
 mac_transport() {
   MACPATH="${SM_MAC_PATH:-/opt/homebrew/bin:/usr/local/bin:\$HOME/.npm-global/bin:/usr/bin:/bin}"
-  hx() { ssh -o BatchMode=yes -o ConnectTimeout=20 "$SM_MAC_SSH" "PATH=$MACPATH; export PATH; $(printf '%q ' "$@")"; }
+  # every Mac command runs with HOME set to the temp HOME this run made there (mac_fresh); never the user's real HOME
+  hx() { ssh -o BatchMode=yes -o ConnectTimeout=20 "$SM_MAC_SSH" "PATH=$MACPATH; export PATH; ${MAC_HOME:+HOME=$(printf '%q' "$MAC_HOME"); export HOME; }$(printf '%q ' "$@")"; }
 }
 fexists() { hx test -e "$1"; }
 
@@ -269,7 +271,26 @@ screen() { hx tmux capture-pane -t "$T" -p -J 2>/dev/null; }
 show_tail() { screen | grep -v '^[[:space:]]*$' | tail -n "${1:-14}" | mask | sed 's/^/    | /'; }
 wait_until() { local end=$(( $(date +%s) + $2 )); while (( $(date +%s) < end )); do eval "$1" && return 0; sleep 0.5; done; return 1; }
 wait_dlg() { local end=$(( $(date +%s) + $2 )); while (( $(date +%s) < end )); do dialog; eval "$1" && return 0; sleep 1; done; return 1; }  # and answers dialogs
-busy() { screen | grep -qE "esc to interrupt"; }  # a model turn is running
+hook_running() { screen | grep -qiE "running [A-Za-z]+ hooks?"; }  # the plugin's own hook is running (it shows "esc to interrupt" too)
+busy() { screen | grep -qE "esc to interrupt" && ! hook_running; }  # something other than a hook is running
+transcript() {  # the session's own transcript (the newest one in that HOME): what Claude Code recorded, never the screen
+  hx sh -c 'f="$(ls -t "$1"/.claude/projects/*/*.jsonl 2>/dev/null | head -n 1)"; [ -n "$f" ] && cat "$f"' _ "$CUR_H" 2>/dev/null
+}
+turn_of() { transcript | "${SMPY[@]}" turn "$1"; }  # turn_of <line>: users=N, assistant=0|1, hook: TEXT (setup_matrix.py)
+answer_seen() {  # answer_seen <line> <regex> <count before> <users before>: the plugin's answer is on screen (not the
+  # typed line's own echo) or in a hook message recorded after this typing of the line
+  (( $(answer_count "$1" "$2") > $3 )) && return 0
+  local t; t="$(turn_of "$1")"
+  (( $(sed -n 's/^users=//p' <<<"$t") > $4 )) && sed -n 's/^hook: //p' <<<"$t" | grep -qE "$2"
+}
+model_turn() {  # model_turn <line> <users before>: a model message was recorded after this typing of the line (a hook
+  # running never writes one); never read from the status line
+  local t; t="$(turn_of "$1")"
+  (( $(sed -n 's/^users=//p' <<<"$t") > $2 )) && grep -qx "assistant=1" <<<"$t"
+}
+answer_count() {  # answer_count <line> <regex>: lines on screen matching the answer, the typed line's own echo left out
+  pane | awk -v t="$1" '{ s = $0; e = sub(/^[[:space:]]*❯[[:space:]]*/, "", s); sub(/[[:space:]]+$/, "", s); if (e && s == t) next; print }' | grep -cE "$2"
+}
 probe() {  # probe <shell command>: the harness runs it in the session's own shell (Claude Code's "!" bash mode: no model
   # turn, not a person's line, not counted); prints what the session showed for it (masked)
   local mk="smp$RANDOM$RANDOM"
@@ -278,17 +299,25 @@ probe() {  # probe <shell command>: the harness runs it in the session's own she
   pane | awk -v m="$mk-end" 'index($0, "echo " m) { buf=""; on=1; next } on && index($0, m) { on=0 } on { buf = buf $0 "\n" } END { printf "%s", buf }' | mask
 }
 typed_step() {  # typed_step <line> <regex the plugin's answer shows> [seconds] [model-ok]: a person's line the plugin
-  # itself should answer (model-ok: its answer may come through a model turn, as the uninstall's does). 0 answered; 2 it went to the model instead (the turn is stopped with Esc, so no model time is spent on it);
+  # itself should answer (model-ok: its answer may come through a model turn, as the uninstall's does). 0 answered (on
+  # screen, or in the plugin's hook message in the transcript); 2 it went to the model instead: the transcript recorded a
+  # model message after it and no plugin answer came (the turn is then stopped with Esc, never while a hook runs);
   # 1 no answer in time. STEP_SAW: what the screen showed (masked)
-  local end=$(( $(date +%s) + ${3:-30} )) before
-  local cnt='pane | grep -vF -- "$1" | grep -cE "$2"'  # the typed line itself (and its echo) never counts as the answer
-  before="$(eval "$cnt")"
+  local end=$(( $(date +%s) + ${3:-30} )) before u0
+  before="$(answer_count "$1" "$2")"
+  u0="$(turn_of "$1" | sed -n 's/^users=//p')"; u0="${u0:-0}"
   idle; person "$1"; sleep 2
   while (( $(date +%s) < end )); do
     dialog
-    if (( $(eval "$cnt") > before )); then idle; STEP_SAW="$(after_typed "$1" 14)"; return 0; fi
-    if busy; then sleep 4; if (( $(eval "$cnt") > before )); then idle; STEP_SAW="$(after_typed "$1" 14)"; return 0; fi
-      if busy && [[ "${4:-}" != model-ok ]]; then hx tmux send-keys -t "$T" Escape; sleep 1; hx tmux send-keys -t "$T" Escape; idle; STEP_SAW="$(after_typed "$1" 10)"; say "\"$(mask <<<"$1")\" went to the model (stopped with Esc)"; return 2; fi; fi
+    if answer_seen "$1" "$2" "$before" "$u0"; then idle; STEP_SAW="$(after_typed "$1" 14)"; return 0; fi
+    if [[ "${4:-}" != model-ok ]] && ! hook_running && model_turn "$1" "$u0"; then
+      sleep 3
+      if answer_seen "$1" "$2" "$before" "$u0"; then idle; STEP_SAW="$(after_typed "$1" 14)"; return 0; fi
+      if ! hook_running; then
+        hx tmux send-keys -t "$T" Escape; sleep 1; hook_running || hx tmux send-keys -t "$T" Escape
+        idle; STEP_SAW="$(after_typed "$1" 10)"; say "\"$(mask <<<"$1")\" went to the model (a model message is in the transcript and no plugin answer; stopped with Esc)"; return 2
+      fi
+    fi
     sleep 1
   done
   STEP_SAW="$(after_typed "$1" 10)"
@@ -357,10 +386,17 @@ for _ in range(60):
     time.sleep(0.5)
 PY
 }
-pace_signin() {  # wait until fewer than SM_SIGNINS_PER_HOUR selftest sign-ins were made from this box in the last hour
-  # (the server's cap is 20 an hour across all labels), then note one. 1 when none fits in SM_SIGNIN_WAIT_MIN (default 70)
+note_signin() {  # one selftest sign-in that went through, in the shared hourly ledger
   mkdir -p "$(dirname "$SIGNIN_LEDGER")"
-  local i n cap="${SM_SIGNINS_PER_HOUR:-18}" tries=$(( ${SM_SIGNIN_WAIT_MIN:-70} * 12 ))
+  ( flock 9; date +%s >> "$SIGNIN_LEDGER" ) 9>"$SIGNIN_LEDGER.lock"
+}
+pace_signin() {  # wait until fewer than SM_SIGNINS_PER_HOUR selftest sign-ins were made from this box in the last hour
+  # (the server's cap is 20 an hour across all labels), then note one; "pace_signin wait": only wait, note nothing (the
+  # account sign-ins note one with note_signin once the server made it: a refused try never uses up the cap).
+  # 1 when none fits in SM_SIGNIN_WAIT_MIN (default 70)
+  mkdir -p "$(dirname "$SIGNIN_LEDGER")"
+  local i n cap="${SM_SIGNINS_PER_HOUR:-18}" tries=$(( ${SM_SIGNIN_WAIT_MIN:-70} * 12 )) note=1
+  [[ "${1:-}" == wait ]] && note=0
   for ((i = 0; i < tries; i++)); do
     n="$( (flock 9; python3 -I -c 'import sys, time
 n = time.time()
@@ -368,9 +404,9 @@ try:
     c = sum(1 for l in open(sys.argv[1]) if l.strip().isdigit() and n - int(l) < 3600)
 except OSError:
     c = 0
-if c < int(sys.argv[2]):
+if c < int(sys.argv[2]) and sys.argv[3] == "1":
     open(sys.argv[1], "a").write("%d\n" % n)
-print(c)' "$SIGNIN_LEDGER" "$cap") 9>"$SIGNIN_LEDGER.lock")"
+print(c)' "$SIGNIN_LEDGER" "$cap" "$note") 9>"$SIGNIN_LEDGER.lock")"
     ((n < cap)) && return 0
     ((i % 12 == 0)) && say "sign-in pace: $n selftest sign-ins from this box in the last hour (cap $cap of the server's 20); waiting"
     sleep 5
@@ -438,9 +474,9 @@ make_computer() {  # make_computer <id> <user> <device name> [catalog]: a fresh 
 start() {  # start <id> <folder>: a fresh interactive session there
   local id="$1" d="$2" h u c
   eval "h=\$H_$id u=\$U_$id c=\$C_$id"
-  N=$((N + 1)); T="$RUN-$N"
+  N=$((N + 1)); T="$RUN-$N"; CUR_H="$h"
   if [[ "$LANE" == m ]]; then
-    hx tmux new-session -d -s "$T" -x 200 -y 50 -c "$d" "env DATASTASH_DEVICE_NAME='$c' TERM=xterm-256color CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 ENABLE_CLAUDEAI_MCP_SERVERS=false claude --permission-mode default ${E2E_MODEL:+--model '$E2E_MODEL'}"
+    hx tmux new-session -d -s "$T" -x 200 -y 50 -c "$d" "env HOME='$h' DATASTASH_DEVICE_NAME='$c' TERM=xterm-256color CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 ENABLE_CLAUDEAI_MCP_SERVERS=false claude --permission-mode default ${E2E_MODEL:+--model '$E2E_MODEL'}"
   else
     tmux new-session -d -s "$T" -x 200 -y 50 -c "$d" \
       "env -i PATH='$(dirname "$CLAUDE_BIN"):/usr/local/bin:/usr/bin:/bin' HOME='$h' USER='$u' LOGNAME='$u' DATASTASH_DEVICE_NAME='$c' TERM=xterm-256color LANG=C.UTF-8 ENABLE_CLAUDEAI_MCP_SERVERS=false CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 E2E_CLAUDE_ENV_FILE='$CLAUDE_ENV' '$WORK/launch.sh' '$CLAUDE_BIN' --permission-mode default ${E2E_MODEL:+--model '$E2E_MODEL'}"
@@ -496,13 +532,18 @@ computers_named() {  # computers_named <id> <folder> <device name>: how many of 
 # ---------------------------------------------------------------- the sign-in (as a tester signs in today)
 BLOCKED=0 SIGNIN_SAW=""
 signin() {  # signin <id> <label> [first line] [code prefix]: the two typed lines the plugin teaches (1.0.94): "dds sync
-  # <email>", then the code alone (from the selftest door). 0 signed in; 1 failed; 3 no code came (the door had none)
+  # <email>", then the code alone (from the selftest door), or in the form the plugin's own line asks for (an older
+  # release: "datastash sync CODE"). 0 signed in; 1 failed; 3 no code came (the door had none)
   local id="$1" tag="$2" first="${3:-dds sync $EMAIL}" pre="${4:-}" code
   idle
   pace_codes || { NOTES+=("$tag: no code slot in 30 minutes (the code pace)"); return 1; }
   person "$first"
   if ! wait_until 'pane | grep -qF "Check your email for a 6-digit code"' 120; then
     say "$tag: no check-your-email line"; show_tail; SIGNIN_SAW="$(pane)"; return 1
+  fi
+  if [[ -z "$pre" ]]; then  # the code in the form this plugin's own line asks for (1.0.93: type "datastash sync CODE")
+    if flat | grep -qE 'type "datastash sync CODE"'; then pre="datastash sync "
+    elif flat | grep -qE 'type "dds sync CODE"'; then pre="dds sync "; fi
   fi
   code="$(selftest_code)"
   [[ -n "$code" ]] || { say "$tag: the selftest door gave no code"; SIGNIN_SAW="$(pane)"; return 3; }
@@ -1003,6 +1044,7 @@ row_update_mid_session() {  # k. signed in on the previous release, a working ag
   pinned_catalog "$cat" "$OLD_TAG" "$OLD_SHA"
   make_computer up "sm-up" "sm-$RS-up" "$cat" || { bad "the plugin did not install"; verdict update-mid-session - -; return; }
   v1="$(installed "$H_up" version)"; say "installed $v1 (the release before $TARGET_VERSION)"
+  NOTES+=("tested: $v1 updated to $TARGET_VERSION while its session ran")
   hold_self_update up
   d="$H_up/code/up-$RS"; trust_folder "$H_up" "$d"
   start up "$d" || { bad "no session"; verdict update-mid-session - -; return; }
@@ -1029,7 +1071,8 @@ row_update_mid_session() {  # k. signed in on the previous release, a working ag
   [[ -n "$W_NAME" ]] && ! same_agent "$W_NAME" "$W_WB" "$n0" "$w0" && bad "the next start acts as \"$W_LABEL\", not \"$n0\"" 9
   NOTES+=("the next start runs $(installed "$H_up" version)")
   check_target 0 600 - 9
-  stop; verdict update-mid-session "$LINES" "$(secs "$T0")"
+  stop; signed_in up && [[ "$(installed "$H_up" version)" == "$TARGET_VERSION" ]] && [[ -z "$BASE" ]] && BASE=up  # the lane's signed-in computer from here on
+  verdict update-mid-session "$LINES" "$(secs "$T0")"
 }
 
 put_key() {  # put_key <id> <key file>: the fleet key in that computer's datastash config folder, mode 600 (the plugin's file)
@@ -1226,38 +1269,27 @@ row_expired_credential() {  # p. the computer's credential revoked on the server
   stop; verdict expired-credential "$LINES" "$(secs "$T0")"
 }
 
-row_uninstall() {  # i. "dds uninstall" + yes: everything gone as ruled (the account and this computer's sign-in); the plugin
-  # installed again; measured: the reinstall's 2 typed lines make a new account that works
-  local id h d rc E
+row_uninstall() {  # i. "dds uninstall" + yes: everything gone as ruled (the account and this computer's sign-in). Its
+  # second half ("reinstall is 2 lines and a new account works") tests the owner's open decision "should the emailed code
+  # create an account": today the code door only finds an account, so that half is BLOCKED-ON-OWNER, not measured, and
+  # no code is asked for it (the product is not changed). A FAIL of the uninstall half is still a FAIL.
+  local id h d
   base_ready || { bad "setup: no signed-in computer for the lane"; verdict uninstall - -; return; }
   id="$BASE"; eval "h=\$H_$id"; d="$h/code/ui-$RS"; trust_folder "$h" "$d"
   start "$id" "$d" || { bad "no session"; verdict uninstall - -; return; }
   works "$id" "$d" 90 || NOTES+=("setup: no working agent before the uninstall")
+  measure
   if ! typed_uninstall "$id" strict; then
     bad "dds uninstall did not delete everything (no question, or no \"Everything in datastash is deleted\")" 12
     if typed_uninstall "$id" slash; then DELETED=1; X530_LEFT="$(sign_in_left "$id")"; printf '%s\n' "${X530_LEFT:-none}" > "$WORK/x530-left"; fi
-    stop; verdict uninstall - -; return
+    stop; verdict uninstall "$LINES" -; return
   fi
   DELETED=1
   X530_LEFT="$(sign_in_left "$id")"; printf '%s\n' "${X530_LEFT:-none}" > "$WORK/x530-left"
   [[ -n "$X530_LEFT" ]] && bad "sign-in material left after the uninstall: $X530_LEFT" 12
   stop
-  E=(env -i PATH="$(dirname "$CLAUDE_BIN"):/usr/local/bin:/usr/bin:/bin" HOME="$h")
-  [[ -n "$(installed "$h" version)" ]] || { "${E[@]}" "$CLAUDE_BIN" plugin marketplace add "$TARGET_CATALOG" >/dev/null 2>&1; "${E[@]}" "$CLAUDE_BIN" plugin install datastash@datastash --scope user >/dev/null 2>&1; }
-  [[ -n "$(installed "$h" version)" ]] || { bad "the plugin did not install again"; verdict uninstall - -; return; }
-  start "$id" "$d" || { bad "no session after the reinstall"; verdict uninstall - -; return; }
-  measure
-  signin "$id" "reinstall: the same email"; rc=$?
-  if ((rc != 0)); then
-    say "what the person sees:"; show_tail 10
-    if ((rc == 3)); then bad "after the uninstall the same email gets no code (no new account by the code sign-in)" 12
-    else bad "the sign-in after the reinstall did not finish" "$(state_of 12 <<<"$SIGNIN_SAW")"; fi
-  else
-    owned_note made "$ACCOUNT"; DELETED=0  # a new account under this run's label: the lane's cleanup deletes it
-    works "$id" "$d" 120 || bad "no working agent on the new account: $W_WHY" "$(state_of 12 <<<"$W_WHY")"
-  fi
-  check_target 2 30 "$(secs "$T0")" 12
-  stop; verdict uninstall "$LINES" "$(secs "$T0")"
+  if ((${#REASONS[@]})); then verdict uninstall "$LINES" -; return; fi
+  result uninstall BLOCKED-ON-OWNER "$LINES" - - "the uninstall half PASSES (dds uninstall + yes, everything deleted, no sign-in left); the reinstall half waits on the owner's open decision \"should the emailed code create an account\" (today the code door only finds an account), so it is not measured"
 }
 
 # ---------------------------------------------------------------- the XLI-530 card checks on the released plugin
@@ -1390,23 +1422,24 @@ delete_account() {  # the lane's account goes: from a signed-in computer of the 
 }
 
 # ---------------------------------------------------------------- the Mac rows (run only with SM_MAC_SSH; see the top)
-mac_fresh() {  # the Mac test user made fresh for a row (see the top): signed out locally, its datastash state to the trash
-  local id="$1" mh cat="$TARGET_CATALOG" p
-  mh="$(hx printenv HOME)"
-  eval "H_$id='$mh' U_$id='$(hx id -un)' C_$id='sm-$RS-$id'"
-  if [[ -n "$(installed "$mh" path)" ]]; then
-    eval "CF_$id='$(dspy "$id" "$mh" 'm.CONF' | tail -n 1)'"
-    dspy "$id" "$mh" 'm._forget_login()' >/dev/null
-    hx mkdir -p "$mh/trash/setup-matrix-$RUN"
-    p="$(cf "$id")"; [[ -n "$p" ]] && fexists "$p" && hx mv "$p" "$mh/trash/setup-matrix-$RUN/config-$id"
-    fexists "$mh/datastash main" && hx mv "$mh/datastash main" "$mh/trash/setup-matrix-$RUN/main-$id"
-    hx claude plugin uninstall datastash@datastash >/dev/null 2>&1
+mac_fresh() {  # a fresh temp HOME on the Mac, made by this run (mktemp, with this run's marker), the plugin installed in
+  # it. It REFUSES (1) unless every Mac command of the row runs inside a temp HOME this run made: the Mac user's real
+  # HOME, its keychain login, its config and its own sessions are never touched, signed out or switched off.
+  local id="$1" mh cat="$TARGET_CATALOG" real
+  MAC_HOME=""; real="$(hx printenv HOME)"
+  mh="$(hx mktemp -d /tmp/sm-home-XXXXXXXX)" || { say "$id: no temp HOME on the Mac"; return 1; }
+  [[ "$mh" == /tmp/sm-home-* || "$mh" == /private/tmp/sm-home-* ]] || { say "$id: refused: \"$mh\" is not a temp HOME this run made"; return 1; }
+  printf '%s\n' "$RUN" | hx tee "$mh/.setup-matrix-run" >/dev/null
+  MAC_HOME="$mh"
+  if [[ "$(hx printenv HOME)" != "$mh" || "$mh" == "$real" || "$(hx cat "$mh/.setup-matrix-run")" != "$RUN" ]]; then
+    MAC_HOME=""; say "$id: refused: the Mac commands would not run inside this run's own temp HOME"; return 1
   fi
-  if [[ "$FROM" == local ]]; then hx mkdir -p "/tmp/setup-matrix-$RUN"; scp -q -r "$WORK/catalog-target" "$SM_MAC_SSH:/tmp/setup-matrix-$RUN/" && cat="/tmp/setup-matrix-$RUN/catalog-target"; fi
+  eval "H_$id='$mh' U_$id='$(hx id -un)' C_$id='sm-$RS-$id'"
+  if [[ "$FROM" == local ]]; then hx mkdir -p "$mh/catalog"; scp -q -r "$WORK/catalog-target" "$SM_MAC_SSH:$mh/catalog/" && cat="$mh/catalog/catalog-target"; fi
   hx claude plugin marketplace add "$cat" >/dev/null 2>&1; hx claude plugin install datastash@datastash --scope user >/dev/null 2>&1
   eval "CF_$id='$(dspy "$id" "$mh" 'm.CONF' | tail -n 1)'"
   [[ -n "$(installed "$mh" version)" ]] || return 1
-  say "$id: the Mac test user made fresh, plugin $(installed "$mh" version)"
+  say "$id: a fresh temp HOME on the Mac (made by this run), plugin $(installed "$mh" version)"
 }
 row_fresh_mac() {
   [[ -n "${SM_MAC_SSH:-}" ]] || { result fresh-mac "NOT RUN" - - - "needs the Mac test user (SM_MAC_SSH)"; return; }
@@ -1430,7 +1463,9 @@ row_laptop_sleep() {
   works ls "$d" 120 || { bad "setup: no working agent before the sleep" "?"; verdict laptop-sleep - -; return; }
   if [[ -n "${SM_MAC_SLEEP_CMD:-}" ]]; then hx bash -c "$SM_MAC_SLEEP_CMD"
   else
-    pids="$(hx bash -c "pgrep -u \$(id -u) -f 'claude|scripts/datastash' | tr '\n' ' '")"
+    # only this row's own session: the tmux pane's process and everything under it (never the user's other processes)
+    pids="$(hx bash -c "t() { echo \$1; for c in \$(pgrep -P \$1); do t \$c; done; }; t \$(tmux display-message -p -t '$T' '#{pane_pid}') | tr '\n' ' '")"
+    [[ -n "${pids// /}" ]] || { bad "setup: the session's processes were not found"; stop; verdict laptop-sleep - -; return; }
     hx bash -c "kill -STOP $pids"; [[ -n "${SM_MAC_NETWORK_CMD:-}" ]] && hx bash -c "$SM_MAC_NETWORK_CMD"
     sleep "${SM_SLEEP_SECONDS:-120}"; hx bash -c "kill -CONT $pids"
   fi
@@ -1538,17 +1573,20 @@ main() {
 }
 main_cleanup() {
   trap - EXIT
-  local s rc=0 sec="$RUNDIR/scan-values"
+  local s rc=0 f
   for s in $(tmux ls -F '#{session_name}' 2>/dev/null | grep "^sm$RUNSTAMP"); do tmux kill-session -t "$s" 2>/dev/null; done
   pkill -f "$RUNDIR/" 2>/dev/null; sleep 1; pkill -9 -f "$RUNDIR/" 2>/dev/null
   # the secret scan: every file this run wrote outside its HOMEs, against the secret shapes (setup_matrix.py) and the
-  # exact values of this run's fleet key, the selftest secret and the Claude login (read here, never printed)
-  ( umask 077
+  # exact values of this run's fleet key, the selftest secret and the Claude login. The values go to the scan through a
+  # pipe only: never written to any file (they would go to ~/trash with the run folder)
+  "${SMPY[@]}" scan <(
     { cat "$RUNDIR"/*/fleet-key.secret 2>/dev/null; cat "$SECRET_FILE" 2>/dev/null
       sed -n 's/^CLAUDE_CODE_OAUTH_TOKEN=//p' "$CLAUDE_ENV" | tr -d "\"'\r"
-    } | grep -oE '[A-Za-z0-9_-]{16,}' > "$sec" )
-  "${SMPY[@]}" scan "$sec" "$LOGDIR" ${PROOF:+"$PROOF"} "$RUNDIR/results" || { rc=1; echo "SECRET SCAN: FAIL (the places are above; none of the text is printed)"; }
-  mv "$sec" "$RUNDIR/scan-values.done" 2>/dev/null
+    } | grep -oE '[A-Za-z0-9_-]{16,}' ) "$LOGDIR" ${PROOF:+"$PROOF"} "$RUNDIR/results" || { rc=1; echo "SECRET SCAN: FAIL (the places are above; none of the text is printed)"; }
+  # the run's own credential files are emptied before the run folder goes to ~/trash (emptied, never deleted): its fleet
+  # key, the server tokens of its throwaway accounts and the plugin's login files in its throwaway HOMEs
+  while IFS= read -r -d '' f; do : > "$f"; done < <(find "$RUNDIR" -type f \( -name '*.secret' -o -name '*token*.json' \
+    -o -name 'login.*' -o -name '*.key' -o -name '.credentials.json' -o -name 'scan-values*' \) -print0 2>/dev/null)
   mkdir -p "$REAL_HOME/trash"
   mv "$RUNDIR" "$REAL_HOME/trash/" 2>/dev/null && say "the run's throwaway HOMEs moved to ~/trash/$(basename "$RUNDIR")"
   [[ -n "${PROOF:-}" ]] && grep -q '| FAIL |' "$PROOF" 2>/dev/null && rc=1
