@@ -29,7 +29,7 @@ from contextlib import redirect_stdout
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_status import EXAMPLE, Base, ds  # noqa: E402
-from test_xli515 import STRAY, Base515  # noqa: E402
+STRAY = "00000000-0000-0000-0000-0000000000bb"  # an agent id (test_xli515's, before XLI-556 removed that file)
 from test_install import TOOL  # noqa: E402
 import harness  # noqa: E402
 
@@ -332,49 +332,6 @@ class WatcherHint(Base):
                "tool_input": {"command": "tail -f /tmp/x | grep y"}, "cwd": self.folder}
         out = self.hook(ds.cmd_agent_tool, inp)
         self.assertNotIn("allow watcher", json.dumps(out))
-
-
-class MadeRecord(Base515):
-    """Item 6, first part (515 review M1)."""
-
-    def auto_setup(self, folder):
-        self.answers[ds.AGENT_REGISTER_PATH] = (200, {"agent_id": STRAY, "name": "x", "registered": True,
-                                                      "notes_tabs": [{"workbook_id": ds_wb()}]})
-        self.answers[ds.PICKUP_PATH] = (200, {"agent_id": STRAY, "name": "x", "key": "ldgr_ag_" + "k" * 40})
-        ds.login_setup_kick(self.start_inp(folder=folder))
-        return self.run_bg()
-
-    def test_a_retyped_install_clears_the_record_without_a_new_registration(self):
-        ds.desktop_login = lambda: True
-        self.signed_in()
-        self.assertEqual(self.auto_setup(self.sub), 0)
-        self.assertTrue(os.path.exists(ds._made_path(self.sub)))
-        self.calls.clear()
-        self.assertEqual(ds.login_install("x", self.sub), ds.DONE_LINE)
-        self.assertFalse(os.path.exists(ds._made_path(self.sub)))
-        self.assertEqual([c for c in self.calls if ds.AGENT_REGISTER_PATH in str(c)], [])
-
-    def check(self, pid):
-        """The checker the prompt hook started (detached in real use), run here."""
-        self.assertTrue(any(a[0][-1] == pid for a in self.spawned), "the prompt hook started no checker")
-        self.assertEqual(ds.cmd_status_verify([pid]), 0)
-
-    def test_the_prompt_path_hands_it_to_the_checker(self):
-        ds.desktop_login = lambda: True
-        self.signed_in()
-        self.assertEqual(self.auto_setup(self.sub), 0)
-        self.folder = self.sub
-        self.spawned.clear()
-        v, pid = self.slash("/datastash:install")
-        self.assertNotEqual((v or {}).get("decision"), "block")  # not the early Done: the checker does it
-        self.check(pid)
-        self.assertFalse(os.path.exists(ds._made_path(self.sub)))
-        self.assertEqual(ds.agent_for(self.sub)["slug"], "x")
-
-
-def ds_wb():
-    from test_install import WB
-    return WB
 
 
 class FreshNameOnTheConnector(Base):

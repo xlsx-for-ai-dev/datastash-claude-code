@@ -89,12 +89,6 @@ class EmailInstallOnboarding(EmailSignIn):
         self.assertEqual(lines, [ds.NO_CODE_ASKED_LINE])
         self.assertEqual(ds.onboard_state("s9"), {})
 
-    def test_a_failed_install_has_no_onboarding(self):
-        self.answers[ds.AGENT_REGISTER_PATH] = (409, {"code": "agent_name_taken"})
-        msg = self.install_by_email()
-        self.assertEqual(msg, signed_in_msg(failed=ds.INSTALL_FAILED_LINE))  # XLI-530: the sign-in stands
-        self.assertEqual(ds.onboard_state("s1"), {})
-
     def test_every_install_on_the_login_shows_it_again(self):
         self.install_by_email()
         self.prompt("status of all my agents")
@@ -105,17 +99,6 @@ class EmailInstallOnboarding(EmailSignIn):
         self.assertEqual(ds.onboard_state("s1")["stage"], "status")
         v, _pid = self.slash(f"/datastash:install {EMAIL}")  # signed in already: the same, and says so
         self.assertEqual(v["systemMessage"], "Done. " + ds.ALREADY_SIGNED_IN_LINE + "\n" + SYNCED_PLAIN)  # XLI-530
-
-    def test_a_new_key_on_the_login_shows_it_after_done(self):
-        self.answers[ds.AGENT_REGISTER_PATH] = (409, {"code": "agent_name_taken"})
-        self.install_by_email()  # signed in, no agent yet
-        self.answers[ds.AGENT_REGISTER_PATH] = (200, {"agent_id": OWN,
-                                                      "name": "web-app", "notes_tabs": [{"workbook_id": WB}]})
-        v, pid = self.slash("/datastash:install")
-        self.assertIn("Setting up.", v["hookSpecificOutput"]["additionalContext"])
-        self.check(pid)
-        self.assertEqual(self.stop()["systemMessage"], "datastash: Done.\n" + SYNCED_PLAIN)
-        self.assertEqual(ds.onboard_state("s1")["stage"], "status")
 
     def test_the_counter_starts_with_the_email_install(self):
         kicked = []

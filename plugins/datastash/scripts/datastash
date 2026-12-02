@@ -23356,6 +23356,12 @@ def fleet_step(rec, kind, typed_ms):
             return [f"Fleet key **{name}** revoked. {n} machine{'' if n == 1 else 's'} signed out."]
         exp = data.get("expires")
         exp = exp if isinstance(exp, int) and not isinstance(exp, bool) and exp > 0 else None
+        if data.get("agent_id") is None and computer_cred():
+            # XLI-556: the computer's folder agents are datastash's; the proof names one of the account's agents (the
+            # MAC is the login's own answer key, as before)
+            lst = _login_list()
+            ids = [a.get("id") for a in (lst or {}).get("agents") or [] if isinstance(a, dict)]
+            data = dict(data, agent_id=next((i for i in ids if isinstance(i, str)), None))
         signer = _fleet_signer(data)
         if signer is None:
             return [FLEET_NO_AGENT_LINE]
@@ -23423,8 +23429,9 @@ def fleet_step_prompt(inp, shape, prompt):
         if not isinstance(aid, str):
             keyed = _keyed_agents()
             aid = keyed[0].get("agent_id") if keyed else None
-        if not isinstance(aid, str):
+        if not isinstance(aid, str) and not computer_cred():
             return FLEET_NO_AGENT_LINE, None, True
+        # XLI-556: on the computer's one sign-in no agent id is kept here; the checker takes one from the account's list
         data = {"name": got[1], "expires": got[2], "agent_id": aid}
     elif got[0] == "revoke":
         data = {"name": got[1]}

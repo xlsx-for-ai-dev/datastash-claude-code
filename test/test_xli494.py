@@ -60,19 +60,9 @@ class SyncAfterEmailSignIn(EmailInstallOnboarding):
         self.assertEqual(ds.keep_state(), "yes")
         self.assertIs(ds.sessions_on(), True)
         self.assertEqual(ds.onboard_state("s1")["stage"], "status")
-        calls = self.sync_calls()
-        self.assertEqual(len(calls), 1)
-        _m, _p, key, body = calls[0]
-        self.assertEqual(key, ACCESS)  # on this computer's login, as its connector would call
-        args = body["params"]["arguments"]
-        self.assertEqual((body["method"], body["params"]["name"], args["action"]), ("tools/call", "sync", "start"))
-        p = args["typed_proof"]
-        self.assertEqual(sorted(p), ["agent_id", "iat", "mac", "prompt_id", "typed_at", "typed_sha256", "v"])
-        self.assertEqual((p["agent_id"], p["prompt_id"]), (OWN.lower(), pid))
-        self.assertEqual(p["typed_sha256"], hashlib.sha256(b"datastash sync").hexdigest())
-        signed = "\n".join([ds.TYPED_SYNC_LABEL, f"grant:{GRANT}", OWN.lower(), "start", pid, p["typed_sha256"],
-                            str(p["typed_at"]), str(p["iat"])])
-        self.assertEqual(p["mac"], hmac.new(LOGIN_ANSWER.encode(), signed.encode(), hashlib.sha256).hexdigest())
+        # XLI-556: on the computer's one sign-in no agent id is kept here, so the sign-in itself was the typed sync at
+        # datastash (x-live #531) and nothing more is sent (the keyed agent's sync start and its errors are gone)
+        self.assertEqual(self.sync_calls(), [])
         self.assertNotIn(LOGIN_ANSWER, json.dumps(self.calls))  # the answer key itself never goes out
 
     def test_question_two_comes_after_the_status_in_the_same_session(self):
@@ -96,23 +86,6 @@ class SyncAfterEmailSignIn(EmailInstallOnboarding):
         self.assertFalse(ds.sync_on())
         self.assertEqual(ds.keep_state(), "no")
         self.assertEqual(ds.onboard_state("s1")["stage"], "sync")
-
-    def test_datastash_unreachable_is_one_plain_line(self):
-        self.kept_off_then_signed_in()
-        self.answers[ds.MCP_PATH] = (503, {})
-        _v, _pid, stop = self.typed_sync()
-        self.assertEqual(stop["systemMessage"], "datastash: " + ds._plain_typed(ds.LOGIN_SYNC_FAILED_LINE))
-        self.assertFalse(ds.sync_on())
-        self.assertEqual(ds.onboard_state("s1")["stage"], "sync")
-
-    def test_a_refusal_is_one_plain_line(self):
-        self.kept_off_then_signed_in()
-        self.answers[ds.MCP_PATH] = mcp_answer({"error": "not_typed", "message": "Nothing was done. Ask them to type "
-                                                "**datastash sync** again."})
-        _v, _pid, stop = self.typed_sync()
-        self.assertIn("Not done: datastash refused it (not_typed", stop["systemMessage"])
-        self.assertNotIn("**", stop["systemMessage"])
-        self.assertFalse(ds.sync_on())
 
     def test_sessions_follow_what_datastash_answered(self):
         self.kept_off_then_signed_in()

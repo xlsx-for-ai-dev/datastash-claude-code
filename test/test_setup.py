@@ -30,9 +30,8 @@ TAB_ID = "5d7f2e88-82d2-42e5-a2f4-35645c9c73e8"
 class SetupBase(Base):
     def setUp(self):
         super().setUp()
-        self.keep8e = {k: getattr(ds, k) for k in ("mcp_tool", "AUTO_SETUP_WAIT", "_last_names_path", "_tmux_name",
+        self.keep8e = {k: getattr(ds, k) for k in ("mcp_tool", "_last_names_path", "_tmux_name",
                                                    "marketplace_autoupdate", "_installed_version")}
-        ds.AUTO_SETUP_WAIT = 0
         names = os.path.join(ds.CONF + "-names", "last.json")
         ds._last_names_path = lambda: names
         ds._tmux_name = lambda: None

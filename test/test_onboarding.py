@@ -49,12 +49,16 @@ class OnboardBase(Base):
         return out
 
     def install(self):
-        self.installed()
-        self.slash("/datastash:install")
-        out = self.tool("PostToolUse", "ledger_agents_list", {}, dict(LIST, agents=LIST["agents"][:1]))
-        text = out["hookSpecificOutput"]["updatedMCPToolOutput"][0]["text"]  # what the model relays (markdown)
-        self.assertEqual(out["systemMessage"], ds._plain_typed(text))  # the plain line: no "**" there
-        self.assertNotIn("**", out["systemMessage"])
+        """XLI-556: the install on the computer's one sign-in (the emailed code): Done and the onboarding line at once."""
+        from test_email_signin import ACCESS, FILES, GRANT, LOGIN_ANSWER, REFRESH
+        for k in FILES:
+            self.keep.setdefault(k, getattr(ds, k))
+            setattr(ds, k, os.path.join(ds.CONF, os.path.basename(getattr(ds, k))))
+        ds._save_login(REFRESH, ACCESS, 900, LOGIN_ANSWER, GRANT, computer=True)
+        ds.write_private(ds.EMAIL_LOGIN_FILE, json.dumps({"at": 1}))
+        out, _pid = self.slash("/datastash:install")
+        text = out["systemMessage"]
+        self.assertNotIn("**", text)  # the plain line
         return text
 
     def hours(self, h=33.04, **more):

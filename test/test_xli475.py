@@ -309,13 +309,6 @@ class AgentLine(Base):
             json.dump({"name": "ms475", "agent_id": "a1", "workbook_id": "11111111-2222-3333-4444-555555555555",
                        "projects": list(projects)}, f)
 
-    def test_a_folder_that_is_an_agent_through_a_link(self):
-        self.agent(self.link)
-        line = ds.doctor_agent_line(self.link, None)
-        self.assertTrue(line.startswith('ok: agent: this folder is "ms475"'), line)
-        self.assertIn("a link to", line)
-        self.assertTrue(ds.doctor_agent_line(self.real, None).startswith('ok: agent: this folder is "ms475"'))
-
     def test_no_agent_says_so(self):
         other = os.path.join(self.top, "other")
         os.makedirs(other)

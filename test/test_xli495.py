@@ -56,7 +56,7 @@ class SignInTurnNoReminder(t492.EmailInstallOnboarding):
         out = self.sign_in()
         self.no_reminder(out)
         self.assertEqual(out["systemMessage"], signed_in_msg(SYNCED_PLAIN))
-        self.assertIsNotNone(ds.read_key("web-app"))
+        self.assertIsInstance(ds.read_key(ds.agent_for(self.folder)["slug"]), ds.ComputerCall)  # XLI-556
 
     def test_sync_email_turn_with_a_tool_call_gets_no_reminder(self):
         self.sign_in()
@@ -70,14 +70,15 @@ class SignInTurnNoReminder(t492.EmailInstallOnboarding):
 
     def test_install_on_the_email_login_in_a_new_folder_with_a_tool_call_gets_no_reminder(self):
         self.sign_in()
+        first = ds.agent_for(self.folder)
         self.folder = os.path.realpath(harness.tmpdir(self, prefix="second-", dir=os.path.dirname(self.folder)))
-        v, pid = self.slash("/datastash:install", sid="s3")
+        v, _pid = self.slash("/datastash:install", sid="s3")
         self.tool_call("s3")
-        self.check(pid)
         out = self.stop("s3")
         self.no_reminder(out)
-        self.assertIn("Done.", out["systemMessage"])
-        self.assertEqual(len([a for a in ds.all_agents() if not ds.is_person(a)]), 2)
+        # XLI-556: nothing to set up on the computer's sign-in: Done at once; the new folder is its own agent
+        self.assertIn("Done.", v["hookSpecificOutput"]["additionalContext"])
+        self.assertNotEqual(ds.agent_for(self.folder)["slug"], first["slug"])
 
     def test_an_ordinary_turn_with_a_tool_call_still_gets_the_reminder(self):
         self.sign_in()

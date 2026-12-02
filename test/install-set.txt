@@ -11,7 +11,6 @@ test_off.py
 test_onboarding.py
 test_private.py
 test_proof.py
-test_refused_key_heals.py
 test_selfupdate.py
 test_setup.py
 test_signin_batch.py
@@ -27,18 +26,14 @@ test_xli472.py
 test_xli475.py
 test_xli488.py
 test_xli492.py
-test_xli493.py
 test_xli494.py
 test_xli495.py
-test_xli498.py
 test_xli500.py
 test_xli502.py
-test_xli504.py
 test_xli506.py
 test_xli508.py
 test_xli509.py
 test_xli511.py
-test_xli515.py
 test_xli521.py
 test_xli530.py
 test_command_table.py
