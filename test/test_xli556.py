@@ -326,6 +326,124 @@ class Computer(tes.EmailSignIn):
                             ds.ComputerCall(other, SID).headers["DDS-Folder"])
         self.assertEqual(ds.computer_agent(self.folder), a)  # the same folder is the same agent every time
 
+    # --- XLI-556 piece 6b: the plugin's folder-agent fixes from the 1.0.97 real e2e
+    def helper_headers(self):
+        self.addCleanup(setattr, ds, "login_token", ds.login_token)
+        ds.login_token = lambda *a, **k: ACCESS
+        os.environ["CLAUDE_CODE_MCP_SERVER_URL"] = ds.CONNECTOR_URL
+        self.addCleanup(os.environ.pop, "CLAUDE_CODE_MCP_SERVER_URL", None)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(ds.cmd_token(["--header"]), 0)
+        return json.loads(out.getvalue())
+
+    def test_the_first_connector_call_of_a_session_carries_its_folder(self):
+        """Claude Code runs the helper ~0.3 s after the session starts, before the record is written, and keeps its
+        headers for the whole connection: the very first call still carries DDS-Folder (and DDS-Session once known)."""
+        self.signed_in_by_code()
+        for k in ("_helper_sleep", "_proc_cwd", "HELPER_RECORD_WAIT"):
+            self.addCleanup(setattr, ds, k, getattr(ds, k))
+        self.assertIsNone(os.environ.get("CLAUDE_PROJECT_DIR"))  # Claude Code gives the helper no folder
+        folder = ds.folder_header_value(os.path.realpath(self.folder))
+        # 1. the record is written while the helper waits (the session start finishes a moment later)
+        late = []
+
+        def sleep(_s):
+            if not late:
+                late.append(1)
+                ds.note_session_folder({"session_id": SID, "cwd": self.folder}, self.folder)
+        ds._helper_sleep = sleep
+        ds._proc_cwd = lambda pid: self.fail("the record came: no folder of its own is worked out")
+        self.assertEqual(self.helper_headers(), {"Authorization": "Bearer " + ACCESS, "DDS-Folder": folder,
+                                                 "DDS-Session": SID})
+        # 2. no record at all (a session started before the sign-in): the folder of the Claude Code process itself
+        os.rename(ds._proc_map_path([4242, "start-A"]), os.path.join(os.path.dirname(self.folder), "moved-record"))
+        ds.HELPER_RECORD_WAIT, ds._helper_sleep = 0, lambda _s: None
+        ds._proc_cwd = lambda pid: self.folder if pid == 4242 else None
+        self.assertEqual(self.helper_headers(), {"Authorization": "Bearer " + ACCESS, "DDS-Folder": folder})
+        # never a folder header for the person's "datastash main" folder or a folder left off
+        os.makedirs(ds.MAIN_DIR, exist_ok=True)
+        ds._proc_cwd = lambda pid: ds.MAIN_DIR
+        self.assertEqual(self.helper_headers(), {"Authorization": "Bearer " + ACCESS})
+
+    def test_the_session_start_writes_the_folder_record_before_its_slow_steps(self):
+        self.signed_in_by_code()
+        seen = []
+        self.addCleanup(setattr, ds, "fleet_join", ds.fleet_join)
+        ds.fleet_join = lambda: seen.append(os.path.exists(ds._proc_map_path([4242, "start-A"])))
+        self.session_start(sid=SID)
+        self.assertEqual(seen, [True])
+
+    def test_the_onboarding_seed_saves_the_folder_agents_first_status(self):
+        self.signed_in_by_code()
+        self.stop()
+        wb = "47ed563c-fce4-4caf-a362-ceea97b28161"
+        text = json.dumps({"workbooks": [{"workbook_id": wb, "agent_workbook": True}]})
+        self.answers[ds.MCP_PATH] = (200, {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": text}]}})
+        for k in ("consent_for", "keep_state"):
+            self.addCleanup(setattr, ds, k, getattr(ds, k))
+        ds.consent_for, ds.keep_state = (lambda f: True), (lambda: "yes")
+        me = ds.this_session({"session_id": SID, "cwd": self.folder})
+        agent, missing = ds.own_status_missing(self.folder, me)
+        self.assertEqual((agent, missing), (ds.computer_agent(self.folder), True))
+        self.assertTrue(ds.onboard_seed_status(agent, self.folder))
+        out = ds.read_json(ds._outbox_path(agent["slug"]), {})
+        self.assertEqual((out["computer"], out["body"]["workbook_id"]), (os.path.realpath(self.folder), wb))
+        self.assertEqual(ds.own_status_missing(self.folder, me), (agent, False))
+        for old in ("register first", "self-registration"):  # never the old model on the computer's sign-in
+            self.assertNotIn(old, ds.seed_note().lower())
+        self.assertNotIn(ds.AGENT_REGISTER_PATH, [c[1] for c in self.calls])
+
+    def test_doctor_and_auto_update_count_the_folder_agent(self):
+        self.signed_in_by_code()
+        self.stop()
+        self.assertEqual([a for a in ds.all_agents() if not ds.is_person(a)], [])  # no keyed agent on this computer
+        for k in ("autoupdate_state", "set_marketplace_autoupdate"):
+            self.addCleanup(setattr, ds, k, getattr(ds, k))
+        turned = []
+        ds.autoupdate_state = lambda: ("off", None)
+        ds.set_marketplace_autoupdate = lambda on, local=True: turned.append(on) or "on"
+        self.assertEqual(ds.autoupdate_session_note(), ds.AUTOUPDATE_SELF_ON_AI)
+        self.assertEqual(turned, [True])
+        me = ds.this_session({"session_id": SID, "cwd": self.folder})
+        self.assertTrue(ds.doctor_agent_line(self.folder, me).startswith('ok: agent: this folder is "web-app"'))
+        self.assertNotIn("no agent yet", ds._listener_line(self.folder, me))
+        self.assertTrue(ds._check_item("registered", ds.computer_agent(self.folder), self.folder))
+
+    def test_dds_list_works_for_the_folder_agent_on_the_computers_sign_in(self):
+        self.signed_in_by_code()
+        self.stop()
+        wb = "47ed563c-fce4-4caf-a362-ceea97b28161"
+        mine = f"web-app{ds.LABEL_JOIN}{ds._device_name()}"
+        seen = []
+
+        def server(method, path, key=None, body=None, form=None, timeout=40, accept=None):
+            seen.append((method, path, key))
+            if path == ds.MCP_PATH:
+                if body["params"]["name"] == "ledger_workbook_list":
+                    text = json.dumps({"workbooks": [{"workbook_id": wb, "agent_workbook": True}]})
+                else:
+                    self.assertEqual(body["params"]["arguments"]["workbook_id"], wb)
+                    text = json.dumps({"ok": True})
+                return 200, "application/json", json.dumps({"result": {"content": [{"type": "text", "text": text}]}})
+            if method == "GET" and path.startswith(ds.ROWS_PATH):
+                rows = [{"cells": {"agent": mine, "item": "A1", "status": "in use"}},
+                        {"cells": {"agent": "someone-else", "item": "A2", "status": "in use"}}]
+                return 200, "application/json", json.dumps({"rows": rows, "more": False})
+            return 200, "application/json", json.dumps({})
+        ds.http = server
+        os.environ["CLAUDE_CODE_SESSION_ID"] = SID
+        self.addCleanup(os.environ.pop, "CLAUDE_CODE_SESSION_ID", None)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(ds.cmd_dds(["list", "--folder", self.folder]), 0)
+        self.assertIn("A1", out.getvalue())
+        self.assertNotIn("A2", out.getvalue())  # only its own rows
+        self.assertTrue(seen)
+        for _m, _p, cred in seen:  # every call: the computer's sign-in with this folder, never a key
+            self.assertIsInstance(cred, ds.ComputerCall)
+            self.assertEqual(cred.headers["DDS-Folder"], ds.folder_header_value(os.path.realpath(self.folder)))
+
     def test_signing_in_again_keeps_the_same_folder_agent(self):
         self.signed_in_by_code()
         head, slug = ds.ComputerCall(self.folder, SID).headers, ds.computer_agent(self.folder)["slug"]
@@ -426,6 +544,40 @@ class TypedAfterComputer(t511.Base511):
         _m, _p, key, body = posts[0]
         self.assertEqual(key, ACCESS)  # this computer's own sign-in, as before
         self.assertTrue(t511.mac_ok(body["typed_proof"], f"uninstall_all:{body['run_id']}", "yes", pid))
+
+    def test_dds_remove_sends_the_folder_name_to_the_server_and_the_folder_starts_fresh(self):
+        """Server #607: POST {name, typed_proof} on this computer's own sign-in (no folder header: the person acts) takes
+        this computer's folder agent of that folder name; the plugin then moves that folder agent's local records to the
+        trash so the folder's next call (a new agent) starts fresh. Another folder's records stay."""
+        self.signed_in_by_code()
+        self.stop()
+        other = os.path.join(os.path.dirname(self.folder), "notes")
+        os.makedirs(other, exist_ok=True)
+        ds.note_session_folder({"session_id": "s1", "cwd": self.folder}, self.folder)
+        self.addCleanup(setattr, ds, "_claude_chain", ds._claude_chain)
+        ds._claude_chain = lambda: [[5353, "start-N"]]
+        ds.note_session_folder({"session_id": "s9", "cwd": other}, other)
+        mine, theirs = ds.computer_agent(self.folder)["slug"], ds.computer_agent(other)["slug"]
+        for s in (mine, theirs):
+            ds.write_private(ds._written_path(s), "{}")
+            ds.write_private(ds.state_path(s), json.dumps({"cursor": "9"}))
+        ds._claude_chain = lambda: [[4242, "start-A"]]
+        self.answers[ds.AGENT_REMOVE_PATH] = (200, {"removed": True, "name": "web-app", "agent_id": t511.OLD, "run_id": "r"})
+        self.calls.clear()
+        v, pid = self.answer("dds remove web-app")
+        sent = self.sent(ds.AGENT_REMOVE_PATH)
+        self.assertEqual(len(sent), 1)
+        _m, _p, key, body = sent[0]
+        self.assertEqual(key, ACCESS)  # the computer's own sign-in as the person, never a folder agent's call
+        self.assertEqual(sorted(body), ["name", "typed_proof"])
+        self.assertEqual(body["name"], "web-app")
+        self.assertTrue(t511.mac_ok(body["typed_proof"], "agent_remove:web-app", "dds remove web-app", pid))
+        self.assertEqual(self.stop()["systemMessage"], 'datastash: "web-app" is removed from datastash.')
+        self.assertFalse(os.path.exists(ds._written_path(mine)))  # moved to the trash: the new agent is seeded again
+        self.assertFalse(os.path.exists(ds.state_path(mine)))
+        self.assertTrue(os.path.exists(ds._written_path(theirs)))  # the other folder's agent is untouched
+        self.assertTrue(os.path.exists(ds.state_path(theirs)))
+        self.assertTrue(ds.computer_cred())  # this computer's sign-in stays
 
 
 # Only this file's own tests run here: the inherited ones run in their own files.
