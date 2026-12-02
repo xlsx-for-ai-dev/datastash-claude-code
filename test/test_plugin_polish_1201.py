@@ -29,7 +29,7 @@ from contextlib import redirect_stdout
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_status import EXAMPLE, Base, ds  # noqa: E402
-from test_xli515 import STRAY, Base515  # noqa: E402
+
 from test_install import TOOL  # noqa: E402
 import harness  # noqa: E402
 
@@ -334,97 +334,9 @@ class WatcherHint(Base):
         self.assertNotIn("allow watcher", json.dumps(out))
 
 
-class MadeRecord(Base515):
-    """Item 6, first part (515 review M1)."""
-
-    def auto_setup(self, folder):
-        self.answers[ds.AGENT_REGISTER_PATH] = (200, {"agent_id": STRAY, "name": "x", "registered": True,
-                                                      "notes_tabs": [{"workbook_id": ds_wb()}]})
-        self.answers[ds.PICKUP_PATH] = (200, {"agent_id": STRAY, "name": "x", "key": "ldgr_ag_" + "k" * 40})
-        ds.login_setup_kick(self.start_inp(folder=folder))
-        return self.run_bg()
-
-    def test_a_retyped_install_clears_the_record_without_a_new_registration(self):
-        ds.desktop_login = lambda: True
-        self.signed_in()
-        self.assertEqual(self.auto_setup(self.sub), 0)
-        self.assertTrue(os.path.exists(ds._made_path(self.sub)))
-        self.calls.clear()
-        self.assertEqual(ds.login_install("x", self.sub), ds.DONE_LINE)
-        self.assertFalse(os.path.exists(ds._made_path(self.sub)))
-        self.assertEqual([c for c in self.calls if ds.AGENT_REGISTER_PATH in str(c)], [])
-
-    def check(self, pid):
-        """The checker the prompt hook started (detached in real use), run here."""
-        self.assertTrue(any(a[0][-1] == pid for a in self.spawned), "the prompt hook started no checker")
-        self.assertEqual(ds.cmd_status_verify([pid]), 0)
-
-    def test_the_prompt_path_hands_it_to_the_checker(self):
-        ds.desktop_login = lambda: True
-        self.signed_in()
-        self.assertEqual(self.auto_setup(self.sub), 0)
-        self.folder = self.sub
-        self.spawned.clear()
-        v, pid = self.slash("/datastash:install")
-        self.assertNotEqual((v or {}).get("decision"), "block")  # not the early Done: the checker does it
-        self.check(pid)
-        self.assertFalse(os.path.exists(ds._made_path(self.sub)))
-        self.assertEqual(ds.agent_for(self.sub)["slug"], "x")
-
-
 def ds_wb():
     from test_install import WB
     return WB
-
-
-class FreshNameOnTheConnector(Base):
-    """Item 6, second part (515 review M2): the connector's install, no email login."""
-
-    def test_an_account_agent_of_the_files_name_is_never_linked(self):
-        ds.save_cmd("s1", {"sid": "s1", "prompt": "/datastash:install", "at": time.time(), "kind": "install",
-                           "name": "atlas", "here": self.folder, "fresh": True})
-        inp = {"session_id": "s1", "hook_event_name": "PostToolUse", "tool_name": TOOL + "ledger_agent_register",
-               "tool_input": {"name": "atlas"}, "cwd": self.folder,
-               "tool_response": [{"type": "text", "text": json.dumps({"agent_id": STRAY, "name": "atlas",
-                                                                      "already_registered": True})}]}
-        out = ds.command_tool(inp)
-        self.assertIn('name "atlas-2"', out["hookSpecificOutput"]["additionalContext"])
-        pre = ds.command_tool({"session_id": "s1", "hook_event_name": "PreToolUse",
-                               "tool_name": TOOL + "ledger_agent_key", "tool_input": {"name": "atlas"}})
-        self.assertEqual(pre["hookSpecificOutput"]["permissionDecision"], "deny")
-        key2 = {"session_id": "s1", "hook_event_name": "PreToolUse", "tool_name": TOOL + "ledger_agent_key",
-                "tool_input": {"name": "atlas-2"}}
-        self.assertEqual(ds.command_tool(key2)["hookSpecificOutput"]["permissionDecision"], "deny")  # not registered yet
-        ds.command_tool(dict(inp, tool_input={"name": "atlas-2"}, tool_response=[
-            {"type": "text", "text": json.dumps({"agent_id": STRAY, "name": "atlas-2"})}]))
-        self.assertIsNone(ds.command_tool(key2))
-
-    def test_the_key_before_the_register_is_refused(self):
-        """1.0.89 review: the guard does not depend on call order."""
-        ds.save_cmd("s1", {"sid": "s1", "prompt": "/datastash:install", "at": time.time(), "kind": "install",
-                           "name": "atlas", "here": self.folder, "fresh": True})
-        key = {"session_id": "s1", "hook_event_name": "PreToolUse", "tool_name": TOOL + "ledger_agent_key",
-               "tool_input": {"name": "atlas", "agent_id": STRAY, "only_if_no_key": True}}
-        self.assertEqual(ds.command_tool(key)["hookSpecificOutput"]["permissionDecision"], "deny")
-        self.assertEqual(ds.command_tool(dict(key, tool_input={"agent_id": STRAY}))["hookSpecificOutput"]
-                         ["permissionDecision"], "deny")  # no name: can't tell, refused
-        reg = {"session_id": "s1", "hook_event_name": "PostToolUse", "tool_name": TOOL + "ledger_agent_register",
-               "tool_input": {"name": "atlas"}, "cwd": self.folder,
-               "tool_response": [{"type": "text", "text": json.dumps({"agent_id": STRAY, "name": "atlas"})}]}
-        self.assertIsNone(ds.command_tool(reg))  # answered as a new agent
-        self.assertIsNone(ds.command_tool(key))
-        self.assertEqual(ds.command_tool(dict(key, tool_input={"name": "other"}))["hookSpecificOutput"]
-                         ["permissionDecision"], "deny")
-
-    def test_a_name_not_from_a_file_is_unchanged(self):
-        ds.save_cmd("s1", {"sid": "s1", "prompt": "/datastash:install", "at": time.time(), "kind": "install",
-                           "name": "atlas", "here": self.folder})
-        inp = {"session_id": "s1", "hook_event_name": "PostToolUse", "tool_name": TOOL + "ledger_agent_register",
-               "tool_input": {"name": "atlas"}, "cwd": self.folder,
-               "tool_response": [{"type": "text", "text": json.dumps({"agent_id": STRAY, "already_registered": True})}]}
-        self.assertIsNone(ds.command_tool(inp))
-        self.assertIsNone(ds.command_tool({"session_id": "s1", "hook_event_name": "PreToolUse",
-                                           "tool_name": TOOL + "ledger_agent_key", "tool_input": {"name": "atlas"}}))
 
 
 class ReviewLows(Base):

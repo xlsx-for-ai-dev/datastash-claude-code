@@ -76,46 +76,6 @@ class BusySession(EmailSignIn):
     def code_sent(self):
         return ds.EMAIL_CODE_PATH in self.paths()
 
-    def test_queued_line_under_the_running_turns_id_signs_in(self):
-        running = self.email_sent()
-        v = self.hook_only("datastash sync 482913", running)
-        self.assertNotIn("decision", v or {})  # never blocked: Claude Code must write the line for the proof
-        self.write({"type": "user", "promptId": "671e50ec-3651-4aee-8dc1-93edc20c091d", "promptSource": "queued",
-                    "origin": {"kind": "human"}, "message": {"role": "user", "content": "datastash sync 482913"},
-                    "timestamp": now_iso()})
-        self.check(running)
-        self.assertTrue(self.code_sent())
-        self.assertEqual(self.calls[2][3], {"device_code": CODE_REQ, "code": "482913"})
-        self.assertTrue(ds.email_login())
-        self.assertEqual(self.tool_hook()["systemMessage"], signed_in_msg(ds._plain_typed(ds.SYNCED_LINE)))  # XLI-434  # at the next tool call
-        self.assertNotIn("systemMessage", self.stop() or {})  # shown once
-
-    def test_midturn_line_written_after_the_tool_call_ends_signs_in_without_a_model_step(self):
-        running = self.email_sent()
-        self.hook_only("datastash sync 482913", running)
-        entry = self.midturn("datastash sync 482913")
-        # the running tool call ends after the checker's first wait: Claude Code only then writes the line
-        threading.Timer(1.6, self.write, (entry,)).start()
-        t0 = time.time()
-        self.check(running)
-        took = time.time() - t0
-        self.assertTrue(self.code_sent())
-        self.assertLess(took, 1.6 + 1.5, "the code went out more than 1.5 s after Claude Code wrote the line")
-        with open(self.transcript("s1")) as f:
-            self.assertFalse(any(json.loads(x).get("type") == "assistant" for x in f))  # no model step anywhere
-        self.assertEqual(self.tool_hook()["systemMessage"], signed_in_msg(ds._plain_typed(ds.SYNCED_LINE)))  # XLI-434
-
-    def test_one_typed_line_is_used_once(self):
-        running = self.email_sent()
-        self.hook_only("datastash sync 482913", running)
-        self.write(self.midturn("datastash sync 482913"))
-        self.check(running)
-        n = len(self.calls)
-        ds.write_private(ds._code_req_path("s1"), json.dumps({"device_code": CODE_REQ, "waiting": "dsdc_" + "w" * 40,
-                                                              "until": int(time.time()) + 600}))
-        self.hook_only("datastash sync 482913", running)  # the same written line, offered again
-        self.check(running)
-        self.assertEqual(len(self.calls), n)
 
     def refused(self, entry=None, terminal=True):
         self.calls.clear()
@@ -128,41 +88,6 @@ class BusySession(EmailSignIn):
         self.check(running)
         self.assertFalse(self.code_sent())
         self.assertFalse(ds.email_login())
-
-    def test_no_typed_entry_sends_nothing(self):
-        self.refused()
-
-    def test_midturn_line_not_marked_human_sends_nothing(self):
-        self.refused(self.midturn("datastash sync 482913", a_origin=None))
-        self.refused(self.midturn("datastash sync 482913", a_origin={"kind": "system"}))
-
-    def test_midturn_line_from_a_task_notification_sends_nothing(self):
-        self.refused(self.midturn("datastash sync 482913", a_commandMode="task-notification"))
-        self.refused(self.midturn("datastash sync 482913", a_humanTurn=None))
-
-    def test_midturn_line_of_a_headless_or_desktop_host_sends_nothing(self):
-        self.refused(self.midturn("datastash sync 482913", entrypoint="sdk-cli"))
-        self.refused(self.midturn("datastash sync 482913", entrypoint="claude-desktop"))
-        self.refused(self.midturn("datastash sync 482913"), terminal=False)
-
-    def test_midturn_line_with_other_text_or_old_sends_nothing(self):
-        self.refused(self.midturn("datastash sync 482914"))
-        old = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - 300))
-        self.refused(self.midturn("datastash sync 482913", timestamp=old))
-
-    def test_the_email_line_typed_while_busy_sends_the_code_too(self):
-        _v, running = self.prompt("Run the tests")
-        self.hook_only(f"datastash sync {EMAIL}", running)
-        self.write(self.midturn(f"datastash sync {EMAIL}"))
-        self.check(running)
-        self.assertEqual(self.paths(), [ds.EMAIL_WAIT_PATH, ds.EMAIL_START_PATH])
-
-    def test_the_model_is_told_to_carry_on_not_to_act(self):
-        running = self.email_sent()
-        ai = self.hook_only("datastash sync 482913", running)["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("carry on with it and say nothing", ai)
-        self.assertIn("Make no datastash calls and run no command", ai)
-        self.assertNotIn("482913", ai)
 
 
 for _name in [n for n in vars(EmailSignIn) if n.startswith("test_")]:

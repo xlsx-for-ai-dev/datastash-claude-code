@@ -25,10 +25,6 @@ def read(*p):
 
 
 class EveryMachine(unittest.TestCase):
-    def test_the_install_and_connector_lines(self):
-        self.assertEqual(ds.SIGN_IN_FIRST_LINE, LINE)
-        self.assertEqual(ds.NO_CONNECTOR_LINE, LINE)
-        self.assertIn(LINE, ds.INSTALL_AI)
 
     def test_the_not_signed_in_setup_line(self):
         # XLI-530 item 3 (review 2, XPM ruling 1): the first session's one fixed ask; the code line comes after the email

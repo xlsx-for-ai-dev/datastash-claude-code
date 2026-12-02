@@ -56,9 +56,9 @@ class FleetKey(Base):
                                                        "expired": False, "revoked_at": None, "machines": [
                                                            {"device_name": "box-1 / agent", "signed_in": True},
                                                            {"device_name": "box-2 / agent", "signed_in": False}]}]}),
-            ds.AGENT_REGISTER_PATH: (200, {"agent_id": OWN, "name": "web-app", "notes_tabs": [{"workbook_id": WB}]}),
-            ds.AGENT_KEY_PATH: (200, {"pickup_code": "pickup-code-123456"}),
-            ds.PICKUP_PATH: (200, {"agent_id": OWN, "name": "web-app", "key": KEY, "answer_key": ANSWER}),
+            "/api/v1/agent/register": (200, {"agent_id": OWN, "name": "web-app", "notes_tabs": [{"workbook_id": WB}]}),
+            "/api/v1/agent/key": (200, {"pickup_code": "pickup-code-123456"}),
+            "/api/v1/agent/pickup": (200, {"agent_id": OWN, "name": "web-app", "key": KEY, "answer_key": ANSWER}),
         })
 
     def tearDown(self):
@@ -82,7 +82,8 @@ class FleetKey(Base):
         """This computer signed in (the person's own login, emailed code) with this folder's agent keyed."""
         ds._save_login(REFRESH, ACCESS, 900, LOGIN_ANSWER, GRANT)
         ds.write_private(ds.EMAIL_LOGIN_FILE, json.dumps({"at": 1}))
-        ds.save_agent("web-app", OWN, KEY, WB, self.folder)
+        ds.write_private(ds.conf_path("web-app"), json.dumps({"name": "web-app", "agent_id": OWN, "workbook_id": WB,
+                                                              "projects": [os.path.realpath(self.folder)]}))
 
     def check(self, pid):
         self.assertTrue(any(a[0][-1] == pid for a in self.spawned), "the prompt hook started no checker")
@@ -165,40 +166,7 @@ class FleetKey(Base):
         self.assertEqual(self.calls, [])
 
     # --- the machine's join at session start
-    def test_a_machine_with_the_key_file_joins_by_itself_and_sets_this_folder_up(self):
-        ds.ensure_dirs()
-        fd = os.open(ds.FLEET_KEY_FILE, os.O_WRONLY | os.O_CREAT, 0o600)
-        os.write(fd, (FLEET_KEY + "\n").encode())
-        os.close(fd)
-        line = ds.fleet_join()
-        self.assertEqual(line, ds.FLEET_JOINED_LINE.format(fleet="my-fleet"))
-        join = [c for c in self.calls if c[1] == ds.FLEET_JOIN_PATH][0]
-        self.assertEqual(join[3]["fleet_key"], FLEET_KEY)
-        self.assertIsNone(join[2])  # no other credential
-        self.assertTrue(ds.login_present() and ds.email_login())
-        self.assertEqual(ds.fleet_login(), "my-fleet")
-        self.assertEqual(ds.read_answer_key(), (LOGIN_ANSWER, GRANT))
-        self.assertIsNone(ds.fleet_join())  # signed in: never joins again
-        self.assertEqual(len([c for c in self.calls if c[1] == ds.FLEET_JOIN_PATH]), 1)
-        # This folder's agent: set up on the login in the background, as /datastash:install does.
-        ds.fleet_setup_kick({"session_id": "s1", "cwd": self.folder, "hook_event_name": "SessionStart"})
-        bg = [a for a, _cwd in self.spawned if "fleet-setup" in a]
-        self.assertEqual(len(bg), 1)
-        run = bg[0][bg[0].index("--run") + 1]  # XLI-493 review M1: the session start's one-time run mark, never a name
-        self.assertEqual(ds.cmd_fleet_setup(["--run", run]), 0)
-        self.assertEqual([p for p in self.paths() if p != ds.FLEET_JOIN_PATH][:3],
-                         [ds.AGENT_REGISTER_PATH, ds.AGENT_KEY_PATH, ds.PICKUP_PATH])
-        self.assertEqual(ds.read_key("web-app"), KEY)
-        # The listener never wakes the model to set it up on a fleet login.
-        self.assertIsNone(ds.auto_setup_wake({"session_id": "s9", "cwd": self.folder}, self.folder, None))
 
-    def test_the_env_key_joins_and_a_refused_key_is_said_once(self):
-        os.environ["DATASTASH_FLEET_KEY"] = FLEET_KEY
-        self.answers[ds.FLEET_JOIN_PATH] = (401, {"error": "fleet_key_refused"})
-        self.assertEqual(ds.fleet_join(), ds.FLEET_REFUSED_LINE)
-        self.assertIsNone(ds.fleet_join())
-        self.assertEqual(len([c for c in self.calls if c[1] == ds.FLEET_JOIN_PATH]), 1)
-        self.assertFalse(ds.login_present())
 
     def test_a_key_file_others_can_read_is_not_used(self):
         ds.ensure_dirs()

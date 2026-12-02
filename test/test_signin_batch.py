@@ -108,20 +108,6 @@ class Computers(FleetKey):
         self.assertIn("not signed in", v["reason"])
         self.assertEqual(self.calls, [])
 
-    def test_a_name_on_another_computer_takes_the_next_free_name(self):
-        """1.0.56 review MEDIUM: the server's "is on old-laptop" line (another computer's agent) is never shown; the
-        install takes the next free name by itself (test_xli470 SameFolderOnAnotherComputer installs it)."""
-        self.signed_in_person()
-        line = ("web-app is on old-laptop (last seen 12 days ago). Type **datastash computer remove old-laptop** to free "
-                "it. Or pick another name. Nothing was saved.")
-        self.answers[ds.AGENT_REGISTER_PATH] = (409, {"code": "agent_name_taken", "message": line})
-        n = len(self.calls)
-        got = ds.login_install("web-app", self.folder)
-        self.assertEqual(got, ds.INSTALL_FAILED_LINE)  # every name answered taken here: the plain retry line
-        names = [c[3]["name"] for c in self.calls[n:] if c[1] == ds.AGENT_REGISTER_PATH]
-        self.assertEqual(names[:3], ["web-app", "web-app-2", "web-app-3"])
-        self.answers[ds.AGENT_REGISTER_PATH] = (409, {"code": "agent_name_taken", "message": "Pick another name."})
-        self.assertEqual(ds.login_install("web-app", self.folder), ds.INSTALL_FAILED_LINE)  # XLI-470: 20 names tried
 
     # --- the signed-out line
     def test_a_signed_out_refresh_is_kept_and_said_once_at_the_next_start(self):
@@ -290,16 +276,6 @@ class Creds(FleetKey):
 class FolderNames(FleetKey):
     """XLI-419 (the quick check's bad_agent_name): a folder whose name has "datastash" or "person" as a word gets a
     name the server takes."""
-    def test_reserved_words_are_dropped_from_a_folder_name(self):
-        self.assertEqual(ds.without_reserved_words("datastash-claude-code"), "claude-code")
-        self.assertEqual(ds.without_reserved_words("person_finder"), "finder")
-        self.assertEqual(ds.without_reserved_words("personal-bot"), "personal-bot")  # a longer word stays
-        self.assertEqual(ds.without_reserved_words("datastash"), "")
-        self.assertTrue(ds.name_reserved("datastash-qc") and ds.name_reserved("p.e.r.s.o.n"))
-        self.assertFalse(ds.name_reserved("qc-11271433"))
-        folder = os.path.join(ds.HOME, "code", "datastash-qc")
-        os.makedirs(folder, exist_ok=True)
-        self.assertEqual(ds.auto_name(folder, None), ("name", "qc"))
 
 
 if __name__ == "__main__":

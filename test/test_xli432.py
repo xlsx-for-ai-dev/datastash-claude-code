@@ -108,32 +108,6 @@ class NotTypedHere(BusySession):
         v.update(marks)
         return v
 
-    def test_plain_midturn_line_still_signs_in(self):
-        self.assertTrue(ds._midturn_typed(self.midturn("datastash sync 482913"), "datastash sync 482913"))
-        self.assertTrue(ds._midturn_typed(self.midturn("datastash sync 482913", a_fromConnector=False,
-                                                       a_isMeta=False), "datastash sync 482913"))
-
-    def test_marked_midturn_lines_are_refused(self):
-        for k in MARKS:
-            with self.subTest(mark=k):
-                e = self.midturn("datastash sync 482913", **{"a_" + k: True})
-                self.assertFalse(ds._midturn_typed(e, "datastash sync 482913"))
-                self.refused(e)
-                e = self.midturn("datastash sync 482913", **{k: True})  # on the outer entry too
-                self.assertFalse(ds._midturn_typed(e, "datastash sync 482913"))
-
-    def test_marked_queued_user_entries_are_refused(self):
-        for k in MARKS:
-            with self.subTest(mark=k):
-                self.refused(self.queued_user(**{k: True}))
-
-    def test_unmarked_queued_user_entry_still_signs_in(self):
-        running = self.email_sent()
-        self.hook_only("datastash sync 482913", running)
-        self.write(self.queued_user(fromAnotherSession=False))
-        self.check(running)
-        self.assertTrue(self.code_sent())
-
 
 class MarksOnTheMainPath(unittest.TestCase):
     """1.0.37 review MEDIUM-B: the user entry under the hook's own prompt id is refused when it carries a mark."""

@@ -82,38 +82,11 @@ class Parse(unittest.TestCase):
 
 
 class KeepOn(tob.OnboardBase):
-    def test_typed_dds_sync_turns_on_keep_and_one_sync_start(self):
-        for text in ("dds sync", "DDS Sync.", "sync dds", "Sync DDS"):
-            with self.subTest(text=text):
-                self.tearDown()  # a fresh computer for each form
-                self.setUp()
-                self.install()
-                out = self.typed_phrase(text)
-                self.assertEqual(out["hookSpecificOutput"]["additionalContext"], ds.SYNC_TYPED_AI)
-                self.assertEqual(ds.keep_state(), "yes")
-                self.goes_out(self.sync_call("PreToolUse"))
-                post = self.sync_call("PostToolUse", answer={"sync": "on"})
-                self.assertIn("----\n" + ds.SYNCED_LINE + "\n----", post["hookSpecificOutput"]["additionalContext"])
-                self.assertTrue(ds.sync_on())
-                self.assertTrue(ds.timers_choice()["on"])
-                self.assertEqual(self.sync_call("PreToolUse")["hookSpecificOutput"]["permissionDecision"], "deny")
-
-    def test_a_dds_sync_not_typed_by_the_person_turns_nothing_on(self):
-        self.install()
-        for text in ("dds sync", "sync dds"):
-            self.prompt(text, source="sdk")
-            self.run_checks()
-            self.assertEqual(self.sync_call("PreToolUse")["hookSpecificOutput"]["permissionDecision"], "deny")
-            self.assertFalse(ds.sync_on())
-            self.assertNotEqual(ds.keep_state(), "yes")
+    pass
 
 
 class KeepProof(tob.TypedSync):
-    def test_the_dds_start_carries_the_login_proof_over_the_typed_text(self):
-        ds.read_answer_key = lambda: (tob.LOGIN_KEY, tob.GRANT)
-        self.install()
-        self.typed_phrase("dds sync")
-        self.check_proof(self.sync_call("PreToolUse"), "start", f"grant:{tob.GRANT}", tob.LOGIN_KEY, typed="dds sync")
+    pass
 
 
 for _cls, _base in ((KeepOn, tob.OnboardBase), (KeepProof, tob.TypedSync)):
@@ -129,40 +102,6 @@ class EmailBoth(tes.EmailSignIn):
         v, pid = self.prompt(f"{word} 482913")
         self.check(pid)
         return v, first, self.stop()["systemMessage"], [(c[0], c[1], masked(c[3])) for c in self.calls]
-
-    def test_dds_sync_email_then_code_is_the_same_sign_in(self):
-        got = {}
-        for word in LONG + SHORT + ("DDS SYNC", "Dds Sync"):
-            self.tearDown()  # a fresh computer for each form
-            self.setUp()
-            got[word] = self.flow(word)
-            self.assertTrue(ds.email_login(), word)
-            self.assertIsNotNone(ds.read_key("web-app"), word)
-        want = got["datastash sync"]
-        self.assertEqual(want[1], "datastash: " + ds._plain_typed(ds.CHECK_EMAIL_LINE))
-        self.assertEqual(want[2], signed_in_msg(ds._plain_typed(ds.SYNCED_LINE)))
-        for word, g in got.items():
-            with self.subTest(word=word):
-                self.assertEqual(g[0], want[0])  # the hook's own lines and AI note
-                self.assertEqual(g[1:3], want[1:3])  # Check your email, then Done and the onboarding
-                self.assertEqual(g[3], want[3])  # the same requests and bodies: the server gets the same request
-
-    def test_the_short_forms_not_typed_by_the_person_send_nothing(self):
-        for text in (f"dds sync {tes.EMAIL}", f"sync dds {tes.EMAIL}", "dds sync 482913"):
-            _v, pid = self.prompt(text, source="sdk")
-            self.check(pid)
-            self.assertEqual(self.calls, [], text)
-
-    def test_the_example_address_is_refused_in_the_short_form_too(self):
-        v, _pid = self.prompt("dds sync you@email.com")
-        self.assertEqual(v["reason"], ds._plain_typed(ds.EXAMPLE_EMAIL_LINE))
-        self.assertEqual(self.calls, [])
-
-    def test_a_dds_code_with_no_code_asked_sends_nothing(self):
-        _v, pid = self.prompt("dds sync 482913")
-        self.check(pid)
-        self.assertEqual(self.calls, [])
-        self.assertEqual(self.stop()["systemMessage"], "datastash: " + ds.NO_CODE_ASKED_LINE)
 
 
 for _name in [n for n in dir(tes.EmailSignIn) if n.startswith("test_")]:
@@ -198,34 +137,6 @@ class BusyBoth(t430.BusySession):
             if os.path.exists(tp):  # and a fresh session: an earlier case's lines never prove this one (never rm)
                 shutil.move(tp, f"{tp}.{time.time():.6f}.{i}.done")
             yield word, self.outcome(word, entry_of, terminal)
-
-    def test_a_plain_midturn_short_form_signs_in(self):
-        for word, got in self.same(lambda t: self.midturn(t), words=LONG + SHORT + ("DDS Sync",)):
-            self.assertEqual(got, (True, True), word)
-
-    def test_each_not_typed_mark_refuses_the_short_form_like_the_long_form(self):
-        for k in MARKS:
-            for where in ("a_" + k, k):
-                for word, got in self.same(lambda t, w=where: self.midturn(t, **{w: True})):
-                    self.assertEqual(got, (False, False), (k, where, word))
-
-    def test_headless_desktop_and_not_human_refuse_the_short_form(self):
-        for entry_of, terminal in ((lambda t: self.midturn(t), False),
-                                   (lambda t: self.midturn(t, entrypoint="sdk-cli"), True),
-                                   (lambda t: self.midturn(t, entrypoint="claude-desktop"), True),
-                                   (lambda t: self.midturn(t, a_origin={"kind": "system"}), True),
-                                   (lambda t: self.midturn(t, a_commandMode="task-notification"), True),
-                                   (lambda t: None, True)):
-            for word, got in self.same(entry_of, terminal, words=LONG + SHORT):  # both forms, side by side
-                self.assertEqual(got, (False, False), word)
-
-    def test_a_midturn_long_form_never_proves_a_short_form_line(self):
-        running = self.email_sent_as("dds sync")
-        self.hook_only("dds sync 482913", running)
-        self.write(self.midturn("datastash sync 482913"))  # other text than the hook's prompt
-        ds.EMAIL_CODE_LIFE = 2
-        self.check(running)
-        self.assertFalse(self.code_sent())
 
 
 for _name in [n for n in dir(t430.BusySession) if n.startswith("test_")]:

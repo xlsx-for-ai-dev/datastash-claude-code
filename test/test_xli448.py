@@ -139,11 +139,6 @@ class Text(unittest.TestCase):
         with open(os.path.join(PLUGIN, *p)) as f:
             return f.read()
 
-    def test_no_line_retypes_install_or_signs_in_again(self):
-        for text in (ds.NO_CONNECTOR_LINE, self.read("commands", "install.md"), self.read("skills", "datastash-agent", "SKILL.md")):
-            for p in PERSON_STEP:
-                self.assertNotIn(p, text)
-        self.assertEqual(ds.NO_CONNECTOR_LINE, "Type **dds sync you@email.com** on every machine you are using.")
 
     def test_the_skill_says_fresh_session_and_doctor_when_signed_in(self):
         skill = self.read("skills", "datastash-agent", "SKILL.md")

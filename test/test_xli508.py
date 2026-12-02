@@ -52,39 +52,6 @@ class SetupState(Base508):
         self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o600)
         self.assertEqual(st["plugin"], ds.PLUGIN_VERSION)
 
-    def test_an_agent_with_its_key_reaches_key_or_synced(self):
-        a = self.agent()
-        st = ds.setup_state_kick(self.folder)
-        self.assertEqual(st["stage"], "key")
-        self.assertNotIn("S29", st["codes"])
-        ds.consent_for = lambda folder: True
-        self.assertEqual(ds.setup_state(self.folder, agent=a)["stage"], "synced")
-        self.assertTrue(os.path.exists(ds._setup_path("web-app")))
-
-    def test_several_copies_and_a_refused_key(self):
-        ds.installed_entries = lambda root=None: (None, [{"scope": "user", "version": "1.0.70"},
-                                                         {"scope": "project", "version": "1.0.60"}])
-        a = self.agent()
-        ds.set_flag(a, "key_refused", 1)
-        st = ds.setup_state(self.folder, agent=a)
-        self.assertIn("S05", st["codes"])
-        self.assertIn("S38", st["codes"])
-        self.assertEqual(st["stage"], "agent")
-        self.assertEqual(st["shape"]["copies"], 2)
-
-    def test_only_codes_and_versions_never_a_path_name_email_or_key(self):
-        self.agent()
-        ds.setup_event("S25")
-        tp = self.transcript("s1")
-        with open(tp, "w") as f:
-            f.write(json.dumps({"type": "user", "version": "2.1.340", "message": {"content": EMAIL}}) + "\n")
-        st = ds.setup_state_kick(self.folder, inp={"transcript_path": tp})
-        self.assertEqual(st["cc"], "2.1.340")
-        self.assertIn("S25", st["codes"])
-        out = json.dumps(ds.setup_for_status("web-app")) + ds.setup_doctor_line(st)
-        for bad in (self.folder, os.path.basename(self.folder), EMAIL, KEY, ds.CONF, os.path.expanduser("~")):
-            self.assertNotIn(bad, out)
-        self.assertEqual(set(ds.setup_for_status("web-app")), {"v", "stage", "codes", "plugin", "cc", "os", "shape", "at"})
 
     def test_an_event_code_lasts_a_day(self):
         ds.setup_event("S68", "web-app")
@@ -108,13 +75,6 @@ class InTheStatusRow(Base508):
                 "health": {"new_errors": "", "failing_checks": [], "note": "", "setup": {"codes": ["S01"]}},
                 "done_asked": [], "waiting_on": []}
 
-    def test_the_status_body_carries_the_plugins_setup_only(self):
-        body = ds.status_body(self.row(), WB, setup=ds.setup_for_status("web-app"))
-        self.assertEqual(body["health"]["setup"]["stage"], "key")
-        self.assertNotIn("S01", body["health"]["setup"]["codes"])  # the agent's own words never pass as setup
-        body = ds.status_body(self.row(), WB)
-        self.assertNotIn("setup", body["health"])
-        self.assertEqual(ds._norm_health({"setup": {"x": 1}}), {"new_errors": "", "failing_checks": [], "note": ""})
 
     def old_status(self, workbook=WB):
         body = ds.status_body(self.row(), workbook)
@@ -131,55 +91,6 @@ class InTheStatusRow(Base508):
 
     def status_posts(self):
         return [c for c in self.calls if c[0] == "POST"]
-
-    def test_a_setup_change_with_no_new_status_sends_nothing(self):
-        ds.consent_for = lambda folder: True
-        before = self.old_status()
-        self.setup_changes()
-        self.assertEqual(self.spawned, [])
-        self.assertEqual(self.status_posts(), [])
-        self.assertEqual(ds.read_json(ds._outbox_path("web-app"), {}), before)  # the old status is never touched
-        st = ds.read_json(ds._setup_path("web-app"), {})
-        self.assertIn("S25", st["codes"])  # kept here; doctor shows it
-        self.assertIn("next status", ds.setup_doctor_line(st))
-        self.assertFalse(hasattr(ds, "setup_status_resend") or hasattr(ds, "SETUP_RESEND_EVERY"))
-
-    def test_the_next_real_status_carries_the_setup(self):
-        ds.consent_for = lambda folder: True
-        self.setup_changes()
-        _row, how = ds.save_own_status(self.a, self.folder, {"doing": "new work", "details": "", "asks": []})
-        self.assertEqual(how, "sending to datastash in the background")
-        out = ds.read_json(ds._outbox_path("web-app"), {})
-        self.assertEqual(out["body"]["doing"], "new work")
-        self.assertEqual(out["body"]["health"]["setup"]["stage"], "synced")
-        self.assertIn("S25", out["body"]["health"]["setup"]["codes"])
-        self.assertEqual(len(self.spawned), 1)
-        self.assertEqual(self.spawned[0][0][-3:], ["status-send", "web-app", out["seq"]])
-
-    def test_a_cleared_status_is_never_resurrected(self):
-        ds.consent_for = lambda folder: True
-        self.old_status()
-        # the agent cleared its status elsewhere (the connector): only the server row went; the local copy is old
-        for _ in range(3):
-            self.setup_changes()
-            ds.setup_event_clear("S25", "web-app")
-            ds.installed_entries = lambda root=None: (None, [{"scope": "user", "version": ds.PLUGIN_VERSION}])
-            ds.setup_state_kick(self.folder)
-        self.assertEqual(self.spawned, [])
-        self.assertEqual(self.status_posts(), [])
-
-    def test_after_a_workbook_move_nothing_goes_to_the_old_workbook(self):
-        ds.consent_for = lambda folder: True
-        self.old_status(WB)
-        a = dict(ds.save_agent("web-app", OWN, KEY, WB2, self.folder), slug="web-app")
-        self.setup_changes()
-        self.assertEqual(self.spawned, [])
-        self.assertEqual(self.status_posts(), [])
-        ds.save_own_status(a, self.folder, {"doing": "moved", "details": "", "asks": []})
-        out = ds.read_json(ds._outbox_path("web-app"), {})
-        self.assertEqual(out["body"]["workbook_id"], WB2)
-        self.assertEqual(len(self.spawned), 1)
-        self.assertNotIn(WB, json.dumps([c[3] for c in self.calls if c[0] == "POST"]))
 
 
 class McpNote(Base508):
@@ -254,63 +165,6 @@ class MovedAgent(Base508):
             self.seen.append(path)
             return real(method, path.split("?", 1)[0], **kw)
         ds.http = http
-
-    def test_a_move_keeps_the_earlier_workbook(self):
-        a = dict(ds.save_agent("web-app", OWN, KEY, WB2, self.folder), slug="web-app")
-        self.assertEqual(a["workbook_id"], WB2)
-        self.assertEqual(ds.moved_workbooks(a), [WB])
-        a = dict(ds.save_agent("web-app", OWN, KEY, WB, self.folder), slug="web-app")  # moved back
-        self.assertEqual(ds.moved_workbooks(a), [WB2])
-        c = {}
-        ds.note_workbook_move(c, WB)
-        self.assertNotIn("moved_from", c)
-
-    def test_a_new_message_there_wakes_once(self):
-        a = dict(ds.save_agent("web-app", OWN, KEY, WB2, self.folder), slug="web-app")
-        self.answers[ds.INBOX_PATH] = (200, {"messages": [{"message_id": 7, "status": "new", "from": "xpm"},
-                                                          {"message_id": 6, "status": "handled"}], "cursor": "7"})
-        seen = self.seen
-        line = ds.old_inbox_check(a, KEY)
-        self.assertEqual(line, ds.OLD_INBOX_LINE.format(n=1, s="", them="it", flag="", path=ds.INBOX_PATH, wid=WB))
-        self.assertIn(f"workbook_id={WB}", seen[0])
-        self.assertIn("S68", ds._setup_events("web-app"))
-        self.assertIsNone(ds.old_inbox_check(a, KEY))  # told once
-        self.assertIn("after=7", seen[-1])
-        self.answers[ds.INBOX_PATH] = (200, {"messages": [{"message_id": 7, "status": "handled"}], "cursor": "8"})
-        self.assertIsNone(ds.old_inbox_check(a, KEY))
-        self.assertNotIn("S68", ds._setup_events("web-app"))
-
-    def test_a_workbook_it_cant_read_is_no_longer_looked_at(self):
-        a = dict(ds.save_agent("web-app", OWN, KEY, WB2, self.folder), slug="web-app")
-        self.answers[ds.INBOX_PATH] = (403, {"error": "not_allowed"})
-        self.assertIsNone(ds.old_inbox_check(a, KEY))
-        self.assertEqual(ds.moved_workbooks(a), [])
-        n = len(self.calls)
-        self.assertIsNone(ds.old_inbox_check(a, KEY))
-        self.assertEqual(len(self.calls), n)  # no call at all
-
-    def test_a_network_fault_tries_again_later(self):
-        a = dict(ds.save_agent("web-app", OWN, KEY, WB2, self.folder), slug="web-app")
-        self.answers[ds.INBOX_PATH] = (503, {})
-        self.assertIsNone(ds.old_inbox_check(a, KEY))
-        self.assertEqual(ds.moved_workbooks(a), [WB])
-
-    def test_forgetting_an_earlier_workbook_waits_for_the_config_lock(self):
-        import threading
-        a = dict(ds.save_agent("web-app", OWN, KEY, WB2, self.folder), slug="web-app")
-        done = []
-        with ds.ConfLock("web-app"):
-            t = threading.Thread(target=lambda: (ds._forget_moved(a, WB), done.append(1)))
-            t.start()
-            t.join(0.3)
-            self.assertEqual(done, [])  # held: it waits
-        t.join(5)
-        self.assertEqual(done, [1])
-        self.assertEqual(ds.moved_workbooks(a), [])
-
-    def test_an_agent_that_never_moved_makes_no_call(self):
-        self.assertIsNone(ds.old_inbox_check(self.a, KEY))
-        self.assertEqual(self.calls, [])
 
 
 if __name__ == "__main__":

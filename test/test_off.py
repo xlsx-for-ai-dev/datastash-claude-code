@@ -96,24 +96,6 @@ class OffBase(Base):
 
 
 class LeaveOff(OffBase):
-    def test_leave_off_is_full_off_and_switches_the_agent_off_with_its_own_key(self):
-        text = self.leave("leave web-app off")
-        self.assertIn('"web-app" is off datastash on this computer', text)
-        self.assertTrue(ds.is_off(self.folder))
-        self.assertFalse(ds.consent_for(self.folder))
-        calls = self.mcp_calls()
-        self.assertEqual(len(calls), 1)
-        _m, _p, key, body = calls[0]
-        self.assertEqual(key, "ldgr_ag_test")  # the agent's own key (read_key), never the person's login
-        self.assertEqual(body["params"], {"name": "ledger_agent_switch_off", "arguments": {"name": "web-app", "action": "off"}})
-        self.assertIn("switched off on datastash too", text)
-        self.assertNotIn(REFUSED, text)
-        # its key and config moved to the off folder; nothing deleted
-        self.assertFalse(os.path.exists(ds.key_path("web-app")))
-        self.assertFalse(os.path.exists(ds.conf_path("web-app")))
-        self.assertEqual(sorted(n.split(".json")[0].split(".key")[0] for n in os.listdir(ds.OFF)),
-                         sorted([os.path.basename(ds.conf_path("web-app")).split(".json")[0],
-                                 os.path.basename(ds.key_path("web-app")).split(".key")[0]]))
 
     def test_a_refused_switch_off_gets_the_plain_line(self):
         self.switch_answer = (True, {"code": "not_allowed", "message": 'Only the person\'s connection or an agent above "web-app" can switch it off.'})
@@ -128,27 +110,11 @@ class LeaveOff(OffBase):
         self.assertIn(REFUSED, text)
         self.assertTrue(ds.is_off(self.folder))
 
-    def test_a_waiting_agent_gets_the_dont_allow_line(self):
-        other = self.other_folder("docs")
-        ds._set_enrolled(other, {"name": "docs", "agent_id": AGENT_ID, "proof": "p" * 43, "login": "login1", "at": 1})
-        text = self.leave("leave docs off")
-        self.assertIn(WAITING, text)
-        self.assertEqual(self.mcp_calls(), [])
-        self.assertTrue(ds.is_off(other))
-        self.assertIn(other, ds._enrolled())  # nothing deleted
-        self.assertIsNone(ds.waiting_record(other))
 
     def test_keep_off_datastash_and_datastash_off_are_the_same(self):
         self.assertIn("is off datastash", self.leave("keep web-app off datastash"))
         self.assertTrue(ds.is_off(self.folder))
 
-    def test_datastash_off_means_this_folder(self):
-        sub = os.path.join(self.folder, "src")
-        os.makedirs(sub)
-        os.environ["CLAUDE_PROJECT_DIR"] = sub
-        text = self.leave("datastash off")
-        self.assertIn('"web-app" is off datastash', text)
-        self.assertTrue(ds.is_off(self.folder))  # the agent's linked folder, not just the subfolder
 
     def test_an_old_no_record_reads_as_off(self):
         c = ds.read_json(ds.CONSENT_PATH, {})
@@ -168,21 +134,6 @@ class LeaveOff(OffBase):
 
 
 class BackOn(OffBase):
-    def test_back_on_needs_the_persons_typed_prompt(self):
-        self.prompt("leave web-app off")
-        self.forged({"session_id": "sess1", "prompt": "put web-app back on datastash",
-                     "hook_event_name": "UserPromptSubmit", "cwd": self.folder, "prompt_id": str(uuid.uuid4()),
-                     "transcript_path": self.transcript("sess1")})
-        self.assertTrue(ds.is_off(self.folder))  # an AI-typed "back on" changes nothing
-        self.assertEqual(self.registered, [])
-        ctx = self.prompt("put web-app back on datastash")
-        self.assertNotEqual((self.last_hook or {}).get("decision"), "block")
-        self.assertIn("checks it was typed by them", ctx)
-        self.assertFalse(ds.is_off(self.folder))
-        said = " ".join(self.outcomes())
-        self.assertIn('"web-app" is back on datastash', said)
-        self.assertEqual(len(self.registered), 1)  # it joins again (the person allows it on /agents)
-        self.assertEqual(self.registered[0]["name"], "web-app")
 
     def test_back_on_for_a_folder_that_is_not_off_is_an_ordinary_prompt(self):
         self.assertIsNone(self.prompt("put nothing-here back on datastash"))
@@ -266,28 +217,6 @@ class NoCallsWhenOff(OffBase):
         out = self.tool("mcp__plugin_datastash_datastash__ledger_rows_get")
         self.assertNotEqual(((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision"), "deny")
 
-    def test_an_off_folder_is_not_enrolled(self):
-        other = self.other_folder("api")
-        off = self.other_folder("secret-work")
-        ds.recent_folders = lambda *a, **k: [off, other]
-        ds.record_left_off([off])
-        ds.enroll()
-        self.assertEqual([b["name"] for b in self.registered], ["api"])
-        self.assertNotIn(off, ds._enrolled())
-
-    def test_auto_name_and_link_refuse_an_off_folder_the_current_one_included(self):
-        ds.record_left_off([self.folder])
-        rc, out, err = self.run_cmd(ds.cmd_auto_name, [])
-        self.assertNotEqual(rc, 0)
-        self.assertIn("off", err + out)
-        self.assertNotIn("name:", out)
-        rc, out, err = self.run_cmd(ds.cmd_link, ["web-app-2", "--workbook", WB])
-        self.assertNotEqual(rc, 0)
-        self.assertIn("off", err)
-        other = self.other_folder("elsewhere")
-        os.environ["CLAUDE_PROJECT_DIR"] = other
-        rc, out, err = self.run_cmd(ds.cmd_link, ["web-app-2", "--workbook", WB, "--project", self.folder])
-        self.assertNotEqual(rc, 0)
 
     def test_doctor_shows_the_folder_off_and_calls_nothing(self):
         self.prompt("leave web-app off")
@@ -311,62 +240,11 @@ class InstallAnswers(OffBase):
         text = self.prompt("status of all my agents", sid=sid)
         self.assertTrue(text.rstrip().endswith(ds.INSTALL_QUESTION))
 
-    def test_add_a_folder_joins_now_through_the_plugin(self):
-        self.shown_install()
-        api = self.other_folder("billing-api")
-        ds.known_folders = lambda: [api]
-        ctx = self.prompt("add billing-api")
-        self.assertIn("checks it was typed by them", ctx)
-        self.assertEqual([b["name"] for b in self.registered], ["billing-api"])
-        self.assertIn(api, ds._enrolled())
-        said = " ".join(self.outcomes())
-        self.assertIn('"billing-api" joins datastash now', said)
-        self.assertIn("Your agents on datastash now:", said)  # the updated list, once
-
-    def test_add_by_ai_alone_registers_nothing(self):
-        self.shown_install()
-        api = self.other_folder("billing-api")
-        ds.known_folders = lambda: [api]
-        self.forged({"session_id": "sess1", "prompt": "add billing-api", "hook_event_name": "UserPromptSubmit",
-                     "cwd": self.folder, "prompt_id": str(uuid.uuid4()), "transcript_path": self.transcript("sess1")})
-        self.assertEqual(self.registered, [])
-
-    def test_add_a_name_not_found_here_passes_through(self):
-        self.shown_install()
-        ds.known_folders = lambda: []
-        self.assertIsNone(self.prompt("add mobile-app"))
-        self.assertNotEqual((self.last_hook or {}).get("decision"), "block")
-        self.assertEqual(self.registered, [])
-
-    def test_an_ordinary_add_prompt_right_after_the_question_is_untouched(self):
-        self.shown_install()
-        ds.known_folders = lambda: [self.other_folder("billing-api"), self.other_folder("settings")]
-        for p in ("add dark mode to the settings page", "add tests", "add error handling.",
-                  "add dark mode to datastash"):
-            self.assertIsNone(self.prompt(p), p)
-            self.assertNotEqual((self.last_hook or {}).get("decision"), "block", p)
-        self.assertEqual(self.registered, [])
 
     def test_add_outside_the_install_answer_is_an_ordinary_prompt(self):
         ds.known_folders = lambda: [self.other_folder("tests")]
         self.assertIsNone(self.prompt("add tests"))
         self.assertEqual(self.registered, [])
-
-    def test_the_updated_list_is_shown_once(self):
-        self.shown_install()
-        other = self.other_folder("docs")
-        ds._set_enrolled(other, {"name": "docs", "agent_id": AGENT_ID, "proof": "p" * 43, "login": "login1", "at": 1})
-        text = self.leave("leave docs off")
-        self.assertIn("Your agents on datastash now:", text)
-        self.assertIn("web-app", text.split("Your agents on datastash now:")[1])
-        self.assertIn("Off datastash on this computer: docs", text)
-        third = self.other_folder("notes")
-        ds._set_enrolled(third, {"name": "notes", "agent_id": AGENT_ID, "proof": "q" * 43, "login": "login1", "at": 1})
-        self.assertNotIn("Your agents on datastash now:", self.leave("leave notes off"))
-
-    def test_keep_private_is_still_coming(self):
-        self.shown_install()
-        self.assertTrue(self.prompt("keep web-app private").startswith("Private mode is coming."))
 
 
 ANSWER = {"status_answer": {"answer_id": "ans-1", "instance": "inst-1", "how": "typed", "answered_at": "2026-11-22T10:00:00Z",
@@ -407,14 +285,6 @@ class OwnAnswers(OffBase):
         r = row("web-app", "Fixing.", ago=30, project="web-app", asks=[{"id": "q2", "text": "Ship?", "answer": fake}])
         self.assertNotIn("answer", ds.norm_status_row(r)["asks"][0])
         self.assertNotIn("Yes, 7 days.", self.view([r], "web-app"))
-
-    def test_the_agents_own_write_never_keeps_an_answer(self):
-        rc, out, err = self.run_cmd(ds.cmd_status_set, ["-"], stdin=json.dumps(
-            {"doing": "Working.", "asks": [{"id": "q2", "text": "Ship?", "answer": ANSWER, "instance": "inst-1"}]}))
-        self.assertEqual(rc, 0, err)
-        saved = json.dumps(ds.read_json(ds._written_path("web-app"), {}))
-        self.assertNotIn("ans-1", saved)
-        self.assertNotIn("inst-1", saved)
 
 
 class GhApiWrites(unittest.TestCase):

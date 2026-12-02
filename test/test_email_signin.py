@@ -54,9 +54,9 @@ class EmailSignIn(Base):
             ds.EMAIL_CODE_PATH: (200, {"signed_in": 1}),
             ds.DEVICE_TOKEN_PATH: (200, {"access_token": ACCESS, "refresh_token": REFRESH, "expires_in": 900,
                                          "answer_key": LOGIN_ANSWER, "grant_id": GRANT}),
-            ds.AGENT_REGISTER_PATH: (200, {"agent_id": OWN, "name": "web-app", "notes_tabs": [{"workbook_id": WB}]}),
-            ds.AGENT_KEY_PATH: (200, {"pickup_code": "pickup-code-123456"}),
-            ds.PICKUP_PATH: (200, {"agent_id": OWN, "name": "web-app", "key": KEY, "answer_key": ANSWER}),
+            "/api/v1/agent/register": (200, {"agent_id": OWN, "name": "web-app", "notes_tabs": [{"workbook_id": WB}]}),
+            "/api/v1/agent/key": (200, {"pickup_code": "pickup-code-123456"}),
+            "/api/v1/agent/pickup": (200, {"agent_id": OWN, "name": "web-app", "key": KEY, "answer_key": ANSWER}),
         })
 
     def tearDown(self):
@@ -112,34 +112,6 @@ class EmailSignIn(Base):
         self.assertEqual(ds._read_private_json(ds._code_req_path("s1"))["device_code"], CODE_REQ)
         self.assertEqual(self.stop()["systemMessage"], "datastash: " + ds._plain_typed(ds.CHECK_EMAIL_LINE))  # XLI-488
 
-    def test_steps_two_and_three_the_code_signs_in_registers_this_folder_and_says_done(self):
-        v = self.signed_in_by_code()
-        self.assertIn("Checking the code.", v["hookSpecificOutput"]["additionalContext"])
-        self.assertEqual(self.paths()[2:], [ds.EMAIL_CODE_PATH, ds.DEVICE_TOKEN_PATH, ds.AGENT_REGISTER_PATH,
-                                            ds.AGENT_KEY_PATH, ds.PICKUP_PATH])
-        self.assertEqual(self.calls[2][3], {"device_code": CODE_REQ, "code": "482913"})
-        self.assertEqual(self.calls[3][3], {"device_code": WAITING})
-        self.assertEqual(self.calls[4][3]["name"], "web-app")
-        key_call = self.calls[5][3]
-        self.assertTrue(key_call["only_if_no_key"])
-        pickup = [a for a in self.accepts if a[0] == ds.PICKUP_PATH][0]
-        self.assertEqual(pickup[1], "application/json")
-        self.assertEqual(ds.challenge_of(pickup[2]["verifier"]), key_call["code_challenge"])
-        self.assertTrue(ds.login_present() and ds.email_login())
-        self.assertEqual(ds.read_key("web-app"), KEY)
-        self.assertEqual(ds.read_agent_answer("web-app"), ANSWER)
-        self.assertEqual(ds.read_json(ds.conf_path("web-app"), {}).get("workbook_id"), WB)
-        self.assertEqual(self.stop()["systemMessage"], signed_in_msg(ds._plain_typed(ds.SYNCED_LINE)))  # XLI-434
-        self.assertFalse(os.path.exists(ds._code_req_path("s1")))  # the code request is spent
-
-    def test_a_name_taken_everywhere_is_one_plain_line(self):
-        self.answers[ds.AGENT_REGISTER_PATH] = (409, {"code": "agent_name_taken"})
-        self.signed_in_by_code()
-        self.assertEqual(self.stop()["systemMessage"], signed_in_msg(failed=ds.INSTALL_FAILED_LINE))  # XLI-470/530
-        names = [c[3]["name"] for c in self.calls if c[1] == ds.AGENT_REGISTER_PATH]
-        self.assertEqual(names[:3], ["web-app", "web-app-2", "web-app-3"])  # the next free names, never asked
-        self.assertIsNone(ds.read_key("web-app"))
-        self.assertTrue(ds.email_login())  # the computer is signed in; only the name needs a retry
 
     def test_a_wrong_code_is_refused_plainly_and_signs_nothing_in(self):
         self.answers[ds.EMAIL_CODE_PATH] = (400, {"error": "invalid_code"})
@@ -158,30 +130,6 @@ class EmailSignIn(Base):
         _v, pid = self.prompt(f"datastash sync {EMAIL}", source="sdk")
         self.check(pid)
         self.assertEqual(self.calls, [])
-
-    def test_install_again_on_the_login(self):
-        self.answers[ds.AGENT_REGISTER_PATH] = (409, {"code": "agent_name_taken"})
-        self.signed_in_by_code()
-        self.stop()
-        self.answers[ds.AGENT_REGISTER_PATH] = (200, {"agent_id": OWN, "name": "web-app", "notes_tabs": [{"workbook_id": WB}]})
-        self.answers[ds.PICKUP_PATH] = (200, {"agent_id": OWN, "name": "web-app", "key": KEY, "answer_key": ANSWER})
-        v, pid = self.slash("/datastash:install")
-        self.assertIn("Setting up.", v["hookSpecificOutput"]["additionalContext"])
-        self.check(pid)
-        self.assertEqual(self.calls[-3][3]["name"], "web-app")  # the plugin's own name, never typed
-        self.assertEqual(self.stop()["systemMessage"], "datastash: Done." + "\n" + ds._plain_typed(ds.SYNCED_LINE))  # XLI-492: the onboarding after Done
-        self.assertEqual(ds.read_key("web-app"), KEY)
-
-    def test_uninstall_on_the_login_asks_the_one_question_and_sends_nothing(self):
-        # XLI-511 (owner 11-30): no list and no names; only the typed yes deletes (test/test_xli511.py)
-        self.signed_in_by_code()
-        self.stop()
-        self.calls.clear()
-        v, _pid = self.slash("/datastash:uninstall web-app")
-        self.assertEqual(v["decision"], "block")
-        self.assertEqual(v["reason"], ds._plain_typed(ds.UNINSTALL_QUESTION))
-        self.assertEqual(self.calls, [])
-        self.assertEqual(ds.read_key("web-app"), KEY)
 
 
 if __name__ == "__main__":

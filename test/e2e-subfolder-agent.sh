@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# XLI-556 (1.0.97): the computer signs in once (step 1, in the home folder); then a new home session, a non-git
+# subfolder (~/x), a git repo's subfolder and its worktree each work with 0 typed lines: the home folder and ~/x are
+# their own agents, the repo's subfolder and worktree are the repo's ("work"); no agent key, proof or link file is
+# written; cleanup is the typed "dds logout". The steps below are what it replaced.
 # e2e-subfolder-agent.sh (XLI-515): the 12-01 case, typed into a real interactive Claude Code on a throwaway HOME. An
 # agent login (a server login, no desktop) whose agent is the home folder's; a session in a folder under it (~/x) signs
 # in by emailed code. Before 1.0.86 the session start and the sign-in registered a NEW agent named after the folder
@@ -81,11 +85,14 @@ exec "$@"
 EOF
 chmod 700 "$WORK/launch.sh"
 
-H="$WORK/home/$LOGIN"; SUB="$H/x"
+H="$WORK/home/$LOGIN"; SUB="$H/x"; REPO="$H/work"; WT="$H/work-wt"
 DS="$H/dsconf"  # this throwaway HOME's datastash folder (DATASTASH_CONFIG_DIR)
 CLEAN_PATH="$(dirname "$CLAUDE_BIN"):/usr/local/bin:/usr/bin:/bin"
-mkdir -p "$SUB" "$H/.claude"
-python3 -I - "$H/.claude.json" "$H" "$SUB" <<'PY'
+mkdir -p "$SUB" "$H/.claude" "$REPO/src"
+# XLI-556: a git repo with a worktree: the worktree and the repo's subfolders are the repo's agent
+git -C "$REPO" init -q && git -C "$REPO" -c user.email=e2e@example.invalid -c user.name=e2e commit -q --allow-empty -m init \
+  && git -C "$REPO" worktree add -q "$WT" 2>/dev/null || { echo "CAN'T RUN: no git worktree"; exit 2; }
+python3 -I - "$H/.claude.json" "$H" "$SUB" "$REPO/src" "$WT" <<'PY'
 import json, sys
 json.dump({"hasCompletedOnboarding": True, "theme": "dark",
            "projects": {p: {"hasTrustDialogAccepted": True} for p in sys.argv[2:]}}, open(sys.argv[1], "w"))
@@ -160,50 +167,78 @@ sign_in_again() {  # sign_in_again <label>: XLI-530 item 1: the same email typed
   pass "$1: no code asked for"
   return 0
 }
-agents_here() { ls "$DS" 2>/dev/null | sed -n 's/^agent-\(.*\)\.key$/\1/p' | sort | tr '\n' ' ' | sed 's/ $//'; }
-remove_all() {  # the test account back at rest: every agent this run made, one typed "datastash remove NAME" each
-  [[ -e "$DS/login.email.json" ]] || return 0
-  local m
-  for m in $(agents_here); do
-    idle
-    type_line "datastash remove $m"
-    if wait_until "flat | grep -qF -e '$m is removed from datastash.' -e '\"$m\" is removed from datastash.'" 120; then say "cleanup: $m removed"
-    else say "cleanup: no removed line for $m (remove it by hand on the test account: datastash remove $m)"; fi
-  done
+agents_here() {  # XLI-556: the folder agents this computer has worked with (names from their local records)
+  python3 -I - "$DS" <<'PY'
+import glob, json, os, sys
+names = []
+for p in glob.glob(os.path.join(sys.argv[1], "agent-*.json")):
+    try:
+        c = json.load(open(p))
+    except (OSError, ValueError):
+        continue
+    if c.get("folder_agent") and c.get("name"):
+        names.append(c["name"])
+print(" ".join(sorted(names)))
+PY
 }
+no_old_files() {  # XLI-556: no agent key, session proof or folder link file is ever written
+  find "$DS" -type f \( -name '*.key' -o -name '*.proof' -o -name '*link*' -o -name 'session-agent-*' \) 2>/dev/null | wc -l
+}
+remove_all() {  # the test account back at rest: this computer signs out (its folder agents stop with it)
+  [[ -e "$DS/login.email.json" ]] || return 0
+  idle
+  type_line "dds logout"
+  wait_until '[[ ! -e "$DS/login.json" ]]' 120 && say "cleanup: signed out" || say "cleanup: no sign-out seen (sign the test computer out by hand)"
+}
+doctor_in() {  # doctor_in <folder>: doctor's agent line for a session there
+  (cd "$1" && timeout 120 env -i PATH="$CLEAN_PATH" HOME="$H" USER="$LOGIN" LOGNAME="$LOGIN" DATASTASH_CONFIG_DIR="$DS" \
+    CLAUDE_PROJECT_DIR="$1" python3 "$CAT/plugins/datastash/scripts/datastash" doctor 2>&1 | grep -F "agent: " | head -n 1)
+}
+plain_turn() {  # one ordinary turn, nothing typed for datastash (its end runs the Stop hook)
+  idle
+  type_line "Reply with just the word ok."
+  wait_until 'flat | grep -qiE "(^| )ok( |$)"' 120 || say "note: no model reply seen (the Stop hook runs at the turn's end either way)"
+  idle; sleep 8
+}
+HOME_NAME="$(basename "$H")"
 
-# 1. the home folder's agent, on this agent login
+# 1. the computer signs in once, in the home folder (the two typed lines)
 start home "$H" || exit 1
-say "== 1: sign-in in the home folder (agent login $LOGIN)"
+say "== 1: sign-in in the home folder"
 if sign_in "home"; then
   wait_until '[[ -n "$(agents_here)" ]]' 30
   [[ -n "$COMPUTER" ]] || fail "1: the success block names no computer"
-  if [[ "$(agents_here)" == "$LOGIN" ]]; then pass "1: the home folder's agent \"$LOGIN\" is set up with its key here"
-  else fail "1: agents here after the home sign-in: '$(agents_here)' (want '$LOGIN')"; remove_all; exit 1; fi
+  if [[ "$(agents_here)" == "$HOME_NAME" ]]; then pass "1: signed in; the home folder's agent \"$HOME_NAME\" works here"
+  else fail "1: agents here after the home sign-in: '$(agents_here)' (want '$HOME_NAME')"; remove_all; exit 1; fi
 else remove_all; exit 1; fi
 idle; type_line "/exit"; sleep 3; tmux kill-session -t "$T" 2>/dev/null
 
-# 2. the incident: a new session in ~/x, its session start, the emailed-code sign-in, one ordinary turn
-start sub "$SUB" || { start home2 "$H" && remove_all; exit 1; }
-say "== 2: a session in ~/x types the sign-in again"
-sleep 10  # the session start's background setup (1.0.85: registered "x" here by itself)
-sign_in_again "x" || true
-sleep 8
-idle
-type_line "Reply with just the word ok."
-wait_until 'flat | grep -qiE "(^| )ok( |$)"' 120 || say "note: no model reply seen (the Stop hook runs at the turn's end either way)"
-idle; sleep 12  # the Stop hook's listener restart
+# 2. every other folder works with 0 typed lines: a new home session, a non-git subfolder, a repo subfolder, a worktree
+start home2 "$H" || exit 1
+plain_turn
+doc="$(doctor_in "$H")"
+if grep -qF "this folder is \"$HOME_NAME\"" <<<"$doc"; then pass "home folder: a working agent with no typed line ($doc)"
+else fail "home folder: ${doc:-no agent line}"; fi
+idle; type_line "/exit"; sleep 3; tmux kill-session -t "$T" 2>/dev/null
+for f in "$SUB" "$REPO/src" "$WT"; do
+  start "f$(basename "$f")" "$f" || { start home3 "$H" && remove_all; exit 1; }
+  plain_turn
+  if flat | grep -qiE "Type your email|this folder has no datastash agent|0\.9\.x|older login"; then
+    fail "2: a hook line in $f asked for a sign-in or said it has no agent"
+  fi
+  idle; type_line "/exit"; sleep 3; tmux kill-session -t "$T" 2>/dev/null
+done
 got="$(agents_here)"
-if [[ "$got" == "$LOGIN" ]]; then pass "2: no new agent: the computer holds only \"$LOGIN\""
-else fail "2: agents here after the ~/x sign-in: '$got' (want only '$LOGIN'; 1.0.85 made 'x')"; fi
-if flat | grep -qiE "this folder has no datastash agent|0\.9\.x|older login"; then
-  fail "2: a hook line said this folder has no agent (or 0.9.x)"; pane | grep -iE "no datastash agent|0\.9" | sed 's/^/    | /'
-else pass "2: no \"no agent\" or 0.9.x line"; fi
-doc="$(cd "$SUB" && timeout 120 env -i PATH="$CLEAN_PATH" HOME="$H" USER="$LOGIN" LOGNAME="$LOGIN" DATASTASH_CONFIG_DIR="$DS" \
-  CLAUDE_PROJECT_DIR="$SUB" python3 "$CAT/plugins/datastash/scripts/datastash" doctor 2>&1 | grep -F "agent: " | head -n 1)"
-if grep -qF "this folder is \"$LOGIN\"" <<<"$doc"; then pass "2: doctor in ~/x: $doc"
-else fail "2: doctor in ~/x: ${doc:-no agent line}"; fi
+want="$(printf '%s\n' "$HOME_NAME" x work | sort | tr '\n' ' ' | sed 's/ $//')"
+if [[ "$got" == "$want" ]]; then pass "2: no typed line in ~/x, the repo's subfolder or its worktree; agents: $got (the worktree and subfolder are the repo's)"
+else fail "2: agents here: '$got' (want '$want')"; fi
+doc="$(doctor_in "$WT")"
+if grep -qF 'this folder is "work"' <<<"$doc"; then pass "2: doctor in the worktree: $doc"
+else fail "2: doctor in the worktree: ${doc:-no agent line}"; fi
+if [[ "$(no_old_files)" == 0 ]]; then pass "2: no agent key, proof or link file is written"
+else fail "2: agent key, proof or link files were written: $(no_old_files)"; fi
 
+start home4 "$H" || exit 1
 remove_all
 tmux kill-session -t "$T" 2>/dev/null
 ((FAILS)) && { say "RESULT: FAIL ($FAILS)"; exit 1; }

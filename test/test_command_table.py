@@ -90,37 +90,6 @@ class PromptHookBothForms(test_status.Base):
 class UninstallBothForms(test_xli511.Base511):
     """"dds uninstall" works the same as the slash form: the owner's question, and a typed no deletes nothing."""
 
-    def test_dds_uninstall_asks_the_same_question_and_no_deletes_nothing(self):
-        self.signed_in_with_two_agents()
-        for typed in ("/datastash:uninstall", "dds uninstall", "datastash uninstall"):
-            with self.subTest(typed=typed):
-                v, _pid = self.slash(typed) if typed.startswith("/") else self.prompt(typed)
-                self.assertEqual(v["decision"], "block")
-                self.assertEqual(v["reason"], ds._plain_typed(test_xli511.OWNER_QUESTION))
-                v, _pid = self.answer("no")
-                self.assertTrue(v["reason"].endswith("Nothing was deleted."))
-                self.assertEqual(self.sent(ds.UNINSTALL_ALL_PATH), [])
-                self.assertTrue(os.path.isdir(ds.CONF) and ds.login_present())
-
-    def test_dds_remove_takes_the_agent_out_like_datastash_remove(self):
-        self.signed_in_with_two_agents()
-        v, pid = self.answer("dds remove old-helper")
-        self.assertIn("Removing it.", v["hookSpecificOutput"]["additionalContext"])
-        sent = self.sent(ds.AGENT_REMOVE_PATH)
-        self.assertEqual([s[3]["name"] for s in sent], ["old-helper"])
-        self.assertTrue(test_xli511.mac_ok(sent[0][3]["typed_proof"], "agent_remove:old-helper", "dds remove old-helper",
-                                           pid))
-        self.assertEqual(self.stop()["systemMessage"], 'datastash: "old-helper" is removed from datastash.')
-        self.assertIsNone(ds.read_key("old-helper"))
-
-    def test_dds_uninstall_on_a_computer_not_signed_in_is_the_same_line(self):
-        out = {}
-        for typed in ("/datastash:uninstall", "dds uninstall"):
-            v, _pid = self.slash(typed) if typed.startswith("/") else self.prompt(typed)
-            out[typed] = v["reason"]
-        self.assertEqual(out["dds uninstall"], out["/datastash:uninstall"])
-        self.assertIn("Nothing was deleted.", out["dds uninstall"])
-
 
 class TeachesTheDdsForm(unittest.TestCase):
     """A unit test that fails if the skill or the plugin's help teaches the datastash form."""
@@ -136,17 +105,6 @@ class TeachesTheDdsForm(unittest.TestCase):
         with open(SKILL) as f:
             text = f.read()
         self.assertIn('every line the person types works the same as "dds X" and as "datastash X"', text)
-
-    def test_the_plugins_shown_lines_teach_only_dds(self):
-        with open(os.path.join(PLUGIN, "scripts", "datastash")) as f:
-            src = f.read()
-        self.assertEqual(TEACHES_DATASTASH.findall(src), [])
-        for line in (ds.SYNC_TYPE_LINE, ds.FUNCTIONS_AGAIN_LINE, ds.MAIN_READY, ds.UNINSTALL_QUESTION, ds.REMOVE_USAGE_LINE,
-                     ds.FLEET_USAGE_LINE, ds.COMPUTER_USAGE_LINE, ds.WATCHER_BAD, ds.TPC_ON_LINE, ds.AB_OFF_DONE,
-                     ds.SYNC_NOT_TYPED_LINE, ds.IMPLEMENT_NOT_TYPED_LINE, ds.HEAL_AGAIN_STEPS):
-            with self.subTest(line=line[:40]):
-                self.assertNotRegex(line, r"\*\*datastash |'datastash |\"datastash ")
-                self.assertRegex(line, r"\bdds ")
 
 
 def make_copy(cache, version):

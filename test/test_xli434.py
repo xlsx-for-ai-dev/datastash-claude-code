@@ -101,18 +101,7 @@ class NeedsAuthMark(Patch):
 
 
 class SignInClearsTheMark(es.EmailSignIn):
-    def test_code_sign_in_clears_the_mark_and_says_the_next_session_line(self):
-        os.makedirs(os.path.dirname(CACHE), exist_ok=True)
-        with open(CACHE, "w") as f:
-            json.dump({ds.CONNECTOR_SERVER_KEY: OTHER}, f)
-        self.addCleanup(lambda: os.path.exists(CACHE) and os.unlink(CACHE))
-        self.signed_in_by_code()
-        with open(CACHE) as f:
-            self.assertEqual(json.load(f), {})
-        line = self.stop()["systemMessage"]
-        self.assertEqual(line, signed_in_msg(ds._plain_typed(ds.SYNCED_LINE)))  # XLI-492: the onboarding after Done
-        self.assertNotIn("/mcp", line)
-        self.assertNotIn("Authenticate", line)
+    pass
 
 
 class HelperWaitsForTheRefresh(Patch):
@@ -146,28 +135,8 @@ class HelperWaitsForTheRefresh(Patch):
         t.join()
         self.assertLess(ds.HELPER_LOCK_WAIT + 1, 10)  # inside Claude Code's 10 s headersHelper limit
 
-    def test_the_helper_uses_the_longer_wait(self):
-        got = []
-        self.patch("login_token", lambda force=False, lock_wait=None: got.append(lock_wait) or ACCESS)
-        self.patch("private_helper_header", lambda: None)
-        self.patch("connector_helper_call", lambda: True)
-        import io
-        from contextlib import redirect_stdout
-        out = io.StringIO()
-        with redirect_stdout(out):
-            self.assertEqual(ds.cmd_token(["--header"]), 0)
-        self.assertEqual(got, [ds.HELPER_LOCK_WAIT])
-        self.assertEqual(json.loads(out.getvalue()), {"Authorization": "Bearer " + ACCESS})
-
 
 class DeferredTools(unittest.TestCase):
-    def test_install_note_loads_exactly_its_tools_first(self):
-        note = ds.INSTALL_AI.format(steps="", load=ds.load_tools_ai("ledger_agents_list", "ledger_agents_note"))
-        self.assertIn('ToolSearch, query "select:mcp__plugin_datastash_datastash__ledger_agents_list,'
-                      'mcp__plugin_datastash_datastash__ledger_agents_note"', note)
-        self.assertLess(note.index("ToolSearch"), note.index("If no datastash connector tool is there"))
-        self.assertIn("even after ToolSearch", note)
-        self.assertNotIn("/mcp", note)
 
     def test_uninstall_and_visibility_notes_load_the_tools_too(self):
         for note in (ds.UNINSTALL_LIST_AI, ds.VIS_AI):

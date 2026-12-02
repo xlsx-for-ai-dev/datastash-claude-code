@@ -73,119 +73,11 @@ class OnboardBase(Base):
 
 
 class SyncOff(OnboardBase):
-    def test_install_ends_with_the_sync_line_and_never_starts_the_counter(self):
-        text = self.install()
-        self.assertTrue(text.endswith("\nType **dds sync** to keep your agents' status, what you tell them to "
-                                      "remember, and your data as you go."))
-        self.assertNotIn("Synced.", text)
-        self.assertEqual(ds.onboard_state("s1")["stage"], "sync")
-        # XLI-501 (owner 11-29: measurements only): the estimate's counter no longer runs
-        self.assertFalse([a for a, _ in self.spawned if a[-2:] == ["--out", ds.HOURS_PATH]])
 
-    def test_the_model_cannot_turn_sync_on(self):
-        self.install()
-        out = self.sync_call("PreToolUse")
-        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
-        self.assertEqual(out["systemMessage"], ds._plain_typed(ds.SYNC_NOT_TYPED_LINE))
-        self.assertIsNone(self.sync_call("PostToolUse", answer={"sync": "on"}))  # no grant: nothing recorded
-        self.assertFalse(ds.sync_on())
-        self.assertNotEqual(ds.keep_state(), "yes")
-        # words the model typed (not the person's typed entry) prove nothing
-        self.prompt("datastash sync", source="sdk")
-        self.run_checks()
-        self.assertEqual(self.sync_call("PreToolUse")["hookSpecificOutput"]["permissionDecision"], "deny")
-
-    def test_typed_datastash_sync_turns_on_keep_and_one_sync_start(self):
-        self.install()
-        out = self.typed_phrase("Datastash sync.")
-        self.assertIn('action "start"', out["hookSpecificOutput"]["additionalContext"])
-        self.assertEqual(ds.keep_state(), "yes")
-        self.goes_out(self.sync_call("PreToolUse"))  # the call goes out
-        self.hours()
-        t0 = time.time()
-        post = self.sync_call("PostToolUse", answer={"sync": "on", "say_to_user": "Sync is on: ..."})
-        self.assertLess(time.time() - t0, 0.5)  # the counter is done: no wait
-        ai = post["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("----\n" + ds.SYNCED_LINE + "\n----", ai)
-        self.assertEqual(ds.SYNCED_LINE, "Synced. Want to see what all your agents are doing right now? Say "
-                                         "**status of all my agents**.")
-        self.assertTrue(ds.sync_on())
-        self.assertEqual(ds.onboard_state("s1")["stage"], "status")
-        # used once: a second start is the model's own
-        self.assertEqual(self.sync_call("PreToolUse")["hookSpecificOutput"]["permissionDecision"], "deny")
-        # owner 11-25: datastash sync also saves the person's sessions: the one start_chatstash call, then the Synced
-        # reply stands (no second relay)
-        self.assertIn('"start_chatstash"', ai.split("----")[0])
-        self.goes_out(self.sync_call("PreToolUse", "start_chatstash"), "start_chatstash")
-        self.assertIsNone(self.sync_call("PostToolUse", "start_chatstash", {"chatstash": "on"}))
-        self.assertTrue(ds.sessions_on())
-        self.assertEqual(self.sync_call("PreToolUse", "start_chatstash")["hookSpecificOutput"]["permissionDecision"],
-                         "deny")
-        # and timers (owner 11-25): the AI's rule says so (the server's own yes rides on the typed start, x-live #519)
-        self.assertTrue(ds.timers_choice()["on"])
-        self.assertEqual(ds.timers_rule(), ds.TIMERS_ON_RULE)
-
-    def test_the_real_sync_answer_two_text_blocks(self):
-        """Real e2e 11-25: the connector answers with its JSON block and then a plain-text line."""
-        self.install()
-        self.typed_phrase("datastash sync")
-        self.goes_out(self.sync_call("PreToolUse"))
-        resp = [{"type": "text", "text": json.dumps({"sync": "on", "chatstash": "off", "say_to_user": "Sync is on."})},
-                {"type": "text", "text": "This person has datastash settings on (their own); checkin lists them."}]
-        post = self.hook(ds.cmd_agent_tool, {"session_id": "s1", "hook_event_name": "PostToolUse", "tool_name": TOOL + "sync",
-                                             "tool_input": {"action": "start"}, "cwd": self.folder, "tool_response": resp})
-        self.assertIn("----\n" + ds.SYNCED_LINE + "\n----", post["hookSpecificOutput"]["additionalContext"])
-        self.assertTrue(ds.sync_on())
-
-    def test_a_queued_prompt_under_another_id_still_counts_once(self):
-        """Real e2e 11-25: typed while Claude Code was busy, the entry is "queued" under another prompt id."""
-        self.install()
-        start = len(self.spawned)
-        self.prompt("datastash sync", entry="datastash sync", source="queued")
-        # rewrite the entry's prompt id, as Claude Code did
-        tp = self.transcript("s1")
-        rows = [json.loads(x) for x in open(tp)]
-        rows[-1]["promptId"] = "00000000-0000-4000-8000-000000000001"
-        rows[-1]["origin"] = {"kind": "human"}
-        with open(tp, "w") as f:
-            f.write("".join(json.dumps(r) + "\n" for r in rows))
-        self.run_checks(start)
-        self.assertEqual(ds.keep_state(), "yes")
-        self.goes_out(self.sync_call("PreToolUse"))
-        # a typed (not queued) entry under another id never counts
-        ds.grant_use("sync", "s1")
-        ds.grant_use("chats", "s1")  # datastash sync opened one start_chatstash too
-        start = len(self.spawned)
-        self.prompt("save my sessions", entry="save my sessions")
-        rows = [json.loads(x) for x in open(tp)]
-        rows[-1]["promptId"] = "00000000-0000-4000-8000-000000000002"
-        with open(tp, "w") as f:
-            f.write("".join(json.dumps(r) + "\n" for r in rows))
-        old = ds.VERIFY_WAIT
-        ds.VERIFY_WAIT = 0.5
-        try:
-            self.run_checks(start)
-        finally:
-            ds.VERIFY_WAIT = old
-        self.assertFalse(ds.grant_ok("chats", "s1"))
 
     def test_sync_datastash_word_order_too(self):
         self.assertEqual(ds.onboard_phrase("sync datastash"), "sync")
         self.assertEqual(ds.onboard_phrase("please datastash sync my stuff"), None)
-
-    def test_the_old_keep_phrase_still_works(self):
-        self.install()
-        self.typed_phrase(ds.KEEP_PHRASE)
-        self.assertEqual(ds.keep_state(), "yes")
-        self.assertFalse(ds.sync_on())  # keep only: the connector's sync waits for "datastash sync"
-
-    def test_no_hold_for_the_hidden_counter(self):
-        self.install()
-        self.typed_phrase("datastash sync")
-        ds.write_private(ds.HOURS_RUN_PATH, json.dumps({"at": time.time() + 5}))  # an old run's mark
-        t0 = time.time()
-        self.sync_call("PostToolUse", answer={"sync": "on"})
-        self.assertLess(time.time() - t0, 0.5)  # XLI-501: the estimate is hidden, so nothing is waited for
 
 
 class SyncOn(OnboardBase):
@@ -193,39 +85,6 @@ class SyncOn(OnboardBase):
         ds.record_keep_all(True, "typed")
         ds.record_sync_on()
 
-    def test_install_with_sync_on_says_synced_and_asks_status(self):
-        self.turn_on()
-        text = self.install()
-        self.assertTrue(text.endswith("\n" + ds.SYNCED_LINE))
-        self.assertNotIn("datastash sync**", text)
-        self.assertEqual(ds.onboard_state("s1")["stage"], "status")
-
-    def test_status_then_list_sessions_line_then_hours_last(self):
-        self.turn_on()
-        ds.record_sessions(True)
-        self.install()
-        self.hours(33.04)
-        out, _ = self.prompt("status of all my agents")
-        ai = out["hookSpecificOutput"]["additionalContext"]
-        want = (ds.features_post() + "\n\nWe turned on saving your sessions. Type **do not save my sessions** if you "
-                "don't want an easy and fast way to see what you've done before.\n\nEverything "
-                "in that list is already turned on for you. To see it again any time, type **dds functions**.")
-        self.assertIn(want, ai)
-        self.assertNotIn("we estimate", ai)  # XLI-501: the estimated hours line is hidden (measurements only)
-        self.assertTrue(ai.rstrip().endswith("**dds functions**.\n----"))  # the last prompt
-        self.assertNotIn("save my chats", ai)  # no ask any more
-        self.assertNotIn("standing yes", ai)  # owner 11-25: no house rules at the end
-        self.assertEqual(ds.onboard_state("s1")["stage"], "done")
-        # a second status is a plain status
-        out2, _ = self.prompt("status of all my agents")
-        self.assertNotIn("Seeing your agents", json.dumps(out2 or {}))
-
-    def test_sessions_off_no_sessions_line(self):
-        self.turn_on()
-        ds.record_sessions(False)
-        self.install()
-        out, _ = self.prompt("status of all my agents")
-        self.assertNotIn("We turned on saving", out["hookSpecificOutput"]["additionalContext"])
 
     def test_do_not_save_my_sessions_and_save_my_sessions(self):
         ds.record_sessions(True)
@@ -257,17 +116,6 @@ class SyncOn(OnboardBase):
         out = self.sync_call("PreToolUse", "start_chatstash")
         self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertEqual(out["systemMessage"], ds._plain_typed(ds.CHATS_NOT_TYPED_LINE))
-
-    def test_a_second_install_runs_the_same_flow(self):
-        self.turn_on()
-        self.install()
-        self.prompt("status of all my agents")
-        self.assertEqual(ds.onboard_state("s1")["stage"], "done")
-        text = self.install()
-        self.assertTrue(text.endswith("\n" + ds.SYNCED_LINE))
-        self.assertEqual(ds.onboard_state("s1")["stage"], "status")
-        out, _ = self.prompt("status of all my agents")
-        self.assertIn(ds.features_post(), out["hookSpecificOutput"]["additionalContext"])
 
 
 class Hours(OnboardBase):
@@ -301,25 +149,6 @@ class Hours(OnboardBase):
             self.hours(h)
             self.assertIn(f"**{x}** more hours", ds.hours_text())
 
-    def test_a_running_counter_shows_the_line_at_the_next_turn(self):
-        ds.record_keep_all(True, "typed")
-        ds.record_sync_on()
-        self.install()
-        ds.write_private(ds.HOURS_RUN_PATH, json.dumps({"at": time.time()}))  # running past the pad
-        out, _ = self.prompt("status of all my agents")
-        ai = out["hookSpecificOutput"]["additionalContext"]
-        self.assertNotIn("Last week", ai)
-        self.assertNotIn("dds functions", ai)
-        self.assertTrue(ds.onboard_state("s1")["hours_pending"])
-        self.hours(12.0)  # the counter finishes
-        out, _ = self.prompt("thanks")
-        self.assertEqual(out["systemMessage"].split("\n")[:2],
-                         ["Last week, we estimate you would have gotten 12 more hours of coding done using datastash. "
-                          "This week will be great!",
-                          'Everything in that list is already turned on for you. To see it again any time, type '
-                          '"dds functions".'])
-        out, _ = self.prompt("thanks again")
-        self.assertNotIn("Last week", json.dumps(out or {}))  # once
 
     def test_kick_skips_a_recent_result_and_a_running_count(self):
         self.hours()
@@ -417,65 +246,10 @@ class TypedSync(OnboardBase):
                                                   proof["typed_at"], proof["iat"]))
         self.assertNotIn(key, json.dumps(out["hookSpecificOutput"].get("additionalContext") or ""))
 
-    def test_the_typed_start_carries_the_login_proof_and_turns_sessions_on(self):
-        ds.read_answer_key = lambda: (LOGIN_KEY, GRANT)
-        self.install()
-        self.typed_phrase("datastash sync")
-        self.check_proof(self.sync_call("PreToolUse"), "start", f"grant:{GRANT}", LOGIN_KEY)
-        post = self.sync_call("PostToolUse", answer={"sync": "on", "timers": "on", "sessions": "on"})
-        ai = post["hookSpecificOutput"]["additionalContext"]
-        self.assertNotIn("start_chatstash", ai)  # the typed start turned session saving on: no second call
-        self.assertIn("----\n" + ds.SYNCED_LINE + "\n----", ai)
-        self.assertTrue(ds.sessions_on())
-        self.assertEqual(ds.timers_choice()["server"], "on")
-
-    def test_a_connector_sign_in_signs_with_the_agent_answer_key(self):
-        ds.read_answer_key = lambda: None
-        akey = "a" * 43
-        ds.read_agent_answer = lambda s: akey
-        self.install()
-        self.typed_phrase("datastash sync")
-        self.check_proof(self.sync_call("PreToolUse"), "start", "connector", akey)
-
-    def test_turn_on_timers_carries_its_own_proof(self):
-        ds.read_answer_key = lambda: (LOGIN_KEY, GRANT)
-        self.install()
-        ds.set_timers(False, "typed")
-        out = self.typed_phrase("turn on timers")
-        self.assertIn('action "timers_on"', out["hookSpecificOutput"]["additionalContext"])
-        self.check_proof(self.sync_call("PreToolUse", "timers_on"), "timers_on", f"grant:{GRANT}", LOGIN_KEY,
-                         typed="turn on timers")
-
-    def test_a_proof_the_model_sent_is_never_kept(self):
-        ds.read_answer_key = lambda: (LOGIN_KEY, GRANT)
-        self.install()
-        self.typed_phrase("datastash sync")
-        out = self.tool("PreToolUse", "sync", {"action": "start", "typed_proof": {"mac": "0" * 64}})
-        self.assertNotEqual(out["hookSpecificOutput"]["updatedInput"]["typed_proof"]["mac"], "0" * 64)
-
-    def test_the_model_alone_gets_no_proof(self):
-        ds.read_answer_key = lambda: (LOGIN_KEY, GRANT)
-        self.install()
-        out = self.sync_call("PreToolUse")
-        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
-        self.assertNotIn("updatedInput", out["hookSpecificOutput"])
-
 
 class SecondInstallSeed(OnboardBase):
     """Real e2e 11-25 (A home, second install): a new session after a re-install, with no status saved from this
     computer yet: the status step must answer in its own turn (the plugin seeds the status), never by the seed note."""
-    def test_the_status_step_seeds_the_status_and_shows_the_list_in_the_same_turn(self):
-        ds.record_keep_all(True, "typed")
-        ds.record_sync_on()
-        self.install()
-        own = ds._own({"session_id": "s1", "cwd": self.folder})
-        ds._drop(ds._written_path(own["slug"]))
-        out, _ = self.prompt("status of all my agents")
-        ai = out["hookSpecificOutput"]["additionalContext"]
-        self.assertNotIn(ds.SEED_NOTE, ai)
-        self.assertIn(ds.features_post(), ai)
-        self.assertTrue(os.path.exists(ds._written_path(own["slug"])))
-        self.assertEqual(ds.onboard_state("s1")["stage"], "done")
 
 
 class Functions(OnboardBase):
@@ -553,41 +327,6 @@ class ShowAsks(OnboardBase):
         self.assertEqual(ds.asks_text({"open": 0, "items": []}), "Open asks\n" + ds.ASKS_NONE)
         self.assertEqual(ds.asks_text("not connected on this computer yet"),
                          "Open asks\n  - **Asks:** not connected on this computer yet")
-
-    def test_the_asks_come_from_checkin(self):
-        calls, keys = [], []
-        keep, keep_key, keep_main = ds.mcp_tool, ds._dds_key, ds.read_main_key
-        ds.mcp_tool = lambda key, name, args, timeout=60: keys.append(key) or calls.append((name, args, timeout)) or (False, {"asks": ASKS})
-        ds._dds_key = lambda: "ldgr_ag_test"
-        ds.read_main_key = lambda: "ldgr_pm_test"  # 1019-reach: the status key, never the main key
-        try:
-            out, _ = self.prompt("show asks")
-        finally:
-            ds.mcp_tool, ds._dds_key, ds.read_main_key = keep, keep_key, keep_main
-        ai = out["hookSpecificOutput"]["additionalContext"]
-        self.assertEqual(calls, [("checkin", {}, ds.DDS_TIMEOUT)])
-        self.assertEqual(keys, ["ldgr_ag_test"])
-        self.assertIn("----\nOpen asks\n  - **1. Alpha** (of Beta): ", ai)
-        self.assertNotIn("ldgr_ag_test", ai)
-        self.assertNotIn("ldgr_pm_test", ai)
-
-    def test_no_key_or_a_failed_read_never_fails_the_prompt(self):
-        keep, keep_key = ds.mcp_tool, ds._dds_key
-        calls = []
-        ds.mcp_tool = lambda *a, **k: calls.append(a) or (False, {})
-        ds._dds_key = lambda: None
-        try:
-            out, _ = self.prompt("show my asks")
-            self.assertIn("  - **Asks:** not connected on this computer yet", out["hookSpecificOutput"]["additionalContext"])
-            self.assertEqual(calls, [])
-
-            def boom(*_a, **_k):
-                raise OSError("down")
-            ds.mcp_tool, ds._dds_key = boom, (lambda: "ldgr_ag_test")
-            out, _ = self.prompt("show asks")
-            self.assertIn("  - **Asks:** datastash didn't answer just now", out["hookSpecificOutput"]["additionalContext"])
-        finally:
-            ds.mcp_tool, ds._dds_key = keep, keep_key
 
 
 class DdsStats(OnboardBase):

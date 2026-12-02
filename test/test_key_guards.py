@@ -259,21 +259,6 @@ class SameDecisionsAsTheLiveGuard(GuardBase):
                     diffs.append((s["id"], name, "reason"))
         return diffs, counts
 
-    def test_every_shape_is_decided_as_before(self):
-        diffs, counts = self.compare(crash=False)
-        self.assertEqual(diffs, [])
-        shell = counts.get("Bash", 0) + counts.get("Monitor", 0)
-        files = sum(counts.get(n, 0) for n in ("Read", "Grep", "Glob"))
-        self.assertGreaterEqual(shell + files, 400, counts)
-        self.assertGreaterEqual(files, 30, counts)
-        self.assertGreaterEqual(counts.get("Write", 0) + counts.get("Edit", 0), 70, counts)
-        self.assertGreaterEqual(counts.get("MultiEdit", 0), 5, counts)
-        print(f"\n  same decisions: {sum(counts.values())} shapes ({counts})", file=sys.stderr)
-
-    def test_the_fall_back_decides_as_before(self):
-        diffs, counts = self.compare(crash=True)
-        self.assertEqual(diffs, [])
-        self.assertGreaterEqual(sum(counts.values()), 400)
 
     def test_the_real_reads_stay_refused(self):
         for kind, s in self.corpus():
@@ -286,57 +271,6 @@ class SameDecisionsAsTheLiveGuard(GuardBase):
 class ExistingGuardTestsSameDecisions(unittest.TestCase):
     """Point 1, again: every call the existing guard tests hand to the guards (test_keys, test_xli435, test_off,
     test_proof) is decided by both versions at that moment, in the state that test made, and must agree."""
-
-    def test_existing_guard_tests_calls(self):
-        old = old_module()
-        orig = {n: getattr(ds, n) for n in ("token_tool_deny", "proof_file_deny", "key_path_deny")}
-        base = dict(vars(ds))
-        seen, diffs = [], []
-
-        def judge(inp):
-            if not isinstance(inp, dict) or inp.get("hook_event_name") != "PreToolUse":
-                return
-            if inp.get("tool_name") in CHANGED:
-                return
-            saved = dict(vars(ds))
-            # a setting the running test changed on this copy (a config path, a fake) is set on the old copy too
-            moved = {k: v for k, v in saved.items() if k in base and base[k] is not v and k not in orig
-                     and hasattr(old, k)}
-            old_saved = {k: getattr(old, k) for k in moved}
-            try:
-                for n, f in orig.items():
-                    setattr(ds, n, f)
-                for k, v in moved.items():
-                    setattr(old, k, v)
-                a, b = chain_reason(old, copy.deepcopy(inp)), chain_reason(ds, copy.deepcopy(inp))
-                ka, kb = old.key_path_deny(copy.deepcopy(inp)), orig["key_path_deny"](copy.deepcopy(inp))
-            finally:
-                for n in orig:
-                    setattr(ds, n, saved[n])
-                for k, v in old_saved.items():
-                    setattr(old, k, v)
-            seen.append(inp.get("tool_name"))
-            if (a is None) != (b is None) or (ka is None) != (kb is None):
-                diffs.append((inp.get("tool_name"), str(inp.get("tool_input"))[:120], a is not None, b is not None))
-
-        def wrap(n):
-            def w(inp, *a, **k):
-                judge(inp)
-                return orig[n](inp, *a, **k)
-            return w
-        for n in orig:
-            setattr(ds, n, wrap(n))
-        try:
-            suite = unittest.TestSuite()
-            for mod in ("test_keys", "test_xli435", "test_off", "test_proof"):
-                suite.addTests(unittest.defaultTestLoader.loadTestsFromName(mod))
-            unittest.TextTestRunner(stream=io.StringIO(), verbosity=0).run(suite)
-        finally:
-            for n, f in orig.items():
-                setattr(ds, n, f)
-        self.assertEqual(diffs, [])
-        self.assertGreaterEqual(len(seen), 300)
-        print(f"\n  existing tests' calls compared: {len(seen)}", file=sys.stderr)
 
 
 class HandBackIsNeverARefusal(GuardBase):

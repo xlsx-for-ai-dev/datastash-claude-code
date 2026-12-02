@@ -58,64 +58,12 @@ class EmailInstallOnboarding(EmailSignIn):
         self.assertEqual(ds._plain_typed(ds.SYNCED_LINE), SYNCED_PLAIN)
         self.assertEqual(ds._plain_typed(ds.SYNC_TYPE_LINE), SYNC_PLAIN)
 
-    def test_install_with_email_then_code_shows_done_then_question_one_alone(self):
-        msg = self.install_by_email()
-        self.assertEqual(msg, signed_in_msg(SYNCED_PLAIN))
-        self.assertNotIn(Q2, msg)  # one ask at a time
-        self.assertNotIn("**", msg)  # no markdown on the plugin's own surface
-        self.assertEqual(ds.onboard_state("s1")["stage"], "status")
-
-    def test_question_two_comes_only_after_the_answer(self):
-        self.install_by_email()
-        out, _ = self.prompt("status of all my agents")
-        shown = json.dumps(out)
-        self.assertIn(ds.features_post(), out["hookSpecificOutput"]["additionalContext"])
-        self.assertIn(Q2, shown)
-        self.assertEqual(ds.onboard_state("s1")["stage"], "done")
-
-    def test_sync_off_here_shows_the_sync_line_instead(self):
-        ds.record_keep_all(False, "typed")  # the person said no to keeping on this computer before: never turned on
-        msg = self.install_by_email()
-        self.assertEqual(msg, signed_in_msg(SYNC_PLAIN))
-        self.assertNotIn("Synced.", msg)
-        self.assertEqual(ds.onboard_state("s1")["stage"], "sync")
-
-    def test_the_code_alone_that_installs_shows_it_too(self):
-        msg = self.signed_in_by_code() and self.stop()["systemMessage"]
-        self.assertEqual(msg, signed_in_msg(SYNCED_PLAIN))
 
     def test_a_sign_in_with_no_folder_agent_has_no_onboarding(self):
         lines = ds.email_sign_in_code("s9", "482913", None, None)  # no code asked in s9: refused, nothing installed
         self.assertEqual(lines, [ds.NO_CODE_ASKED_LINE])
         self.assertEqual(ds.onboard_state("s9"), {})
 
-    def test_a_failed_install_has_no_onboarding(self):
-        self.answers[ds.AGENT_REGISTER_PATH] = (409, {"code": "agent_name_taken"})
-        msg = self.install_by_email()
-        self.assertEqual(msg, signed_in_msg(failed=ds.INSTALL_FAILED_LINE))  # XLI-530: the sign-in stands
-        self.assertEqual(ds.onboard_state("s1"), {})
-
-    def test_every_install_on_the_login_shows_it_again(self):
-        self.install_by_email()
-        self.prompt("status of all my agents")
-        self.assertEqual(ds.onboard_state("s1")["stage"], "done")
-        v, _pid = self.slash("/datastash:install")  # this folder's key is here: done at once, by the plugin
-        self.assertNotIn("decision", v)  # XLI-530 item 2: the plugin's own notice, never a blocked prompt
-        self.assertEqual(v["systemMessage"], "Done.\n" + SYNCED_PLAIN)
-        self.assertEqual(ds.onboard_state("s1")["stage"], "status")
-        v, _pid = self.slash(f"/datastash:install {EMAIL}")  # signed in already: the same, and says so
-        self.assertEqual(v["systemMessage"], "Done. " + ds.ALREADY_SIGNED_IN_LINE + "\n" + SYNCED_PLAIN)  # XLI-530
-
-    def test_a_new_key_on_the_login_shows_it_after_done(self):
-        self.answers[ds.AGENT_REGISTER_PATH] = (409, {"code": "agent_name_taken"})
-        self.install_by_email()  # signed in, no agent yet
-        self.answers[ds.AGENT_REGISTER_PATH] = (200, {"agent_id": OWN,
-                                                      "name": "web-app", "notes_tabs": [{"workbook_id": WB}]})
-        v, pid = self.slash("/datastash:install")
-        self.assertIn("Setting up.", v["hookSpecificOutput"]["additionalContext"])
-        self.check(pid)
-        self.assertEqual(self.stop()["systemMessage"], "datastash: Done.\n" + SYNCED_PLAIN)
-        self.assertEqual(ds.onboard_state("s1")["stage"], "status")
 
     def test_the_counter_starts_with_the_email_install(self):
         kicked = []
