@@ -27,11 +27,14 @@
 # The sign-in pace and how long a run takes: the server allows 20 selftest sign-ins an hour from this box for all
 # labels together. The runner counts every account sign-in and every emailed code in one ledger (E2E_SIGNIN_LEDGER,
 # default ~/.local/state/datastash-e2e/selftest-signins, shared with test/e2e-real.sh's budget) and waits before one
-# would pass SM_SIGNINS_PER_HOUR (default 18). A whole run needs about 16 (4 lane accounts; codes: lane a 1, b 3, c 3,
-# d 5; more only when a row's product fault asks for extra codes), because rows that need "a signed-in computer" share
-# the lane's one, each with its own new folders. On a clear hour it runs straight through in about 30 to 40 minutes
-# (lanes a and d, nine and seven rows in a row, are the longest); each sign-in already made in the last hour can add a
-# wait until it ages out.
+# would pass SM_SIGNINS_PER_HOUR (default 18). A whole run needs about 14 (4 lane accounts; codes: lane a 1, b 3, c 2,
+# d 4; more only when a row's product fault asks for extra codes; row k's computer then serves the fleet-key row, and
+# row i asks no code for its half that waits on the owner), because rows that need "a signed-in computer" share the
+# lane's one, each with its own new folders. Only sign-ins that went through are counted: a refused account try never
+# uses up the cap. Run time: the four lanes run side by side and the longest (lane a, nine rows) takes about 13 minutes,
+# so the whole list takes about 15 minutes when the server has four free selftest account slots. The server keeps at
+# most 10 live selftest accounts for every harness on this box; with only two free, lanes c and d wait for lanes a and b
+# and the list takes about 26 minutes (12-02 05:20 run). Under 20 minutes needs four free slots at the start.
 #
 # What it reuses from test/e2e-real.sh (helpers copied, as test/e2e-uninstall.sh does): the launcher (the Claude login
 # from E2E_CLAUDE_ENV, env only), the throwaway HOME with the plugin installed by Claude Code's own "claude plugin"
