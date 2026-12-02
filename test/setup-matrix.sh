@@ -1237,7 +1237,7 @@ stale_roots() {  # the roots a killed run of this runner left (its marker names 
     r="${r%/}"; [[ -O "$r" && -f "$r/.setup-matrix-home" ]] || continue
     run="$(cat "$r/.setup-matrix-home")"; [[ "$run" =~ ^sm-[0-9]{8}-[0-9]{6}Z-([0-9]+)$ ]] || continue
     pid="${BASH_REMATCH[1]}"; [[ "$r" == "${ROOT:-}" ]] && continue
-    tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q 'setup-matrix\.sh' && continue
+    { tr '\0' ' ' < "/proc/$pid/cmdline"; } 2>/dev/null | grep -q 'setup-matrix\.sh' && continue
     if drop_root "$r" "$run"; then say "removed the root a killed run left ($run): its sessions, HOMEs and sign-ins"
     else say "the root a killed run left ($run) is NOT removed (it still holds files)"; fi
   done
