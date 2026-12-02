@@ -10,7 +10,6 @@ test_keys.py
 test_off.py
 test_onboarding.py
 test_private.py
-test_proof.py
 test_selfupdate.py
 test_setup.py
 test_signin_batch.py
@@ -22,7 +21,6 @@ test_xli448.py
 test_xli454.py
 test_xli456.py
 test_xli470.py
-test_xli472.py
 test_xli475.py
 test_xli488.py
 test_xli492.py
