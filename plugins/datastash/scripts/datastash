@@ -26215,6 +26215,15 @@ def _datastash_call(inp, name):
     return _trusted_connector(inp, name)
 
 
+def _chat_agent(inp, keyed=True):
+    """The agent whose chat_key this session holds: on the computer's one sign-in (XLI-556) this folder's agent, which
+    has no agent id here; else this session's own keyed agent (_own), or with keyed=False its record (_own_agent)."""
+    a = agent_for(project_of(inp), me=this_session(inp)) if computer_cred() else None
+    if a is not None and a.get("computer") and read_key(a["slug"]) is not None:
+        return a
+    return _own(inp) if keyed else _own_agent(inp)
+
+
 def chat_key_binding(inp, args):
     """PreToolUse of a datastash connector's chat_save: args with chat_key set to the key the plugin holds for this
     session (any chat_key the AI sent is replaced; read now when none is held yet), or None when nothing changes."""
@@ -26224,7 +26233,7 @@ def chat_key_binding(inp, args):
     sid = _sid(inp)
     if not CHAT_SAVE_RE.fullmatch(name) or not sid or not _datastash_call(inp, name):
         return None
-    own = _own(inp)
+    own = _chat_agent(inp)
     if own is None:
         return None
     held = held_chat_key(own["slug"], sid)
@@ -26256,7 +26265,7 @@ def chat_key_hidden(inp):
     sid, tr = _sid(inp), inp.get("tool_response")
     if inp.get("hook_event_name") != "PostToolUse" or not sid or tr is None or not _datastash_call(inp, name):
         return None
-    own = _own_agent(inp)
+    own = _chat_agent(inp, keyed=False)
     held = held_chat_key(own["slug"], sid) if own else None
     if held is None or held not in json.dumps(tr, ensure_ascii=False):
         return None
@@ -26270,7 +26279,7 @@ def chat_key_failed(inp):
     sid = _sid(inp)
     if inp.get("hook_event_name") != "PostToolUseFailure" or not sid or not _datastash_call(inp, name):
         return None
-    own = _own_agent(inp)
+    own = _chat_agent(inp, keyed=False)
     held = held_chat_key(own["slug"], sid) if own else None
     err = inp.get("error")
     if held is None or held not in (err if isinstance(err, str) else json.dumps(err, ensure_ascii=False)):
@@ -26293,7 +26302,7 @@ def chatstash_meta_note(inp):
     st = chatstash_setting(meta.get("datastash_settings")) if isinstance(meta, dict) else None
     if st is None or not sid or not _datastash_call(inp, name):
         return None
-    own = _own_agent(inp)
+    own = _chat_agent(inp, keyed=False)
     if own is None or not read_key(own["slug"]) or _chat_sessions(own["slug"]).get(sid, {}).get("told") == _chat_sig(st):
         return None
     _chat_put(own["slug"], sid, told=_chat_sig(st))

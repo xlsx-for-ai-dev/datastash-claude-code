@@ -35,7 +35,14 @@ OFF_LINE = ("datastash note (chatstash; the person's own setting): chatstash is 
 class ChatBase(Base):
     def setUp(self):
         super().setUp()
-        self.installed()
+        # XLI-556: this folder's agent on the computer's one sign-in (no agent key file any more)
+        from test_email_signin import ACCESS, FILES, GRANT, LOGIN_ANSWER, REFRESH
+        for k in FILES:
+            self.saved.setdefault(k, getattr(ds, k))
+            setattr(ds, k, os.path.join(ds.CONF, os.path.basename(getattr(ds, k))))
+        ds._save_login(REFRESH, ACCESS, 900, LOGIN_ANSWER, GRANT, computer=True)
+        ds.write_private(ds.EMAIL_LOGIN_FILE, json.dumps({"at": 1}))
+        self.slug = ds.agent_for(self.folder)["slug"]
         self.setting, self.issued = dict(OFF), iter([CK, CK2, "c-1111111111111111", "c-2222222222222222"])
         inner = ds.http
 
@@ -49,7 +56,7 @@ class ChatBase(Base):
         ds.http = fake_http
 
     def agent(self):
-        return dict(ds.read_json(ds.conf_path("web-app"), {}), slug="web-app")
+        return ds.agent_for(self.folder)
 
     def tool(self, event, name, tool_input=None, answer=None, sid="s1", via=OWN_TOOL):
         """A call on the plugin's own connector (https://getdatastash.com/mcp), or `via` another server."""
@@ -66,9 +73,9 @@ class ChatBase(Base):
         self.addCleanup(lambda: [setattr(ds, k, v) for k, v in saved.items()])
         ds.catch_up, ds.unannounced, ds.key_works = (lambda *a: True), (lambda a: ([], 0)), (lambda a: None)
         out = {"sid": sid}
-        ds._check_counts(self.agent(), KEY, "web-app", out)
+        ds._check_counts(self.agent(), ds.read_key(self.slug), self.slug, out)
         if shown and out.get("chat_told") is not None:
-            ds.chat_told("web-app", sid, out["chat_told"])
+            ds.chat_told(self.slug, sid, out["chat_told"])
         return out["ctx"]
 
     def listen(self, sid):
@@ -81,7 +88,7 @@ class ChatBase(Base):
         ds.CHATSTASH_FIRST = 0
         lines = []
         try:
-            ds._listen_loop(self.agent(), "web-app", sid, lines.append)
+            ds._listen_loop(self.agent(), self.slug,sid, lines.append)
         except KeyboardInterrupt:
             pass
         return lines
@@ -122,9 +129,9 @@ class Chatstash(ChatBase):
         self.start("s2")
         gets = self.chat_gets()
         self.assertEqual(gets, [ds.CHATSTASH_PATH, ds.CHATSTASH_PATH + "?chat_key=" + CK, ds.CHATSTASH_PATH])
-        self.assertTrue(all(c[2] == KEY for c in self.calls if c[1].startswith(ds.CHATSTASH_PATH)))
-        self.assertEqual((ds.held_chat_key("web-app", "s1"), ds.held_chat_key("web-app", "s2")), (CK, CK2))
-        self.assertEqual(stat.S_IMODE(os.stat(ds.chatkey_path("web-app")).st_mode), 0o600)
+        self.assertTrue(all(isinstance(c[2], ds.ComputerCall) for c in self.calls if c[1].startswith(ds.CHATSTASH_PATH)))
+        self.assertEqual((ds.held_chat_key(self.slug, "s1"), ds.held_chat_key(self.slug, "s2")), (CK, CK2))
+        self.assertEqual(stat.S_IMODE(os.stat(ds.chatkey_path(self.slug)).st_mode), 0o600)
         self.assertIn(ds._fill("{st}/agent-{s}.chatkey", "{s}").replace("{s}", "web-app"),
                       [ds._fill(t, "web-app") for t in ds.AGENT_FILES])  # it goes with the agent
 
@@ -144,7 +151,7 @@ class Chatstash(ChatBase):
     def test_a_chat_save_before_any_key_is_held_reads_one_first(self):
         out = self.tool("PreToolUse", "chat_save", {"user_message": "q", "ai_reply": "a"}, sid="s5")
         self.assertEqual(out["hookSpecificOutput"]["updatedInput"]["chat_key"], CK)
-        self.assertEqual(ds.held_chat_key("web-app", "s5"), CK)
+        self.assertEqual(ds.held_chat_key(self.slug, "s5"), CK)
 
     def test_other_servers_and_other_tools_are_left_alone(self):
         self.start("s1")
@@ -206,14 +213,14 @@ class ReviewFixes(ChatBase):
         self.assertEqual(out["hookSpecificOutput"], {"hookEventName": "PostToolUseFailure",
                                                      "additionalContext": ds.CHAT_KEY_RETIRED})
         self.assertNotIn(CK, json.dumps(out))
-        self.assertIsNone(ds.held_chat_key("web-app", "s1"))
+        self.assertIsNone(ds.held_chat_key(self.slug, "s1"))
         nxt = self.tool("PreToolUse", "chat_save", {"user_message": "q", "ai_reply": "a", "chat_key": CK})
         self.assertEqual(nxt["hookSpecificOutput"]["updatedInput"]["chat_key"], CK2)  # a new key, never the shown one
         self.assertEqual(self.chat_gets()[-1], ds.CHATSTASH_PATH)  # read fresh, not kept with ?chat_key=
         self.assertIsNone(self.hook(ds.cmd_agent_tool, dict(fail, error="busy")))  # no key in the text: nothing
         self.assertIsNone(self.hook(ds.cmd_agent_tool, dict(fail, tool_name="mcp__datastash__chat_save",
                                                             error=f"x {CK2}")))  # a look-alike's text: nothing
-        self.assertEqual(ds.held_chat_key("web-app", "s1"), CK2)
+        self.assertEqual(ds.held_chat_key(self.slug, "s1"), CK2)
 
     def test_item3_a_start_note_that_was_never_shown_is_said_later(self):
         self.setting = dict(ON)
@@ -241,7 +248,7 @@ class ReviewFixes(ChatBase):
         ds.start_beat = ds.start_hello = ds.start_status_refresher = ds.start_map_refresher = lambda *a, **k: None
         ds.CHATSTASH_FIRST = 0
         with self.assertRaises(KeyboardInterrupt):
-            ds._listen_loop(self.agent(), "web-app", "s7", printer)
+            ds._listen_loop(self.agent(), self.slug,"s7", printer)
         self.assertEqual((lines, order), ([ON_LINE], ["said", "told"]))
 
 
