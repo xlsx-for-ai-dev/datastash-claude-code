@@ -1112,8 +1112,9 @@ lane_main() {
   RS="$(date -u +%d%H%M)$LANE"; RESULTS="$LOGDIR/results"; mkdir -p "$RESULTS"
   TARGET_CATALOG="$MARKET"; [[ "$FROM" == local ]] && TARGET_CATALOG="pinned:$TARGET_REF@$TARGET_SHA"
   if [[ "$LANE" == m ]]; then mac_transport; else local_transport
-    TMUXDIR="$(sm new-home "$ROOT" "$RUNID" "$LANE-tmux")" || exit 2; fi
-  trap lane_end EXIT; trap 'exit 130' INT TERM
+    TMUXDIR="$(sm new-home "$ROOT" "$RUNID" "$LANE-tmux")" || exit 2
+    tm new-session -d -s keep "sleep 86400"; fi  # keeps the lane's tmux server (and a code buffer) across a killed session
+  trap lane_end EXIT; trap 'exit 130' INT TERM; trap '' PIPE
   say "lane $LANE: account \"$ACCOUNT\" (made for this run); rows: $*"
   local r; for r in "$@"; do run_row "$r"; done
 }
@@ -1226,7 +1227,7 @@ main_end() {  # always: the root goes (only this run's), then the list of every 
   trap - EXIT
   local rc=0 f left scanrc
   pkill -f "$ROOT/" 2>/dev/null; sleep 1
-  for f in "$ROOT"/*/; do [[ -d "$f" ]] || continue; for h in "$f"*/; do [[ -d "$h" ]] && sm remove-home "$ROOT" "$RUNID" "$h" && say "removed a HOME a stopped lane left: ${h#$ROOT/}"; done; sm remove-home "$ROOT" "$RUNID" "${f%/}" 2>/dev/null; done
+  for f in "$ROOT"/*/; do [[ -d "$f" ]] || continue; for h in "$f"*/; do [[ -d "$h" ]] && sm remove-home "$ROOT" "$RUNID" "$h" 2>/dev/null && say "removed a HOME a stopped lane left: ${h#$ROOT/}"; done; sm remove-home "$ROOT" "$RUNID" "${f%/}" 2>/dev/null; done
   sm remove-root "$ROOT" "$RUNID" && say "the run's root is removed" || { say "the run's root is NOT removed (it still holds files)"; rc=1; }
   left="$(sm leftovers "$T_START" "$LOGDIR" ${PROOF:+"$PROOF"} "$STATE_DIR" "$ROOT" $(ls -d "$REAL_HOME"/trash/*ds-sm-"${ROOT##*ds-sm-}"* 2>/dev/null) $(ls -d /tmp/claude-"$(id -u)"/*ds-sm-"${ROOT##*ds-sm-}"* 2>/dev/null))"
   say "files this run left ($(grep -c . <<<"$left")):"; sed "s#^$REAL_HOME#~#; s/^/    /" <<<"$left"

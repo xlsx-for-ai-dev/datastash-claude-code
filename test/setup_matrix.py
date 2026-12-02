@@ -25,6 +25,7 @@ test/test_setup_matrix.py can test them without a live run.
 Run with python3 -I. Never prints a secret, a code, an email or transcript text.
 """
 import fcntl
+import io
 import json
 import os
 import re
@@ -506,8 +507,8 @@ def main(argv):
     if cmd == "classify":
         print(classify(sys.stdin.read(), a[0] if a else "?"))
         return 0
-    if cmd == "mask":
-        for line in sys.stdin:
+    if cmd == "mask":  # bytes that are not UTF-8 (a cut screen line) never stop the mask: they are replaced
+        for line in io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", errors="replace"):
             sys.stdout.write(mask_line(line))
             sys.stdout.flush()
         return 0
@@ -519,7 +520,7 @@ def main(argv):
         env = dict(env)
         if not sys.stdin.isatty():
             try:
-                env.update(json.loads(sys.stdin.read() or "{}"))
+                env.update(json.loads(sys.stdin.buffer.read().decode("utf-8", "replace") or "{}"))
             except ValueError:
                 pass
     if cmd == "judge" and a:
@@ -530,7 +531,7 @@ def main(argv):
         print(woke(a[0], _parse_snap(env.get("SM_SNAP", ""))))
         return 0
     if cmd == "scan":
-        exact = [] if sys.stdin.isatty() else [l.strip() for l in sys.stdin]
+        exact = [] if sys.stdin.isatty() else [l.strip() for l in sys.stdin.buffer.read().decode("utf-8", "replace").splitlines()]
         found = scan(a, exact)
         for fp, n, kind in found:
             print(f"{fp}:{n}: {kind}")

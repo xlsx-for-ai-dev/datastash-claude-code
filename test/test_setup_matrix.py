@@ -222,6 +222,12 @@ class SecretScan(unittest.TestCase):
             os.utime(os.path.join(d, "old"), (t - 3600, t - 3600))
             self.assertEqual(sm.leftovers(t - 10, [d, os.path.join(d, "missing")]), [os.path.join(d, "new", "a")])
 
+    def test_the_mask_never_stops_on_bytes_that_are_not_utf8(self):
+        r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "setup_matrix.py"), "mask"],
+                           input=b"cut \xe2\x94 line\ncode 123456\n", capture_output=True)
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(r.stdout.decode().splitlines()[1], "code <code>")
+
     def test_the_mask(self):
         line = "typed: dds sync selftest-oauth-x@example.invalid then 123456, key dsfk_" + "b" * 30
         m = sm.mask_line(line)
