@@ -327,7 +327,7 @@ signin_typed() {  # signin_typed <id> <step>: "/datastash:install <test email>",
   idle; type_line "$first"; note_code
   if wait_until "[[ \$(codes_asked $h) -gt $before ]]" 120; then pass "$tag: \"/datastash:install <test email>\" asked datastash for a code"
   else fail "$tag: \"/datastash:install <test email>\" asked for no code"; show_tail; return 1; fi
-  if wait_until 'pane | grep -qF "Check your email for a 6-digit code. Then type just the code here."' 60; then pass "$tag: shown \"Check your email for a 6-digit code. Then type just the code here.\""
+  if wait_until 'flat | grep -qF "Check your email for a 6-digit code. Then type just the code here."' 60; then pass "$tag: shown \"Check your email for a 6-digit code. Then type just the code here.\""
   else fail "$tag: the check-your-email line is not shown"; show_tail; fi
   pane | grep -qF "Asking datastash for a code." && pass "$tag: shown \"Asking datastash for a code.\" first (XLI-488)" \
     || fail "$tag: the \"Asking datastash for a code.\" line is not shown"

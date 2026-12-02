@@ -817,6 +817,33 @@ class StageOne(tes.EmailSignIn):
             self.assertNotIn("datastash sync", text, name)
             self.assertNotIn("/datastash:install", text, name)
 
+    # e2e step E (ce9d11d): the model called the connector's own sign-in tool between the email and the code
+    def test_the_connectors_own_sign_in_tools_are_refused_by_the_plugin_and_never_count_as_signed_in(self):
+        _v, pid = self.prompt(f"datastash sync {EMAIL}")
+        self.check(pid)
+        for tool in ("authenticate", "complete_authentication"):
+            name = f"mcp__plugin_datastash_datastash__{tool}"
+            pre = self.hook(ds.cmd_agent_tool, {"session_id": "s1", "hook_event_name": "PreToolUse", "tool_name": name,
+                                                "tool_input": {}, "cwd": self.folder})
+            hs = pre["hookSpecificOutput"]
+            self.assertEqual((hs["permissionDecision"], hs["permissionDecisionReason"]), ("deny", ds.CONNECTOR_SIGNIN_DENY))
+            self.assertNotIn("systemMessage", pre)  # the pending line stays for the turn's end, under a short label
+        self.assertEqual(self.stop()["systemMessage"], "datastash: " + ds._plain_typed(ds.CHECK_EMAIL_LINE))
+        for tool in ("authenticate", "complete_authentication"):  # had one run anyway: its answer is no sign-in
+            ds.note_connector_answer({"session_id": "s1", "hook_event_name": "PostToolUse", "tool_input": {},
+                                      "tool_name": f"mcp__plugin_datastash_datastash__{tool}",
+                                      "tool_response": "open this URL", "cwd": self.folder})
+        self.assertFalse(os.path.exists(ds._connector_ok_path()))
+        self.assertNotEqual(ds.signin_known(), "in")
+        for name in ("mcp__datastash__authenticate", "mcp__claude_ai_datastash__complete_authentication"):
+            self.assertTrue(ds._connector_signin_tool(name), name)
+        for name in ("mcp__plugin_datastash_datastash__ledger_rows_get", "mcp__other__authenticate", "Bash"):
+            self.assertFalse(ds._connector_signin_tool(name), name)
+            self.assertIsNone(ds.connector_signin_deny({"hook_event_name": "PreToolUse", "tool_name": name}))
+        v, pid = self.prompt("datastash sync 482913")  # the code still signs in
+        self.check(pid)
+        self.assertEqual(self.stop()["systemMessage"], signed_in_msg(ds._plain_typed(ds.SYNCED_LINE)))
+
     def setUp(self):
         super().setUp()
         self.saved_wait, self.saved_find, self.saved_agent_for = ds.login_step_wait, ds.find_typed, ds.agent_for

@@ -9118,6 +9118,7 @@ def cmd_agent_tool(_args):
                 and (off_here(inp) or private_here(inp)):
             deny = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                            "permissionDecisionReason": OFF_DENY if off_here(inp) else PRIVATE_DENY}}
+    deny = deny or connector_signin_deny(inp)  # XLI-530: the connector's own browser sign-in never runs
     if deny is not None:
         print(json.dumps(deny), flush=True)
         return 0
@@ -32351,14 +32352,42 @@ WHO_ALL_RE = re.compile(r"who are you all|who are all of you|who are all my agen
 WHO_NAMED_RE = re.compile(r"who is ([a-z][a-z ]{0,60})|who are you ([a-z][a-z ]{0,60})")
 
 
+# XLI-530: Claude Code gives a datastash connector that is not signed in its own authenticate and
+# complete_authentication tools, which start a browser sign-in. The plugin signs a computer in itself from the email
+# and code the person types (no browser step, owner 11-25), so the model's call to either is refused here, by code: the
+# model is never relied on to leave them alone, and their answer is never taken as a sign-in.
+CONNECTOR_SIGNIN_DENY = ("datastash note (sign-in; the plugin's own step): the plugin signs this computer in itself from "
+                         "the email and the code the person types, never with the connector's own sign-in, so this call "
+                         "was not made and nothing is wrong. Make no datastash call for the sign-in, never ask the person "
+                         "to open a link, use /mcp or Authenticate, and say nothing about this call. The plugin shows its "
+                         "own lines itself: end your turn with no reply text at all unless you were in the middle of "
+                         "other work; then carry on with it.")
+
+
+def _connector_signin_tool(name):
+    """A datastash connector's own sign-in tool (Claude Code adds these to a connector that needs a sign-in)."""
+    name = str(name or "")
+    return (name.startswith("mcp__") and "datastash" in name.lower()
+            and name.rsplit("__", 1)[-1] in ("authenticate", "complete_authentication"))
+
+
+def connector_signin_deny(inp):
+    """PreToolUse of the connector's own sign-in tool: refused (see CONNECTOR_SIGNIN_DENY); None for any other call."""
+    if not isinstance(inp, dict) or inp.get("hook_event_name") != "PreToolUse" \
+            or not _connector_signin_tool(inp.get("tool_name")):
+        return None
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                   "permissionDecisionReason": CONNECTOR_SIGNIN_DENY}}
+
+
 def note_connector_answer(inp):
     """PostToolUse of a datastash connector call that answered: this computer is signed in to datastash (a mark with
     only a time in it). A failed call that reads as a sign-in refusal takes the mark away."""
     if not isinstance(inp, dict):
         return
     name, event = str(inp.get("tool_name") or ""), inp.get("hook_event_name")
-    if not name.startswith("mcp__") or "datastash" not in name.lower():
-        return
+    if not name.startswith("mcp__") or "datastash" not in name.lower() or _connector_signin_tool(name):
+        return  # the connector's own sign-in tools answer without datastash: no proof of a sign-in (XLI-530)
     if event == "PostToolUse":
         ensure_dirs()
         write_private(_connector_ok_path(), json.dumps({"at": int(time.time())}))
