@@ -220,18 +220,59 @@ class Computer(tes.EmailSignIn):
         err = io.StringIO()
         sys_err, sys.stderr = sys.stderr, err
         try:
-            r = ds.computer_listen({"session_id": SID, "cwd": self.folder}, self.folder, ds.this_session({"session_id": SID}))
+            r = ds._listen_start({"session_id": SID, "cwd": self.folder}, None, None)
         finally:
             sys.stderr = sys_err
         self.assertEqual(r, 2)
         self.assertIn("1 new message", err.getvalue())
-        self.assertEqual([p for p, _k in seen], ["/mcp", ds.INBOX_PATH + "?" + urllib.parse.urlencode({"workbook_id": wb})])
+        self.assertEqual(seen[0][0], "/mcp")  # part 2: the agent listener itself (beat, hello) runs on the sign-in
+        self.assertTrue(seen[1][0].startswith(ds.INBOX_PATH + "?" + urllib.parse.urlencode({"workbook_id": wb})), seen[1][0])
         for _p, cred in seen:  # every call: the sign-in with the folder and session, never an agent key
             self.assertIsInstance(cred, ds.ComputerCall)
             self.assertEqual(cred.headers["DDS-Session"], SID)
             self.assertEqual(cred.headers["DDS-Folder"], ds.folder_header_value(os.path.realpath(self.folder)))
         # the same message never wakes the session twice
         self.assertEqual(ds.load_state(dict(ds.computer_agent(self.folder), workbook_id=wb))["announced"], ["7"])
+
+    # --- part 2: the old per-agent path is gone; one agent per folder everywhere
+    def test_no_keyed_setup_anywhere(self):
+        table = ds.command_table()
+        for gone in ("fetch", "link", "auto-name", "fleet-setup", "key-heal"):
+            self.assertNotIn(gone, table)
+        for gone in ("enroll", "self_bind", "login_setup_kick", "computer_listen", "cmd_link", "cmd_fetch", "key_heal",
+                     "_register", "pickup_binding"):
+            self.assertFalse(hasattr(ds, gone), gone)
+        self.signed_in_by_code()
+        before = set(os.listdir(ds.CONF))
+        self.call_api(self.folder)
+        ds.agent_for(self.folder)
+        self.assertEqual(set(os.listdir(ds.CONF)) - before, set())  # no agent file of any kind is written
+
+    def test_one_agent_per_folder_across_session_start_listener_and_dds_api(self):
+        self.signed_in_by_code()
+        other = os.path.join(os.path.dirname(os.path.realpath(self.folder)), "second-folder")
+        os.makedirs(other, exist_ok=True)
+        me = ds.this_session({"session_id": SID})
+        a1, a2 = ds.agent_for(self.folder, me=me), ds.agent_for(other, me=me)
+        self.assertNotEqual(a1["slug"], a2["slug"])  # two folders: two agents
+        self.assertEqual(ds.listen_target(self.folder, me=me)["slug"], a1["slug"])  # the listener's agent
+        self.assertEqual(ds.session_for(self.folder, me=me)["slug"], a1["slug"])  # the session start's agent
+        _m, _p, cred, _b = self.call_api(self.folder)
+        self.assertEqual(cred.headers["DDS-Folder"], ds.folder_header_value(a1["computer"]))  # dds api: the same agent
+        _m, _p, cred2, _b = self.call_api(other)
+        self.assertEqual(cred2.headers["DDS-Folder"], ds.folder_header_value(a2["computer"]))
+        self.assertIsInstance(ds.read_key(a1["slug"]), ds.ComputerCall)
+
+    def test_a_re_sign_in_keeps_the_same_folder_agent(self):
+        self.signed_in_by_code()
+        before = ds.agent_for(self.folder)
+        ds._forget_login()  # signed out (by datastash or dds logout)
+        self.assertIsNone(ds.agent_for(self.folder))  # no sign-in: no agent and no other credential
+        self.stop()  # the first sign-in's turn ends
+        self.signed_in_by_code()
+        after = ds.agent_for(self.folder)
+        self.assertEqual((after["slug"], after["computer"]), (before["slug"], before["computer"]))
+        self.assertIn("previous_refresh_token", self.token_bodies()[-1])  # same computer: datastash keeps its grant
 
 
 class FleetComputer(tfk.FleetKey):
@@ -264,6 +305,17 @@ class FleetComputer(tfk.FleetKey):
         self.assertEqual(len(join), 2)
         self.assertEqual(join[1][3]["previous_refresh_token"], tfk.REFRESH)
         self.assertTrue(ds.computer_cred())
+
+    def test_a_fleet_re_join_keeps_the_same_folder_agent(self):
+        self.hold_key()
+        ds.fleet_join()
+        folder = os.path.realpath(ds.HOME)
+        before = ds.agent_for(folder)
+        ds._forget_login()
+        self.assertIsNone(ds.agent_for(folder))
+        ds.fleet_join()
+        self.assertEqual(ds.agent_for(folder)["slug"], before["slug"])
+        self.assertIsInstance(ds.read_key(before["slug"]), ds.ComputerCall)
 
 
 # Only this file's own tests run here: the inherited ones run in their own files.
