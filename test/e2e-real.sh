@@ -736,6 +736,15 @@ step_R() {  # the owner's install, remove, reinstall gate on computer A (the sha
     && pass "R: after the remove, the folder's next call made a new agent (\"$LA\", a new id; no per-agent key file)" \
     || fail "R: the folder's next call after the remove made no new agent (id before: ${old_id:-none}, after: ${new_id:-none}; key files: \"$(agents_here "$H_A")\")"
   on_account A "$LA" && pass "R: the server lists \"$LA\" again after the reinstall" || fail "R: the server does not list \"$LA\" after the reinstall"
+  # XLI-579 rule 6: negative control: the key-file check can still fail. An empty stand-in per-agent key file, placed where the
+  # plugin's own key_path puts one, must be reported by agents_here; then it goes to the run's trash (never a real key)
+  local standin="standin-$RS" sf; sf="$(ds_py A "m.key_path('$standin')" 2>/dev/null | tail -n 1)"
+  if [[ -n "$sf" && ! -e "$sf" ]] && : > "$sf"; then
+    [[ " $(agents_here "$H_A") " == *" $standin "* ]] && pass "R: negative control: a stand-in per-agent key file is reported by the key-file check" \
+      || fail "R: negative control: the key-file check did not report a stand-in per-agent key file (it could never fail)"
+    mkdir -p "$WORK/trash" && mv "$sf" "$WORK/trash/"
+    [[ -z "$(agents_here "$H_A")" ]] || fail "R: negative control: the stand-in key file is still reported after it was moved away"
+  else fail "R: negative control: could not place a stand-in per-agent key file (plugin key_path: \"${sf:-none}\")"; fi
   step_T
   # R-no (XLI-511): the owner's question word for word; a typed "no" changes nothing
   STEP=R-no; local before after
