@@ -1262,40 +1262,43 @@ def folder_agent_found(here, me=None):
     return aid, reached
 
 
-def _folder_label_path(slug):
-    return os.path.join(STATE, f"folder-label-{slug}.json")
+def _folder_identity_path(slug):
+    return os.path.join(STATE, f"folder-identity-{slug}.json")
 
 
-def _keep_folder_label(here, sid, label):
-    """XLI-605: datastash's label for this folder's agent, kept for this session (the Setup row's key)."""
-    if not (isinstance(sid, str) and sid and isinstance(label, str) and label.strip()):
+def _keep_folder_identity(here, sid, aid, label):
+    """XLI-605: datastash's folder-identity answer for this folder's agent (its id and its current label), kept for this
+    session: the Setup row is keyed by the id; the label is only shown."""
+    if not (isinstance(sid, str) and sid and isinstance(aid, str) and isinstance(label, str) and label.strip()):
         return
     try:
         ensure_dirs()
-        write_private(_folder_label_path(computer_agent(here)["slug"]), json.dumps({"sid": sid, "label": label.strip()}))
+        write_private(_folder_identity_path(computer_agent(here)["slug"]),
+                      json.dumps({"sid": sid, "agent_id": aid.lower(), "label": label.strip()}))
     except OSError:
         pass
 
 
-def folder_label(agent, call):
-    """XLI-605: datastash's label for this folder's agent (agent: a dds_folder_agent record): the one this session
-    already has, else one call (ledger_inbox_read without an inbox names the caller's own). None when it can't be had."""
+def folder_identity(agent):
+    """XLI-605: (this folder's agent's datastash id, its current label) for its Setup row (agent: a dds_folder_agent
+    record): the answer this session already has, else one folder-identity lookup. None when it can't be had (then
+    nothing is written)."""
     sid = agent.get("sid")
-    got = read_json(_folder_label_path(agent["slug"]), {})
-    if isinstance(sid, str) and sid and got.get("sid") == sid and isinstance(got.get("label"), str) and got["label"]:
-        return got["label"]
-    try:
-        is_err, own = mcp_tool(call, "ledger_inbox_read", {"workbook_id": agent["workbook_id"], "limit": 1},
-                               timeout=FOLDER_ID_TIMEOUT)
-    except (ApiError, ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
-        return None
-    if is_err or not isinstance(own, dict) or not isinstance(own.get("inbox"), str) or not own["inbox"].strip():
-        return None
-    _keep_folder_label(agent["computer"], sid, own["inbox"])
-    return own["inbox"].strip()
+    got = read_json(_folder_identity_path(agent["slug"]), {})
+    if isinstance(sid, str) and sid and got.get("sid") == sid and isinstance(got.get("agent_id"), str) \
+            and re.fullmatch(GRANT_ID_RE, got["agent_id"]) and isinstance(got.get("label"), str) and got["label"].strip():
+        return got["agent_id"], got["label"].strip()
+    aid, label, _reached = _folder_identity_lookup(agent["computer"], {"sid": sid, "proc": None})
+    return (aid, label) if aid is not None else None
 
 
 def _folder_agent_lookup(here, me=None):
+    """(this folder's agent's id or None, whether datastash answered): _folder_identity_lookup without the label."""
+    aid, _label, reached = _folder_identity_lookup(here, me)
+    return aid, reached
+
+
+def _folder_identity_lookup(here, me=None):
     """XLI-576: this folder's agent's datastash id on the computer's sign-in, for the person's typed proof (door
     grant:<grant>, signed with the computer's login answer key, as x-live XLI-575 accepts it). XLI-579 fix 1: found only
     by datastash's own folder identity, never by a name the plugin holds or a label: every call here carries this
@@ -1303,28 +1306,28 @@ def _folder_agent_lookup(here, me=None):
     One ledger_agent_list call for the ids; the agent workbook (computer_workbook); one ledger_inbox_read without an
     inbox, whose answer names the caller's own inbox (this folder's agent, as datastash works it out); then each id of
     that name is read back as an inbox, which datastash answers only for the caller's own agent (another agent's inbox
-    is refused). Reads only: nothing is marked. (id, whether datastash answered); the id is None when there is no folder
-    agent here, a call fails, or datastash does not answer for exactly one id: then nothing is signed or changed. A found
-    agent's label is kept for this session (XLI-605: the Setup row's key)."""
+    is refused). Reads only: nothing is marked. (id, its label, whether datastash answered); the id is None when there
+    is no folder agent here, a call fails, or datastash does not answer for exactly one id: then nothing is signed or changed. A found
+    agent's id and label are kept for this session (XLI-605: the Setup row's key and its shown name)."""
     fa = folder_agent_here(here, me)
     if fa is None:
-        return None, False
+        return None, None, False
     sid = me.get("sid") if isinstance(me, dict) else None
     call = ComputerCall(here, sid)
     try:
         is_err, got = mcp_tool(call, "ledger_agent_list", {}, timeout=FOLDER_ID_TIMEOUT)
         if is_err or not isinstance(got.get("agents"), list):
-            return None, True
+            return None, None, True
         live = [(_fold(a["name"]), a["agent_id"].lower()) for a in got["agents"]
                 if isinstance(a, dict) and isinstance(a.get("name"), str) and isinstance(a.get("agent_id"), str)
                 and re.fullmatch(GRANT_ID_RE, a["agent_id"].lower()) and not a.get("switched_off_at")
                 and not a.get("switched_off")]
         wb = computer_workbook(call)
         if wb is None:
-            return None, True
+            return None, None, True
         is_err, own = mcp_tool(call, "ledger_inbox_read", {"workbook_id": wb, "limit": 1}, timeout=FOLDER_ID_TIMEOUT)
         if is_err or not isinstance(own.get("inbox"), str) or not own["inbox"].strip():
-            return None, True
+            return None, None, True
         ours = _fold(own["inbox"])
         found = set()
         for aid in sorted({i for n, i in live if n == ours}):
@@ -1333,13 +1336,14 @@ def _folder_agent_lookup(here, me=None):
             if not is_err and isinstance(back.get("inbox"), str) and _fold(back["inbox"]) == ours:
                 found.add(aid)
     except ApiError:
-        return None, True
+        return None, None, True
     except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
-        return None, False
+        return None, None, False
     if len(found) != 1:
-        return None, True
-    _keep_folder_label(here, sid, own["inbox"])
-    return found.pop(), True
+        return None, None, True
+    aid = found.pop()
+    _keep_folder_identity(here, sid, aid, own["inbox"])
+    return aid, own["inbox"].strip(), True
 
 
 def computer_workbook(call):
@@ -26211,10 +26215,12 @@ def signed_out_setup_rows(rows):
             if not isinstance(old, dict):
                 continue
             row = {k: old.get(k, "") for k in SETUP_COLUMNS}
+            if old.get(SETUP_AGENT_ID):  # XLI-605: a folder agent's row stays keyed by its id
+                row[SETUP_AGENT_ID] = old[SETUP_AGENT_ID]
             row["registered"] = f"signed out {_day_of(c.get('signed_out_at'))} ({_plain_cell(c.get('why'), 60) or 'signed out'})"
             row["next step"] = (f"type dds sync you@email.com on {name}, or dds computer remove {name}")
             row["who does it"] = "the person"
-            if row != {k: old.get(k, "") for k in SETUP_COLUMNS}:
+            if any(row.get(k) != old.get(k, "") for k in SETUP_COLUMNS):
                 out.append(row)
     return out[:50]
 
@@ -33042,6 +33048,7 @@ SETUP_NOTE = "datastash note (setup; the plugin's own steps)"
 SETUP_TAB = "Setup"
 SETUP_COLUMNS = ("agent", "other names", "line", "does", "computer / OS user", "reach", "plugin (installed / running)",
                  "registered", "typed sync", "full-DDS missing", "next step", "who does it", "last checked")
+SETUP_AGENT_ID = "agent id"  # XLI-605: a folder agent's row key (datastash's id for it; its label is the shown "agent")
 SETUP_IDENTITY = ("other names", "line", "does", "computer / OS user", "reach")  # filled only where the row is empty
 def _connector_ok_path():  # {"at": time} of the last datastash connector answer here
     return os.path.join(STATE, "connector-ok.json")
@@ -34132,6 +34139,8 @@ def read_setup_rows(key, workbook_id, timeout=SETUP_ROW_TIMEOUT):
             c = r.get("cells") if isinstance(r, dict) and not r.get("deleted") else None
             if isinstance(c, dict) and isinstance(c.get("agent"), str) and c["agent"].strip():
                 out[c["agent"].strip().casefold()] = {k: c.get(k) for k in SETUP_COLUMNS}
+                if isinstance(c.get(SETUP_AGENT_ID), str) and c[SETUP_AGENT_ID].strip():  # XLI-605: a folder agent's row
+                    out[c["agent"].strip().casefold()][SETUP_AGENT_ID] = c[SETUP_AGENT_ID].strip()
         cursor = body.get("cursor")
         if not body.get("more") or not cursor:
             break
@@ -34193,10 +34202,12 @@ def write_setup_row(agent, here):
     key = dds_key(agent)  # XLI-576: a folder agent's is the computer's sign-in with its folder headers
     if not key:
         return "no_key"
-    if isinstance(agent.get("computer"), str):  # XLI-605: a folder agent's row is keyed by datastash's label for it
-        label = folder_label(agent, key)
-        if label is None:  # never the bare folder name: nothing is written
-            raise ApiError(404, {"error": "no_label", "message": "datastash can't tell this folder's agent right now"})
+    aid = None
+    if isinstance(agent.get("computer"), str):  # XLI-605: a folder agent's row is keyed by its datastash id
+        ident = folder_identity(agent)
+        if ident is None:  # never a label or the bare folder name: nothing is written
+            raise ApiError(404, {"error": "no_identity", "message": "datastash can't tell this folder's agent right now"})
+        aid, label = ident
         agent = dict(agent, name=label)
     rows = read_setup_rows(key, agent["workbook_id"])
     if rows is None:
@@ -34204,19 +34215,31 @@ def write_setup_row(agent, here):
         rows = read_setup_rows(key, agent["workbook_id"]) or {}
     _share_setup_tab(agent, key)
     habits = habit_check(agent, key)  # 1.0.38 (XLI-436): which habits this agent has not used
-    row = merge_setup_row(rows.get(agent["name"].strip().casefold()), setup_row_cells(agent, here, habits=habits))
+    cells = setup_row_cells(agent, here, habits=habits)
+    if aid is None:
+        row = merge_setup_row(rows.get(agent["name"].strip().casefold()), cells)
+    else:  # its own row by id (old bare-name rows are left alone); the label is shown, refreshed on each write
+        old = next((r for r in rows.values() if str(r.get(SETUP_AGENT_ID) or "").strip().lower() == aid), None)
+        row = dict(merge_setup_row(old, cells), agent=agent["name"])
+        row[SETUP_AGENT_ID] = aid
     is_err, body = mcp_tool(key, "ledger_rows_upsert", {"workbook_id": agent["workbook_id"], "tab": SETUP_TAB,
-                                                        "rows": [row], "key": "agent"}, timeout=SETUP_ROW_TIMEOUT)
+                                                        "rows": [row], "key": "agent" if aid is None else SETUP_AGENT_ID},
+                            timeout=SETUP_ROW_TIMEOUT)
     if is_err:
         raise ApiError(400, body if isinstance(body, dict) else {})
+    if aid is not None:
+        rows = {k: r for k, r in rows.items() if str(r.get(SETUP_AGENT_ID) or "").strip().lower() != aid}
     rows[row["agent"].strip().casefold()] = row
     try:  # XLI-419: the rows of this account's signed-out computers' agents say "signed out", when and why
         gone = signed_out_setup_rows(rows)
-        if gone:
+        for by in ("agent", SETUP_AGENT_ID):  # XLI-605: folder agents' rows by their id
+            part = [g for g in gone if bool(g.get(SETUP_AGENT_ID)) == (by == SETUP_AGENT_ID)]
+            if not part:
+                continue
             is_err, _b = mcp_tool(key, "ledger_rows_upsert", {"workbook_id": agent["workbook_id"], "tab": SETUP_TAB,
-                                                              "rows": gone, "key": "agent"}, timeout=SETUP_ROW_TIMEOUT)
+                                                              "rows": part, "key": by}, timeout=SETUP_ROW_TIMEOUT)
             if not is_err:
-                for g in gone:
+                for g in part:
                     rows[g["agent"].strip().casefold()] = g
     except Exception:  # noqa: BLE001  an extra; never the own row's result
         pass

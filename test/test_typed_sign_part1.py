@@ -276,7 +276,8 @@ class OtherTypedActions(FolderBase):
 
 class SameNameFolders(FolderBase):
     """XLI-605: two folders with the same name on one computer each find their own agent (datastash's folder identity)
-    and each keep their own Setup row, keyed by datastash's label for that folder's agent."""
+    and each keep their own Setup row, keyed by that folder agent's datastash id (never a label or name); the current
+    label is only shown in the row, refreshed on each write from the folder-identity answer."""
 
     def setUp(self):
         super().setUp()
@@ -288,42 +289,84 @@ class SameNameFolders(FolderBase):
         self.agents = [{"agent_id": a, "name": n} for a, n in self.labels.items()]
         self.own_by_folder = {ds.folder_header_value(os.path.realpath(self.folder)): FA,
                               ds.folder_header_value(os.path.realpath(self.second)): OTHER}
+        saved = os.environ.get("CLAUDE_CODE_SESSION_ID")
+        self.addCleanup(lambda: os.environ.pop("CLAUDE_CODE_SESSION_ID", None) if saved is None
+                        else os.environ.__setitem__("CLAUDE_CODE_SESSION_ID", saved))
+        self.session("0d0d0d0d-1111-4222-8333-944445555ddd")
 
-    def row_written(self, folder):
+    def session(self, sid):
+        os.environ["CLAUDE_CODE_SESSION_ID"] = sid  # the session's Setup-row writer runs with its session id
+        self.assertEqual(ds.this_session()["sid"], sid)
+        return sid
+
+    def upsert(self, folder):
         start = len(self.mcp_calls("ledger_rows_upsert"))
         self.assertEqual(ds.cmd_setup_row(["--folder", folder]), 0)
         up = self.mcp_calls("ledger_rows_upsert")[start:]
         self.assertTrue(up)
-        return up[0][3]["params"]["arguments"]["rows"][0]
+        return up[0][3]["params"]["arguments"]
+
+    def row_written(self, folder):
+        args = self.upsert(folder)
+        self.assertEqual(args["key"], ds.SETUP_AGENT_ID)  # keyed by the folder agent's id, never its label
+        return args["rows"][0]
 
     def test_two_folders_same_name_each_find_their_own_agent(self):
         self.assertEqual(ds.folder_agent_id(self.folder, {"sid": "s1", "proc": None}), FA)
         self.assertEqual(ds.folder_agent_id(self.second, {"sid": "s2", "proc": None}), OTHER)
 
-    def test_two_folders_same_name_setup_row_each_keyed_by_its_label(self):
+    def test_two_folders_same_name_setup_row_each_keyed_by_its_agent_id(self):
         a, b = self.row_written(self.folder), self.row_written(self.second)
-        self.assertEqual((a["agent"], b["agent"]), (self.labels[FA], self.labels[OTHER]))
+        self.assertEqual((a[ds.SETUP_AGENT_ID], b[ds.SETUP_AGENT_ID]), (FA, OTHER))
+        self.assertEqual((a["agent"], b["agent"]), (self.labels[FA], self.labels[OTHER]))  # the label, shown only
 
-    def test_two_folders_same_name_setup_row_uses_the_label_this_session_already_has(self):
-        sid = "0d0d0d0d-1111-4222-8333-944445555ddd"
-        saved = os.environ.get("CLAUDE_CODE_SESSION_ID")
-        self.addCleanup(lambda: os.environ.pop("CLAUDE_CODE_SESSION_ID", None) if saved is None
-                        else os.environ.__setitem__("CLAUDE_CODE_SESSION_ID", saved))
-        os.environ["CLAUDE_CODE_SESSION_ID"] = sid  # the session's Setup-row writer runs with its session id
-        self.assertEqual(ds.this_session()["sid"], sid)
+    def test_two_folders_same_name_setup_row_relabel_lands_in_the_same_row(self):
+        # one folder: datastash labels its agent "web-app"; the row is written
+        self.agents = [{"agent_id": FA, "name": "web-app"}]
+        first = self.row_written(self.folder)
+        self.assertEqual((first[ds.SETUP_AGENT_ID], first["agent"]), (FA, "web-app"))
+        # a second same-name folder appears: datastash relabels the first folder's agent
+        self.agents = [{"agent_id": a, "name": n} for a, n in self.labels.items()]
+        self.session("0e0e0e0e-1111-4222-8333-944445555eee")
+        again = self.row_written(self.folder)
+        self.assertEqual(again[ds.SETUP_AGENT_ID], FA)  # the same row
+        self.assertEqual(again["agent"], self.labels[FA])  # with the new label
+        other = self.row_written(self.second)
+        self.assertEqual((other[ds.SETUP_AGENT_ID], other["agent"]), (OTHER, self.labels[OTHER]))
+
+    def count_lookups(self):
+        n, base = [], ds._folder_identity_lookup
+        self.addCleanup(setattr, ds, "_folder_identity_lookup", base)
+        ds._folder_identity_lookup = lambda here, me=None: (n.append(here), base(here, me))[1]
+        return n
+
+    def test_two_folders_same_name_setup_row_uses_the_answer_this_session_already_has(self):
+        sid = ds.this_session()["sid"]
         self.assertEqual(ds.folder_agent_id(self.folder, {"sid": sid, "proc": None}), FA)
-        reads = len(self.mcp_calls("ledger_inbox_read"))
+        n, reads = self.count_lookups(), len(self.mcp_calls("ledger_inbox_read"))
         self.assertEqual(self.row_written(self.folder)["agent"], self.labels[FA])
-        self.assertEqual(len(self.mcp_calls("ledger_inbox_read")), reads)  # no extra call: the session's label
+        self.assertEqual(n, [])  # no extra call: the session's own answer
+        self.assertEqual(len(self.mcp_calls("ledger_inbox_read")), reads)
 
-    def test_two_folders_same_name_setup_row_one_call_for_a_label_not_yet_known(self):
-        reads = len(self.mcp_calls("ledger_inbox_read"))
-        self.row_written(self.second)
-        self.assertEqual(len(self.mcp_calls("ledger_inbox_read")) - reads, 1)
+    def test_two_folders_same_name_setup_row_one_lookup_when_the_session_has_no_answer(self):
+        n = self.count_lookups()
+        self.assertEqual(self.row_written(self.second)[ds.SETUP_AGENT_ID], OTHER)
+        self.assertEqual(len(n), 1)
 
-    def test_two_folders_same_name_setup_row_not_written_when_the_label_cant_be_had(self):
+    def test_two_folders_same_name_setup_row_not_written_when_the_agent_cant_be_told(self):
         self.own_by_folder = {}
-        self.own = None  # datastash names no inbox for this folder: no label, so no row (never the bare name)
+        self.own = None  # datastash names no agent for this folder: no id, so no row (never a label or the bare name)
+        self.assertEqual(ds.cmd_setup_row(["--folder", self.folder]), 1)
+        self.assertEqual(self.mcp_calls("ledger_rows_upsert"), [])
+
+    def test_two_folders_same_name_setup_row_not_written_when_datastash_is_unreachable(self):
+        base = ds.http
+
+        def down(method, path, key=None, body=None, form=None, timeout=40, accept=None):
+            if path == ds.MCP_PATH and body["params"]["name"] in ("ledger_agent_list", "ledger_inbox_read"):
+                raise ds.urllib.error.URLError("down")
+            return base(method, path, key, body, form, timeout, accept)
+        ds.http = down
         self.assertEqual(ds.cmd_setup_row(["--folder", self.folder]), 1)
         self.assertEqual(self.mcp_calls("ledger_rows_upsert"), [])
 
