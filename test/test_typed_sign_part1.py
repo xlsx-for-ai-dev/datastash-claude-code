@@ -274,5 +274,110 @@ class OtherTypedActions(FolderBase):
         self.assertEqual(sent[0][3]["instance"], inst)
 
 
+class SameNameFolders(FolderBase):
+    """XLI-605: two folders with the same name on one computer each find their own agent (datastash's folder identity)
+    and each keep their own Setup row, keyed by datastash's label for that folder's agent."""
+
+    def setUp(self):
+        super().setUp()
+        self.answers["/api/v1/agent/tabs"] = (200, {"ok": True})
+        self.second = os.path.join(os.path.dirname(self.folder), "other", "web-app")
+        os.makedirs(self.second)
+        host = ds._device_name()
+        self.labels = {FA: f"web-app{ds.LABEL_JOIN}{host}", OTHER: f"web-app{ds.LABEL_JOIN}{host}{ds.LABEL_JOIN}other"}
+        self.agents = [{"agent_id": a, "name": n} for a, n in self.labels.items()]
+        self.own_by_folder = {ds.folder_header_value(os.path.realpath(self.folder)): FA,
+                              ds.folder_header_value(os.path.realpath(self.second)): OTHER}
+
+    def row_written(self, folder):
+        start = len(self.mcp_calls("ledger_rows_upsert"))
+        self.assertEqual(ds.cmd_setup_row(["--folder", folder]), 0)
+        up = self.mcp_calls("ledger_rows_upsert")[start:]
+        self.assertTrue(up)
+        return up[0][3]["params"]["arguments"]["rows"][0]
+
+    def test_two_folders_same_name_each_find_their_own_agent(self):
+        self.assertEqual(ds.folder_agent_id(self.folder, {"sid": "s1", "proc": None}), FA)
+        self.assertEqual(ds.folder_agent_id(self.second, {"sid": "s2", "proc": None}), OTHER)
+
+    def test_two_folders_same_name_setup_row_each_keyed_by_its_label(self):
+        a, b = self.row_written(self.folder), self.row_written(self.second)
+        self.assertEqual((a["agent"], b["agent"]), (self.labels[FA], self.labels[OTHER]))
+
+    def test_two_folders_same_name_setup_row_uses_the_label_this_session_already_has(self):
+        sid = ds.this_session()["sid"]
+        self.assertEqual(ds.folder_agent_id(self.folder, {"sid": sid, "proc": None}), FA)
+        reads = len(self.mcp_calls("ledger_inbox_read"))
+        self.assertEqual(self.row_written(self.folder)["agent"], self.labels[FA])
+        self.assertEqual(len(self.mcp_calls("ledger_inbox_read")), reads)  # no extra call: the session's label
+
+    def test_two_folders_same_name_setup_row_one_call_for_a_label_not_yet_known(self):
+        reads = len(self.mcp_calls("ledger_inbox_read"))
+        self.row_written(self.second)
+        self.assertEqual(len(self.mcp_calls("ledger_inbox_read")) - reads, 1)
+
+    def test_two_folders_same_name_setup_row_not_written_when_the_label_cant_be_had(self):
+        self.own_by_folder = {}
+        self.own = None  # datastash names no inbox for this folder: no label, so no row (never the bare name)
+        self.assertEqual(ds.cmd_setup_row(["--folder", self.folder]), 1)
+        self.assertEqual(self.mcp_calls("ledger_rows_upsert"), [])
+
+
+class NotFoundWording(FolderBase):
+    """XLI-605 (c): when this folder's agent is not found but datastash answers, the plugin asks once more itself (that
+    call makes the agent); still not found: the setting-up line, never "type it again". A re-locked sign-in: the
+    existing sign-in line. Install EMAIL on a re-locked or revoked sign-in: only the sign-in line."""
+    EMAIL = True
+
+    def setUp(self):
+        super().setUp()
+        self.answers[ds.AGENTS_LIST_PATH] = (200, {"list_id": "list-1", "agents": self.agents})
+
+    def typed(self, prompt):
+        return {"sid": "s1", "pid": "prompt-605-test-1", "prompt": prompt, "typed_at": int(time.time() * 1000)}
+
+    def test_not_found_once_the_plugin_asks_again_and_carries_on(self):
+        made = []
+        base = ds.http
+
+        def http(method, path, key=None, body=None, form=None, timeout=40, accept=None):
+            got = base(method, path, key, body, form, timeout, accept)
+            if path == ds.MCP_PATH and body["params"]["name"] == "ledger_agent_list" and not made:
+                made.append(1)  # datastash made this folder's agent on that first call
+                self.agents.append({"agent_id": FA, "name": "web-app"})
+            return got
+        ds.http = http
+        self.agents = [{"agent_id": OTHER, "name": "api"}]
+        self.assertEqual(ds.folder_agent_id(self.folder, {"sid": "s1", "proc": None}), FA)
+        self.assertEqual(len(self.mcp_calls("ledger_agent_list")), 2)
+
+    def test_still_not_found_dds_name_says_setting_up(self):
+        self.own = None
+        out = ds.folder_typed_step("s1", "dds_name", {"name": "web", "here": self.folder}, self.typed("dds name web"))
+        self.assertEqual(out, [ds.FOLDER_SETTING_UP_LINE])
+        self.assertEqual(ds.FOLDER_SETTING_UP_LINE,
+                         "Setting up this folder now. It will be ready on your next message; nothing to type.")
+
+    def test_still_not_found_install_says_setting_up_never_type_it_again(self):
+        self.own = None
+        self.assertEqual(ds.folder_install_note(self.folder, self.typed("/datastash:install")),
+                         ds.FOLDER_SETTING_UP_LINE)
+
+    def test_a_re_locked_sign_in_install_gets_the_sign_in_line(self):
+        self.own = None
+        self.answers[ds.AGENTS_LIST_PATH] = (403, {"error": "datastash_sync_needed",
+                                                   "message": "This computer is not unlocked for datastash yet."})
+        out = ds.folder_install_note(self.folder, self.typed("/datastash:install"))
+        self.assertIn("dds sync you@email.com", out)
+        self.assertNotIn("again", out)
+
+    def test_install_email_on_a_re_locked_sign_in_shows_only_the_sign_in_line(self):
+        for status, err in ((403, "datastash_sync_needed"), (401, "unauthorized")):
+            self.answers[ds.AGENTS_LIST_PATH] = (status, {"error": err})
+            out = json.dumps(self.slash("/datastash:install pat@example.org")[0])
+            self.assertIn("dds sync you@email.com", out)
+            self.assertNotIn(ds.ALREADY_SIGNED_IN_LINE, out)
+
+
 if __name__ == "__main__":
     unittest.main()
