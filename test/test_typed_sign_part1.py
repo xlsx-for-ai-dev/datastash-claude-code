@@ -305,7 +305,12 @@ class SameNameFolders(FolderBase):
         self.assertEqual((a["agent"], b["agent"]), (self.labels[FA], self.labels[OTHER]))
 
     def test_two_folders_same_name_setup_row_uses_the_label_this_session_already_has(self):
-        sid = ds.this_session()["sid"]
+        sid = "0d0d0d0d-1111-4222-8333-944445555ddd"
+        saved = os.environ.get("CLAUDE_CODE_SESSION_ID")
+        self.addCleanup(lambda: os.environ.pop("CLAUDE_CODE_SESSION_ID", None) if saved is None
+                        else os.environ.__setitem__("CLAUDE_CODE_SESSION_ID", saved))
+        os.environ["CLAUDE_CODE_SESSION_ID"] = sid  # the session's Setup-row writer runs with its session id
+        self.assertEqual(ds.this_session()["sid"], sid)
         self.assertEqual(ds.folder_agent_id(self.folder, {"sid": sid, "proc": None}), FA)
         reads = len(self.mcp_calls("ledger_inbox_read"))
         self.assertEqual(self.row_written(self.folder)["agent"], self.labels[FA])
@@ -331,7 +336,8 @@ class NotFoundWording(FolderBase):
 
     def setUp(self):
         super().setUp()
-        self.answers[ds.AGENTS_LIST_PATH] = (200, {"list_id": "list-1", "agents": self.agents})
+        self.answers[ds.AGENTS_LIST_PATH] = (200, {"list_id": "5e5e5e5e-1111-4222-8333-944445555eee", "agents": [
+            {"agent_id": FA, "name": "web-app", "visibility": "public"}]})
 
     def typed(self, prompt):
         return {"sid": "s1", "pid": "prompt-605-test-1", "prompt": prompt, "typed_at": int(time.time() * 1000)}

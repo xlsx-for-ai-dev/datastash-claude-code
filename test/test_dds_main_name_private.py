@@ -182,7 +182,9 @@ class NameAndPrivate(p2.Base):
             self.calls.clear()
             self.typed_phrase(typed)
             self.assertFalse([c for c in self.calls if c[1] in (ds.AGENTS_NOTE_PATH, ds.AGENT_NAME_PATH)], typed)
-            self.assertIn("could not find this folder's own agent, so nothing was changed", self.outcomes())
+            # XLI-605 (c): asked once more by the plugin itself, then the setting-up line (never "type it again")
+            self.assertIn(ds.FOLDER_SETTING_UP_LINE, self.outcomes())
+            self.assertNotIn("again", self.outcomes())
 
     def test_a_keyed_agents_session_is_unchanged(self):
         saved = ds._own

@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.102**: On the computer's one sign-in, two folders with the same name each keep their own agent and their own Setup row. When a folder's agent is still being set up, datastash says it will be ready on your next message, with nothing to type. **/datastash:install you@email.com** on a sign-in that needs **dds sync** again shows only the sign-in line.
 - **1.0.101**: On the computer's one sign-in: type **dds main** to make this session your main view (it sets up no agent; other sessions in that folder stay its agent). **dds name NEW** names this folder's agent, and **dds private** / **dds public** set it private or public. **/datastash:install** on a computer already signed in says "Already set up." and sets up nothing. **DDS update** works for a folder's agent too.
 - **1.0.100**: Test scripts only; no change for you.
 - **1.0.99**: On the computer's one sign-in, more of what you type in a folder's session counts for that folder's agent: **/datastash:install** (its install note) and **do K** on a lookup offer (the feed is set up as that folder's agent). **/datastash:uninstall**, **dds remove NAME** and **do N** answers stay signed by the computer's sign-in.
