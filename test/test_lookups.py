@@ -22,6 +22,7 @@ import urllib.parse
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_status import Base, ds, WB  # noqa: E402  (the same harness, plugin copy and fixtures)
+from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 HOOK_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 
@@ -148,7 +149,12 @@ class LookupBase(Base):
         return next(int(k) for k, v in view["numbers"].items() if v.get("lookup"))
 
 
-class Counting(LookupBase):
+class Counting(MovedOnComputer, LookupBase):
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_post_tool_use_bash_counts_per_agent_and_stores_only_the_shape",
+        "test_yesterdays_counts_start_over",
+    )
+
     def test_post_tool_use_bash_counts_per_agent_and_stores_only_the_shape(self):
         self.lookups("GH_TOKEN=ghp_" + "q" * 36 + " gh pr view 99 --repo secret-org/hidden-repo", 3)
         self.lookups("linear issue view XLI-77", 1)
@@ -196,7 +202,11 @@ class Counting(LookupBase):
         self.assertEqual((rc, out), (0, ""))
 
 
-class Offer(LookupBase):
+class Offer(MovedOnComputer, LookupBase):
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_ten_is_not_enough_eleven_shows_one_numbered_ask_once",
+    )
+
     def setUp(self):
         super().setUp()
         ds.fetch_status({"slug": "web-app", "workbook_id": WB})

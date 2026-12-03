@@ -28,6 +28,7 @@ sys.path.insert(0, HERE)
 import harness  # noqa: E402
 from test_status import Base, ds, WB  # noqa: E402
 from test_show_asks_answer import AsksBase, KEY, GRANT  # noqa: E402
+from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 NOW = 1_800_000_000.0
 DAY = 86400.0
@@ -299,7 +300,11 @@ class Comment(unittest.TestCase):
         self.assertEqual(made, ["add", ("edit", 1)])
 
 
-class OnOff(AsksBase):
+class OnOff(MovedOnComputer, AsksBase):
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_only_the_whole_typed_phrase_turns_it_on_signed_on_the_login",
+    )
+
     def setUp(self):
         super().setUp()
         ds.write_private(ds.conf_path("web-app"), json.dumps({"name": "web-app", "agent_id": AID, "workbook_id": WB,
@@ -350,8 +355,11 @@ class OnOff(AsksBase):
         self.assertTrue(ds.est_ask_once("sess-b"))
 
 
-class HookOrder(AsksBase):
+class HookOrder(MovedOnComputer, AsksBase):
     """The estimates note comes after every other prompt hook and never takes their place."""
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_the_welcome_back_list_still_shows_on_a_build_list_prompt",
+    )
 
     def setUp(self):
         super().setUp()

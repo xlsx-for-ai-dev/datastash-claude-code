@@ -139,6 +139,26 @@ class Base(unittest.TestCase):
             setattr(ds, k, v)
 
 
+class OnComputerHere:
+    """XLI-584: the listed tests (ON_COMPUTER) run on the computer sign-in fixture (test/computer_fixture.py), with this
+    file's own plugin copy and the real resolver; KEPT_C: class (c), they fail on it and keep this file's fixture."""
+    ON_COMPUTER = KEPT_C = ()
+
+    def setUp(self):
+        super().setUp()
+        own = {"ON_COMPUTER", "KEPT_C"} & set(vars(type(self)))  # checked where the lists are written
+        missing = [n for n in self.ON_COMPUTER + self.KEPT_C if own and not callable(getattr(type(self), n, None))]
+        assert not missing, f"not a test of {type(self).__name__}: {missing}"
+        if self._testMethodName in self.ON_COMPUTER:
+            env = dict(os.environ)  # test_status (the fixture's own import) sets its own folders; this file keeps its own
+            from computer_fixture import on_computer
+            os.environ.clear()
+            os.environ.update(env)
+            self.addCleanup(lambda: (os.environ.clear(), os.environ.update(env)))
+            on_computer(self, name="tester", wb="wb1", drop_keyed="tester", mod=ds)
+            ds.resolve = self.saved["resolve"]
+
+
 class PathAndFraming(Base):
     def test_path_guard(self):
         ok = ["/api/v1/agent/inbox?workbook_id=W", "/api/v1/agent/rows?tab=a..b", "/api/v1/agent/inbox/mark"]
@@ -163,7 +183,12 @@ class PathAndFraming(Base):
         self.assertNotIn("workbook_id", a[0])
 
 
-class Files(Base):
+class Files(OnComputerHere, Base):
+    ON_COMPUTER = (  # XLI-584: on the computer sign-in fixture
+        "test_fetch_refuses_slug_collision_without_force",
+        "test_read_key_refuses_open_mode_and_symlink",
+    )
+
     def setUp(self):
         super().setUp()
         ds.read_key = self.saved["read_key"]
@@ -457,8 +482,17 @@ class Check(Base):
 PERSON = {"workbook_id": "11111111-2222-3333-4444-555555555555", "projects": [TMP]}
 
 
-class PersonSession(Base):
+class PersonSession(OnComputerHere, Base):
     """The person's own session ("datastash main"): a watch across the agent workbook, plain counts and names only."""
+    ON_COMPUTER = (  # XLI-584: on the computer sign-in fixture
+        "test_no_per_sender_pause_for_the_person",
+        "test_reply_and_send_post_as_the_person",
+        "test_session_for_finds_the_person_only_in_a_linked_folder",
+        "test_wake_line_is_plain_counts_and_names_and_hidden_blockers_still_wake",
+    )
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_an_agent_linked_above_the_main_folder_never_takes_it_over",
+    )
 
     def setUp(self):
         super().setUp()
@@ -611,10 +645,21 @@ class PersonSession(Base):
             self.assertIn(f'"{phrase}"', text.split("## The person's phrases")[1], phrase)
 
 
-class MainFolderIdentity(Base):
+class MainFolderIdentity(OnComputerHere, Base):
     """PM rule (review round 3): the "datastash main" folder, or anything inside it (real paths), is ALWAYS the person:
     never an agent and never an agent key, whatever link files or $DATASTASH_AGENT say. Linking an agent there is
     refused; stale links into it are ignored with a one-line note. One resolver answers every path."""
+    ON_COMPUTER = (  # XLI-584: on the computer sign-in fixture
+        "test_agent_linked_to_main_itself",
+        "test_agent_linked_via_a_symlink",
+        "test_api_in_main_uses_no_agent_key",
+        "test_stale_link_file",
+    )
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_agent_folders_still_work",
+        "test_moved_main_folder_keeps_its_marker_and_a_copied_marker_counts_for_nothing",
+        "test_parent_linked_agent",
+    )
 
     def setUp(self):
         super().setUp()
@@ -967,7 +1012,17 @@ class MainBase(Base):
 
 
 
-class MainAnySession(MainBase):
+class MainAnySession(OnComputerHere, MainBase):
+    ON_COMPUTER = (  # XLI-584: on the computer sign-in fixture
+        "test_an_agent_session_can_never_enter_main",
+    )
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_another_session_in_the_same_folder_stays_the_agent",
+        "test_main_in_an_agent_linked_folder_is_that_session_only",
+        "test_session_id_spoofing_names_nothing",
+        "test_the_agent_listener_of_a_session_that_became_main_stops",
+    )
+
     def test_main_in_an_agent_linked_folder_is_that_session_only(self):
         a = self.be("sess-A", (1001, "tA"))
         self.assertEqual(ds.session_for(self.folder, me=a)["slug"], "builder")  # before: the agent
@@ -3535,9 +3590,23 @@ class Parked(BaseException):  # ends a test from a park check (never caught as a
     pass
 
 
-class Xli374(Base):
+class Xli374(OnComputerHere, Base):
     """XLI-374 P1 (rewrite): no 24 h cutoff, a park with no key traffic, once-per-cause notices, the one-agent
     fallback, SessionEnd by session id, the listening heartbeat."""
+    ON_COMPUTER = (  # XLI-584: on the computer sign-in fixture
+        "test_a_fallback_listener_keeps_going_when_this_folder_is_linked_to_it",
+        "test_a_refused_key_goes_on_when_a_session_start_found_it_working",
+    )
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_a_fallback_listener_lets_go_when_the_agent_gets_a_folder_elsewhere",
+        "test_a_fallback_listener_wakes_with_the_agent_named_and_never_marks_the_session",
+        "test_a_parked_listener_s_status_refresher_never_sends_the_dead_key",
+        "test_a_refused_key_goes_on_with_a_new_key_never_the_refused_one",
+        "test_a_refused_key_makes_zero_key_calls_ever",
+        "test_the_fallback_heartbeat_names_no_project",
+        "test_the_fallback_is_used_only_outside_main_and_without_datastash_agent",
+        "test_two_machines_one_agent_the_old_machine_never_takes_the_key_back",
+    )
 
     def setUp(self):
         super().setUp()

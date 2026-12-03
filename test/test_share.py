@@ -19,6 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_status import ds, TMP  # noqa: E402  (the same harness and plugin copy)
 import harness  # noqa: E402
+from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 WB = "0b6a3f9e-1c2d-4e5f-8a9b-0c1d2e3f4a5c"
 OTHER_WB = "0b6a3f9e-1c2d-4e5f-8a9b-0c1d2e3f4a5d"
@@ -79,7 +80,14 @@ class ShareBase(unittest.TestCase):
         return posts[0][3]
 
 
-class Sends(ShareBase):
+class Sends(MovedOnComputer, ShareBase):
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_read_by_default_on_the_agents_own_workbook",
+        "test_repeated_with_equals_form_and_workbook",
+        "test_the_command_table_has_it",
+        "test_write_and_a_comma_list",
+    )
+
     def test_read_by_default_on_the_agents_own_workbook(self):
         code, out, _ = self.share("Setup", "--with", "Builder")
         self.assertEqual(code, 0)
@@ -110,7 +118,11 @@ class Sends(ShareBase):
         self.assertEqual(self.sent()["agents"], ["Builder"])
 
 
-class Refuses(ShareBase):
+class Refuses(MovedOnComputer, ShareBase):
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_not_the_tabs_maker_is_datastashs_refusal_printed_as_data",
+    )
+
     def test_bad_arguments_send_nothing(self):
         for args in ((), ("Setup",), ("Setup", "--with"), ("Setup", "--with", ""), ("Setup", "--with", " , "),
                      ("Setup", "Other", "--with", "Builder"), ("Setup", "--with", "Builder", "--read-write"),

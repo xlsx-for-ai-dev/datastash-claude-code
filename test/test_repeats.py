@@ -21,6 +21,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_status import ds, TMP  # noqa: E402  (the same harness and plugin copy)
 import harness  # noqa: E402
+from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 WB = "0b6a3f9e-1c2d-4e5f-8a9b-0c1d2e3f4a6e"
 KEY = "ldgr_ag_repeatstestkeyrepeatstestkey"
@@ -103,7 +104,14 @@ class Words(unittest.TestCase):
             self.assertIsNone(ds.repeat_action(w), w)
 
 
-class Sends(RepeatBase):
+class Sends(MovedOnComputer, RepeatBase):
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_add_with_either_word_and_an_answer",
+        "test_answer_part_and_remove",
+        "test_plain_repeat_and_repeats_list",
+        "test_show_by_number_or_question_for_one_agent",
+    )
+
     def test_plain_repeat_and_repeats_list(self):
         for word in ("repeat", "repeats", "repaets"):
             self.calls.clear()
@@ -150,7 +158,15 @@ class Sends(RepeatBase):
         self.assertEqual(self.one(), ("POST", PATH + "/remove", {}, {"question": "where are we"}))
 
 
-class Refuses(RepeatBase):
+class Refuses(MovedOnComputer, RepeatBase):
+    COMPUTER = {"name": SLUG, "wb": WB, "drop_keyed": SLUG}
+    ON_COMPUTER = (  # XLI-584: on the computer sign-in fixture
+        "test_a_refusal_is_printed_as_data",
+    )
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_no_agent_here_sends_nothing",
+    )
+
     def test_bad_arguments_send_nothing(self):
         for argv in (("repeat", "add"), ("repeat", "remove"), ("repeat", "answer"), ("repeat", "part", "x", "text"),
                      ("repeat", "answer", "0", "text"), ("repeats", "list", "extra"), ("repeat", "add", "q", "--answer"),

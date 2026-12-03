@@ -17,6 +17,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_status import Base, ds, WB  # noqa: E402  (the same harness, plugin copy and fixtures)
+from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 
 class Server:
@@ -52,7 +53,18 @@ class Server:
         return False, {"ok": True}
 
 
-class DdsTab(Base):
+class DdsTab(MovedOnComputer, Base):
+    ON_COMPUTER = (  # XLI-584: on the computer sign-in fixture
+        "test_adopt_and_decline_go_over_the_rest_row_door_with_the_items_own_check",
+        "test_decline_of_a_setup_item_and_a_decline_with_no_reason_are_refused_before_any_network",
+    )
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_rows_are_the_checklist_A_B_C_with_the_plugin_check_and_never_a_status",
+        "test_session_start_kicks_the_background_write",
+        "test_the_session_note_names_own_open_rows_once_per_change_never_a_persons_step",
+        "test_write_makes_the_tab_once_and_writes_the_rows_in_one_call",
+    )
+
     def setUp(self):
         super().setUp()
         self.srv = Server()

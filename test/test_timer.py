@@ -23,6 +23,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_status import ds, TMP  # noqa: E402  (the same harness and plugin copy)
 import harness  # noqa: E402
+from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 WB = "0b6a3f9e-1c2d-4e5f-8a9b-0c1d2e3f4a5c"
 OTHER_WB = "0b6a3f9e-1c2d-4e5f-8a9b-0c1d2e3f4a5d"
@@ -93,7 +94,16 @@ class TimerBase(unittest.TestCase):
         return body
 
 
-class Sets(TimerBase):
+class Sets(MovedOnComputer, TimerBase):
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_daily_six_am_chicago_with_a_prompt",
+        "test_delays_are_minutes_and_a_zoned_time_is_sent_as_written",
+        "test_hourly_needs_no_zone_and_the_prompt_may_follow_without_dashes",
+        "test_local_time_takes_this_computers_zone_and_flags_in_any_order",
+        "test_offline_a_set_is_kept_with_its_retry_key",
+        "test_the_command_table_has_it",
+    )
+
     def test_daily_six_am_chicago_with_a_prompt(self):
         code, out, _ = self.timer("set", "06:00", "--repeat", "daily", "--tz", "America/Chicago", "--", "Read", "the", "inbox")
         self.assertEqual(code, 0)
@@ -141,7 +151,17 @@ class Sets(TimerBase):
         self.assertEqual(self.one("GET")[1], ds.AGENT_TIMERS_PATH + "?workbook_id=" + WB)
 
 
-class ListsAndDeletes(TimerBase):
+class ListsAndDeletes(MovedOnComputer, TimerBase):
+    COMPUTER = {"name": SLUG, "wb": WB, "drop_keyed": SLUG}
+    ON_COMPUTER = (  # XLI-584: on the computer sign-in fixture
+        "test_not_found_is_printed_as_data_and_exits_1",
+        "test_offline_a_delete_is_never_kept",
+    )
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_delete_is_one_delete_by_id",
+        "test_list_is_one_get_of_the_agents_workbook",
+    )
+
     def test_list_is_one_get_of_the_agents_workbook(self):
         code, out, _ = self.timer("list")
         self.assertEqual(code, 0)
@@ -167,7 +187,17 @@ class ListsAndDeletes(TimerBase):
         self.assertEqual(ds.outbox_entries(SLUG), [])
 
 
-class HelpAndRefusals(TimerBase):
+class HelpAndRefusals(MovedOnComputer, TimerBase):
+    COMPUTER = {"name": SLUG, "wb": WB, "drop_keyed": SLUG}
+    ON_COMPUTER = (  # XLI-584: on the computer sign-in fixture
+        "test_a_refused_set_exits_non_zero",
+    )
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_help_word_as_the_first_prompt_word_without_dashes_sets_the_timer",
+        "test_help_words_in_the_prompt_set_the_timer",
+        "test_main_with_a_help_word_in_the_prompt_sets_the_timer",
+    )
+
     def test_help_makes_no_call_and_no_write(self):
         for args in ((), ("--help",), ("-h",), ("help",), ("set", "--help"), ("list", "-h")):
             code, out, _ = self.timer(*args)

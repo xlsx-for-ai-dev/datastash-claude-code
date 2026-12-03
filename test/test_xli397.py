@@ -28,6 +28,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_status import ds, TMP  # noqa: E402  (the same harness and plugin copy)
 import harness  # noqa: E402
+from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 WB = "0b6a3f9e-1c2d-4e5f-8a9b-0c1d2e3f4a5b"
 KEY = "ldgr_ag_testkeytestkeytestkey"
@@ -161,7 +162,26 @@ class JobsBase(unittest.TestCase):
         ds.write_private(ds._jobs_path("web-app"), json.dumps(st))
 
 
-class Jobs(JobsBase):
+class Jobs(MovedOnComputer, JobsBase):
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_1083s_paths_file_moves_to_the_new_name",
+        "test_a_background_command_is_a_job_until_the_in_flight_list_drops_it",
+        "test_a_crash_mid_job_is_told_as_died_with_its_last_step_once",
+        "test_a_failed_delete_is_tried_again_at_the_next_session_start",
+        "test_a_folder_not_kept_keeps_its_jobs_on_this_computer_too",
+        "test_a_restart_with_one_live_job_and_one_dead_job",
+        "test_a_subagent_start_writes_a_running_job",
+        "test_a_subagent_stop_ends_it_as_finished_with_its_last_step",
+        "test_a_subagents_tool_calls_move_last_seen_and_its_step_at_most_once_a_minute",
+        "test_another_live_sessions_jobs_are_left_out_and_a_finished_mark_ends_one",
+        "test_l3_job_values_are_quoted_escaped_and_framed_as_data",
+        "test_m5_model_words_are_scrubbed_and_capped",
+        "test_no_network_with_keeping_on",
+        "test_the_old_tab_is_deleted_once_in_the_background_with_only_its_name",
+        "test_the_restart_notice_works_with_keeping_off_too",
+        "test_the_session_start_hook_prints_ai_only_context",
+        "test_upgrade_from_1083_sends_no_row_and_drops_the_send_marks",
+    )
     # ---- start
     def test_a_subagent_start_writes_a_running_job(self):
         path = self.sub_file("a11")
@@ -515,8 +535,12 @@ class Jobs(JobsBase):
         self.assertIn('last step: "a\\"b\\\\ c"', text)
 
 
-class ReviewProbes1084(JobsBase):
+class ReviewProbes1084(MovedOnComputer, JobsBase):
     """The reviewers' probes of the 1.0.84 patch (P1-P6), ported: with jobs local only, nothing they look for is sent."""
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_p2_died_mark_never_sends_an_off_period_step",
+        "test_p6_session_start_paths_stay_on_this_computer",
+    )
 
     def blob(self):
         return json.dumps([self.posts, self.tools, self.http_calls])

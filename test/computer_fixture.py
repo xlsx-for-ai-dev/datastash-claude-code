@@ -6,16 +6,14 @@ in place of the keyed-agent fixture (an agent's own key and config saved in the 
 - The folder agent's workbook (ledger_workbook_list's agent_workbook, one call in real use) is `wb` here.
 - Its login answers at datastash (the login's agents list), so the sign-in is live.
 - The folder is named `name`, so the folder agent's label is the name the test's assertions use.
-Used by the install-set tests moved off the keyed fixture; their assertions are unchanged.
+Used by the install-set (XLI-583) and function-set (XLI-584) tests moved off the keyed fixture; their assertions are
+unchanged.
 No network; a throwaway HOME and config folder, enforced by test/harness.py."""
 import os
 
 import harness
-from test_email_signin import ACCESS, FILES, GRANT, LOGIN_ANSWER, REFRESH, ds
-from test_status import TMP, WB
 
 LIST_ID = "c0c0c0c0-1111-4222-8333-444444444444"
-PATCHED = FILES + ("LOGIN_PREVIOUS_FILE", "_keychain_set", "computer_workbook", "computer_cred")
 
 
 class OnComputer:
@@ -27,41 +25,81 @@ class OnComputer:
         return self._testMethodName in self.ON_COMPUTER
 
 
-def computer_sign_in(case, name="web-app", wb=WB, drop_keyed=None, save=True):
+class MovedOnComputer(OnComputer):
+    """XLI-584: the listed tests (ON_COMPUTER) of a function-set class run on the computer sign-in fixture, as COMPUTER
+    (on_computer's arguments: the keyed slug the file's fixture saved, the folder's name and workbook) says. KEPT_C:
+    class (c) tests, which fail on this fixture and stay on the file's own (reported, not fixed). Every listed name must
+    be a test of the class, so a misspelt name can't quietly leave a test on the old fixture (583 review L4)."""
+    KEPT_C = ()
+    COMPUTER = {}
+
+    def setUp(self):
+        super().setUp()
+        own = {"ON_COMPUTER", "KEPT_C"} & set(vars(type(self)))  # checked where the lists are written
+        missing = [n for n in self.ON_COMPUTER + self.KEPT_C if own and not callable(getattr(type(self), n, None))]
+        assert not missing, f"not a test of {type(self).__name__}: {missing}"
+        if self.moved():
+            on_computer(self, **self.COMPUTER)
+
+
+from test_status import TMP, WB, ds  # noqa: E402  (after the classes: test_status imports them once its Base is defined)
+
+
+def on_computer(case, name="web-app", wb=WB, drop_keyed="web-app", mod=None):
+    """computer_sign_in for a function-set test: the keyed agent's "already saved a status" mark goes to the folder
+    agent, and an agent's own key reads as None (only the person's login has a token), so a call that wrongly reads a
+    per-agent key on the folder-agent path is caught (583 review L1). mod: a file's own plugin copy (test_plugin's)."""
+    d = mod or ds
+    wrote = bool(drop_keyed) and os.path.exists(d._written_path(drop_keyed))
+    if not hasattr(case, "folder"):
+        case.folder = harness.tmpdir(case, prefix="computer-", dir=harness.ROOT)
+    agent = computer_sign_in(case, name=name, wb=wb, drop_keyed=drop_keyed, mod=d)
+    if wrote:
+        d.write_private(d._written_path(agent["slug"]), "{}")
+    if isinstance(getattr(case, "saved", None), dict) and "read_key" in case.saved:  # the file's tearDown puts it back
+        keyed = d.read_key
+        d.read_key = lambda s: keyed(s) if d.person_slug(s) else None
+    return agent
+
+
+def computer_sign_in(case, name="web-app", wb=WB, drop_keyed=None, save=True, mod=None):
     """Sign this test's computer in with the computer credential and return its folder agent ({slug, name, workbook_id,
     computer}). `drop_keyed`: a keyed agent's slug the old fixture saved here, moved aside (never deleted). save=False:
     everything but the saved login (the test signs in itself, by the emailed code, which saves it as the computer's)."""
+    d = mod or ds  # XLI-584: the plugin copy to sign in (test_status's, unless a file has its own)
+    from test_email_signin import ACCESS, FILES, GRANT, LOGIN_ANSWER, REFRESH  # here: test_install imports test_status
+    PATCHED = FILES + ("LOGIN_PREVIOUS_FILE", "_keychain_set", "computer_workbook", "computer_cred")
     saved = getattr(case, "saved_files", None)  # EmailSignIn: its own tearDown puts these back
     own = {}
     real_cred = saved.get("computer_cred") if isinstance(saved, dict) else None
     for k in PATCHED:
         if isinstance(saved, dict):
-            saved.setdefault(k, getattr(ds, k))
+            saved.setdefault(k, getattr(d, k))
         else:
-            own[k] = getattr(ds, k)
+            own[k] = getattr(d, k)
     if own:
-        case.addCleanup(lambda: [setattr(ds, k, v) for k, v in own.items()])
+        case.addCleanup(lambda: [setattr(d, k, v) for k, v in own.items()])
     if real_cred is not None:
-        ds.computer_cred = real_cred
+        d.computer_cred = real_cred
     # the sign-in files sit in the config folder, as in real use, when the test has its own; else in a folder of its own
     own_conf = "CONF" in (getattr(case, "saved", None) or {})
-    login_dir = ds.CONF if own_conf else harness.tmpdir(case, prefix="computer-login-", dir=harness.ROOT)
+    login_dir = d.CONF if own_conf else harness.tmpdir(case, prefix="computer-login-", dir=harness.ROOT)
     for k in FILES + ("LOGIN_PREVIOUS_FILE",):
-        setattr(ds, k, os.path.join(login_dir, os.path.basename(getattr(ds, k))))
-    ds._keychain_set = lambda token: False  # the refresh token goes to the mode-600 file
-    ds.computer_workbook = lambda call: wb
-    ds._FOLDER_KEYS.clear()
+        setattr(d, k, os.path.join(login_dir, os.path.basename(getattr(d, k))))
+    d._keychain_set = lambda token: False  # the refresh token goes to the mode-600 file
+    d.computer_workbook = lambda call: wb
+    d._FOLDER_KEYS.clear()
     if drop_keyed:
-        for p in (ds.conf_path(drop_keyed), ds.key_path(drop_keyed)):
+        for p in (d.conf_path(drop_keyed), d.key_path(drop_keyed)):
             if os.path.exists(p):
                 os.replace(p, os.path.join(TMP, f"keyed-{os.path.basename(p)}-{os.getpid()}-{id(case)}"))
     if os.path.basename(case.folder) != name:
         case.folder = os.path.join(harness.tmpdir(case, prefix="computer-", dir=harness.ROOT), name)
         os.makedirs(case.folder)
         os.environ["CLAUDE_PROJECT_DIR"] = case.folder
-        ds.record_consent([case.folder], [])
+        d.record_consent([case.folder], [])
     if isinstance(getattr(case, "answers", None), dict):  # the sign-in is live at datastash (its login's agents list)
-        case.answers.setdefault(ds.AGENTS_LIST_PATH, (200, {"list_id": LIST_ID, "agents": []}))
+        case.answers.setdefault(d.AGENTS_LIST_PATH, (200, {"list_id": LIST_ID, "agents": []}))
     if save:
-        ds._save_login(REFRESH, ACCESS, 900, LOGIN_ANSWER, GRANT, computer=True)
-    return dict(ds.computer_agent(case.folder), workbook_id=wb)
+        d._save_login(REFRESH, ACCESS, 900, LOGIN_ANSWER, GRANT, computer=True)
+    return dict(d.computer_agent(case.folder), workbook_id=wb)

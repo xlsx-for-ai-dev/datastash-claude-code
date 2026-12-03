@@ -40,6 +40,9 @@ from test_install import signed_in_msg  # noqa: E402  XLI-530
 
 class SetupChangedOnce(test_xli428.Recalc):
     """The owner's case from the 1.0.29 review: a project with its own subagents, the estimate run from a subfolder."""
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_told_once_from_a_subfolder",
+    )
 
     def setUp(self):
         super().setUp()

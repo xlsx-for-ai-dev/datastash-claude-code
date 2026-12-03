@@ -32,6 +32,7 @@ from test_status import EXAMPLE, Base, ds  # noqa: E402
 from test_xli515 import STRAY, Base515  # noqa: E402
 from test_install import TOOL  # noqa: E402
 import harness  # noqa: E402
+from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 TMP = harness.CONF
 
@@ -142,8 +143,11 @@ class TightenNow(Base):
         self.assertEqual(self.outcomes(), [])
 
 
-class Reminder(Base):
+class Reminder(MovedOnComputer, Base):
     """Item 4."""
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_the_stop_hook_never_blocks_and_the_next_prompt_carries_it",
+    )
 
     def turn_with_tools(self, sid="sess1"):
         ds.turn_started(sid)
@@ -427,8 +431,15 @@ class FreshNameOnTheConnector(Base):
                                            "tool_name": TOOL + "ledger_agent_key", "tool_input": {"name": "atlas"}}))
 
 
-class ReviewLows(Base):
+class ReviewLows(MovedOnComputer, Base):
     """Item 7."""
+    ON_COMPUTER = (  # XLI-584: on the computer sign-in fixture
+        "test_doctor_and_the_refusal_name_the_same_step",
+        "test_the_key_heal_help_names_the_prompt_hook",
+    )
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_a_mid_session_replacement_is_told_at_the_next_prompt",
+    )
 
     def test_doctor_and_the_refusal_name_the_same_step(self):
         self.assertIn("dds remove {old}", ds.HEAL_AGAIN_STEPS)

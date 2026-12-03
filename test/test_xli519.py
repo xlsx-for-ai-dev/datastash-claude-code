@@ -24,6 +24,7 @@ sys.path.insert(0, HERE)
 import harness  # noqa: E402,F401
 from test_status import ds  # noqa: E402
 from test_show_asks_answer import AsksBase  # noqa: E402
+from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 WB2 = "bbbbbbbb-0000-4000-8000-00000000000b"
 
@@ -64,7 +65,16 @@ def numbers(sid="sess1"):
     return sorted((ds.read_view(sid) or {}).get("numbers") or {}, key=int)
 
 
-class Rules(AsksBase):
+class Rules(MovedOnComputer, AsksBase):
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_a_prompt_after_the_gap_shows_it_once",
+        "test_a_real_start_shows_it",
+        "test_a_resume_after_the_session_ended_uses_the_time_kept_at_its_end",
+        "test_a_resume_shows_it_only_after_the_away_gap",
+        "test_an_agent_session_shows_only_its_own_asks_and_waits_on_the_person",
+        "test_answer_do_and_clear_map_to_exactly_the_items_shown",
+    )
+
     def setUp(self):
         super().setUp()
         self.env.setdefault("CLAUDE_CODE_ENTRYPOINT", os.environ.get("CLAUDE_CODE_ENTRYPOINT"))

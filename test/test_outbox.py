@@ -26,6 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_status import ds, TMP  # noqa: E402  (the same harness and plugin copy)
 import harness  # noqa: E402
+from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 WB = "0b6a3f9e-1c2d-4e5f-8a9b-0c1d2e3f4a5b"
 KEY = "ldgr_ag_testkeytestkeytestkey"
@@ -126,7 +127,19 @@ class Base(unittest.TestCase):
         return len(ds.outbox_entries(SLUG))
 
 
-class DownThenUp(Base):
+class DownThenUp(MovedOnComputer, Base):
+    COMPUTER = {"name": SLUG, "wb": WB, "drop_keyed": SLUG}
+    ON_COMPUTER = (  # XLI-584: on the computer sign-in fixture
+        "test_a_write_datastash_refuses_is_answered_as_before_never_kept",
+    )
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_a_key_or_busy_answer_on_resend_keeps_the_write_in_its_place",
+        "test_a_new_write_while_kept_ones_wait_joins_the_end_of_the_line",
+        "test_every_way_of_not_reaching_datastash_is_kept",
+        "test_the_line_stops_at_a_write_that_cant_go_yet_and_keeps_its_order",
+        "test_writes_are_kept_in_order_then_each_sent_exactly_once_in_order",
+    )
+
     def test_writes_are_kept_in_order_then_each_sent_exactly_once_in_order(self):
         self.fake.down = ds.urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
         for i in range(5):
@@ -222,7 +235,14 @@ class DownThenUp(Base):
         self.assertEqual(self.fake.texts(), ["a"])
 
 
-class Replay(Base):
+class Replay(MovedOnComputer, Base):
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_a_crash_mid_send_resends_with_the_same_key_and_makes_no_second_copy",
+        "test_a_duplicate_key_datastash_refuses_leaves_the_line_and_is_said_once",
+        "test_a_process_killed_after_the_answer_before_the_line_moved_on_sends_once",
+        "test_a_timeout_on_the_first_try_is_kept_with_the_key_already_sent",
+    )
+
     def test_a_crash_mid_send_resends_with_the_same_key_and_makes_no_second_copy(self):
         self.fake.down = ds.urllib.error.URLError("down")
         self.send("only once")
@@ -300,7 +320,12 @@ class Replay(Base):
         self.assertEqual(rs("/api/v1/agent/handoff", {"handoff_id": "h"})["handoff_id"], "h")
 
 
-class TwoSenders(Base):
+class TwoSenders(MovedOnComputer, Base):
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_a_sender_in_another_process_holds_the_line",
+        "test_two_sessions_sending_one_outbox_at_once_send_each_write_once",
+    )
+
     def test_two_sessions_sending_one_outbox_at_once_send_each_write_once(self):
         self.fake.down = ds.urllib.error.URLError("down")
         for i in range(20):
@@ -351,7 +376,13 @@ class TwoSenders(Base):
         self.assertEqual(self.fake.texts(), ["held", "behind it"])
 
 
-class Background(Base):
+class Background(MovedOnComputer, Base):
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_session_start_kicks_one_background_send_and_says_so",
+        "test_status_counts_the_kept_writes",
+        "test_the_listener_sends_the_kept_writes_by_itself",
+    )
+
     def test_the_listener_sends_the_kept_writes_by_itself(self):
         self.fake.down = ds.urllib.error.URLError("down")
         self.send("from the background")
@@ -397,7 +428,13 @@ class Background(Base):
         self.assertIn("kept writes waiting for datastash: 1", out.getvalue())
 
 
-class Reads(Base):
+class Reads(MovedOnComputer, Base):
+    COMPUTER = {"name": SLUG, "wb": WB, "drop_keyed": SLUG}
+    ON_COMPUTER = (  # XLI-584: on the computer sign-in fixture
+        "test_a_read_says_plainly_datastash_cant_be_reached_and_is_never_kept",
+        "test_sign_in_steps_claims_beats_and_checks_are_never_kept",
+    )
+
     def test_a_read_says_plainly_datastash_cant_be_reached_and_is_never_kept(self):
         for e in (ds.urllib.error.URLError(ConnectionRefusedError(111, "refused")), ds.ApiError(502, {}), TimeoutError("t")):
             self.fake.down = e
@@ -426,7 +463,11 @@ class Reads(Base):
         self.assertFalse(ds.outbox_keeps("GET", "/api/v1/agent/rows"))
 
 
-class Guarded(Base):
+class Guarded(MovedOnComputer, Base):
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_the_outbox_is_in_the_guarded_folder",
+    )
+
     def test_the_outbox_is_in_the_guarded_folder(self):
         self.fake.down = ds.urllib.error.URLError("down")
         self.send("private words")
@@ -456,9 +497,16 @@ class Person(Base):
         self.assertTrue(self.fake.applied[0][1]["idempotency_key"].startswith("dso_"))
 
 
-class ProofsAndCleanup(Base):
+class ProofsAndCleanup(MovedOnComputer, Base):
     """1.0.15: a body with a proof or a one-time code is never kept; a pickup is never kept; a removed agent's line goes
     with its other fixed paths; the person's session start line says what is waiting."""
+    COMPUTER = {"name": SLUG, "wb": WB, "drop_keyed": SLUG}
+    ON_COMPUTER = (  # XLI-584: on the computer sign-in fixture
+        "test_a_body_with_a_proof_or_code_fails_plainly_and_is_never_kept",
+    )
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_the_kept_write_holds_no_key",
+    )
 
     def test_a_body_with_a_proof_or_code_fails_plainly_and_is_never_kept(self):
         self.fake.down = ds.urllib.error.URLError("down")

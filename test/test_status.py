@@ -361,7 +361,15 @@ class Phrases(unittest.TestCase):
                   "and needs a fix", "4", ""):
             self.assertIsNone(P(t), t)
 
-class LocalCopy(Base):
+from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture; here: Base is defined)
+
+
+class LocalCopy(MovedOnComputer, Base):
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_door_missing_answers_from_the_copy_at_once",
+        "test_old_copy_is_fetched_once_and_a_failure_shows_the_old_copy_honestly",
+    )
+
     def test_fresh_copy_needs_no_network_and_is_fast(self):
         ds.fetch_status({"slug": "web-app", "workbook_id": WB, "name": "web-app"})
         self.calls.clear()
@@ -420,7 +428,20 @@ class LocalCopy(Base):
             ds.STATUS_REFRESH_SECONDS = old
 
 
-class Write(Base):
+class Write(MovedOnComputer, Base):
+    ON_COMPUTER = (  # XLI-584: on the computer sign-in fixture
+        "test_no_send_while_the_door_is_missing",
+        "test_same_resends_the_last_words",
+    )
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_offline_write_is_sent_again_by_the_listener",
+        "test_project_flag_only_for_this_folders_agent",
+        "test_refusals",
+        "test_second_turn_changes_the_stored_status_and_an_old_sender_steps_aside",
+        "test_the_agents_words_go_up_whole",
+        "test_write_is_local_at_once_and_sent_in_the_background",
+    )
+
     def status_set(self, data, args=("-",)):
         self.spawned.clear()
         rc, out, err = self.run_cmd(ds.cmd_status_set, list(args), stdin=json.dumps(data) if data is not None else "")
@@ -537,7 +558,15 @@ class Write(Base):
         self.assertIn(f"({os.path.basename(second)})", out)
 
 
-class StopHook(Base):
+class StopHook(MovedOnComputer, Base):
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_a_changed_file_or_a_new_ask_is_a_change",
+        "test_asks_once_and_never_loops",
+        "test_never_after_the_persons_install_or_uninstall",
+        "test_never_while_the_door_is_missing",
+        "test_quiet_without_a_material_change",
+    )
+
     def stop(self, active=False, **kw):
         """XLI-518: the reminder is never a Stop hook block; a due one is taken as the next prompt or tool call takes it
         (as "remind" here)."""
@@ -658,10 +687,15 @@ class StopHook(Base):
         self.assertIsNone(self.hook(ds.cmd_status_check, {"session_id": "sess1", "cwd": os.environ["CLAUDE_PROJECT_DIR"]}))
 
 
-class Keeping(Base):
+class Keeping(MovedOnComputer, Base):
     """Addenda 1-4, 9: the typed keep phrase is the yes for this computer's agents; the server's keep value is ignored;
     with keeping off, a status ask goes the ordinary way and ends with the line to type; each session seeds its own
     first status, then the plugin answers itself."""
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_each_session_seeds_its_own_status_then_the_list_is_instant",
+        "test_typed_phrase_turns_keeping_on_for_every_agent_here",
+    )
+
     def setUp(self):
         super().setUp()
         ds.write_private(ds.CONSENT_PATH, json.dumps({"keep": {}, "no": {}}))  # not asked yet
@@ -1111,8 +1145,12 @@ class Morning(Base):
         self.assertNotIn("saved you", "\n".join(out))
 
 
-class AskedRead(Base):
+class AskedRead(MovedOnComputer, Base):
     """XLI-359: only a read someone asked for says asked=1; the background refresh never does."""
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_on_demand_read_says_asked_and_the_refresh_does_not",
+    )
+
     def test_on_demand_read_says_asked_and_the_refresh_does_not(self):
         ds.save_status_cache(WB, [ds.norm_status_row(EXAMPLE[0])], time.time() - 600, merge=False)
         ds.render_status_all(self.folder, ds.this_session())  # stale copy: one live read, asked for
@@ -1153,9 +1191,18 @@ class Refresh(Base):
         self.assertEqual(self.calls, [])
 
 
-class FastAnswer(Base):
+class FastAnswer(MovedOnComputer, Base):
     """XLI-337: with keeping on and this agent's status saved, the prompt hook answers itself from the local copy:
     a block with the list as the shown text (no model turn), no network call."""
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_blocked_answer_still_shows_the_reconnect_line_when_due",
+        "test_door_404_says_not_available_yet_never_sent",
+        "test_full_context_of_n_from_the_local_copy",
+        "test_offline_shows_the_copy_with_its_age",
+        "test_status_of_all_my_agents_is_answered_by_the_plugin",
+        "test_status_of_one_agent",
+    )
+
     def setUp(self):
         super().setUp()
         ds.fetch_status({"slug": "web-app", "workbook_id": WB})
@@ -1526,7 +1573,11 @@ class ProofBytes(unittest.TestCase):
         self.assertEqual([json.loads(x) for x in r.stdout.split("\n") if x], [ds.js_json(s) for s in samples])
 
 
-class StatusOff(Base):
+class StatusOff(MovedOnComputer, Base):
+    ON_COMPUTER = (  # XLI-584: on the computer sign-in fixture
+        "test_nothing_is_sent",
+    )
+
     def setUp(self):
         super().setUp()
         ds.write_private(ds.CONSENT_PATH, json.dumps({"keep": {}, "no": {}}))  # no keep phrase yet
@@ -1562,7 +1613,11 @@ class StatusOff(Base):
         self.assertEqual(self.calls, [])
 
 
-class InstallQuestion(Base):
+class InstallQuestion(MovedOnComputer, Base):
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_the_first_list_asks_once",
+    )
+
     def setUp(self):
         super().setUp()
         ds.fetch_status({"slug": "web-app", "workbook_id": WB})
@@ -1657,10 +1712,19 @@ class TimedRead(Base):
         print(f"\n  timed read (hook process, 30 agents x 5 projects, local copy): {took * 1000:.0f} ms", file=sys.stderr)
 
 
-class DetailsBound(Base):
+class DetailsBound(MovedOnComputer, Base):
     """XLI-339 (EPM 0.3.0 review LOW-1): "full context of N" is one bounded screen (a display bound, not a data cap:
     nothing stored is cut); when there is more it says how much and how to see the rest ("more of N"), a page at a
     time, from this computer's copy only. The status list stays under 2 seconds."""
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_a_short_row_has_no_more_line",
+        "test_full_context_of_n_is_bounded_with_a_more_line",
+        "test_full_context_starts_again_at_the_top",
+        "test_more_of_n_pages_through_everything_once",
+        "test_more_of_n_without_an_earlier_page_starts_at_the_top",
+        "test_status_list_with_2000_cards_stays_under_2_seconds_and_bounded",
+        "test_the_ai_path_is_bounded_and_framed_with_its_own_more",
+    )
     CARDS, RUNNING = 2000, 500
 
     def setUp(self):

@@ -21,6 +21,7 @@ sys.path.insert(0, HERE)
 from test_status import ds  # noqa: E402
 from test_show_asks_answer import AsksBase, KEY, GRANT  # noqa: E402
 from test_xli438 import DdsBase, update  # noqa: E402
+from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 AID = "11111111-aaaa-bbbb-cccc-000000000439"
 
@@ -78,7 +79,11 @@ class Rows(unittest.TestCase):
             self.assertEqual(ds._dds_row({"kind": kind, "what": what, "age": "1 d"}), f"1 d: {what}")
 
 
-class Deliver(AsksBase):
+class Deliver(MovedOnComputer, AsksBase):
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_the_typed_answer_is_signed_on_the_login_and_kept_on_the_account",
+    )
+
     def setUp(self):
         super().setUp()
         ds.write_private(ds.conf_path("web-app"), json.dumps({"name": "web-app", "agent_id": AID, "workbook_id": "wb-1",

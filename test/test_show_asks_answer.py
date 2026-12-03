@@ -19,6 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import harness  # noqa: E402,F401
 from test_status import Base, ds, KEY, GRANT, WB  # noqa: E402
+from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 WB2 = "bbbbbbbb-0000-4000-8000-00000000000b"
 I_P = "cccccccc-0000-4000-8000-000000000001"
@@ -102,7 +103,13 @@ class AnswerFromList(AsksBase):
         self.assertEqual(self.sent(), [])
 
 
-class WelcomeBack(AsksBase):
+class WelcomeBack(MovedOnComputer, AsksBase):
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_first_prompt_after_a_gap_opens_with_the_asks_and_they_answer",
+        "test_no_welcome_in_a_private_folder",
+        "test_session_start_opens_with_the_asks",
+    )
+
     def setUp(self):
         super().setUp()
         for i in self.asks["items"]:  # XLI-519: an agent's session shows only its own asks (this folder's agent)

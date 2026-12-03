@@ -22,6 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_status import ds, TMP  # noqa: E402  (the same harness and plugin copy)
 import harness  # noqa: E402
+from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 WB = "0b6a3f9e-1c2d-4e5f-8a9b-0c1d2e3f4a6c"
 KEY = "ldgr_ag_xli416testkeyxli416testkey"
@@ -94,7 +95,14 @@ class Base(unittest.TestCase):
                 "session_id": "s416", **extra}
 
 
-class HeldCards(Base):
+class HeldCards(MovedOnComputer, Base):
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_agent_call_for_a_held_card_is_refused",
+        "test_branch_names_the_card",
+        "test_edits_refused_while_this_sessions_card_is_held_with_a_short_lived_copy",
+        "test_session_start_says_stop_and_lists_remembered_facts",
+    )
+
     def test_agent_call_for_a_held_card_is_refused(self):
         self.hold("XLI-12")
         out = ds.held_card_deny(self.pre("Agent", {"description": "Build xli-12 server half", "prompt": "go"}))
@@ -151,7 +159,11 @@ class HeldCards(Base):
         self.assertEqual(out["lines"], [])
 
 
-class Remember(Base):
+class Remember(MovedOnComputer, Base):
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_saves_the_fact_with_source_and_date",
+    )
+
     def run_cmd(self, *args):
         with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
             try:

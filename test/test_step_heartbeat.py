@@ -18,13 +18,21 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_status import ds, TMP  # noqa: E402  (the same harness and plugin copy)
 import harness  # noqa: E402
+from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 WB = "0b6a3f9e-1c2d-4e5f-8a9b-0c1d2e3f4a5b"
 KEY = "ldgr_ag_testkeytestkeytestkey"
 SID = "5b6b3ff3-d567-4579-81fc-a8eedc898995"
 
 
-class Heartbeat(unittest.TestCase):
+class Heartbeat(MovedOnComputer, unittest.TestCase):
+    COMPUTER = {"wb": WB}
+    ON_COMPUTER = (  # XLI-584: on the computer sign-in fixture
+        "test_off_until_named_then_at_most_once_a_minute",
+        "test_the_environment_names_the_step",
+        "test_the_run_only_touches_and_never_adds_a_row",
+    )
+
     def setUp(self):
         self.folder = os.path.realpath(harness.tmpdir(self, prefix="proj-", dir=TMP))
         ds.ensure_dirs()

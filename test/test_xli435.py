@@ -31,6 +31,7 @@ sys.path.insert(0, HERE)
 import harness  # noqa: E402
 from test_status import TMP, Base, ds  # noqa: E402  (the same harness, plugin copy and fixtures)
 from test_off import OffBase  # noqa: E402
+from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 ROOT = os.path.join(HERE, "..")
 PLUGIN = os.path.join(ROOT, "plugins", "datastash")
@@ -146,7 +147,11 @@ time.sleep(30)
 """
 
 
-class OneListenerAnswer(Base):
+class OneListenerAnswer(MovedOnComputer, Base):
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_status_doctor_and_self_check_agree_on_an_older_copys_listener",
+    )
+
     def old_copy(self, version="1.0.26"):
         root = os.path.join(harness.tmpdir(self, dir=TMP), "cache", "datastash", "datastash", version)
         os.makedirs(os.path.join(root, ".claude-plugin"))

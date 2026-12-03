@@ -24,12 +24,28 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_chatstash import CK, ON, OFF, ChatBase  # noqa: E402
 from test_install import KEY, OWN_TOOL, ds  # noqa: E402
+from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 SKILL = os.path.join(HERE, "..", "plugins", "datastash", "skills", "datastash-agent", "SKILL.md")
 SAVED = {"saved": True, "message": "Saved. Now give your answer to the person in your reply."}
 
 
-class AutoSave(ChatBase):
+class AutoSave(MovedOnComputer, ChatBase):
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_a_refusal_in_the_tool_answer_is_logged_as_refused_not_saved",
+        "test_a_retry_or_second_hook_never_saves_twice_and_turns_go_up",
+        "test_a_slash_command_entry_is_not_an_exchange",
+        "test_a_turn_with_no_visible_text_saves_nothing",
+        "test_a_typed_message_with_no_answer_yet_is_not_saved",
+        "test_no_choice_here_follows_the_account_setting_this_session_was_told",
+        "test_offline_the_save_waits_in_the_outbox_and_goes_out_once",
+        "test_saves_the_typed_message_and_the_visible_answer_only",
+        "test_stop_starts_the_background_save_and_tells_the_person_once",
+        "test_the_accounts_setting_off_saves_nothing",
+        "test_the_models_own_chat_save_is_refused_for_the_model_only",
+        "test_the_next_prompt_also_starts_it_without_a_line",
+    )
+
     def setUp(self):
         super().setUp()
         self.answers[ds.MCP_PATH] = (200, {"jsonrpc": "2.0", "id": 1, "result": {

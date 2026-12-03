@@ -20,6 +20,7 @@ import uuid
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_status import Base, ds  # noqa: E402  (the same harness, plugin copy and fixtures)
+from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 SKILL = os.path.join(HERE, "..", "plugins", "datastash", "skills", "datastash-agent", "SKILL.md")
 BLOCK = ds.CLEAN_BLOCK
@@ -632,8 +633,13 @@ COORD_HOOK_FORMS = ("datastash heartbeat run x /tmp/y", "datastash --agent api P
                     "datastash listen")
 
 
-class Coordination(OnBase):
+class Coordination(MovedOnComputer, OnBase):
     """1.0.20 (card 8f): the main session's own coordination writes run under clean sessions; nothing else does."""
+    COMPUTER = {"wb": WB}
+    ON_COMPUTER = (  # XLI-584: on the computer sign-in fixture
+        "test_everything_else_stays_refused",
+    )
+
     def call(self, tool, ti, **kw):
         return self.hook(ds.cmd_agent_tool, bash(tool=tool, tool_input=ti, cwd=self.folder, **kw))
 

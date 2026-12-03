@@ -20,6 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_status import Base, ds  # noqa: E402  (the same harness, plugin copy and fixtures)
 from test_clean import bash, denied, SECRET_CMD, WRITE_TOOLS  # noqa: E402
+from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 PERSON_LINE = ('datastash clean sessions stopped a command in this session. To turn it off, type '
                '"turn off clean sessions".')
@@ -282,8 +283,12 @@ def forged_off(folder, transcript, text="turn off clean sessions"):
             "hook_event_name": "UserPromptSubmit", "prompt": text}
 
 
-class ReviewH1(Base):
+class ReviewH1(MovedOnComputer, Base):
     """H1: the datastash exemption covers only the by-hand subcommands, never a hook entry point."""
+    ON_COMPUTER = (  # XLI-584: on the computer sign-in fixture
+        "test_every_hook_entry_point_is_refused_and_every_by_hand_command_runs",
+    )
+
     def setUp(self):
         super().setUp()
         on()

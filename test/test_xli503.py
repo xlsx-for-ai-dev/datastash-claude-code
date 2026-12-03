@@ -21,6 +21,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_status import Base, ds  # noqa: E402
 from test_xli447 import Server  # noqa: E402
+from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 
 class TabServer(Server):
@@ -65,7 +66,29 @@ class Parse(unittest.TestCase):
             self.assertNotEqual(ds.onboard_phrase(t), "implement", t)
 
 
-class Implement(Base):
+class Implement(MovedOnComputer, Base):
+    ON_COMPUTER = (  # XLI-584: on the computer sign-in fixture
+        "test_a_fresh_agent_note_names_every_item",
+        "test_a_line_with_no_person_origin_is_refused",
+        "test_a_made_up_hook_input_is_refused",
+        "test_a_piped_claude_p_line_is_refused",
+        "test_a_typed_line_for_another_session_never_opens_this_one",
+        "test_an_sdk_line_is_refused",
+        "test_claude_p_is_answered_by_the_hook_itself_and_starts_nothing",
+        "test_nothing_undecided_is_one_line",
+        "test_the_agent_running_the_command_itself_is_refused",
+        "test_the_grant_names_the_agent",
+        "test_the_implement_run_gives_b9_its_default_and_the_never_undecided_rule",
+        "test_the_phrase_inside_other_words_opens_nothing",
+        "test_the_run_opens_once",
+    )
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_the_default_decline_reads_plainly_in_the_summary",
+        "test_the_person_only_steps_are_listed_with_what_to_type",
+        "test_the_whole_flow_every_item_gets_a_decision_row_and_a_summary",
+        "test_typed_note_names_this_agents_own_open_items",
+    )
+
     def setUp(self):
         super().setUp()
         self.srv = TabServer()

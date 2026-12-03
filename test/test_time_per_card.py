@@ -26,6 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_status import ds, TMP  # noqa: E402  (the same harness and plugin copy)
 import harness  # noqa: E402
+from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 CANARY = "TPC_CANARY_51ab"
 WB = "0b6a3f9e-1c2d-4e5f-8a9b-0c1d2e3f4a5b"
@@ -610,7 +611,19 @@ class Fold(Base):
         self.assertFalse([n for n, a in self.fake.calls if n == "ledger_rows_delete"])
 
 
-class OptIn(Base):
+class OptIn(MovedOnComputer, Base):
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_a_corrupt_or_odd_settings_file_fails_closed",
+        "test_a_failed_default_set_up_sends_nothing_and_waits_an_hour",
+        "test_a_new_install_gives_on",
+        "test_a_read_error_fails_closed",
+        "test_an_existing_never_chose_install_becomes_on",
+        "test_on_then_the_hooks_start_a_background_send",
+        "test_on_without_the_tabs_changes_nothing",
+        "test_the_off_switch_works",
+        "test_the_saved_card_tab_names_the_per_card_tab",
+    )
+
     def setUp(self):
         super().setUp()
         self.folder = os.path.realpath(harness.tmpdir(self, prefix="proj-", dir=TMP))

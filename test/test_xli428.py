@@ -24,6 +24,7 @@ sys.path.insert(0, HERE)
 import harness  # noqa: E402,F401
 from test_status import Base, ds, WB  # noqa: E402
 from test_show_asks_answer import AsksBase  # noqa: E402
+from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 DAY = 86400.0
 AID = "11111111-aaaa-bbbb-cccc-0000000004a8"
@@ -218,8 +219,13 @@ class RecalcMath(Base):
         self.assertEqual(ds.EST_SETUP_CHANGED, "Your setup changed. Type **DDS estimate recalc** to start estimates fresh.")
 
 
-class Recalc(AsksBase):
+class Recalc(MovedOnComputer, AsksBase):
     """The typed phrase goes through the same typed checker as every other person phrase."""
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_a_setup_change_is_told_once",
+        "test_only_the_persons_typed_phrase_starts_fresh",
+        "test_since_a_date",
+    )
 
     def setUp(self):
         super().setUp()

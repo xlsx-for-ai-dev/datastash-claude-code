@@ -18,13 +18,20 @@ from contextlib import redirect_stdout
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_status import Base, ds  # noqa: E402
+from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 SID = "aaaaaaaa-1111-2222-3333-444444444444"
 SID2 = "bbbbbbbb-1111-2222-3333-444444444444"
 TOOL = "mcp__plugin_datastash_datastash__"
 
 
-class First(Base):
+class First(MovedOnComputer, Base):
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_a_made_tab_gets_the_export_pointer_and_is_not_counted_as_a_nudge",
+        "test_hooks_print_model_only_context_and_never_block",
+        "test_once_per_topic_per_session_and_counts_followed",
+    )
+
     def inp(self, ev, sid=SID, **kw):
         return dict({"hook_event_name": ev, "session_id": sid, "cwd": self.folder}, **kw)
 
