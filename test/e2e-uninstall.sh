@@ -63,6 +63,9 @@ UNINSTALL_QQ='Do you want to delete everything for all of your agents? If you ju
 XPATH=""
 RUN="dsunin-$$"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ds-e2e-uninstall.XXXXXX")"
+stop_run_listeners() {  # XLI-606: stop only THIS run's own inbox listeners (python3 .../scripts/datastash listen under this run's unique "$WORK/"), before any remove: a running listener makes its folder an agent again after "dds remove"
+  pkill -f "$WORK/.*scripts/datastash listen" 2>/dev/null; sleep 1; pkill -9 -f "$WORK/.*scripts/datastash listen" 2>/dev/null
+}
 FAILS=0 T="" N=0 CLEANED=0 SIGNED=""
 RESULTS=()
 
@@ -576,6 +579,7 @@ step_F() {  # a fresh install on the same HOME after the uninstall, on the share
   # cleanup (as test/e2e-real.sh Z, PM ruling 12-02): every remove typed from one cleanup folder "e2e-cleanup" in the run's
   # scratch dir, never from an agent's own folder (a call from a folder makes that folder's agent, so it would come back)
   local n names=() dir="$WORK/X/e2e-cleanup" form=datastash all
+  stop_run_listeners
   trust_folder "$H_X" "$dir"
   start X "$dir" || return 1
   mapfile -t names < <(run_names X)

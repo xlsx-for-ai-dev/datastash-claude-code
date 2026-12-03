@@ -110,6 +110,9 @@ UNINSTALL_QQ='Do you want to delete everything for all of your agents? If you ju
 TAB_C="e2ec$(date -u +%m%d%H%M%S)" TAB_D="e2ed$(date -u +%m%d%H%M%S)"
 RUN="dsreal-$$"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ds-e2e-real.XXXXXX")"
+stop_run_listeners() {  # XLI-606: stop only THIS run's own inbox listeners (python3 .../scripts/datastash listen under this run's unique "$WORK/"), before any remove: a running listener makes its folder an agent again after "dds remove"
+  pkill -f "$WORK/.*scripts/datastash listen" 2>/dev/null; sleep 1; pkill -9 -f "$WORK/.*scripts/datastash listen" 2>/dev/null
+}
 FAILS=0 T="" N=0 CLEANED=0 SIGNED="" TABS_DROPPED=0
 RESULTS=()
 
@@ -837,6 +840,7 @@ cleanup_agents() {  # cleanup_agents <id> <label>: this run's agents out of the 
   # XLI-556: a folder agent is removed only from its own computer, so B's " · e2e-desktop-b" labels go first, typed on B
   # (when B signed in), then everything else of this run's (plain names and A's labels) on computer $id
   local id="$1" label="${2:-Z}"; STEP=Z; form=datastash
+  stop_run_listeners
   if [[ "$id" != B && " $SIGNED " == *" B "* && -n "$(run_names B " · e2e-desktop-b")" ]]; then remove_on B "$label" " · e2e-desktop-b"; fi
   remove_on "$id" "$label" ""
   CLEANED=1

@@ -24,6 +24,9 @@ MODEL_ARGS=()
 REAL_HOME="$HOME"
 T="ds503-$$"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ds-e2e-503.XXXXXX")"
+stop_run_listeners() {  # XLI-606: stop only THIS run's own inbox listeners (python3 .../scripts/datastash listen under this run's unique "$WORK/"), before any remove: a running listener makes its folder an agent again after "dds remove"
+  pkill -f "$WORK/.*scripts/datastash listen" 2>/dev/null; sleep 1; pkill -9 -f "$WORK/.*scripts/datastash listen" 2>/dev/null
+}
 FAILS=0
 
 say() { printf '[%s] %s\n' "$(date -u +%H:%M:%SZ)" "$*"; }
@@ -179,6 +182,7 @@ flat | grep -qF "Adopted:" && pass "summary: Adopted group shown" || fail "summa
 # cleanup: the test account back at rest
 idle 120
 # (XLI-511, 1.0.79: the uninstall's yes deletes the whole test account; only this run's agents go, by name)
+stop_run_listeners
 for m in $(ls "$h"/.config/datastash/ 2>/dev/null | sed -n 's/^agent-\(.*\)\.key$/\1/p'); do
   type_line "datastash remove $m"
   wait_until "flat | tr -d '*' | grep -qF -e '$m is removed from datastash.' -e '\"$m\" is removed from datastash.'" 120 && say "cleanup: $m removed" || say "cleanup: no removed line for $m"
