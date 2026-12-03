@@ -1,24 +1,30 @@
 #!/usr/bin/env bash
-# e2e-subfolder-agent.sh (XLI-515): the 12-01 case, typed into a real interactive Claude Code on a throwaway HOME. An
-# agent login (a server login, no desktop) whose agent is the home folder's; a session in a folder under it (~/x) signs
-# in by emailed code. Before 1.0.86 the session start and the sign-in registered a NEW agent named after the folder
-# ("x"), got its key and linked ~/x to it, and the Stop hook told the session "this folder has no datastash agent ...
-# Type /datastash:install". Steps:
-#   1. a session in the home folder: datastash sync EMAIL, datastash sync CODE: the home folder's agent (named as the
-#      login, a new name every run) is set up with its key on this computer.
-#   2. a NEW session in ~/x (a plain folder, no link of its own): its session start, then datastash sync EMAIL again
-#      (the incident), then one ordinary turn (its end runs the Stop hook). XLI-530 (1.0.94) item 1: the sign-in typed
-#      again with the same email changes nothing: no code, and the one line "Already signed in as <agent> on <computer>.
-#      Nothing changed; nothing more to do."
-# PASS when, after step 2: the computer holds exactly one agent (the home folder's; no "x" or any other), doctor run in
-# ~/x says the folder is that agent, and no hook line said "this folder has no datastash agent" or 0.9.x. The code is
-# read through datastash's selftest door for the selftest test account (as test/e2e-email-timing.sh; never printed).
+# e2e-subfolder-agent.sh (XLI-515; XLI-556 one sign-in per computer): the 12-01 case, typed into a real interactive
+# Claude Code on a throwaway HOME. An agent login (a server login, no desktop) signs in by emailed code in its home folder;
+# then a session in a folder under it (~/x, a plain folder, not a git repo) types the sign-in again. Before 1.0.86 that
+# registered a NEW keyed agent "x" and the Stop hook said "this folder has no datastash agent ... Type /datastash:install".
+# XLI-556 (1.0.97) rules: the computer has one sign-in and no per-agent key files; each folder is one agent on it, made
+# by datastash on first use (inside a git repo the repo root; else the session's exact start folder, so the plain ~/x is
+# its own folder agent "x"); names are labels ("x · COMPUTER" when shared), never "-2". Steps:
+#   1. a session in the home folder: datastash sync EMAIL, datastash sync CODE: the computer is signed in (the email
+#      sign-in and the computer sign-in recorded, no per-agent key file); doctor there says the folder is its folder
+#      agent (named as the login, a new name every run) and the server lists that agent.
+#   2. a NEW session in ~/x: its session start, then datastash sync EMAIL again (the incident), then one ordinary turn
+#      (its end runs the Stop hook). XLI-530 (1.0.94) item 1: the sign-in typed again with the same email changes
+#      nothing: no code, and the one line "Already signed in on <computer>. Nothing changed; nothing more to do." (on
+#      the computer sign-in no keyed agent is named).
+# PASS when, after step 2: still no per-agent key file and the sign-in records kept; the server lists the home folder's
+# agent once and at most one new agent for ~/x ("x" or its label; never a second one); doctor run in ~/x says the
+# folder is "x" (its folder agent); no hook line said "this folder has no datastash agent" or 0.9.x. The code is read
+# through datastash's selftest door for the selftest test account (as test/e2e-email-timing.sh; never printed).
 # The throwaway HOME's datastash folder is set with DATASTASH_CONFIG_DIR (inside that HOME).
 # Options: E2E_REF (git ref of this repo to install; default: the working tree; E2E_REF=v1.0.85 shows the old FAIL),
 #   E2E_CLAUDE_ENV (default /home/xpm/handover/claude-e2e.env), E2E_SELFTEST_SECRET_FILE (default
 #   /home/xpm/handover/selftest-oauth.secret), E2E_ACCOUNT (default plugin-e2e).
-# Exit 0 PASS, 1 FAIL, 2 can't run here. Cleanup: every agent this run made is removed with the typed "datastash remove
-# NAME" (the test account back at rest), tmux sessions end, the throwaway HOME goes to ~/trash.
+# Exit 0 PASS, 1 FAIL, 2 can't run here. Cleanup, pass or fail (as test/e2e-real.sh Z): every agent this run made is
+# removed with a typed "datastash remove NAME", each typed from one cleanup folder "e2e-cleanup" in the run's scratch
+# dir; then the server's list must hold none of this run's agents (only this run's cleanup agent may stay); tmux
+# sessions end, the throwaway HOME goes to ~/trash.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/.." && pwd)"
@@ -151,40 +157,116 @@ sign_in() {  # sign_in <label>: the person's two typed lines; 0 when the plugin 
   return 0
 }
 sign_in_again() {  # sign_in_again <label>: XLI-530 item 1: the same email typed again on this signed-in computer
-  local line="says: datastash: Already signed in as $LOGIN on $COMPUTER. Nothing changed; nothing more to do." n0
+  # XLI-556: on the computer sign-in no keyed agent is named here (_guard_head: agent_for is None), so the line is
+  # "Already signed in on COMPUTER."
+  local line="says: datastash: Already signed in on $COMPUTER. Nothing changed; nothing more to do." n0
   n0="$(count "$line")"
   type_line "datastash sync $EMAIL"
-  if wait_until '[[ "$(count "'"$line"'")" -gt '"$n0"' ]]' 180; then pass "$1: shown \"Already signed in as $LOGIN on $COMPUTER. Nothing changed; nothing more to do.\""
+  if wait_until '[[ "$(count "'"$line"'")" -gt '"$n0"' ]]' 180; then pass "$1: shown \"Already signed in on $COMPUTER. Nothing changed; nothing more to do.\""
   else fail "$1: the Already signed in line is not shown"; show_tail; return 1; fi
   flat | grep -qF "Check your email for a 6-digit code" && { fail "$1: a code was asked for"; return 1; }
   pass "$1: no code asked for"
   return 0
 }
-agents_here() { ls "$DS" 2>/dev/null | sed -n 's/^agent-\(.*\)\.key$/\1/p' | sort | tr '\n' ' ' | sed 's/ $//'; }
-remove_all() {  # the test account back at rest: every agent this run made, one typed "datastash remove NAME" each
-  [[ -e "$DS/login.email.json" ]] || return 0
-  local m
-  for m in $(agents_here); do
+PLUGIN="$CAT/plugins/datastash/scripts/datastash"
+dsx() {  # dsx <folder> ARGS...: the plugin's datastash command, run in that folder on this throwaway HOME
+  local d="$1"; shift
+  (cd "$d" && timeout 120 env -i PATH="$CLEAN_PATH" HOME="$H" USER="$LOGIN" LOGNAME="$LOGIN" DATASTASH_CONFIG_DIR="$DS" \
+    CLAUDE_PROJECT_DIR="$d" python3 "$PLUGIN" "$@" 2>&1)
+}
+dspy() {  # dspy <folder> <python expression over m>: a value from the plugin's own code, in that folder on this HOME
+  (cd "$1" && timeout 60 env -i PATH="$CLEAN_PATH" HOME="$H" USER="$LOGIN" LOGNAME="$LOGIN" DATASTASH_CONFIG_DIR="$DS" \
+    CLAUDE_PROJECT_DIR="$1" python3 -I - "$PLUGIN" "$2" 2>/dev/null <<'PY'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("dsm", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("dsm", loader))
+loader.exec_module(m)
+print(eval(sys.argv[2]))
+PY
+  ) | tail -n 1
+}
+key_files() {  # the per-agent key files' names in this HOME's datastash folder, read by the plugin's own code ("[]": none)
+  dspy "$H" 'm.json.dumps(sorted(n for n in (m.os.listdir(m.CONF) if m.os.path.isdir(m.CONF) else []) if m.re.fullmatch(r"agent-.+[.]key", n)))'
+}
+signin_kept() {  # signin_kept <folder> <name>: XLI-556, in the plugin's own words: no per-agent key here ("datastash
+  # status": "no linked agents on this machine", and no per-agent key file); the email sign-in and the computer sign-in
+  # recorded; doctor in that folder: signed in, and the folder is "<name>", its folder agent on the computer's sign-in
+  local st doc
+  st="$(dsx "$1" status)"; doc="$(dsx "$1" doctor)"
+  grep -qx "no linked agents on this machine" <<<"$st" || { say "  status: $(head -n 2 <<<"$st" | tr '\n' ' ')"; return 1; }
+  [[ "$(key_files)" == "[]" ]] || { say "  per-agent key files: $(key_files)"; return 1; }
+  [[ "$(dspy "$1" 'm.os.path.exists(m.EMAIL_LOGIN_FILE) and m.computer_cred()')" == True ]] || { say "  the sign-in records are not both there"; return 1; }
+  grep -q "^ok: sign-in: this computer is signed in" <<<"$doc" \
+    && grep -qF "ok: agent: this folder is \"$2\" (its folder agent on this computer's sign-in" <<<"$doc" \
+    || { grep -E "^[a-z]+: (sign-in|agent):" <<<"$doc" | sed 's/^/    | /'; return 1; }
+}
+account() {  # the test account's agents on the server, [[id, name], ...], read with this computer's own sign-in; else nothing
+  dspy "$H" 'm.json.dumps([[a["id"], a["name"]] for a in m._login_list()["agents"]])' | grep -E '^\['
+}
+X_BEFORE=""  # the ids of the account's agents named "x" (or "x · ...") before this run's ~/x session; set after step 1
+run_agents() {  # this run's agents on the account, one name each: the home folder's ("$LOGIN" or its label) and, once
+  # X_BEFORE is set, any "x" agent made since (other runs' "x" agents are never this run's)
+  account | python3 -I -c 'import json,sys
+login, before = sys.argv[1], sys.argv[2]
+for i, n in json.load(sys.stdin):
+    b = n.split(" · ", 1)[0]
+    if b == login or (before and b == "x" and i not in json.loads(before)):
+        print(n)' "$LOGIN" "$X_BEFORE"
+}
+x_ids() { account | python3 -I -c 'import json,sys; print(json.dumps(sorted(i for i, n in json.load(sys.stdin) if n.split(" · ", 1)[0] == "x")))'; }
+named() {  # named <name>: how many agents on the whole account are "<name>" or its label (for this run's own unique names)
+  account | python3 -I -c 'import json,sys; print(sum(1 for _, n in json.load(sys.stdin) if n.split(" · ", 1)[0] == sys.argv[1]))' "$1"
+}
+new_x() { run_agents | python3 -I -c 'import sys; print(sum(1 for l in sys.stdin if l.rstrip("\n").split(" · ", 1)[0] == "x"))'; }
+CLEANUP="$WORK/e2e-cleanup"  # PM ruling 12-02 (as test/e2e-real.sh Z): every remove is typed from this one folder
+remove_all() {  # the test account back at rest: every agent this run made, one typed "datastash remove NAME" each, typed
+  # in a session in the cleanup folder (a call from an agent's own folder makes that folder's agent again); then the list
+  [[ "$(dspy "$H" 'm.computer_cred()')" == True ]] || { say "cleanup: this computer is not signed in: nothing to remove"; return 0; }
+  local m names=()
+  tmux kill-session -t "$T" 2>/dev/null
+  mkdir -p "$CLEANUP" && git -C "$CLEANUP" init -q
+  python3 -I - "$H/.claude.json" "$CLEANUP" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d.setdefault("projects", {})[sys.argv[2]] = {"hasTrustDialogAccepted": True}
+json.dump(d, open(sys.argv[1], "w"))
+PY
+  start cleanup "$CLEANUP" || { fail "cleanup: no session in the cleanup folder"; return 1; }
+  mapfile -t names < <(run_agents)
+  for m in "${names[@]}"; do
+    [[ -n "$m" ]] || continue
     idle
     type_line "datastash remove $m"
     if wait_until "flat | grep -qF -e '$m is removed from datastash.' -e '\"$m\" is removed from datastash.'" 120; then say "cleanup: $m removed"
-    else say "cleanup: no removed line for $m (remove it by hand on the test account: datastash remove $m)"; fi
+    else fail "cleanup: \"datastash remove $m\" did not say it was done"; show_tail; fi
   done
+  idle; type_line "/exit"; sleep 3; tmux kill-session -t "$T" 2>/dev/null
+  local all; all="$(account)"
+  say "cleanup: the account's agents on the server after the removes: $(python3 -I -c 'import json,sys; print(", ".join(n for _, n in json.load(sys.stdin)))' <<<"${all:-[]}")"
+  if [[ -z "$all" ]]; then fail "cleanup: the account's agent list could not be read from the server"
+  elif [[ -n "$(run_agents)" ]]; then fail "cleanup: this run's agents are still on the test account: $(run_agents | tr '\n' ',' | sed 's/,$//')"
+  else pass "cleanup: none of this run's agents is on the test account"; fi
+  # cleanup agents stay until XLI-557b (as test/e2e-real.sh); only this computer's own cleanup label is allowed
+  say "cleanup: this run's cleanup agent left (allowed, exact label only): $(python3 -I -c 'import json,sys
+print(", ".join(n for _, n in json.load(sys.stdin) if n in ("e2e-cleanup · " + sys.argv[1],)) or "none")' "$COMPUTER" <<<"${all:-[]}")"
 }
 
 # 1. the home folder's agent, on this agent login
 start home "$H" || exit 1
 say "== 1: sign-in in the home folder (agent login $LOGIN)"
 if sign_in "home"; then
-  wait_until '[[ -n "$(agents_here)" ]]' 30
   [[ -n "$COMPUTER" ]] || fail "1: the success block names no computer"
-  if [[ "$(agents_here)" == "$LOGIN" ]]; then pass "1: the home folder's agent \"$LOGIN\" is set up with its key here"
-  else fail "1: agents here after the home sign-in: '$(agents_here)' (want '$LOGIN')"; remove_all; exit 1; fi
+  # XLI-556: no per-agent key; the computer's one sign-in; this folder is its folder agent, made by datastash on first use
+  if signin_kept "$H" "$LOGIN"; then pass "1: no per-agent key file; the email sign-in and the computer sign-in are recorded; doctor: the home folder is its folder agent \"$LOGIN\""
+  else fail "1: per-agent key files here, or the sign-in records or the home folder's agent are not as wanted"; remove_all; exit 1; fi
+  if wait_until '[[ "$(named "$LOGIN")" == 1 ]]' 60; then pass "1: the server lists the home folder's agent \"$LOGIN\" once"
+  else fail "1: the server lists the home folder's agent \"$LOGIN\" $(named "$LOGIN") times (want once): $(run_agents | tr '\n' ',')"; remove_all; exit 1; fi
 else remove_all; exit 1; fi
+X_BEFORE="$(x_ids)"
+[[ -n "$X_BEFORE" ]] || { fail "1: the account's agent list could not be read from the server"; remove_all; exit 1; }
 idle; type_line "/exit"; sleep 3; tmux kill-session -t "$T" 2>/dev/null
 
 # 2. the incident: a new session in ~/x, its session start, the emailed-code sign-in, one ordinary turn
-start sub "$SUB" || { start home2 "$H" && remove_all; exit 1; }
+start sub "$SUB" || { remove_all; exit 1; }
 say "== 2: a session in ~/x types the sign-in again"
 sleep 10  # the session start's background setup (1.0.85: registered "x" here by itself)
 sign_in_again "x" || true
@@ -193,16 +275,17 @@ idle
 type_line "Reply with just the word ok."
 wait_until 'flat | grep -qiE "(^| )ok( |$)"' 120 || say "note: no model reply seen (the Stop hook runs at the turn's end either way)"
 idle; sleep 12  # the Stop hook's listener restart
-got="$(agents_here)"
-if [[ "$got" == "$LOGIN" ]]; then pass "2: no new agent: the computer holds only \"$LOGIN\""
-else fail "2: agents here after the ~/x sign-in: '$got' (want only '$LOGIN'; 1.0.85 made 'x')"; fi
+# XLI-556: ~/x (not in a git repo) is its own folder agent "x" on the computer's sign-in; the home folder keeps its own
+got="$(run_agents | tr '\n' ',' | sed 's/,$//')"; say "2: this run's agents on the server: ${got:-none}"
+if [[ "$(named "$LOGIN")" == 1 && "$(named "$LOGIN-2")" == 0 && "$(new_x)" -le 1 ]]; then
+  pass "2: no extra agent: the server lists \"$LOGIN\" once and at most one new \"x\" (~/x's own folder agent), no \"-2\""
+else fail "2: this run's agents after the ~/x sign-in: '$got' (want \"$LOGIN\" once and at most one new \"x\")"; fi
 if flat | grep -qiE "this folder has no datastash agent|0\.9\.x|older login"; then
   fail "2: a hook line said this folder has no agent (or 0.9.x)"; pane | grep -iE "no datastash agent|0\.9" | sed 's/^/    | /'
 else pass "2: no \"no agent\" or 0.9.x line"; fi
-doc="$(cd "$SUB" && timeout 120 env -i PATH="$CLEAN_PATH" HOME="$H" USER="$LOGIN" LOGNAME="$LOGIN" DATASTASH_CONFIG_DIR="$DS" \
-  CLAUDE_PROJECT_DIR="$SUB" python3 "$CAT/plugins/datastash/scripts/datastash" doctor 2>&1 | grep -F "agent: " | head -n 1)"
-if grep -qF "this folder is \"$LOGIN\"" <<<"$doc"; then pass "2: doctor in ~/x: $doc"
-else fail "2: doctor in ~/x: ${doc:-no agent line}"; fi
+doc="$(dsx "$SUB" doctor | grep -F "agent: " | head -n 1)"
+if signin_kept "$SUB" "x"; then pass "2: still no per-agent key file and the sign-in records kept; doctor in ~/x: $doc"
+else fail "2: doctor in ~/x: ${doc:-no agent line} (want this folder is \"x\", its folder agent), or a per-agent key file or the sign-in records changed"; fi
 
 remove_all
 tmux kill-session -t "$T" 2>/dev/null
