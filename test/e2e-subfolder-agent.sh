@@ -224,6 +224,7 @@ remove_all() {  # the test account back at rest: every agent this run made, one 
   [[ "$(dspy "$H" 'm.computer_cred()')" == True ]] || { say "cleanup: this computer is not signed in: nothing to remove"; return 0; }
   local m names=()
   tmux kill-session -t "$T" 2>/dev/null
+  pkill -f "$WORK/" 2>/dev/null; sleep 1; pkill -9 -f "$WORK/" 2>/dev/null  # stop this run's own listeners first: a running listener makes its folder an agent again after a remove
   mkdir -p "$CLEANUP" && git -C "$CLEANUP" init -q
   python3 -I - "$H/.claude.json" "$CLEANUP" <<'PY'
 import json, sys
