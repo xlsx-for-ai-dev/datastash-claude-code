@@ -25,6 +25,9 @@ Run with python3 -I. Never prints a secret, a code or a token.
   drop-notes TAG           (XLI-511) remove this run's agents' notes tabs ("<agent> notes") from the account's Agent
                            workbook: agents named TAG, <word>-TAG or either with -<n>, and only when not on the agents
                            list (each run cleans up after itself, so the workbook's 200-tab cap is never reached)
+  drop-e2e-tabs run|leftover NAME...  (XLI-577) delete e2e-real's D-tab/D-cmd tabs ("e2ec"/"e2ed" + 10 digits) from the
+                           Agent workbook: run = exactly these names; leftover = every such tab except these names
+  e2e-tabs-left NAME...    (XLI-577) which of these e2e-real tab names are still in the Agent workbook, as JSON
   inbox-marks WB INBOX MARK  (XLI-408 step 9) every message in that inbox of workbook WB whose text holds "MARK #<n>",
                            as a JSON list of the n's in the order datastash added them (a repeat shows twice)
 
@@ -446,6 +449,54 @@ def cmd_drop_notes(tag):
     print(f"removed {n} notes tab(s) of this run's agents")
 
 
+# XLI-577: test/e2e-real.sh's own D-tab/D-cmd tab names: "e2ec" or "e2ed" and date -u +%m%d%H%M%S (10 digits), nothing looser
+E2E_TAB = re.compile(r"e2e[cd][0-9]{10}")
+
+
+def agent_workbook_tabs():
+    """(workbook_id, tab) for every tab of the account's Agent workbook(s); dies when the list can't be read."""
+    err, out = tool("ledger_workbook_list", {})
+    if err or not isinstance(out, dict):
+        die("ledger_workbook_list refused")
+    for w in out.get("items") or out.get("workbooks") or []:
+        if not isinstance(w, dict) or w.get("name") != "Agent workbook":
+            continue
+        wb = w.get("workbook_id") or w.get("id")
+        err, got = tool("ledger_workbook_open", {"workbook_id": wb})
+        if err or not isinstance(got, dict):
+            die("ledger_workbook_open refused")
+        for t in got.get("tabs") or []:
+            if isinstance(t, dict) and isinstance(t.get("name"), str):
+                yield wb, t
+
+
+def run_tab_names(names):
+    for n in names:
+        if not E2E_TAB.fullmatch(n):
+            die(f"not an e2e-real tab name: {n!r}", 2)
+    return set(names)
+
+
+def cmd_drop_e2e_tabs(mode, names):
+    """XLI-577: delete e2e-real's D-tab/D-cmd tabs from the Agent workbook (the person's own delete), so the workbook's
+    200-tab cap is never reached. mode run: exactly these names (this run's two). mode leftover: every tab whose whole
+    name is the e2e-real shape, except these names (earlier runs' leftovers)."""
+    keep = run_tab_names(names)
+    n = 0
+    for wb, t in list(agent_workbook_tabs()):
+        name = t["name"]
+        if (name in keep) if mode == "run" else (E2E_TAB.fullmatch(name) and name not in keep):
+            e2, _ = tool("ledger_tab_delete", {"workbook_id": wb, "tab_id": t.get("tab_id") or t.get("id"), "confirm": True})
+            n += not e2
+    print(f"removed {n} {'of this run' if mode == 'run' else 'leftover e2e-real'} tab(s) (e2ec/e2ed + 10 digits)")
+
+
+def cmd_e2e_tabs_left(names):
+    """XLI-577: which of these e2e-real tab names are still in the Agent workbook, as a JSON list."""
+    want = run_tab_names(names)
+    print(json.dumps(sorted({t["name"] for _, t in agent_workbook_tabs() if t["name"] in want})))
+
+
 def main(argv):
     if not argv:
         die(__doc__.strip().splitlines()[0], 2)
@@ -480,6 +531,10 @@ def main(argv):
         return cmd_drop_tab(argv[1])
     if c == "drop-notes" and len(argv) == 2:
         return cmd_drop_notes(argv[1])
+    if c == "drop-e2e-tabs" and len(argv) >= 3 and argv[1] in ("run", "leftover"):
+        return cmd_drop_e2e_tabs(argv[1], argv[2:])
+    if c == "e2e-tabs-left" and len(argv) >= 2:
+        return cmd_e2e_tabs_left(argv[1:])
     die("unknown command", 2)
 
 

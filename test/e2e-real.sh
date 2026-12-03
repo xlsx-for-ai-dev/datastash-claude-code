@@ -57,6 +57,8 @@
 #      (a folder agent is removed only on its own computer), the rest from computer A (else B); then the account's agent list is
 #      read from the server with that computer's login: FAIL when a remove never said it was done, the list can't be
 #      read, or one of this run's agents is left (other runs' agents are only noted).
+#   T  (XLI-577) this run's two tabs (exact names) deleted from the Agent workbook; FAIL when either is still there.
+#      At the start, earlier runs' tabs of the same shape ("e2ec"/"e2ed" + 10 digits) are deleted and counted.
 #   The uninstall's typed YES (delete everything) is in test/e2e-uninstall.sh, on its own throwaway account.
 # A permission dialog is answered Yes only when the dialog itself names a datastash connector tool (they are allowed in
 # the HOMEs' settings as a person's Yes would, so none is expected), or for the skill's own status line (printf '<json>'
@@ -108,7 +110,7 @@ UNINSTALL_QQ='Do you want to delete everything for all of your agents? If you ju
 TAB_C="e2ec$(date -u +%m%d%H%M%S)" TAB_D="e2ed$(date -u +%m%d%H%M%S)"
 RUN="dsreal-$$"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ds-e2e-real.XXXXXX")"
-FAILS=0 T="" N=0 CLEANED=0 SIGNED=""
+FAILS=0 T="" N=0 CLEANED=0 SIGNED="" TABS_DROPPED=0
 RESULTS=()
 
 E2E_LOG="${E2E_LOG:-$REAL_HOME/x/ops/proofs/plugin-e2e-real-$(date -u +%Y%m%d-%H%M%SZ)-$$.log}"
@@ -120,12 +122,22 @@ say() { printf '[%s] %s\n' "$(date -u +%H:%M:%SZ)" "$*"; }
 pass() { say "PASS $*"; RESULTS+=("PASS  $*"); }
 fail() { say "FAIL $*"; RESULTS+=("FAIL  $*"); FAILS=$((FAILS + 1)); }
 
+srv() {  # srv ARGS...: test/e2e_server.py on the shared test account, one selftest read-back sign-in per run (no key printed)
+  local tf="$WORK/server-token.json"
+  [[ -r "$SECRET_FILE" ]] || return 2
+  if [[ ! -s "$tf" ]]; then
+    E2E_ACCOUNT="$ACCOUNT" E2E_SELFTEST_SECRET_FILE="$SECRET_FILE" E2E_SERVER_TOKEN_FILE="$tf" python3 -I "$HERE/e2e_server.py" signin >/dev/null || return 1
+  fi
+  E2E_ACCOUNT="$ACCOUNT" E2E_SELFTEST_SECRET_FILE="$SECRET_FILE" E2E_SERVER_TOKEN_FILE="$tf" python3 -I "$HERE/e2e_server.py" "$@"
+}
 drop_run_notes() {  # drop_run_notes TAG: cleanup, best effort: this run's agents' notes tabs leave the shared account's
   # Agent workbook (test/e2e_server.py drop-notes, the person's own delete), so the workbook's 200-tab cap is never reached
-  local tf="$WORK/notes-drop-token.json" out
-  [[ -r "$SECRET_FILE" ]] || return 0
-  out="$(E2E_ACCOUNT="$ACCOUNT" E2E_SELFTEST_SECRET_FILE="$SECRET_FILE" E2E_SERVER_TOKEN_FILE="$tf" python3 -I "$HERE/e2e_server.py" signin 2>&1 \
-    && E2E_ACCOUNT="$ACCOUNT" E2E_SELFTEST_SECRET_FILE="$SECRET_FILE" E2E_SERVER_TOKEN_FILE="$tf" python3 -I "$HERE/e2e_server.py" drop-notes "$1" 2>&1)"
+  local out; out="$(srv drop-notes "$1" 2>&1)"
+  say "cleanup: $(printf '%s' "$out" | tail -n 1)"
+}
+drop_run_tabs() {  # XLI-577: this run's own two tabs ($TAB_C, $TAB_D, exact names) out of the Agent workbook, the person's
+  # own delete (test/e2e_server.py drop-e2e-tabs run), after the D-tab/D-cmd checks ran; best effort, checked by step_T
+  local out; out="$(srv drop-e2e-tabs run "$TAB_C" "$TAB_D" 2>&1)"; TABS_DROPPED=1
   say "cleanup: $(printf '%s' "$out" | tail -n 1)"
 }
 cleanup() {
@@ -135,6 +147,7 @@ cleanup() {
   for s in $(tmux ls -F '#{session_name}' 2>/dev/null | grep "^$RUN-"); do tmux kill-session -t "$s" 2>/dev/null; done
   pkill -f "$WORK/" 2>/dev/null; sleep 1; pkill -9 -f "$WORK/" 2>/dev/null
   [[ -n "$RS" ]] && { drop_run_notes "$RS" || true; }
+  ((TABS_DROPPED)) || drop_run_tabs || true
   mkdir -p "$REAL_HOME/trash"
   mv "$WORK" "$REAL_HOME/trash/" 2>/dev/null && [[ "${E2E_KEEP:-0}" == 1 ]] && say "throwaway HOMEs kept in $REAL_HOME/trash/$(basename "$WORK")"
   say "log: $E2E_LOG"
@@ -870,6 +883,9 @@ print(", ".join(n for n in json.load(sys.stdin) if n in ("e2e-cleanup · e2e-lap
 
 say "===== e2e-real (XLI-487): plugin $TARGET_VERSION against https://getdatastash.com"
 START_S=$(date +%s)
+# XLI-577: earlier runs' D-tab/D-cmd tabs out of the test account's Agent workbook before the D steps (only whole names
+# "e2ec"/"e2ed" + 10 digits, the shape TAB_C/TAB_D get; never this run's two, never any other tab or workbook)
+say "start: earlier e2e-real tabs (e2ec/e2ed + 10 digits) in the test account's Agent workbook: $(srv drop-e2e-tabs leftover "$TAB_C" "$TAB_D" 2>&1 | tail -n 1)"
 step_C
 step_D
 step_U
@@ -878,6 +894,13 @@ step_R
 if [[ -n "$SIGNED" ]]; then cleanup_agents "$(z_computer)" Z || true
 else say "Z: no computer of this run signed in, so it made no agent"; fi
 CLEANED=1
+step_T() {  # XLI-577: this run's two tabs deleted (after D-tab/D-cmd), then FAIL if either is still in the Agent workbook
+  STEP=T; drop_run_tabs
+  local left; left="$(srv e2e-tabs-left "$TAB_C" "$TAB_D" 2>/dev/null | tail -n 1)"
+  if [[ "$left" == "[]" ]]; then pass "T: this run's tabs $TAB_C and $TAB_D are gone from the Agent workbook"
+  else fail "T: this run's tabs after cleanup: ${left:-the Agent workbook could not be read} (expected none)"; fi
+}
+step_T
 
 say "===== summary ($(( ($(date +%s) - START_S) / 60 )) min)"
 printf '  %s\n' "${RESULTS[@]}"
