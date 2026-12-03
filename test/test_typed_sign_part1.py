@@ -95,6 +95,13 @@ class FolderBase(tob.OnboardBase):
     def mcp_calls(self, name):
         return [c for c in self.calls if c[1] == ds.MCP_PATH and c[3]["params"]["name"] == name]
 
+    def not_listed_yet(self):
+        """XLI-605 fix: datastash answers every call, but this folder's agent is not on its agents list yet (the
+        not-found answer): its inbox read names "web-app", and no live agent of that name is listed."""
+        self.agents = [{"agent_id": OTHER, "name": "api"}]
+        self.inbox_read = lambda key, args: (False, {"workbook_id": WB, "inbox": "web-app", "messages": [], "cursor": "0",
+                                                     "more": False})
+
     def check_sync_proof(self, proof, action, typed, agent=FA, key=LOGIN_ANSWER):
         self.assertEqual(sorted(proof), ["agent_id", "iat", "mac", "prompt_id", "typed_at", "typed_sha256", "v"])
         self.assertEqual(proof["agent_id"], agent)
@@ -400,17 +407,103 @@ class NotFoundWording(FolderBase):
         self.assertEqual(ds.folder_agent_id(self.folder, {"sid": "s1", "proc": None}), FA)
         self.assertEqual(len(self.mcp_calls("ledger_agent_list")), 2)
 
-    def test_still_not_found_dds_name_says_setting_up(self):
-        self.own = None
+    def test_still_not_found_dds_name_says_nothing_was_changed(self):
+        self.not_listed_yet()
         out = ds.folder_typed_step("s1", "dds_name", {"name": "web", "here": self.folder}, self.typed("dds name web"))
-        self.assertEqual(out, [ds.FOLDER_SETTING_UP_LINE])
+        self.assertEqual(out, [ds.FOLDER_NOT_SET_UP_LINE])
         self.assertEqual(ds.FOLDER_SETTING_UP_LINE,
                          "Setting up this folder now. It will be ready on your next message; nothing to type.")
 
     def test_still_not_found_install_says_setting_up_never_type_it_again(self):
-        self.own = None
+        self.not_listed_yet()
         self.assertEqual(ds.folder_install_note(self.folder, self.typed("/datastash:install")),
                          ds.FOLDER_SETTING_UP_LINE)
+
+    # XLI-605 fix, PM ruling point 1: the setting-up line is for the install path only, when the agent is truly not
+    # found after the one extra call; datastash answering with anything else is not "not found".
+    def test_point1_setting_up_only_when_truly_not_found_after_the_one_extra_call(self):
+        self.not_listed_yet()
+        self.assertEqual(ds.folder_install_note(self.folder, self.typed("/datastash:install")),
+                         ds.FOLDER_SETTING_UP_LINE)
+        self.assertEqual(len(self.mcp_calls("ledger_agent_list")), 2)  # the first call and the one extra call
+        for case in ("tool error", "two ids", "no inbox"):
+            self.setUp()
+            self.__dict__.pop("inbox_read", None)  # the mock's own answer again
+            if case == "tool error":
+                self.own = None  # datastash refuses the inbox read: an error, not a not-found answer
+            elif case == "two ids":
+                self.agents = [{"agent_id": FA, "name": "web-app"}, {"agent_id": OTHER, "name": "web-app"}]
+                self.inbox_read = lambda key, args: (False, {"workbook_id": WB, "inbox": "web-app", "messages": []})
+            else:
+                self.mcp["ledger_workbook_list"] = {"items": []}
+            out = ds.folder_install_note(self.folder, self.typed("/datastash:install"))
+            self.assertEqual(out, ds.INSTALL_FAILED_LINE, case)
+            self.assertNotEqual(out, ds.FOLDER_SETTING_UP_LINE, case)
+
+    # PM ruling point 2: dds name / private / public: found on the one extra call, the change is made with the normal
+    # success line; still not found, the person is told exactly that nothing was changed.
+    def test_point2_name_found_on_the_extra_call_is_applied(self):
+        made = []
+        base = ds.http
+
+        def http(method, path, key=None, body=None, form=None, timeout=40, accept=None):
+            got = base(method, path, key, body, form, timeout, accept)
+            if path == ds.MCP_PATH and body["params"]["name"] == "ledger_agent_list" and not made:
+                made.append(1)
+                self.agents.append({"agent_id": FA, "name": "web-app"})
+            return got
+        ds.http = http
+        self.agents = [{"agent_id": OTHER, "name": "api"}]
+        self.answers[ds.AGENT_NAME_PATH] = (200, {"agent_id": FA, "name": "web", "changed": True})
+        out = ds.folder_typed_step("s1", "dds_name", {"name": "web", "here": self.folder}, self.typed("dds name web"))
+        self.assertEqual(out, [ds.NAME_DONE_LINE.format(name="web")])
+        self.assertEqual(len(self.mcp_calls("ledger_agent_list")), 2)
+
+    def test_point2_still_not_found_name_private_public_change_nothing_and_say_so(self):
+        self.assertEqual(ds.FOLDER_NOT_SET_UP_LINE, "Nothing was changed: this folder isn't set up yet. It will be on "
+                                                    "your next message, then type it again.")
+        for kind, data in (("dds_name", {"name": "web"}), ("dds_vis", {"kind": "private"}),
+                           ("dds_vis", {"kind": "public"})):
+            self.setUp()
+            self.__dict__.pop("inbox_read", None)  # the mock's own answer again
+            self.not_listed_yet()
+            out = ds.folder_typed_step("s1", kind, dict(data, here=self.folder), self.typed("dds x"))
+            self.assertEqual(out, [ds.FOLDER_NOT_SET_UP_LINE], data)
+            self.assertFalse([c for c in self.calls if c[1] in (ds.AGENTS_NOTE_PATH, ds.AGENT_NAME_PATH)], data)
+
+    # PM ruling point 3: a 5xx, a timeout or no workbook: that failure's existing line on every path, never the
+    # setting-up line, and no lookup beyond the one extra call.
+    def test_point3_5xx_timeout_and_no_workbook_give_the_existing_line(self):
+        for case in ("5xx", "timeout", "no workbook"):
+            for path in ("install", "dds_name", "dds_vis"):
+                self.setUp()
+                self.__dict__.pop("inbox_read", None)
+                base = ds.http
+
+                def http(method, p, key=None, body=None, form=None, timeout=40, accept=None, case=case, base=base):
+                    if p == ds.MCP_PATH and body["params"]["name"] == "ledger_agent_list":
+                        self.calls.append((method, p, key, body))
+                        if case == "5xx":
+                            raise ds.ApiError(503, {"error": "unavailable"})
+                        if case == "timeout":
+                            raise TimeoutError("timed out")
+                    return base(method, p, key, body, form, timeout, accept)
+                ds.http = http
+                if case == "no workbook":
+                    self.mcp["ledger_workbook_list"] = {"items": []}
+                if path == "install":
+                    out = ds.folder_install_note(self.folder, self.typed("/datastash:install"))
+                    want = ds.INSTALL_FAILED_LINE
+                else:
+                    data = {"name": "web"} if path == "dds_name" else {"kind": "private"}
+                    out = ds.folder_typed_step("s1", path, dict(data, here=self.folder), self.typed("dds x"))
+                    self.assertEqual(len(out), 1)
+                    out = out[0]
+                    want = ds.FOLDER_AGENT_NOT_FOUND_LINE
+                self.assertEqual(out, want, (case, path))
+                self.assertNotIn(out, (ds.FOLDER_SETTING_UP_LINE, getattr(ds, "FOLDER_NOT_SET_UP_LINE", None)))
+                self.assertLessEqual(len(self.mcp_calls("ledger_agent_list")), 2, (case, path))
+                self.assertFalse([c for c in self.calls if c[1] in (ds.AGENTS_NOTE_PATH, ds.AGENT_NAME_PATH)])
 
     def test_a_re_locked_sign_in_install_gets_the_sign_in_line(self):
         self.own = None

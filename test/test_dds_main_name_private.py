@@ -177,14 +177,14 @@ class NameAndPrivate(p2.Base):
         self.check_sync_proof(sent[0][3]["typed_proof"], "agent_name:notes", "dds name notes", agent=fresh)
 
     def test_this_folders_own_agent_not_found_says_so_and_changes_nothing(self):
-        self.own = None  # datastash names no agent of its own for this folder's call
+        self.not_listed_yet()  # datastash answers, but this folder's agent is not listed yet
         for typed in ("dds private", "dds public", "dds name research"):
             self.calls.clear()
             self.typed_phrase(typed)
             self.assertFalse([c for c in self.calls if c[1] in (ds.AGENTS_NOTE_PATH, ds.AGENT_NAME_PATH)], typed)
-            # XLI-605 (c): asked once more by the plugin itself, then the setting-up line (never "type it again")
-            self.assertIn(ds.FOLDER_SETTING_UP_LINE, self.outcomes())
-            self.assertNotIn("again", self.outcomes())
+            # XLI-605 fix: asked once more by the plugin itself; still not found, the person's change was not made
+            self.assertIn(json.dumps(ds.FOLDER_NOT_SET_UP_LINE)[1:-1], self.outcomes())
+            self.assertNotIn(ds.FOLDER_SETTING_UP_LINE, self.outcomes())
 
     def test_a_keyed_agents_session_is_unchanged(self):
         saved = ds._own
