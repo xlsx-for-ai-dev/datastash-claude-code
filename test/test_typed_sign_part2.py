@@ -73,29 +73,12 @@ class Base(p1.FolderBase):
 
 
 class InstallNote(Base):
-    """install 3: plugin signs typed actions part 2 - the install note."""
+    """install 3: plugin signs typed actions part 2 - the install note. XLI-579 (PM ruling 2): on a computer already
+    signed in the typed install says "Already set up." and sends no note (test/test_dds_main_name_private.py)."""
 
-    def test_typed_install_sends_the_install_note_signed_for_the_folder_agent(self):
-        self.answers[ds.AGENTS_NOTE_PATH] = (200, {"run_id": LIST_ID, "kind": "install", "targets": [FA]})
+    def test_typed_install_on_the_sign_in_sends_no_install_note(self):
         self.install_typed()
-        self.check_note("install", [FA], "/datastash:install")
-        self.the_list_call_had_this_folder()
-        self.assertIn(ds._plain_typed(ds.DONE_LINE), self.outcomes())
-        self.assertNotIn(LOGIN_ANSWER, self.outcomes())
-
-    def test_no_folder_agent_yet_the_first_call_makes_it_then_the_note_names_it(self):
-        self.agents = [{"agent_id": OTHER, "name": "web-app"},
-                       {"agent_id": FA, "name": f"web-app{ds.LABEL_JOIN}{ds._device_name()}"}]
-        self.answers[ds.AGENTS_NOTE_PATH] = (200, {"run_id": LIST_ID, "kind": "install", "targets": [FA]})
-        self.install_typed()
-        self.check_note("install", [FA], "/datastash:install")
-        self.the_list_call_had_this_folder()
-
-    def test_a_refused_install_note_is_said_and_never_done(self):
-        self.answers[ds.AGENTS_NOTE_PATH] = (403, {"code": "not_typed", "message": "Nothing changed."})
-        self.install_typed()
-        self.assertEqual(len(self.notes()), 1)
-        self.assertNotIn(json.dumps(ds._plain_typed(ds.DONE_LINE))[1:-1] + '"', self.outcomes())
+        self.assertEqual(self.notes(), [])
 
     def test_the_model_alone_sends_no_install_note(self):
         self.install_typed(origin=None)

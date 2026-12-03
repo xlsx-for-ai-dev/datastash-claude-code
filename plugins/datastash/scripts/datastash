@@ -1112,8 +1112,9 @@ def folder_header_value(folder):
 
 def computer_headers(project, sid):
     """The folder and session headers for a call from project (a folder) in session sid. {} in the person's "datastash
-    main" folder (the person's, as before) or with no folder."""
-    if not project or main_root(project) is not None:
+    main" folder (the person's, as before), in a session the person marked with dds main (XLI-579: its calls are the
+    sign-in itself and never make or reach the folder's agent), or with no folder."""
+    if not project or main_root(project) is not None or main_marked(sid):
         return {}
     fk = folder_key(project)
     if not fk:
@@ -1132,6 +1133,34 @@ class ComputerCall:
 
     def __repr__(self):  # never a token in a log or a traceback
         return "ComputerCall()"
+
+
+class SessionCall(ComputerCall):
+    """XLI-579: a call on the computer's sign-in that names only its session (DDS-Session), never a folder: the dds main
+    mark and its end."""
+
+    def __init__(self, sid):  # noqa: super is not called: no folder is worked out
+        self.headers = {SESSION_HEADER: sid}
+
+
+# XLI-579 (XLI-557 part b): the person's typed dds main marks the session on datastash (x-live XLI-557 route, the typed
+# proof signed by the computer's sign-in itself, action dds_main:<session>). The mark is kept here only while the session
+# lives (main-mark-<sid>.json); the session's end ends it on datastash too.
+MAIN_SESSION_PATH = "/api/v1/device/main-session"
+MAIN_SESSION_END_PATH = "/api/v1/device/main-session/end"
+
+
+def _main_mark_path(sid):
+    return os.path.join(STATE, f"main-mark-{sid}.json")
+
+
+def _folder_name_path(slug):
+    return os.path.join(STATE, f"folder-name-{slug}.json")  # XLI-579: {name}: the person's typed dds name for a folder
+
+
+def main_marked(sid):
+    """True when the person's typed dds main marked session sid (on the computer's sign-in) as their main view."""
+    return isinstance(sid, str) and re.fullmatch(DDS_SESSION_RE, sid) is not None and os.path.exists(_main_mark_path(sid))
 
 
 def _proc_map_path(proc):
@@ -1214,7 +1243,8 @@ def folder_agent_here(here, me=None):
     """XLI-556 piece 6d: on the computer's sign-in, this folder's agent (datastash's folder agent; its local record, no
     network), else None: no computer sign-in, the person's "datastash main" folder or main session, or a folder left off.
     Every "is there an agent here" check counts it, also in a session that started before the computer was signed in."""
-    if not here or not computer_cred() or main_root(here) is not None or is_off(here) or is_main_session(me):
+    if not here or not computer_cred() or main_root(here) is not None or is_off(here) or is_main_session(me) \
+            or (isinstance(me, dict) and main_marked(me.get("sid"))):
         return None
     return computer_agent(here)
 
@@ -1243,7 +1273,9 @@ def folder_agent_id(here, me=None):
             if isinstance(a, dict) and isinstance(a.get("name"), str) and isinstance(a.get("agent_id"), str)
             and re.fullmatch(GRANT_ID_RE, a["agent_id"].lower()) and not a.get("switched_off_at") and not a.get("switched_off")]
     plain, mine = _fold(fa["name"]), _fold(f"{fa['name']}{LABEL_JOIN}{_device_name()}")
-    for match in (lambda n: n == mine or n.startswith(mine + " / ") or n.startswith(mine + LABEL_JOIN),
+    named = read_json(_folder_name_path(fa["slug"]), {}).get("name")  # XLI-579: the person's typed dds name here
+    for match in ((lambda n: n == _fold(named)) if isinstance(named, str) and named else (lambda n: False),
+                  lambda n: n == mine or n.startswith(mine + " / ") or n.startswith(mine + LABEL_JOIN),
                   lambda n: n == plain):
         ids = {i for n, i in live if match(n)}
         if ids:
@@ -1303,6 +1335,9 @@ def computer_listen(inp, project, me, printer=None):
                 return 0
             if not computer_cred():
                 log(s, "listen: no computer sign-in here any more; stops")
+                return 0
+            if main_marked(sid):  # XLI-579: the person typed dds main here: this session is never the folder's agent
+                log(s, "listen: this session is the person's main view now; stops")
                 return 0
             try:
                 if agent["workbook_id"] is None:  # the inbox lives in the account's agent workbook
@@ -4192,7 +4227,8 @@ def _listen_start(inp, printer, forced):
     project = project_of(inp)
     if forced is None and (off_here(inp) or is_off(project)):
         return 0  # XLI-328: no listener, hello, heartbeat, enroll or map from a folder the person left off
-    if forced is None and computer_cred() and main_root(project) is None and not is_main_session(me):
+    if forced is None and computer_cred() and main_root(project) is None and not is_main_session(me) \
+            and not main_marked(me.get("sid")):
         return computer_listen(inp, project, me, printer)  # XLI-556: this folder's agent on the computer's sign-in
     agent = forced if forced is not None else listen_target(project, me=me)
     if (agent is None or agent.get("via")) and printer is None and forced is None:
@@ -4627,6 +4663,7 @@ def cmd_end(_args):
     """SessionEnd: stop this session's listener."""
     inp = hook_input()
     me = this_session(inp)
+    end_main_mark(me["sid"])
     if is_main_session(me):
         _drop(_main_path(me["sid"]))  # main lasts for the session's lifetime only
         _drop(state_path(f"{PERSON_SLUG}-{me['sid']}"))
@@ -22046,6 +22083,9 @@ def _dds_update_agent(here=None, me=None):
         k = read_key(a["slug"])
         if k:
             return a, k
+    fa = folder_agent_here(here, me) if here else None
+    if fa is not None:  # XLI-579: this folder's agent on the computer's sign-in (x-live XLI-604: no key, no typed proof)
+        return fa, ComputerCall(here, me.get("sid") if isinstance(me, dict) else None)
     for a in all_agents():
         if not is_person(a):
             k = read_key(a["slug"])
@@ -22622,7 +22662,8 @@ LOGIN_STEP_KINDS = ("sync_email", "sync_code", "login_install", "login_uninstall
                     "install_email",  # XLI-470: the install command with an email: the email sign-in's first step
                     "login_sync",  # XLI-494: the typed datastash sync on an emailed-code login, done by the plugin
                     "uninstall_all", "agent_remove",  # XLI-511: the uninstall's typed yes; datastash remove NAME
-                    "login_vis")  # XLI-577: make NAME private|public on the computer's sign-in
+                    "login_vis",  # XLI-577: make NAME private|public on the computer's sign-in
+                    "dds_main", "dds_name", "dds_vis")  # XLI-579: dds main, dds name NAME, dds private|public
 LOGIN_STEP_WAIT = 25.0  # the Stop hook (30 s) waits this long at most for the plugin's own step to finish (XLI-427)
 SIGN_IN_FIRST_LINE = "Type **dds sync you@email.com** on every machine you are using."
 # XLI-508 (S45): before this computer signs in, Claude Code shows its own note that a server "needs authentication" (it is
@@ -24547,6 +24588,123 @@ def login_visibility(sid, data, typed):
     return [visibility_result({"kind": kind}, lst, targets, body)]
 
 
+# XLI-579 (XLI-557 part b): on the computer's sign-in the person's typed dds main marks this session as their main view
+# (no agent registered; other sessions in the folder stay its folder agent); dds name NEW names this folder's agent
+# (x-live XLI-578 route, action agent_name:NEW); dds private / dds public set this folder's own agent only (the note,
+# as 1.0.99 signs it). Keyed agents keep their own paths.
+AGENT_NAME_PATH = "/api/v1/device/agent/name"
+DDS_MAIN_ACTION = "dds_main"
+AGENT_NAME_ACTION = "agent_name"
+DDS_NAME_RE = re.compile(r"\s*(?:dds|datastash)\s+name\s+(\S[^\n]{0,63}?)\s*", re.I)
+DDS_VIS_RE = re.compile(r"\s*(?:dds|datastash)\s+(private|public)\s*[.!]?\s*", re.I)
+ALREADY_SET_UP_LINE = "Already set up."
+MAIN_FAILED_LINE = "Not done: datastash could not mark this session as your main view. Type **dds main** again in a minute."
+NAME_DONE_LINE = 'This folder\'s agent is named "{name}" now.'
+NAME_FAILED_LINE = "Not done: datastash could not be reached. Type it again in a minute."
+NO_FOLDER_AGENT_LINE = "Not done: this session is not a folder's agent (it is your main view, or the folder is left off)."
+
+
+def folder_step_prompt(inp, shape, prompt):
+    """UserPromptSubmit on the computer's sign-in: the whole prompt dds main, dds name NEW, dds private or dds public,
+    handed to the checker. (line, AI, block) or None (any other prompt, or a keyed agent's session)."""
+    if not computer_cred():
+        return None
+    main, n, v = is_main_phrase(prompt), DDS_NAME_RE.fullmatch(prompt), DDS_VIS_RE.fullmatch(prompt)
+    if not (main or n or v) or (not main and _own(inp) is not None):
+        return None
+    if gate_refused(prompt):
+        return gate_line(prompt, _GATE.get("route")), None, True
+    if main:
+        if main_marked(shape[0]):
+            return MAIN_READY, None, True
+        kind, data = "dds_main", {}
+    else:
+        here = project_of(inp)
+        if folder_agent_here(here, this_session(inp)) is None:
+            return NO_FOLDER_AGENT_LINE, None, True
+        kind, data = ("dds_name", {"name": n.group(1).strip(), "here": here}) if n else \
+            ("dds_vis", {"kind": v.group(1).lower(), "here": here})
+    if not start_check(shape, kind, prompt, data):
+        return (MAIN_FAILED_LINE if main else NAME_FAILED_LINE), None, True
+    return None, LOGIN_STEP_AI.format(line="Checking."), False
+
+
+def folder_typed_step(sid, kind, data, typed):
+    """The checker found the typed dds main / dds name / dds private|public: done here, signed as x-live checks it."""
+    if kind == "dds_main":
+        return [dds_main_mark(sid, typed)]
+    here = data.get("here")
+    signer = _folder_note_signer(here, sid) if isinstance(here, str) and here else None
+    if kind == "dds_vis":  # this folder's own agent only (PM ruling 4)
+        try:
+            lst = _login_list() if signer is not None else None
+            if lst is None or data.get("kind") not in VIS_KINDS:
+                return [LOGIN_SYNC_FAILED_LINE]
+            body = _send_folder_note(signer, lst, data["kind"], [signer[0]], typed)
+        except ApiError as e:
+            return [server_refused(e.body)]
+        except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
+            return [LOGIN_SYNC_FAILED_LINE]
+        return [visibility_result({"kind": data["kind"]}, lst, [signer[0]], body)]
+    name, login = data.get("name"), read_answer_key()
+    if signer is None or not isinstance(name, str) or not name or login is None:
+        return [NAME_FAILED_LINE]
+    iat = int(time.time() * 1000)
+    proof = typed_sync_proof(signer[1], f"grant:{str(login[1]).lower()}", signer[0], f"{AGENT_NAME_ACTION}:{name}",
+                             typed["pid"], typed["prompt"], min(typed["typed_at"], iat), iat)
+    signer = login = None
+    try:
+        got = api_json("POST", AGENT_NAME_PATH, login_token(), body={"name": name, "typed_proof": proof}, timeout=30)
+    except ApiError as e:
+        msg = e.body.get("message") if isinstance(e.body.get("message"), str) else ""
+        return [_plain_line(msg) if msg and e.status in (400, 403, 409) else server_refused(e.body, NAME_FAILED_LINE)]
+    except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
+        return [NAME_FAILED_LINE]
+    if not (isinstance(got, dict) and isinstance(got.get("name"), str)):
+        return [NAME_FAILED_LINE]
+    try:  # the folder's agent is found by this name from now on (folder_agent_id)
+        ensure_dirs()
+        write_private(_folder_name_path(computer_agent(here)["slug"]), json.dumps({"name": got["name"]}))
+    except OSError:
+        pass
+    return [NAME_DONE_LINE.format(name=show_name(got["name"]))]
+
+
+def dds_main_mark(sid, typed):
+    """The typed dds main: this session marked main on datastash (signed by the computer's sign-in itself, its grant as
+    the proof's agent), then here. Registers nothing. The person's line."""
+    login, tok = read_answer_key(), login_token()
+    if not (isinstance(sid, str) and re.fullmatch(DDS_SESSION_RE, sid)) or not tok or login is None \
+            or not re.fullmatch(GRANT_ID_RE, str(login[1]).lower()):
+        return MAIN_FAILED_LINE
+    grant, iat = str(login[1]).lower(), int(time.time() * 1000)
+    proof = typed_sync_proof(login[0], f"grant:{grant}", grant, f"{DDS_MAIN_ACTION}:{sid}", typed["pid"], typed["prompt"],
+                             min(typed["typed_at"], iat), iat)
+    login = tok = None
+    try:
+        got = api_json("POST", MAIN_SESSION_PATH, SessionCall(sid), body={"typed_proof": proof}, timeout=30)
+    except ApiError as e:
+        return server_refused(e.body, MAIN_FAILED_LINE)
+    except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
+        return MAIN_FAILED_LINE
+    if not (isinstance(got, dict) and got.get("main") is True):
+        return MAIN_FAILED_LINE
+    ensure_dirs()
+    write_private(_main_mark_path(sid), json.dumps({"sid": sid, "at": int(time.time())}))
+    return MAIN_READY
+
+
+def end_main_mark(sid):
+    """SessionEnd: a dds main mark never outlives its session: gone here, and ended on datastash (best effort)."""
+    if not main_marked(sid):
+        return
+    try:
+        http("POST", MAIN_SESSION_END_PATH, key=SessionCall(sid), body={}, timeout=3)
+    except Exception:  # noqa: BLE001  never in the session end's way
+        log("status", "main mark: end not sent")
+    _drop(_main_mark_path(sid))
+
+
 def login_uninstall(sid, typed_at):
     """The person's own typed uninstall step on an email login (the command, a pick, or "remove all N"), checked by the
     checker: list on the login, resolve the names, then the uninstall note signed by an agent's answer key here. Lines."""
@@ -24737,6 +24895,9 @@ def login_step_verify(rec, pending=None):
             lines = agent_remove_step(rec, int(t * 1000))  # XLI-511: one agent out
         elif rec["kind"] == "login_vis":  # XLI-577: make NAME private|public, signed for this folder's agent
             lines = login_visibility(sid, data, {"pid": rec["pid"], "prompt": rec["prompt"], "typed_at": int(t * 1000)})
+        elif rec["kind"] in ("dds_main", "dds_name", "dds_vis"):  # XLI-579
+            lines = folder_typed_step(sid, rec["kind"], data, {"pid": rec["pid"], "prompt": rec["prompt"],
+                                                               "typed_at": int(t * 1000)})
         else:
             lines = login_uninstall(sid, int(t * 1000))
             try:  # XLI-509 D7: the uninstall pick's list or result reaches the model too (only these lines, r2 H1)
@@ -27125,6 +27286,9 @@ def command_prompt(inp):
     got = remove_prompt(inp, shape, prompt)  # XLI-511: `datastash remove NAME`
     if got is not None:
         return got
+    got = folder_step_prompt(inp, shape, prompt)  # XLI-579: dds main, dds name NEW, dds private|public
+    if got is not None:
+        return got
     m = UNINSTALL_RE.fullmatch(prompt)
     email = install_email_of(prompt)  # XLI-470: an email after the install command is a sign-in, never a name
     if email in EXAMPLE_EMAILS:  # XLI-470: the example address: one line, nothing installed, started or sent
@@ -27214,6 +27378,8 @@ def _install_prompt(inp, shape, base):
     """The install command: (line, AI note, block). The plugin names the agent itself (auto_name); never asks."""
     sid, prompt = shape[0], base["prompt"]
     _mark_gone(False)  # the person's own install: the plugin may set itself up here again
+    if computer_cred():  # XLI-579: on the computer's sign-in every folder already is its agent: nothing to register
+        return ALREADY_SET_UP_LINE, LOGIN_SHOWN_AI.format(line=ALREADY_SET_UP_LINE), False
     me, here = this_session(inp), project_of(inp)
     try:
         kind, name = auto_name(here, me, session_name=_session_name(inp))
@@ -32889,6 +33055,9 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.101": ("On the computer's sign-in, type dds main to make this session your main view (no agent is set up); "
+                "dds name NEW names this folder's agent; dds private and dds public set it private or public; a typed "
+                "/datastash:install says Already set up; DDS update works for this folder's agent. Nothing to adopt.",),
     "1.0.100": ("Behind the scenes: our own release tests got more reliable. Nothing changes for you.",),
     "1.0.99": ("On the computer's sign-in, the person's typed /datastash:install sends its install note, signed for "
                "this folder's agent; do K sets a feed up as this folder's agent. Uninstall and do N stay signed by the computer's sign-in. Nothing to adopt.",),
