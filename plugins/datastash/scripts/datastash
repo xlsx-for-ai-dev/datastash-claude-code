@@ -1246,6 +1246,7 @@ def folder_agent_here(here, me=None):
 
 
 FOLDER_ID_TIMEOUT = 10  # seconds for the one list call that tells a typed proof its folder agent's id
+FOLDER_NOT_FOUND = "not_found"  # XLI-605: "datastash answered" and its answer was that this folder's agent isn't listed yet
 
 
 def folder_agent_id(here, me=None):
@@ -1339,8 +1340,8 @@ def _folder_identity_lookup(here, me=None):
         return None, None, True
     except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
         return None, None, False
-    if len(found) != 1:
-        return None, None, True
+    if len(found) != 1:  # none: the not-found answer; two: an answer that can't be used
+        return None, None, FOLDER_NOT_FOUND if not found else True
     aid = found.pop()
     _keep_folder_identity(here, sid, aid, own["inbox"])
     return aid, own["inbox"].strip(), True
@@ -24603,20 +24604,20 @@ def _folder_note_signer(here, sid):
     aid, reached = folder_agent_found(here, {"sid": sid, "proc": None})
     login = read_answer_key()
     if not isinstance(aid, str) or login is None or not re.fullmatch(GRANT_ID_RE, str(login[1]).lower()):
-        return None, reached and login is not None
+        return None, reached if login is not None else False
     return (aid.lower(), login[0]), True
 
 
-def folder_not_found_line(reached, sid):
-    """XLI-605 (c): the line when this folder's agent is still not found: None when datastash could not be reached (the
-    caller's own line); a re-locked or revoked sign-in: the sign-in line; else the setting-up line (never "type it
-    again": the folder's agent is made on its first call)."""
+def folder_not_found_line(reached, sid, line=None):
+    """XLI-605 (c): the line when this folder's agent is still not found after the one extra call: None when datastash
+    could not be reached or answered with any other failure (the caller's own line); a re-locked or revoked sign-in: the
+    sign-in line; datastash's not-found answer: line (the install path's setting-up line by default)."""
     if not reached:
         return None
     if not computer_login_live():
         open_signin_ask(sid)
         return with_mcp_note(SIGN_IN_FIRST_LINE)
-    return FOLDER_SETTING_UP_LINE
+    return (line or FOLDER_SETTING_UP_LINE) if reached == FOLDER_NOT_FOUND else None
 
 
 def _send_folder_note(signer, lst, kind, targets, typed):
@@ -24690,6 +24691,8 @@ NAME_DONE_LINE = 'This folder\'s agent is named "{name}" now.'
 NAME_FAILED_LINE = "Not done: datastash could not be reached. Type it again in a minute."
 NO_FOLDER_AGENT_LINE = "Not done: this session is not a folder's agent (it is your main view, or the folder is left off)."
 FOLDER_SETTING_UP_LINE = "Setting up this folder now. It will be ready on your next message; nothing to type."
+FOLDER_NOT_SET_UP_LINE = ("Nothing was changed: this folder isn't set up yet. It will be on your next message, then type "
+                          "it again.")
 FOLDER_AGENT_NOT_FOUND_LINE = ("Not done: datastash could not find this folder's own agent, so nothing was changed. "
                                "Type it again in a minute.")
 
@@ -24726,7 +24729,7 @@ def folder_typed_step(sid, kind, data, typed):
     here = data.get("here")
     signer, reached = _folder_note_signer(here, sid) if isinstance(here, str) and here else (None, False)
     if signer is None:  # XLI-579 fix 1: this folder's own agent, as datastash works it out, or nothing at all
-        return [folder_not_found_line(reached, sid) or FOLDER_AGENT_NOT_FOUND_LINE]
+        return [folder_not_found_line(reached, sid, FOLDER_NOT_SET_UP_LINE) or FOLDER_AGENT_NOT_FOUND_LINE]
     if kind == "dds_vis":  # this folder's own agent only (PM ruling 4)
         try:
             lst = _login_list()
@@ -33151,8 +33154,9 @@ FULL_DDS = (
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
     "1.0.102": ("On the computer's sign-in, two folders with the same name each keep their own agent and Setup row. "
-                "When a folder's agent is still being set up, you are told it will be ready on your next message, "
-                "with nothing to type. Nothing to adopt.",),
+                "When /datastash:install finds a folder's agent still being set up, you are told it will be ready on "
+                "your next message, with nothing to type; dds name, dds private and dds public then say nothing was "
+                "changed, to type it again on your next message. Nothing to adopt.",),
     "1.0.101": ("On the computer's sign-in, type dds main to make this session your main view (no agent is set up); "
                 "dds name NEW names this folder's agent; dds private and dds public set it private or public; a typed "
                 "/datastash:install says Already set up; DDS update works for this folder's agent. Nothing to adopt.",),

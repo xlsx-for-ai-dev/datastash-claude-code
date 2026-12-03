@@ -481,7 +481,7 @@ class NotFoundWording(FolderBase):
                 base = ds.http
 
                 def http(method, p, key=None, body=None, form=None, timeout=40, accept=None, case=case, base=base):
-                    if p == ds.MCP_PATH and body["params"]["name"] == "ledger_agent_list":
+                    if p == ds.MCP_PATH and body["params"]["name"] == "ledger_agent_list" and case != "no workbook":
                         self.calls.append((method, p, key, body))
                         if case == "5xx":
                             raise ds.ApiError(503, {"error": "unavailable"})
