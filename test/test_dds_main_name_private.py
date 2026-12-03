@@ -90,12 +90,35 @@ class DdsMain(p2.Base):
 class InstallSignedIn(p2.Base):
     """Rule 2: a typed install on a computer already signed in: "Already set up.", nothing registered or sent."""
 
-    def test_typed_install_says_already_set_up_and_sends_nothing(self):
+    def install_out(self):
         out, _pid = self.slash("/datastash:install")
         self.run_checks()
-        self.assertIn(ds.ALREADY_SET_UP_LINE, json.dumps(out))
-        self.assertEqual(self.calls, [])
+        return json.dumps(out)
+
+    def only_the_sign_in_check(self):
+        # XLI-579 fix 2: one call, the sign-in's own agents list on the bare login; nothing registered or spawned
+        self.assertEqual([(c[0], c[1], c[2]) for c in self.calls], [("GET", ds.AGENTS_LIST_PATH, ACCESS)])
         self.assertEqual(self.spawned, [])
+
+    def test_typed_install_on_a_live_sign_in_says_already_set_up_and_registers_nothing(self):
+        out = self.install_out()
+        self.assertIn(ds.ALREADY_SET_UP_LINE, out)
+        self.only_the_sign_in_check()
+
+    def test_a_re_locked_sign_in_gets_the_email_line_not_already_set_up(self):
+        self.answers[ds.AGENTS_LIST_PATH] = (403, {"error": "datastash_sync_needed",
+                                                   "message": "This computer is not unlocked for datastash yet."})
+        out = self.install_out()
+        self.assertNotIn(ds.ALREADY_SET_UP_LINE, out)
+        self.assertIn("dds sync you@email.com", out)  # the not-signed-in line (the email line)
+        self.only_the_sign_in_check()
+
+    def test_a_revoked_sign_in_gets_the_email_line_not_already_set_up(self):
+        self.answers[ds.AGENTS_LIST_PATH] = (401, {"error": "unauthorized", "message": "Send the person's datastash login."})
+        out = self.install_out()
+        self.assertNotIn(ds.ALREADY_SET_UP_LINE, out)
+        self.assertIn("dds sync you@email.com", out)  # the not-signed-in line (the email line)
+        self.only_the_sign_in_check()
 
 
 class NameAndPrivate(p2.Base):
@@ -130,6 +153,38 @@ class NameAndPrivate(p2.Base):
         self.answers[ds.AGENTS_NOTE_PATH] = (200, {"kind": "public", "changed": ["web-app"], "line": "ok"})
         self.typed_phrase("dds public")
         self.check_note("public", [FA], "dds public")
+
+    def test_after_a_rename_folder_a_acts_only_on_its_own_agent(self):
+        # The review's case: folder A types dds name research; research is removed (datastash frees the name and A's next
+        # call makes A a fresh agent); folder B's agent takes "research". dds name, private and public in A: A's own only.
+        self.answers[ds.AGENT_NAME_PATH] = (200, {"agent_id": FA, "name": "research", "changed": True})
+        self.typed_phrase("dds name research")
+        self.assertEqual(len([c for c in self.calls if c[1] == ds.AGENT_NAME_PATH]), 1)
+        fresh = "5d5d5d5d-1111-4222-8333-944445555666"
+        self.agents = [{"agent_id": OTHER, "name": "research"}, {"agent_id": fresh, "name": "web-app"}]
+        self.own = fresh  # datastash's answer for folder A's DDS-Folder; folder B's agent is OTHER
+        self.answers[ds.AGENTS_LIST_PATH] = (200, {"list_id": p2.LIST_ID, "agents": [
+            {"agent_id": OTHER, "name": "research", "visibility": "public"},
+            {"agent_id": fresh, "name": "web-app", "visibility": "public"}]})
+        for kind in ("private", "public"):
+            self.calls.clear()
+            self.answers[ds.AGENTS_NOTE_PATH] = (200, {"kind": kind, "changed": ["web-app"], "line": "ok"})
+            self.typed_phrase(f"dds {kind}")
+            self.check_note(kind, [fresh], f"dds {kind}", signer=fresh)
+        self.calls.clear()
+        self.answers[ds.AGENT_NAME_PATH] = (200, {"agent_id": fresh, "name": "notes", "changed": True})
+        self.typed_phrase("dds name notes")
+        sent = [c for c in self.calls if c[1] == ds.AGENT_NAME_PATH]
+        self.assertEqual(len(sent), 1)
+        self.check_sync_proof(sent[0][3]["typed_proof"], "agent_name:notes", "dds name notes", agent=fresh)
+
+    def test_this_folders_own_agent_not_found_says_so_and_changes_nothing(self):
+        self.own = None  # datastash names no agent of its own for this folder's call
+        for typed in ("dds private", "dds public", "dds name research"):
+            self.calls.clear()
+            self.typed_phrase(typed)
+            self.assertFalse([c for c in self.calls if c[1] in (ds.AGENTS_NOTE_PATH, ds.AGENT_NAME_PATH)], typed)
+            self.assertIn("could not find this folder's own agent, so nothing was changed", self.outcomes())
 
     def test_a_keyed_agents_session_is_unchanged(self):
         saved = ds._own

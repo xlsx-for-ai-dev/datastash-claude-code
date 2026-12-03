@@ -1154,10 +1154,6 @@ def _main_mark_path(sid):
     return os.path.join(STATE, f"main-mark-{sid}.json")
 
 
-def _folder_name_path(slug):
-    return os.path.join(STATE, f"folder-name-{slug}.json")  # XLI-579: {name}: the person's typed dds name for a folder
-
-
 def main_marked(sid):
     """True when the person's typed dds main marked session sid (on the computer's sign-in) as their main view."""
     return isinstance(sid, str) and re.fullmatch(DDS_SESSION_RE, sid) is not None and os.path.exists(_main_mark_path(sid))
@@ -1254,33 +1250,42 @@ FOLDER_ID_TIMEOUT = 10  # seconds for the one list call that tells a typed proof
 
 def folder_agent_id(here, me=None):
     """XLI-576: this folder's agent's datastash id on the computer's sign-in, for the person's typed proof (door
-    grant:<grant>, signed with the computer's login answer key, as x-live XLI-575 accepts it). One ledger_agent_list call
-    with this folder's headers: datastash makes the folder's agent on its first call (as 6b's seed does) and lists it by
-    its label, this folder's name with this computer ("FOLDER · COMPUTER...") or the name alone. None when there is no
-    folder agent here, the call fails, or no single agent has the label (datastash checks the id is this call's own
-    folder agent, so a wrong one is refused, never used)."""
+    grant:<grant>, signed with the computer's login answer key, as x-live XLI-575 accepts it). XLI-579 fix 1: found only
+    by datastash's own folder identity, never by a name the plugin holds or a label: every call here carries this
+    folder's DDS-Folder, so datastash answers as this folder's agent (and makes it on its first call, as 6b's seed does).
+    One ledger_agent_list call for the ids; the agent workbook (computer_workbook); one ledger_inbox_read without an
+    inbox, whose answer names the caller's own inbox (this folder's agent, as datastash works it out); then each id of
+    that name is read back as an inbox, which datastash answers only for the caller's own agent (another agent's inbox
+    is refused). Reads only: nothing is marked. None when there is no folder agent here, a call fails, or datastash does
+    not answer for exactly one id: then nothing is signed or changed."""
     fa = folder_agent_here(here, me)
     if fa is None:
         return None
-    sid = me.get("sid") if isinstance(me, dict) else None
+    call = ComputerCall(here, me.get("sid") if isinstance(me, dict) else None)
     try:
-        is_err, got = mcp_tool(ComputerCall(here, sid), "ledger_agent_list", {}, timeout=FOLDER_ID_TIMEOUT)
+        is_err, got = mcp_tool(call, "ledger_agent_list", {}, timeout=FOLDER_ID_TIMEOUT)
+        if is_err or not isinstance(got.get("agents"), list):
+            return None
+        live = [(_fold(a["name"]), a["agent_id"].lower()) for a in got["agents"]
+                if isinstance(a, dict) and isinstance(a.get("name"), str) and isinstance(a.get("agent_id"), str)
+                and re.fullmatch(GRANT_ID_RE, a["agent_id"].lower()) and not a.get("switched_off_at")
+                and not a.get("switched_off")]
+        wb = computer_workbook(call)
+        if wb is None:
+            return None
+        is_err, own = mcp_tool(call, "ledger_inbox_read", {"workbook_id": wb, "limit": 1}, timeout=FOLDER_ID_TIMEOUT)
+        if is_err or not isinstance(own.get("inbox"), str) or not own["inbox"].strip():
+            return None
+        ours = _fold(own["inbox"])
+        found = set()
+        for aid in sorted({i for n, i in live if n == ours}):
+            is_err, back = mcp_tool(call, "ledger_inbox_read", {"workbook_id": wb, "inbox": aid, "limit": 1},
+                                   timeout=FOLDER_ID_TIMEOUT)
+            if not is_err and isinstance(back.get("inbox"), str) and _fold(back["inbox"]) == ours:
+                found.add(aid)
     except (ApiError, ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
         return None
-    if is_err or not isinstance(got.get("agents"), list):
-        return None
-    live = [(_fold(a["name"]), a["agent_id"].lower()) for a in got["agents"]
-            if isinstance(a, dict) and isinstance(a.get("name"), str) and isinstance(a.get("agent_id"), str)
-            and re.fullmatch(GRANT_ID_RE, a["agent_id"].lower()) and not a.get("switched_off_at") and not a.get("switched_off")]
-    plain, mine = _fold(fa["name"]), _fold(f"{fa['name']}{LABEL_JOIN}{_device_name()}")
-    named = read_json(_folder_name_path(fa["slug"]), {}).get("name")  # XLI-579: the person's typed dds name here
-    for match in ((lambda n: n == _fold(named)) if isinstance(named, str) and named else (lambda n: False),
-                  lambda n: n == mine or n.startswith(mine + " / ") or n.startswith(mine + LABEL_JOIN),
-                  lambda n: n == plain):
-        ids = {i for n, i in live if match(n)}
-        if ids:
-            return ids.pop() if len(ids) == 1 else None
-    return None
+    return found.pop() if len(found) == 1 else None
 
 
 def computer_workbook(call):
@@ -24522,6 +24527,16 @@ def _login_list():
     return norm_list(api_json("GET", AGENTS_LIST_PATH, tok, timeout=20))
 
 
+def computer_login_live():
+    """XLI-579 fix 2: True only when this computer's sign-in works at datastash now: one call, the login's own agents
+    list (_login_list). A revoked sign-in (its token refused) or a re-locked one (not opened until dds sync) is refused
+    there; so is one datastash can't be reached for. Never prints the token."""
+    try:
+        return _login_list() is not None
+    except (ApiError, ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
+        return False
+
+
 def _folder_note_signer(here, sid):
     """XLI-577: (this folder's agent id, the computer login's answer key) for a note the person typed on the computer's
     sign-in (server XLI-575: on the login door a live folder agent of this sign-in signs with the login's answer key),
@@ -24602,6 +24617,8 @@ MAIN_FAILED_LINE = "Not done: datastash could not mark this session as your main
 NAME_DONE_LINE = 'This folder\'s agent is named "{name}" now.'
 NAME_FAILED_LINE = "Not done: datastash could not be reached. Type it again in a minute."
 NO_FOLDER_AGENT_LINE = "Not done: this session is not a folder's agent (it is your main view, or the folder is left off)."
+FOLDER_AGENT_NOT_FOUND_LINE = ("Not done: datastash could not find this folder's own agent, so nothing was changed. "
+                               "Type it again in a minute.")
 
 
 def folder_step_prompt(inp, shape, prompt):
@@ -24635,9 +24652,11 @@ def folder_typed_step(sid, kind, data, typed):
         return [dds_main_mark(sid, typed)]
     here = data.get("here")
     signer = _folder_note_signer(here, sid) if isinstance(here, str) and here else None
+    if signer is None:  # XLI-579 fix 1: this folder's own agent, as datastash works it out, or nothing at all
+        return [FOLDER_AGENT_NOT_FOUND_LINE]
     if kind == "dds_vis":  # this folder's own agent only (PM ruling 4)
         try:
-            lst = _login_list() if signer is not None else None
+            lst = _login_list()
             if lst is None or data.get("kind") not in VIS_KINDS:
                 return [LOGIN_SYNC_FAILED_LINE]
             body = _send_folder_note(signer, lst, data["kind"], [signer[0]], typed)
@@ -24647,7 +24666,7 @@ def folder_typed_step(sid, kind, data, typed):
             return [LOGIN_SYNC_FAILED_LINE]
         return [visibility_result({"kind": data["kind"]}, lst, [signer[0]], body)]
     name, login = data.get("name"), read_answer_key()
-    if signer is None or not isinstance(name, str) or not name or login is None:
+    if not isinstance(name, str) or not name or login is None:
         return [NAME_FAILED_LINE]
     iat = int(time.time() * 1000)
     proof = typed_sync_proof(signer[1], f"grant:{str(login[1]).lower()}", signer[0], f"{AGENT_NAME_ACTION}:{name}",
@@ -24662,11 +24681,6 @@ def folder_typed_step(sid, kind, data, typed):
         return [NAME_FAILED_LINE]
     if not (isinstance(got, dict) and isinstance(got.get("name"), str)):
         return [NAME_FAILED_LINE]
-    try:  # the folder's agent is found by this name from now on (folder_agent_id)
-        ensure_dirs()
-        write_private(_folder_name_path(computer_agent(here)["slug"]), json.dumps({"name": got["name"]}))
-    except OSError:
-        pass
     return [NAME_DONE_LINE.format(name=show_name(got["name"]))]
 
 
@@ -27379,7 +27393,10 @@ def _install_prompt(inp, shape, base):
     sid, prompt = shape[0], base["prompt"]
     _mark_gone(False)  # the person's own install: the plugin may set itself up here again
     if computer_cred():  # XLI-579: on the computer's sign-in every folder already is its agent: nothing to register
-        return ALREADY_SET_UP_LINE, LOGIN_SHOWN_AI.format(line=ALREADY_SET_UP_LINE), False
+        if computer_login_live():
+            return ALREADY_SET_UP_LINE, LOGIN_SHOWN_AI.format(line=ALREADY_SET_UP_LINE), False
+        open_signin_ask(sid)  # XLI-579 fix 2: re-locked or revoked: the not-signed-in line; still nothing registered
+        return with_mcp_note(SIGN_IN_FIRST_LINE), None, True
     me, here = this_session(inp), project_of(inp)
     try:
         kind, name = auto_name(here, me, session_name=_session_name(inp))

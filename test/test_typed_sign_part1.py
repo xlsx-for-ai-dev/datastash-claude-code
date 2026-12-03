@@ -59,6 +59,7 @@ class FolderBase(tob.OnboardBase):
             ds.write_private(ds.EMAIL_LOGIN_FILE, json.dumps({"at": int(time.time())}))
         self.assertTrue(ds.computer_cred())
         self.agents = [{"agent_id": FA, "name": "web-app"}, {"agent_id": OTHER, "name": "api"}]
+        self.own, self.own_by_folder = FA, {}  # datastash's own answer: this folder's agent (from DDS-Folder)
         self.mcp = {"sync": {"sync": "on", "timers": "on", "sessions": "on"},
                     "ledger_workbook_list": WORKBOOK_LIST}
         base = ds.http
@@ -67,10 +68,29 @@ class FolderBase(tob.OnboardBase):
             if path == ds.MCP_PATH:
                 self.calls.append((method, path, key, body))
                 name = body["params"]["name"]
-                out = {"agents": self.agents} if name == "ledger_agent_list" else self.mcp.get(name, {"ok": True})
-                return 200, "application/json", json.dumps({"result": {"content": [{"type": "text", "text": json.dumps(out)}]}})
+                err = False
+                if name == "ledger_agent_list":
+                    out = {"agents": self.agents}
+                elif name == "ledger_inbox_read" and name not in self.mcp:
+                    err, out = self.inbox_read(key, body["params"]["arguments"])
+                else:
+                    out = self.mcp.get(name, {"ok": True})
+                return 200, "application/json", json.dumps({"result": {"content": [{"type": "text", "text": json.dumps(out)}],
+                                                                       **({"isError": True} if err else {})}})
             return base(method, path, key, body, form, timeout, accept)
         ds.http = http
+
+    def inbox_read(self, key, args):
+        """As datastash answers ledger_inbox_read for a folder call: the caller is this folder's agent (self.own, worked
+        out from DDS-Folder: self.own_by_folder maps a folder header to its agent); its own inbox only."""
+        folder = key.headers.get("DDS-Folder") if isinstance(key, ds.ComputerCall) else None
+        me = self.own_by_folder.get(folder, self.own) if folder is not None else None
+        names = {a["agent_id"]: a["name"] for a in self.agents}
+        if me is None or me not in names or args.get("workbook_id") != WB:
+            return True, {"code": "not_allowed"}
+        if args.get("inbox") not in (None, "") and args["inbox"] != me:
+            return True, {"code": "not_allowed", "message": "Only the inbox's own agent, or the person, reads an inbox."}
+        return False, {"workbook_id": WB, "inbox": names[me], "messages": [], "cursor": "0", "more": False}
 
     def mcp_calls(self, name):
         return [c for c in self.calls if c[1] == ds.MCP_PATH and c[3]["params"]["name"] == name]
@@ -128,9 +148,16 @@ class ConnectorSync(FolderBase):
         self.check_sync_proof(ti["typed_proof"], "start", "datastash sync")
         self.the_list_call_had_this_folder()
 
-    def test_two_agents_with_this_folders_label_sign_nothing(self):
+    def test_a_look_alike_label_is_never_taken_datastash_says_which_is_this_folders(self):
+        # XLI-579 fix 1: the agent is datastash's own answer for this folder (DDS-Folder), never a label match
         mine = f"web-app{ds.LABEL_JOIN}{ds._device_name()}"
-        self.agents = [{"agent_id": FA, "name": mine}, {"agent_id": OTHER, "name": f"{mine}{ds.LABEL_JOIN}src"}]
+        self.agents = [{"agent_id": OTHER, "name": mine}, {"agent_id": FA, "name": f"{mine}{ds.LABEL_JOIN}src"}]
+        self.typed_phrase("datastash sync")
+        ti = self.sync_call("PreToolUse")["hookSpecificOutput"]["updatedInput"]
+        self.check_sync_proof(ti["typed_proof"], "start", "datastash sync")
+
+    def test_datastash_names_no_agent_for_this_folder_signs_nothing(self):
+        self.own = None
         self.typed_phrase("datastash sync")
         self.assertIsNone(self.sync_call("PreToolUse"))  # the call goes out as sent; datastash answers
 
