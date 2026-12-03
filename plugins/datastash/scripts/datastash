@@ -32889,9 +32889,8 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
-    "1.0.99": ("On the computer's sign-in, the person's typed /datastash:install sends its install note and make NAME "
-               "private or public is sent, both signed for this folder's agent; do K sets a feed up as this folder's "
-               "agent. Uninstall and do N stay signed by the computer's sign-in. Nothing to adopt.",),
+    "1.0.99": ("On the computer's sign-in, the person's typed /datastash:install sends its install note, signed for "
+               "this folder's agent; do K sets a feed up as this folder's agent. Uninstall and do N stay signed by the computer's sign-in. Nothing to adopt.",),
     "1.0.98": ("On the computer's sign-in, the person's typed dds sync, turn on timers, save my sessions, dds off for a "
                "day, dds on, DDS update delivery answer and dds fleet-key create are signed for this folder's agent; its "
                "Setup row is written too. Nothing to adopt.",),
