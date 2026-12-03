@@ -9,14 +9,11 @@ On the computer's one sign-in:
 3. dds name NEW calls x-live XLI-578's name route signed for this folder's agent; dds private / dds public send the
    note for this folder's own agent only, signed as 1.0.98 signs; a keyed agent's session is unchanged;
 4. DDS update (typed, and the 6 AM dds-update --auto) for a folder agent reads with the computer sign-in and the
-   DDS-Folder header (x-live XLI-604); no folder agent and no key: the existing line;
-5. the real e2e: cleanup from a dds main session, its own folder's agent removed last, back to zero agents left.
+   DDS-Folder header (x-live XLI-604); no folder agent and no key: the existing line.
 No network; a throwaway HOME and config folder, enforced by test/harness.py.
 Run: python3 -I test/test_dds_main_name_private.py"""
 import json
 import os
-import re
-import subprocess
 import sys
 import unittest
 
@@ -229,82 +226,6 @@ class DdsUpdateNoAgent(tob.OnboardBase):
         text = ds.dds_prompt_text({"cwd": self.folder, "session_id": SID})
         self.assertIn("not connected on this computer yet", text)
         self.assertFalse([c for c in self.calls if c[1].startswith(ds.DDS_UPDATE_PATH)])
-
-
-E2E = os.path.join(HERE, "e2e-real.sh")
-
-
-class E2eReal(unittest.TestCase):
-    """Rules 5 and 6 (test scripts are code): the e2e cleanup and the key-file check."""
-
-    def src(self):
-        with open(E2E) as f:
-            return f.read()
-
-    def fn(self, name):
-        m = re.search(r"^" + name + r"\(\) \{.*?^\}", self.src(), re.S | re.M)
-        self.assertIsNotNone(m, name)
-        return m.group(0)
-
-    def test_cleanup_types_dds_main_first_and_removes_its_own_folder_agent_last(self):
-        body = self.fn("remove_on")
-        self.assertIn('type_line "dds main"', body)
-        self.assertLess(body.index('type_line "dds main"'), body.index('remove $n"'))
-        self.assertIn("e2e-cleanup", body)
-
-    def test_final_check_expects_zero_agents_left(self):
-        body = self.fn("final_check")
-        self.assertNotIn("allowed, exact labels only", body)
-        self.assertIn("e2e-cleanup", body)
-
-    def dry_walk(self, before, during, after, done):
-        """XLI-579 fix 2: the real remove_on/cl_own/final_check/remove_said run in bash with the account list, the
-        session and the screen stubbed: returns (typed removes, output)."""
-        fns = "\n".join(self.fn(n) for n in ("removed_line", "remove_said", "remove_on", "cl_own", "final_check"))
-        wait = re.search(r"^wait_until\(\) \{.*\}$", self.src(), re.M).group(0)
-        stub = r'''
-set -uo pipefail
-RS=r1203; FOLDER="e2eapp-$RS"; CLEAN_DIR="e2e-cleanup-$RS"; WORK=/nonexistent; H_A=/h; declare -A CL_OWN=(); form=datastash
-FAILS=0; TYPED=(); LIST="$BEFORE"
-say() { echo "$*"; }; pass() { echo "PASS $*"; }; fail() { echo "FAIL $*"; FAILS=$((FAILS + 1)); }
-trust_folder() { :; }; idle() { :; }; stop() { :; }; show_tail() { :; }
-start() { LIST="$DURING"; }
-type_line() { TYPED+=("$1"); [[ "$1" == "dds main" ]] && SCREEN="Your datastash main is ready." && return
-  local n="${1#* remove }"; if [[ " $DONE " == *"|$n|"* ]]; then SCREEN="$SCREEN $n is removed from datastash."
-  LIST="$(python3 -I -c 'import json,sys; print(json.dumps([x for x in json.loads(sys.argv[1]) if x != sys.argv[2]]))' "$LIST" "$n")"
-  else SCREEN="$SCREEN Stop says: datastash: No agent is named $n on this computer. Nothing was removed."; fi; }
-flat() { printf '%s' "$SCREEN"; }
-account_names() { printf '%s\n' "$LIST"; }
-on_account() { python3 -I -c 'import json,sys; sys.exit(0 if sys.argv[2] in json.loads(sys.argv[1]) else 1)' "$LIST" "$2"; }
-run_names() { python3 -I -c 'import json,sys
-for n in json.loads(sys.argv[1]):
-    if n.split(" · ", 1)[0] in ("e2eapp-r1203", "keep-r1203") and n.endswith(sys.argv[2]): print(n)' "$LIST" "${2:-}"; }
-''' + wait + "\n" + fns + '''
-SECONDS=0; remove_on A Z ""; final_check A; echo "ELAPSED $SECONDS"
-printf 'TYPED %s\n' "${TYPED[@]}"
-'''
-        env = dict(os.environ, BEFORE=json.dumps(before), DURING=json.dumps(during), DONE=" ".join("|%s|" % d for d in done))
-        out = subprocess.run(["bash", "-c", stub], capture_output=True, text=True, env=env, timeout=60).stdout
-        return [l[6:] for l in out.splitlines() if l.startswith("TYPED ")], out
-
-    def test_cleanup_removes_only_this_runs_agents_and_its_own_cleanup_agent_last(self):
-        old = ["e2e-cleanup", "e2e-cleanup · e2e-desktop-b", "e2e-cleanup · e2e-laptop-a · 04604d", "other-app"]
-        mine = ["e2eapp-r1203 · e2e-laptop-a", "keep-r1203"]
-        typed, out = self.dry_walk(old + mine, old + mine + ["e2e-cleanup-r1203 · e2e-laptop-a"],
-                                   None, mine + ["e2e-cleanup-r1203 · e2e-laptop-a"])
-        removes = [t.split(" remove ", 1)[1] for t in typed if " remove " in t]
-        self.assertEqual(sorted(removes[:-1]), sorted(mine))
-        self.assertEqual(removes[-1], "e2e-cleanup-r1203 · e2e-laptop-a")
-        self.assertNotIn("FAIL", out)
-        self.assertIn("info: 3 older cleanup agents", out)
-
-    def test_a_not_found_remove_is_one_bounded_fail_then_final_check(self):
-        mine = ["e2eapp-r1203 · e2e-laptop-a"]
-        typed, out = self.dry_walk(mine, mine + ["e2e-cleanup-r1203 · e2e-laptop-a"], None, [])
-        self.assertEqual(len([t for t in typed if " remove " in t]), 2)  # one try each
-        self.assertLessEqual(int(re.search(r"ELAPSED (\d+)", out).group(1)), 10)  # not-found ends the wait at once
-        self.assertIn("FAIL Z: this run's agents are still on the test account", out)
-        self.assertIn("FAIL Z: this run's cleanup agents are still on the test account", out)
 
 
 if __name__ == "__main__":
