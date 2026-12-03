@@ -1261,8 +1261,9 @@ def computer_workbook(call):
         got = json.loads(json.loads(text)["result"]["content"][0]["text"])
     except (ValueError, KeyError, IndexError, TypeError):
         return None
-    # The server answers its page under "items", each with workbook_id (and the older workbookId).
-    for w in got.get("items") or [] if isinstance(got, dict) else []:
+    # The page is under "items" (a re-locked sign-in still answers "workbooks"); each has workbook_id or workbookId.
+    page = (got.get("items") or got.get("workbooks") or []) if isinstance(got, dict) else []
+    for w in page if isinstance(page, list) else []:
         if not isinstance(w, dict) or w.get("agent_workbook") is not True:
             continue
         wid = w.get("workbook_id") or w.get("workbookId")

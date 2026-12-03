@@ -221,6 +221,11 @@ class OtherTypedActions(FolderBase):
         self.mcp["ledger_workbook_list"] = {"items": [only_camel], "cursor": None}
         self.assertEqual(ds.computer_workbook(call), WB)
 
+    def test_the_agent_workbook_is_read_from_a_workbooks_reply_too(self):
+        call = ds.ComputerCall(self.folder, None)
+        self.mcp["ledger_workbook_list"] = {"workbooks": [{"workbook_id": WB, "agent_workbook": True}]}
+        self.assertEqual(ds.computer_workbook(call), WB)
+
     def test_the_folder_agents_session_start_kicks_its_setup_row(self):
         kicked = []
         ds.setup_row_kick = lambda agent, here: kicked.append((agent.get("computer"), here))
