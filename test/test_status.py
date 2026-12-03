@@ -365,13 +365,13 @@ from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the comput
 
 
 class LocalCopy(MovedOnComputer, Base):
-    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+    ON_COMPUTER = (  # XLI-613: the status list read on the computer sign-in (were XLI-584 class (c))
         "test_door_missing_answers_from_the_copy_at_once",
         "test_old_copy_is_fetched_once_and_a_failure_shows_the_old_copy_honestly",
     )
 
     def test_fresh_copy_needs_no_network_and_is_fast(self):
-        ds.fetch_status({"slug": "web-app", "workbook_id": WB, "name": "web-app"})
+        ds.fetch_status(self.own_sess())
         self.calls.clear()
         t = time.time()
         out = ds.render_status_all(self.folder, ds.this_session())
@@ -384,7 +384,9 @@ class LocalCopy(MovedOnComputer, Base):
         ds.save_status_cache(WB, [ds.norm_status_row(EXAMPLE[0])], time.time() - 600, merge=False)
         out = ds.render_status_all(self.folder, ds.this_session())
         self.assertEqual(len([c for c in self.calls if c[0] == "GET"]), 1)
-        self.assertEqual(self.calls[0][2], "ldgr_ag_test")  # an agent session reads with its own key
+        key = self.calls[0][2]  # XLI-613: a folder agent reads with the computer's sign-in, naming its folder
+        self.assertIsInstance(key, ds.ComputerCall)
+        self.assertEqual(key.headers[ds.FOLDER_HEADER], ds.folder_header_value(self.folder))
         self.assertIn("**web-app**", "\n".join(out))
         ds.save_status_cache(WB, [ds.norm_status_row(EXAMPLE[0])], time.time() - 600, merge=False)
         self.fail_with = ds.ApiError(503, {"code": "busy"})
@@ -407,7 +409,7 @@ class LocalCopy(MovedOnComputer, Base):
         self.assertIn("agent status isn't available on datastash yet; showing the copy on this machine", out[-1])
         self.assertIn("refreshed 10 min ago", out[-1])
         self.fail_with = None
-        ds.fetch_status({"slug": "web-app", "workbook_id": WB})  # the door appears: cleared
+        ds.fetch_status(self.own_sess())  # the door appears: cleared
         self.assertFalse(ds.door_missing())
 
     def test_refresher_refreshes_on_wake_and_backs_off_on_404(self):
@@ -1147,7 +1149,7 @@ class Morning(Base):
 
 class AskedRead(MovedOnComputer, Base):
     """XLI-359: only a read someone asked for says asked=1; the background refresh never does."""
-    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+    ON_COMPUTER = (  # XLI-613: the status list read on the computer sign-in (were XLI-584 class (c))
         "test_on_demand_read_says_asked_and_the_refresh_does_not",
     )
 
@@ -1158,7 +1160,7 @@ class AskedRead(MovedOnComputer, Base):
         self.assertEqual(len(gets), 1)
         self.assertIn("asked=1", gets[0])
         self.calls.clear()
-        ds.fetch_status({"slug": "web-app", "workbook_id": WB})  # what the refresher calls
+        ds.fetch_status(self.own_sess())  # what the refresher calls
         ds.fetch_status({"slug": ds.PERSON_SLUG, "workbook_id": WB})
         self.assertTrue(all("asked=" not in c[1] for c in self.calls if c[0] == "GET"))
 
@@ -1194,7 +1196,7 @@ class Refresh(Base):
 class FastAnswer(MovedOnComputer, Base):
     """XLI-337: with keeping on and this agent's status saved, the prompt hook answers itself from the local copy:
     a block with the list as the shown text (no model turn), no network call."""
-    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+    ON_COMPUTER = (  # XLI-613: the status list read on the computer sign-in (were XLI-584 class (c))
         "test_blocked_answer_still_shows_the_reconnect_line_when_due",
         "test_door_404_says_not_available_yet_never_sent",
         "test_full_context_of_n_from_the_local_copy",
@@ -1205,7 +1207,7 @@ class FastAnswer(MovedOnComputer, Base):
 
     def setUp(self):
         super().setUp()
-        ds.fetch_status({"slug": "web-app", "workbook_id": WB})
+        ds.fetch_status(self.own_sess())
         ds.write_private(ds.INSTALL_ASKED_PATH, "{}")  # the install question was shown already (InstallQuestion tests it)
         self.calls.clear()
 
@@ -1250,7 +1252,7 @@ class FastAnswer(MovedOnComputer, Base):
     def test_door_404_says_not_available_yet_never_sent(self):
         self.fail_with = ds.ApiError(404, {"error": "not_found"})
         with self.assertRaises(ds.ApiError):
-            ds.fetch_status({"slug": "web-app", "workbook_id": WB})
+            ds.fetch_status(self.own_sess())
         text = self.prompt("status of all my agents")
         self.assertIn("agent status isn't available on datastash yet", text)
         self.assertNotIn("sent", text.lower())
@@ -1296,6 +1298,30 @@ class FastAnswer(MovedOnComputer, Base):
         t = time.time()
         self.prompt("status of all my agents", say=False)
         self.assertLess(time.time() - t, 2.0)
+
+
+class OtherComputers(MovedOnComputer, Base):
+    """XLI-613: on the computer sign-in a folder agent reads the account's whole status list with the computer's login
+    (naming its folder), so an agent on another computer shows, with its ask; then the typed list shows it too."""
+    ON_COMPUTER = ("test_an_agent_on_a_second_computer_appears",)
+
+    def test_an_agent_on_a_second_computer_appears(self):
+        self.server_rows = [row("web-app", "Fixing the login timeout.", project="web-app"),
+                            row("remote-box", "remote-computer work on the importer", project="importer",
+                                asks=[{"id": "qr", "version": 1, "text": "remote ask: merge?"}])]
+        rc, out, err = self.run_cmd(ds.cmd_status_all, [])
+        self.assertEqual(rc, 0, err)
+        self.assertIn("**remote-box**", out)
+        self.assertIn("remote ask: merge?", out)
+        (get,) = [c for c in self.calls if c[0] == "GET"]
+        self.assertTrue(get[1].startswith(ds.STATUS_PATH + "?"), get[1])
+        self.assertIn(urllib.parse.urlencode({"workbook_id": WB}), get[1])
+        self.assertIsInstance(get[2], ds.ComputerCall)  # the computer's sign-in, never an agent key
+        self.assertEqual(get[2].headers[ds.FOLDER_HEADER], ds.folder_header_value(self.folder))
+        ds.write_private(ds.INSTALL_ASKED_PATH, "{}")
+        text = self.prompt("status of all my agents")
+        self.assertIn("remote-box — remote-computer work on the importer", text)
+        self.assertIn("remote ask: merge?", text)
 
 
 class DoN(Base):
@@ -1614,13 +1640,13 @@ class StatusOff(MovedOnComputer, Base):
 
 
 class InstallQuestion(MovedOnComputer, Base):
-    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+    ON_COMPUTER = (  # XLI-613: the status list read on the computer sign-in (were XLI-584 class (c))
         "test_the_first_list_asks_once",
     )
 
     def setUp(self):
         super().setUp()
-        ds.fetch_status({"slug": "web-app", "workbook_id": WB})
+        ds.fetch_status(self.own_sess())
         self.calls.clear()
 
     def test_the_first_list_asks_once(self):
@@ -1716,7 +1742,7 @@ class DetailsBound(MovedOnComputer, Base):
     """XLI-339 (EPM 0.3.0 review LOW-1): "full context of N" is one bounded screen (a display bound, not a data cap:
     nothing stored is cut); when there is more it says how much and how to see the rest ("more of N"), a page at a
     time, from this computer's copy only. The status list stays under 2 seconds."""
-    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+    ON_COMPUTER = (  # XLI-613: the status list read on the computer sign-in (were XLI-584 class (c))
         "test_a_short_row_has_no_more_line",
         "test_full_context_of_n_is_bounded_with_a_more_line",
         "test_full_context_starts_again_at_the_top",
@@ -1737,7 +1763,7 @@ class DetailsBound(MovedOnComputer, Base):
                   waiting_on=[{"what": "the EPM pass", "who": "EPM"}],
                   done_asked=[{"request": "post the summary", "done": True, "proof": "posted"}])
         self.server_rows = [big, dict(EXAMPLE[1])]
-        ds.fetch_status({"slug": "web-app", "workbook_id": WB})
+        ds.fetch_status(self.own_sess())
         ds.write_private(ds.INSTALL_ASKED_PATH, "{}")
         self.calls.clear()
 

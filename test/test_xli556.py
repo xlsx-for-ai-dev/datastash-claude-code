@@ -230,7 +230,9 @@ class Computer(tes.EmailSignIn):
             sys.stderr = sys_err
         self.assertEqual(r, 2)
         self.assertIn("1 new message", err.getvalue())
-        self.assertEqual([p for p, _k in seen], ["/mcp", ds.INBOX_PATH + "?" + urllib.parse.urlencode({"workbook_id": wb})])
+        # XLI-613: beside the inbox, the listener's status refresher reads the account's status list (same credential)
+        self.assertEqual([p for p, _k in seen if not p.startswith(ds.STATUS_PATH + "?")],
+                         ["/mcp", ds.INBOX_PATH + "?" + urllib.parse.urlencode({"workbook_id": wb})])
         for _p, cred in seen:  # every call: the sign-in with the folder and session, never an agent key
             self.assertIsInstance(cred, ds.ComputerCall)
             self.assertEqual(cred.headers["DDS-Session"], SID)

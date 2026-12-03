@@ -1408,6 +1408,7 @@ def computer_listen(inp, project, me, printer=None):
                     agent["workbook_id"] = computer_workbook(ComputerCall(project, sid))
                     if agent["workbook_id"] is None:
                         raise ApiError(404, {"error": "no_agent_workbook"})
+                    start_status_refresher(dict(agent, sid=sid))  # XLI-613: the status copy, read as this folder
                 cur = load_state(agent).get("cursor")
                 items, nxt, more = fetch_page(agent, ComputerCall(project, sid), cur, wait,
                                               timeout=wait + 20 if wait else 20)
@@ -11428,7 +11429,18 @@ def note_door(found):
 def _status_cred(sess):
     if is_person(sess):
         return read_key(PERSON_SLUG), PERSON_STATUS_PATH
+    if isinstance(sess.get("computer"), str):  # XLI-613: a folder agent reads with the computer's sign-in, naming its folder
+        return (ComputerCall(sess["computer"], sess.get("sid")) if computer_cred() else None), STATUS_PATH
     return read_key(sess["slug"]), STATUS_PATH
+
+
+def _folder_status_sess(here, me):
+    """XLI-613: this folder's agent on the computer's sign-in, as a status-list session ({slug, name, computer, sid,
+    workbook_id}), or None. Its workbook is the newest local copy's (no network); with none, fetch_status asks datastash."""
+    fa = folder_agent_here(here, me)
+    if fa is None:
+        return None
+    return dict(fa, sid=me.get("sid") if isinstance(me, dict) else None, workbook_id=_newest_copy_wb())
 
 
 STATUS_MAX_PAGES = 10000  # a guard against a server that never stops answering next_cursor (not a data limit)
@@ -11466,6 +11478,10 @@ def fetch_status(sess, timeout=10, asked=False):
     key, path = _status_cred(sess)
     if key is None:
         raise ApiError(401, {"error": "no_key"})
+    if not sess.get("workbook_id") and isinstance(key, ComputerCall):  # XLI-613: the account's agent workbook, asked once
+        sess["workbook_id"] = computer_workbook(key)
+        if not sess["workbook_id"]:
+            raise ApiError(503, {"error": "no_agent_workbook"})
     wb = sess["workbook_id"]
     rows, cursor, restarted, seq = [], None, False, None
     morning = _KEEP_MORNING if path != PERSON_STATUS_PATH else None
@@ -14192,9 +14208,18 @@ def _status_where(here, me):
     sess = session_for(here, me=me)
     if sess is not None and (not is_person(sess) or _person_allowed(me, here)):
         return sess, sess["workbook_id"]
+    if sess is None:
+        fs = _folder_status_sess(here, me)  # XLI-613: the folder agent on the computer's sign-in
+        if fs is not None:
+            return fs, fs["workbook_id"]
     person = person_for(None)
     if person is not None and _person_allowed(me, here):
         return person, person["workbook_id"]
+    return None, _newest_copy_wb()
+
+
+def _newest_copy_wb():
+    """The workbook of the newest local status copy on this computer, or None."""
     best, best_t = None, -1
     try:
         names = os.listdir(CONF)
@@ -14209,7 +14234,7 @@ def _status_where(here, me):
                 continue
             if t > best_t:
                 best, best_t = m.group(1), t
-    return None, best
+    return best
 
 
 def load_status(here, me, max_age=STATUS_FRESH_SECONDS, live_timeout=10, live=True):
@@ -14218,9 +14243,10 @@ def load_status(here, me, max_age=STATUS_FRESH_SECONDS, live_timeout=10, live=Tr
     plugin's own fast answer, XLI-337): the local copy only, never a network call; "offline" when its last refresh
     failed."""
     sess, wb = _status_where(here, me)
-    if wb is None:
+    folder = sess is not None and isinstance(sess.get("computer"), str)  # XLI-613: its first read asks datastash
+    if wb is None and not (live and folder):
         return None, "no agent status on this machine yet (no agent is linked here)"
-    c = read_status_cache(wb)
+    c = read_status_cache(wb) if wb else None
     if not live:
         if c is None:
             return None, "no agent status on this machine yet"
@@ -14244,7 +14270,7 @@ def load_status(here, me, max_age=STATUS_FRESH_SECONDS, live_timeout=10, live=Tr
                f"datastash answered HTTP {e.status} {_code(e)}")
     except (urllib.error.URLError, httpclient.HTTPException, OSError, ValueError) as e:
         why = f"offline: could not reach datastash ({type(e).__name__})"
-    c = read_status_cache(wb) or c
+    c = (read_status_cache(wb) if wb else None) or c
     return c, f"{why}; showing the copy on this machine" if c is not None else why
 
 

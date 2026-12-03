@@ -38,8 +38,12 @@ class MovedOnComputer(OnComputer):
         own = {"ON_COMPUTER", "KEPT_C"} & set(vars(type(self)))  # checked where the lists are written
         missing = [n for n in self.ON_COMPUTER + self.KEPT_C if own and not callable(getattr(type(self), n, None))]
         assert not missing, f"not a test of {type(self).__name__}: {missing}"
-        if self.moved():
-            on_computer(self, **self.COMPUTER)
+        self.folder_agent = on_computer(self, **self.COMPUTER) if self.moved() else None
+
+    def own_sess(self, keyed="web-app"):
+        """XLI-613: the session a test reads the status list as: the folder agent (its workbook not yet known: the read
+        works it out) when moved, else the file's keyed agent."""
+        return dict(self.folder_agent, workbook_id=None) if self.folder_agent else {"slug": keyed, "workbook_id": WB}
 
 
 from test_status import TMP, WB, ds  # noqa: E402  (after the classes: test_status imports them once its Base is defined)
