@@ -7,22 +7,30 @@
 #
 # Everything here is on its OWN throwaway test account (E2E_DELETE_ACCOUNT, default "uninstall-<run>", made by the
 # selftest sign-in; never the shared one), except the last step's fresh install:
-#   X   computer X signs in (agent "<FOLDER>"), gets a second agent "two-<run>" and a row in a tab; computer X2 signs in to
-#       the same account ("<FOLDER>-2").
+#   X   computer X signs in (its folder agent "<FOLDER>"), gets a second agent "two-<run>" (another folder's first session)
+#       and a row in a tab; computer X2 signs in to the same account. XLI-556 (1.0.97): one sign-in per computer, no
+#       per-agent key files; each folder is one agent on it, made by datastash on first use; two computers sharing a
+#       folder name are listed as "<FOLDER> · e2e-laptop-x" and "<FOLDER> · e2e-laptop-x2", never "-2".
 #   P   a piped yes does nothing: a headless "claude -p /datastash:uninstall", then "yes" piped into "claude -p
-#       --continue" in the same folder: the account still lists all three agents, X keeps its sign-in, keys and plugin,
-#       and no run reached datastash.
+#       --continue" in the same folder: the account still lists all three agents, X keeps its email sign-in and computer
+#       sign-in (still no per-agent key file) and the plugin, and no run reached datastash.
 #   K   on X: "/datastash:uninstall" shows the owner's question word for word; the typed "yes"; the session is killed in
 #       the middle (a `claude` stand-in on that session's PATH holds the plugin step, so the kill lands after the delete
 #       on datastash and before the plugin goes); the run log says it stopped there and "datastash doctor" names the step.
 #   RS  a fresh session's "/datastash:uninstall" names the stopped step before the question; "yes" finishes it: "Done.
 #       Everything in datastash is deleted: ... This computer is signed out and the datastash plugin is uninstalled."
-#       Then: the plugin is gone from X, so is its datastash folder, the run log says done (its secret gone); X2's login
+#       Then: the plugin is gone from X, so is its datastash setup (the plugin's own code finds no datastash folder and
+#       no sign-in, and doctor says this computer is not signed in), the run log says done (its secret gone); X2's login
 #       no longer reads the account, nor does the harness's own read-back sign-in (the account is deleted, every
 #       computer signed out).
 #   F   a fresh install on the same HOME afterwards works: the plugin installed again, "/datastash:install <email>" and
 #       the code (the SHARED test account E2E_ACCOUNT, since a deleted selftest account can't be signed in to again):
-#       "datastash: Done.", the folder's agent on the server; then that agent goes with a typed "datastash remove NAME".
+#       "datastash: Done.", no per-agent key file, the sign-in records and the folder's agent on the server; then this
+#       run's agents go with a typed "datastash remove NAME" each, typed from one cleanup folder "e2e-cleanup" (as
+#       test/e2e-real.sh Z): none of this run's agents may be left on the shared account (only this run's cleanup agent).
+# This script names none of the plugin's own files or folders: every local fact (the sign-in records, per-agent key
+# files, code requests, the self-update mark, the uninstall's run log, whether the datastash folder is there) is read or
+# written by the plugin's own code (its own path names), or by its own commands (status, doctor).
 # Each run uses up one selftest label: the server keeps at most 10 selftest accounts and a deleted one is never made
 # again (x-live src/auth/selftest-oauth.ts), until the server recycles them. Codes: 3 (X, X2, F).
 # A permission dialog is answered as in test/e2e-real.sh. Every line printed passes a mask: no 6-digit code and no test
@@ -43,6 +51,8 @@ CODES_NEEDED=4
 DEL_ACCOUNT="${E2E_DELETE_ACCOUNT:-}"
 RS="r$(date -u +%m%d%H%M)"
 FOLDER="e2eapp-$RS"
+# XLI-556: one agent per folder on the computer's sign-in; two computers sharing a folder name are labelled "FOLDER · COMPUTER"
+LX="$FOLDER · e2e-laptop-x" LX2="$FOLDER · e2e-laptop-x2"
 [[ -n "$DEL_ACCOUNT" ]] || DEL_ACCOUNT="uninstall-$RS"
 [[ "$DEL_ACCOUNT" =~ ^[a-z0-9-]{1,32}$ ]] || { echo "CAN'T RUN: E2E_DELETE_ACCOUNT is a-z, 0-9 and -, at most 32 characters"; exit 2; }
 [[ "$DEL_ACCOUNT" != "$ACCOUNT" && "$DEL_ACCOUNT" != plugin-e2e ]] \
@@ -116,6 +126,10 @@ else
   TARGET_REF="$PUBLISHED_REF" TARGET_SHA="$(tag_sha "$PUBLISHED_REF")" FROM=published
 fi
 TARGET_VERSION="$(version_at "$TARGET_SHA")"
+# the target's own datastash script, copied once: the harness reads and writes the plugin's local facts through its code
+# (its own path names), also on a computer the plugin was uninstalled from
+PLUGIN_COPY="$WORK/plugin-target"
+git -C "$REPO" show "$TARGET_SHA:plugins/datastash/scripts/datastash" > "$PLUGIN_COPY" || { echo "CAN'T RUN: no datastash script at $TARGET_SHA"; exit 2; }
 say "target: $TARGET_REF at ${TARGET_SHA:0:7} (plugin $TARGET_VERSION), installed from $([[ $FROM == published ]] && echo "the published marketplace $MARKET" || echo "a local catalog pinned to it")"
 say "run: folder ~/code/$FOLDER; the delete on the throwaway test account \"$DEL_ACCOUNT\" (deleted by the run; uses up one of the server's selftest labels); the fresh install after it on the shared test account \"$ACCOUNT\""
 
@@ -219,15 +233,30 @@ for _ in range(40):
 PY
 }
 
+home_py() {  # home_py <HOME> <python expression over m>: a value from the target plugin's own code (the copied script, so
+  # it works with the plugin uninstalled too) on that HOME, by its own path names; nothing else is run
+  (cd "$WORK" && env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$1" python3 -I - "$PLUGIN_COPY" "$2" 2>/dev/null <<'PY'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("dsm", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("dsm", loader))
+loader.exec_module(m)
+print(eval(sys.argv[2]))
+PY
+  ) | tail -n 1
+}
+home_ds() {  # home_ds <HOME> <folder> ARGS...: the target's datastash command (the copied script) in that folder on that HOME
+  local h="$1" d="$2"; shift 2
+  (cd "$d" && env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$h" CLAUDE_PROJECT_DIR="$d" timeout 120 python3 "$PLUGIN_COPY" "$@" 2>&1)
+}
 installed() {  # installed <HOME> version|path: the installed datastash copy, from Claude Code's own list
   python3 -I -c 'import json,sys
 d = json.load(open(sys.argv[1]))["plugins"]["datastash@datastash"]
 e = d[-1] if isinstance(d, list) else d
 print(e.get("version" if sys.argv[2] == "version" else "installPath", ""))' "$1/.claude/plugins/installed_plugins.json" "$2" 2>/dev/null
 }
-hold_self_update() {  # hold_self_update <HOME>: this hour's check counts as done, so the copy under test stays as it is
-  mkdir -p "$1/.config/datastash/state"
-  printf '{"checked_at": %s, "result": "current"}\n' "$(date +%s)" > "$1/.config/datastash/state/self-update.json"
+hold_self_update() {  # hold_self_update <HOME>: this hour's check counts as done (the plugin's own self-update mark), so the
+  # copy under test stays as it is
+  home_py "$1" 'm.os.makedirs(m.STATE, exist_ok=True) or open(m.SELF_UPDATE_FILE, "w").write(m.json.dumps({"checked_at": int(m.time.time()), "result": "current"}) + "\n")' >/dev/null
 }
 make_computer() {  # make_computer <id> <user> <device name> <catalog>: a fresh HOME, the plugin installed, one repo folder
   local id="$1" h="$WORK/$1/home"
@@ -258,14 +287,21 @@ start() {  # start <id> [folder]: a fresh interactive session in that computer's
   sleep 12
 }
 stop() { type_line "/exit"; local i; for ((i = 0; i < 15; i++)); do tmux has-session -t "$T" 2>/dev/null || return 0; sleep 1; done; tmux kill-session -t "$T" 2>/dev/null; }
-codes_asked() { ls "$1"/.config/datastash/state/email-code-*.json 2>/dev/null | wc -l; }
+codes_asked() {  # codes_asked <HOME>: the plugin's own code-request records on that computer (its state folder), counted
+  home_py "$1" 'len([n for n in (m.os.listdir(m.STATE) if m.os.path.isdir(m.STATE) else []) if n.startswith("email-code-") and n.endswith(".json")])'
+}
+email_signed() {  # email_signed <HOME>: the plugin's own record that this computer's sign-in came from the emailed code
+  [[ "$(home_py "$1" 'm.os.path.exists(m.EMAIL_LOGIN_FILE)')" == True ]]
+}
 ds() {  # ds <id> ARGS...: the installed plugin's datastash command, as that computer's agent session runs it
   local id="$1" h d u c; shift
   eval "h=\$H_$id d=\$D_$id u=\$U_$id c=\$C_$id"
   (cd "$d" && env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$h" USER="$u" DATASTASH_DEVICE_NAME="$c" CLAUDE_PROJECT_DIR="$d" python3 "$(installed "$h" path)/scripts/datastash" "$@")
 }
-agents_here() { ls "$1"/.config/datastash/ 2>/dev/null | sed -n 's/^agent-\(.*\)\.key$/\1/p' | tr '\n' ' '; }
-workbook_of() { ds "$1" status 2>&1 | grep -oE 'workbook [0-9a-f-]{36}' | head -n 1 | cut -d' ' -f2; }
+workbook_of() {  # workbook_of <id>: the folder agent's workbook: ledger_workbook_list's agent_workbook, as the plugin's own
+  # computer_workbook reads it on the computer's sign-in with this folder (never `datastash status`: it lists keyed agents only)
+  ds_py "$1" 'm.computer_workbook(m.ComputerCall(m.os.environ["CLAUDE_PROJECT_DIR"], None))' 2>/dev/null | grep -oE '^[0-9a-f-]{36}$' | tail -n 1
+}
 ds_py() {  # ds_py <id> <python expression over m>: a value from that computer's installed plugin, with its HOME
   local id="$1" h d u c; eval "h=\$H_$id d=\$D_$id u=\$U_$id c=\$C_$id"
   (cd "$d" && env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$h" USER="$u" DATASTASH_DEVICE_NAME="$c" CLAUDE_PROJECT_DIR="$d" \
@@ -280,9 +316,31 @@ PY
 }
 account_names() {  # account_names <id>: the names on the test account's agent list, read from the server with that
   # computer's own datastash login (the list the typed uninstall uses); nothing printed when it can't be read
-  ds_py "$1" 'm.json.dumps(sorted(a["name"] for a in m._login_list()["agents"]))' 2>/dev/null | tail -n 1 | grep -E '^\[' 
+  ds_py "$1" 'm.json.dumps(sorted(a["name"] for a in m._login_list()["agents"]))' 2>/dev/null | tail -n 1 | grep -E '^\['
 }
 on_account() { account_names "$1" | python3 -I -c 'import json,sys; sys.exit(0 if sys.argv[1] in json.load(sys.stdin) else 1)' "$2"; }
+key_files() {  # key_files <id>: the per-agent key files' names on that computer, read by the plugin's own code ("[]": none)
+  ds_py "$1" 'm.json.dumps(sorted(n for n in (m.os.listdir(m.CONF) if m.os.path.isdir(m.CONF) else []) if m.re.fullmatch(r"agent-.+[.]key", n)))' 2>/dev/null | tail -n 1
+}
+signin_kept() {  # signin_kept <id>: XLI-556, in the plugin's own words (as test/e2e-real.sh): no per-agent key on this
+  # computer ("datastash status": "no linked agents on this machine", and no per-agent key file); signed in, and this
+  # folder is its folder agent on the computer's sign-in ("datastash doctor"); the email sign-in and the computer sign-in
+  # recorded (the plugin's own records, read by its own code)
+  local st doc
+  st="$(ds "$1" status 2>&1)"; doc="$(ds "$1" doctor 2>&1)"
+  grep -qx "no linked agents on this machine" <<<"$st" || { say "  status: $(head -n 2 <<<"$st" | tr '\n' ' ')"; return 1; }
+  [[ "$(key_files "$1")" == "[]" ]] || { say "  per-agent key files: $(key_files "$1")"; return 1; }
+  grep -q "^ok: sign-in: this computer is signed in" <<<"$doc" && grep -qE "^ok: agent: .*its folder agent on this computer's sign-in" <<<"$doc" \
+    || { grep -E "^[a-z]+: (sign-in|agent):" <<<"$doc" | sed 's/^/    | /'; return 1; }
+  [[ "$(ds_py "$1" 'm.os.path.exists(m.EMAIL_LOGIN_FILE) and m.computer_cred()' 2>/dev/null | tail -n 1)" == True ]]
+}
+run_names() {  # run_names <id>: this run's agents on the shared account (the plain names and their " · COMPUTER" labels)
+  account_names "$1" | python3 -I -c 'import json,sys
+mine = set(sys.argv[1:])
+for n in json.load(sys.stdin):
+    if n in mine or n.split(" · ", 1)[0] in mine:
+        print(n)' "$FOLDER" "$FOLDER-2" "two-$RS"
+}
 tab_tools() {  # tab_tools <HOME> <tab>: the tools whose call named that tab, from the sessions' own transcripts
   python3 -I - "$1/.claude/projects" "$2" <<'PY'
 import json, os, sys
@@ -338,7 +396,7 @@ signin_typed() {  # signin_typed <id> <step>: "/datastash:install <test email>",
   local code; code="$(selftest_code)"
   [[ -n "$code" ]] || { fail "$tag: the selftest door gave no code"; return 1; }
   type_code "$code"; code=""
-  if wait_until "[[ -e $h/.config/datastash/login.email.json ]]" 120; then pass "$tag: the code signed this computer in"; SIGNED="$SIGNED $id"
+  if wait_until "email_signed '$h'" 120; then pass "$tag: the code signed this computer in"; SIGNED="$SIGNED $id"
   else fail "$tag: not signed in after the code"; show_tail; return 1; fi
   wait_until 'pane | grep -qF "says: datastash: Signed in. Nothing more to do."' 90 && pass "$tag: shown \"datastash: Signed in. Nothing more to do.\"" || { fail "$tag: \"Signed in. Nothing more to do.\" not shown"; show_tail; }
   idle; sleep 3
@@ -364,7 +422,8 @@ x_server() {  # x_server ARGS...: test/e2e_server.py on X's throwaway account (i
     python3 -I "$HERE/e2e_server.py" "$@"
 }
 x_log() {  # x_log <HOME>: the uninstall run log's state, server mark, last step and its result, and whether a secret is
-  # kept ("state server step result secret"); never the secret itself
+  # kept ("state server step result secret"); never the secret itself. The log's place is the plugin's own (its code says)
+  local p; p="$(home_py "$1" 'm.uninstall_log_path()')"
   python3 -I -c 'import json,sys
 try:
     r = json.load(open(sys.argv[1]))
@@ -372,7 +431,7 @@ except (OSError, ValueError):
     print("none"); sys.exit()
 st = [s for s in r.get("steps") or [] if isinstance(s, dict)]
 last = st[-1] if st else {}
-print(r.get("state"), r.get("server") or "-", last.get("step") or "-", last.get("result") or "none", "secret" if r.get("secret") else "nosecret")' "$1/.config/datastash-uninstall.json"
+print(r.get("state"), r.get("server") or "-", last.get("step") or "-", last.get("result") or "none", "secret" if r.get("secret") else "nosecret")' "$p"
 }
 step_X() {
   STEP=X
@@ -395,8 +454,10 @@ x_run() {
   stop
   trust_folder "$H_X" "$H_X/code/$two"
   start X "$H_X/code/$two" || return 1
-  wait_until "[[ -e $H_X/.config/datastash/agent-$two.key ]]" 90 && pass "X: a second agent \"$two\" on computer X" \
-    || fail "X: no second agent \"$two\" on computer X"
+  # XLI-556: the folder's agent is made on its first call, with no key file: the server lists it after that first session
+  wait_until "on_account X '$two'" 90 && [[ "$(key_files X)" == "[]" ]] \
+    && pass "X: a second agent \"$two\" on computer X (the server lists it; no per-agent key file)" \
+    || fail "X: the server does not list a second agent \"$two\" (or a per-agent key file was made) on computer X"
   idle; stop
   start X2 || return 1
   signin_typed X2 "X2 install+email" || { stop; return 1; }
@@ -407,8 +468,9 @@ x_run() {
   out="$(printf '{"workbook_id": "%s", "tab": "%s", "row": {"key": "x-1", "note": "delete-me"}}' "$wb" "x$RS" | ds X api POST /api/v1/agent/rows - 2>&1)"
   grep -qE '"inserted": ?1' <<<"$out" && pass "X: a row saved to a tab on the throwaway account" || fail "X: the row was not saved"
   names="$(account_names X)"; say "X: the throwaway account's agents: ${names:-could not be read}"
-  on_account X "$FOLDER" && on_account X "$two" && on_account X "$FOLDER-2" \
-    && pass "X: the throwaway account lists X's two agents and X2's" || fail "X: the throwaway account does not list all three agents"
+  on_account X "$LX" && on_account X "$two" && on_account X "$LX2" \
+    && pass "X: the throwaway account lists X's two agents and X2's (\"$LX\", \"$two\", \"$LX2\")" \
+    || fail "X: the throwaway account does not list all three agents (\"$LX\", \"$two\", \"$LX2\")"
 
   # P: a piped yes does nothing (a headless run, not the person's own typed line)
   STEP=X-piped; local before hd="$D_X"
@@ -424,8 +486,9 @@ x_run() {
   [[ "$st" == none || "$st" != *" deleted "* ]] && pass "X: the piped yes reached nothing on datastash (run log: $st)" || fail "X: the piped yes started a delete: $st"
   [[ -n "$before" && "$(account_names X)" == "$before" ]] && pass "X: after the piped yes the account still lists the same agents" \
     || fail "X: the account's agents changed after the piped yes (before: ${before:-could not be read})"
-  [[ -e "$H_X/.config/datastash/login.email.json" && -e "$H_X/.config/datastash/agent-$FOLDER.key" && -n "$(installed "$H_X" version)" ]] \
-    && pass "X: after the piped yes X keeps its sign-in, its key and the plugin" || fail "X: the piped yes took the sign-in, a key or the plugin"
+  signin_kept X && [[ -n "$(installed "$H_X" version)" ]] \
+    && pass "X: after the piped yes X keeps its email sign-in and computer sign-in (no per-agent key files) and the plugin" \
+    || fail "X: the piped yes took the sign-in records or the plugin (or a per-agent key file appeared)"
 
   # the typed yes, with a `claude` stand-in on this session's PATH that holds the plugin step (Claude Code's own
   # "claude plugin uninstall"), so the session is killed after the delete on datastash and before the plugin goes
@@ -474,7 +537,15 @@ SHIM
   idle; say "X: what the person sees:"; after_typed "/datastash:uninstall" | tail -n 10
   stop; sleep 3
   [[ -z "$(installed "$H_X" version)" ]] && pass "X: the datastash plugin is uninstalled from computer X" || fail "X: the plugin is still installed on X ($(installed "$H_X" version))"
-  [[ ! -e "$H_X/.config/datastash" ]] && pass "X: the local datastash folder is gone (sign-in and keys)" || fail "X: the local datastash folder is still there"
+  # no datastash setup left: the plugin's own code finds no datastash folder (sign-in and agents' records) and no sign-in
+  # (read before doctor runs: doctor itself writes a fresh setup state)
+  [[ "$(home_py "$H_X" 'm.os.path.exists(m.CONF)')" == False && "$(home_py "$H_X" 'm.signed_in()')" == False ]] \
+    && pass "X: the local datastash setup is gone: no datastash folder (sign-in and agents' records) and no sign-in, by the plugin's own code" \
+    || fail "X: the local datastash setup is still there (folder: $(home_py "$H_X" 'm.os.path.exists(m.CONF)'), signed in: $(home_py "$H_X" 'm.signed_in()'))"
+  out="$(home_ds "$H_X" "$D_X" doctor)"
+  if ! grep -q "^ok: sign-in:" <<<"$out" && grep -qF "computer not signed in" <<<"$out"; then
+    pass "X: datastash doctor (the target's own) says this computer is not signed in"
+  else fail "X: datastash doctor after the uninstall:"; grep -E "sign-in|not signed in" <<<"$out" | head -n 3 | sed 's/^/    | /'; fi
   st="$(x_log "$H_X")"; say "X: the run log at the end: $st"
   [[ "$st" == "done deleted "*" nosecret" ]] && pass "X: the run log says done, and its secret is gone" || fail "X: the run log at the end: $st"
   names="$(account_names X2)"
@@ -496,16 +567,34 @@ step_F() {  # a fresh install on the same HOME after the uninstall, on the share
   [[ "$FROM" == local ]] && hold_self_update "$H_X"
   start X || return 1
   signin_typed X "F install+email" || { stop; return 1; }
-  wait_until "[[ -e $H_X/.config/datastash/agent-$FOLDER.key ]]" 60 && pass "F: the agent \"$FOLDER\" is set up again on this computer" \
-    || fail "F: no agent key for \"$FOLDER\" after the fresh install (keys here: $(agents_here "$H_X"))"
-  on_account X "$FOLDER" && pass "F: the shared account lists \"$FOLDER\"" || fail "F: the shared account does not list \"$FOLDER\""
-  local n
-  for n in $(agents_here "$H_X"); do
-    idle; type_line "datastash remove $n"
-    removed_line "$n" 120 && pass "F: cleanup: \"datastash remove $n\" done" || { fail "F: cleanup: \"datastash remove $n\" did not say it was done"; show_tail; }
+  idle; stop
+  # XLI-556: no per-agent key; the computer's one sign-in; this folder is its folder agent, made by datastash on first use
+  signin_kept X && pass "F: no per-agent key files; the email sign-in and the computer sign-in are recorded; this folder is its folder agent" \
+    || fail "F: per-agent key files here, or the sign-in records are not as wanted"
+  wait_until '[[ -n "$(run_names X)" ]]' 60 && pass "F: the shared account lists the folder's agent \"$FOLDER\" ($(run_names X | tr '\n' ',' | sed 's/,$//'))" \
+    || fail "F: the shared account does not list \"$FOLDER\""
+  # cleanup (as test/e2e-real.sh Z, PM ruling 12-02): every remove typed from one cleanup folder "e2e-cleanup" in the run's
+  # scratch dir, never from an agent's own folder (a call from a folder makes that folder's agent, so it would come back)
+  local n names=() dir="$WORK/X/e2e-cleanup" form=datastash all
+  trust_folder "$H_X" "$dir"
+  start X "$dir" || return 1
+  mapfile -t names < <(run_names X)
+  for n in "${names[@]}"; do
+    [[ -n "$n" ]] || continue
+    # XLI-545: the two spellings take turns (dds remove, datastash remove): the same line either way
+    [[ "$form" == datastash ]] && form=dds || form=datastash
+    idle; type_line "$form remove $n"
+    removed_line "$n" 120 && pass "F: cleanup: \"$form remove $n\" done" || { fail "F: cleanup: \"$form remove $n\" did not say it was done"; show_tail; }
   done
   CLEANED=1
   idle; stop
+  all="$(account_names X)"; say "F: the shared account's agent list on the server after the removes: ${all:-could not be read}"
+  if [[ -z "$all" ]]; then fail "F: cleanup: the account's agent list could not be read from the server"
+  elif [[ -n "$(run_names X)" ]]; then fail "F: cleanup: this run's agents are still on the test account: $(run_names X | tr '\n' ',' | sed 's/,$//')"
+  else pass "F: cleanup: none of this run's agents is on the test account"; fi
+  # cleanup agents stay until XLI-557b (as test/e2e-real.sh); only this computer's own cleanup label is allowed
+  say "F: this run's cleanup agent left (allowed, exact label only): $(python3 -I -c 'import json,sys
+print(", ".join(n for n in json.load(sys.stdin) if n == "e2e-cleanup · e2e-laptop-x") or "none")' <<<"${all:-[]}")"
 }
 
 say "===== e2e-uninstall (XLI-511): plugin $TARGET_VERSION against https://getdatastash.com"
