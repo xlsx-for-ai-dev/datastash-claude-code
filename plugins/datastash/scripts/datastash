@@ -16887,6 +16887,36 @@ def _hint_text(service, o):
             f'datastash api GET "/api/v1/agent/rows/key?{q}" (or ledger_rows_get); {label}\'s own events keep it fresh.')
 
 
+def _lookup_folders_path():
+    return os.path.join(STATE, "lookup-folders.json")
+
+
+def _note_lookup_folder(agent):
+    """XLI-577: which folder a folder agent's lookups came from (its local slug -> folder), for "do K" later."""
+    try:
+        ensure_dirs()
+        with StateLock("lookups"):
+            rec = read_json(_lookup_folders_path(), {})
+            rec = rec if isinstance(rec, dict) else {}
+            if rec.get(agent["slug"]) != agent["computer"]:
+                rec[agent["slug"]] = agent["computer"]
+                write_private(_lookup_folders_path(), json.dumps(rec))
+    except OSError:
+        pass
+
+
+def lookup_folder_agent(who):
+    """XLI-577: the folder agent whose lookups were counted as who, on the computer's sign-in: its call (the sign-in
+    with that folder, no session), its agent workbook and its folder. None when it is not one or its workbook can't be
+    told."""
+    folder = read_json(_lookup_folders_path(), {}).get(who) if isinstance(who, str) and computer_cred() else None
+    if not isinstance(folder, str) or not os.path.isabs(folder) or computer_agent(folder)["slug"] != who:
+        return None
+    call = ComputerCall(folder, None)
+    wb = computer_workbook(call)
+    return (dict(computer_agent(folder), workbook_id=wb, projects=[folder]), call) if wb else None
+
+
 def lookup_hook(inp):
     """PostToolUse, Bash: count the lookup for this folder's agent; the hint when datastash keeps it. Never in the
     person's main session or the "datastash main" folder."""
@@ -16906,6 +16936,9 @@ def lookup_hook(inp):
         agent = agent_for(here)
     except Exception:
         agent = None
+    if agent is None and folder_agent_here(here, this_session(inp)) is not None:
+        agent = computer_agent(here)  # XLI-577: this folder's agent on the computer's sign-in ("do K" sets up as it)
+        _note_lookup_folder(agent)
     who = agent["slug"] if agent else "folder:" + hashlib.sha256(os.path.realpath(here).encode()).hexdigest()[:12]
     service, shape = got
     count_lookup(who, shape)
@@ -17155,6 +17188,8 @@ def lookup_setup(data, sid):
         return
     agent = next((a for a in all_agents() if a["slug"] == who), None) if isinstance(who, str) else None
     key = read_key(agent["slug"]) if agent else None
+    if agent is None:  # XLI-577: a folder agent on the computer's sign-in: set up as it, in its agent workbook
+        agent, key = lookup_folder_agent(who) or (None, None)
     if agent is None or key is None:
         _lookup_failed(svc, sid, "no agent with a key on this computer asked those lookups.")
         return
@@ -22586,7 +22621,8 @@ LOGIN_STEP_KINDS = ("sync_email", "sync_code", "login_install", "login_uninstall
                     "fleet_revoke", "computers_list", "computer_remove",  # XLI-419: the fleet-key and computers lines too
                     "install_email",  # XLI-470: the install command with an email: the email sign-in's first step
                     "login_sync",  # XLI-494: the typed datastash sync on an emailed-code login, done by the plugin
-                    "uninstall_all", "agent_remove")  # XLI-511: the uninstall's typed yes; datastash remove NAME
+                    "uninstall_all", "agent_remove",  # XLI-511: the uninstall's typed yes; datastash remove NAME
+                    "login_vis")  # XLI-577: make NAME private|public on the computer's sign-in
 LOGIN_STEP_WAIT = 25.0  # the Stop hook (30 s) waits this long at most for the plugin's own step to finish (XLI-427)
 SIGN_IN_FIRST_LINE = "Type **dds sync you@email.com** on every machine you are using."
 # XLI-508 (S45): before this computer signs in, Claude Code shows its own note that a server "needs authentication" (it is
@@ -23312,16 +23348,19 @@ def _keyed_here(here):
     return a if a is not None and read_key(a["slug"]) else None
 
 
-def login_install(name, here, auto=False):
+def login_install(name, here, auto=False, typed=None):
     """This folder's agent on this computer's login, one setup of a folder at a time (XLI-493): when this folder's agent
     got its key while this one waited (the other setup), that is the result; else _login_install. auto: the session
     start's background setup (no typed install), which never takes an uninstalled name and stops when the folder turns
-    off, private or uninstalled meanwhile. The person's line."""
+    off, private or uninstalled meanwhile. typed (XLI-577): the person's typed install {sid, pid, prompt, typed_at}, as
+    the checker found it. The person's line."""
     if not (isinstance(name, str) and name and isinstance(here, str) and here):
         return INSTALL_FAILED_LINE
     if computer_cred():
         # XLI-556: on the computer's own sign-in this folder already is its agent (datastash's folder agent): nothing to
-        # register, key or link here
+        # register, key or link here. XLI-577: the person's typed install sends its install note, signed for that agent
+        if isinstance(typed, dict) and folder_agent_here(here, {"sid": typed.get("sid"), "proc": None}) is not None:
+            return folder_install_note(here, typed)
         return DONE_LINE
     line = _login_install_locked(name, here, auto)
     if not auto and _login_done(line):
@@ -24442,6 +24481,72 @@ def _login_list():
     return norm_list(api_json("GET", AGENTS_LIST_PATH, tok, timeout=20))
 
 
+def _folder_note_signer(here, sid):
+    """XLI-577: (this folder's agent id, the computer login's answer key) for a note the person typed on the computer's
+    sign-in (server XLI-575: on the login door a live folder agent of this sign-in signs with the login's answer key),
+    as 1.0.98 signs the typed sync: the id from one call with this folder's headers (it makes the agent when there is
+    none yet). None when either is missing. The key is never printed."""
+    aid = folder_agent_id(here, {"sid": sid, "proc": None})
+    login = read_answer_key()
+    if not isinstance(aid, str) or login is None or not re.fullmatch(GRANT_ID_RE, str(login[1]).lower()):
+        return None
+    return aid.lower(), login[0]
+
+
+def _send_folder_note(signer, lst, kind, targets, typed):
+    """XLI-577: the note on the computer's bare login (the login door), its proof signed for the folder agent. The
+    server's answer (a refusal's body too)."""
+    aid, key = signer
+    iat = int(time.time() * 1000)
+    proof = note_proof(key, aid, lst["list_id"], kind, targets, typed["pid"], typed["prompt"], min(typed["typed_at"], iat),
+                       iat)
+    key = None
+    try:
+        return api_json("POST", AGENTS_NOTE_PATH, login_token(), timeout=30,
+                        body={"kind": kind, "list_id": lst["list_id"], "targets": targets, "typed_proof": proof})
+    except ApiError as e:
+        return e.body or {"error": "refused"}
+
+
+def folder_install_note(here, typed):
+    """XLI-577: the person's typed install on the computer's sign-in: the install note for this folder's agent, signed
+    for it with the login's answer key, on the login. The person's line."""
+    try:
+        signer = _folder_note_signer(here, typed.get("sid"))
+        lst = _login_list() if signer is not None else None
+        if lst is None:
+            return INSTALL_FAILED_LINE
+        body = _send_folder_note(signer, lst, "install", [signer[0]], typed)
+    except (ApiError, ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
+        return INSTALL_FAILED_LINE
+    if not isinstance(body, dict) or body.get("error") or body.get("code"):
+        return server_refused(body if isinstance(body, dict) else {}, INSTALL_FAILED_LINE)
+    return DONE_LINE
+
+
+def login_visibility(sid, data, typed):
+    """XLI-577: the person's typed "make NAME private|public" on the computer's sign-in (the checker found it): the
+    names resolved on the login's list, the note signed for this folder's agent with the login's answer key. Lines."""
+    kind, picks, here = data.get("kind"), data.get("picks"), data.get("here")
+    if kind not in VIS_KINDS or not isinstance(picks, str) or not isinstance(here, str) or not here:
+        return [NO_STEP_LINE]
+    try:
+        signer = _folder_note_signer(here, sid)
+        lst = _login_list() if signer is not None else None
+        if lst is None:
+            return [LOGIN_SYNC_FAILED_LINE]
+        targets = resolve_picks(picks, lst, None, reserved=False)
+        if not isinstance(targets, list) or not targets:
+            return [vis_refused_line(picks, lst)]
+        targets = sorted(t.lower() for t in targets)
+        body = _send_folder_note(signer, lst, kind, targets, typed)
+    except ApiError as e:
+        return [server_refused(e.body)]
+    except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
+        return [LOGIN_SYNC_FAILED_LINE]
+    return [visibility_result({"kind": kind}, lst, targets, body)]
+
+
 def login_uninstall(sid, typed_at):
     """The person's own typed uninstall step on an email login (the command, a pick, or "remove all N"), checked by the
     checker: list on the login, resolve the names, then the uninstall note signed by an agent's answer key here. Lines."""
@@ -24619,7 +24724,8 @@ def login_step_verify(rec, pending=None):
             lines = login_sync(sid, data.get("here"), {"pid": rec["pid"], "prompt": rec["prompt"],
                                                        "typed_at": int(t * 1000)}, data.get("folder") is True)
         elif rec["kind"] == "login_install":
-            line = login_install(data.get("name"), data.get("here"))
+            line = login_install(data.get("name"), data.get("here"), typed={  # XLI-577: the typed install's note
+                "sid": sid, "pid": rec["pid"], "prompt": rec["prompt"], "typed_at": int(t * 1000)})
             lines = [with_onboarding(line, sid) if _login_done(line) else line]  # XLI-492: the onboarding after Done
         elif rec["kind"] in FLEET_STEP_KINDS:
             lines = fleet_step(rec, rec["kind"], int(t * 1000))
@@ -24629,6 +24735,8 @@ def login_step_verify(rec, pending=None):
             lines = uninstall_all_step(rec, int(t * 1000))  # XLI-511: everything goes, on datastash and here
         elif rec["kind"] == "agent_remove":
             lines = agent_remove_step(rec, int(t * 1000))  # XLI-511: one agent out
+        elif rec["kind"] == "login_vis":  # XLI-577: make NAME private|public, signed for this folder's agent
+            lines = login_visibility(sid, data, {"pid": rec["pid"], "prompt": rec["prompt"], "typed_at": int(t * 1000)})
         else:
             lines = login_uninstall(sid, int(t * 1000))
             try:  # XLI-509 D7: the uninstall pick's list or result reaches the model too (only these lines, r2 H1)
@@ -27051,6 +27159,15 @@ def command_prompt(inp):
                 return gate_line(prompt, _GATE.get("route")), None, True
             save_cmd(sid, dict(base, kind=kind, picks=v.group(1)))
             return None, VIS_AI.format(kind=kind), False
+    if v and _own(inp) is None and folder_agent_here(project_of(inp), this_session(inp)) is not None:
+        # XLI-577: on the computer's sign-in the plugin sends it itself, signed for this folder's agent (the checker)
+        toks, _ = pick_tokens(v.group(1))
+        if toks and not (len(toks) == 1 and not toks[0][1] and toks[0][0].casefold() in _RESERVED):
+            if gate_refused(prompt):
+                return gate_line(prompt, _GATE.get("route")), None, True
+            if start_check(shape, "login_vis", prompt, {"kind": v.group(2).lower(), "picks": v.group(1),
+                                                         "here": project_of(inp)}):
+                return None, LOGIN_STEP_AI.format(line="Checking."), False
     if open_q is not None:
         return uninstall_answer(inp, shape, prompt, open_q)  # XLI-511: the person's answer to the uninstall question
     rec = load_cmd(sid)
@@ -32772,6 +32889,9 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.99": ("On the computer's sign-in, the person's typed /datastash:install sends its install note and make NAME "
+               "private or public is sent, both signed for this folder's agent; do K sets a feed up as this folder's "
+               "agent. Uninstall and do N stay signed by the computer's sign-in. Nothing to adopt.",),
     "1.0.98": ("On the computer's sign-in, the person's typed dds sync, turn on timers, save my sessions, dds off for a "
                "day, dds on, DDS update delivery answer and dds fleet-key create are signed for this folder's agent; its "
                "Setup row is written too. Nothing to adopt.",),
