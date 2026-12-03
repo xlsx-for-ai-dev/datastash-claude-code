@@ -27,6 +27,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_email_signin import ACCESS, GRANT, LOGIN_ANSWER, EmailSignIn, ds  # noqa: E402
 from test_install import ANSWER, KEY, OWN, WB  # noqa: E402
+from computer_fixture import OnComputer, computer_sign_in  # noqa: E402
 
 OWNER_QUESTION = ("Do you want to delete everything for all of your agents? If you just want to remove an agent, type "
                   "**dds remove [agent name]**")  # XLI-545: the dds form (owner 12-01/12-02)
@@ -100,7 +101,23 @@ class Base511(EmailSignIn):
 
 
 
-class UninstallAll(Base511):
+class CodeOnComputer(OnComputer):
+    """XLI-583: in the listed tests, the emailed code signs this computer in as its one sign-in (the computer sign-in
+    fixture), so web-app is this folder's agent there with no key of its own; the older keyed agent stays as it was."""
+    def setUp(self):
+        super().setUp()
+        if self.moved():
+            computer_sign_in(self, save=False)
+
+
+class UninstallAll(CodeOnComputer, Base511):
+    ON_COMPUTER = (
+        "test_any_other_answer_changes_nothing_and_sends_nothing",
+        "test_a_paid_plan_is_refused_plainly_and_nothing_changes",
+    )  # XLI-583: on the computer sign-in fixture; class (c), kept on this one:
+    # test_a_fresh_sign_in_and_install_on_the_same_computer_afterwards_works,
+    # test_a_typed_yes_deletes_everything_signs_out_and_uninstalls_the_plugin
+
     # --- the question -------------------------------------------------------------------------------------------------
     def test_the_question_is_the_owners_word_for_word_and_sends_nothing(self):
         self.assertEqual(ds.UNINSTALL_QUESTION, OWNER_QUESTION)
@@ -361,7 +378,13 @@ class UninstallAll(Base511):
         self.assertTrue(self.stop()["systemMessage"].startswith("datastash: " + ds.SIGNED_IN_HEAD))  # XLI-530
 
 
-class RemoveOne(Base511):
+class RemoveOne(CodeOnComputer, Base511):
+    ON_COMPUTER = (
+        "test_no_name_a_line_not_typed_and_an_unknown_name_change_nothing",
+    )  # XLI-583: on the computer sign-in fixture; class (c), kept on this one:
+    # test_after_a_remove_the_folder_installs_the_same_name_again_never_a_dash_2,
+    # test_datastash_remove_takes_one_old_agent_out_signed_by_the_login
+
     def test_datastash_remove_takes_one_old_agent_out_signed_by_the_login(self):
         self.signed_in_with_two_agents()
         v, pid = self.answer("datastash remove old-helper")

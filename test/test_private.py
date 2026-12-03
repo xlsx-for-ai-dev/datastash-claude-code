@@ -24,7 +24,7 @@ from contextlib import redirect_stdout, redirect_stderr
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import harness  # noqa: E402,F401
-from test_off import OffBase, AGENT_ID, mcp_answer  # noqa: E402
+from test_off import OffBase, OffOnComputer, AGENT_ID, mcp_answer  # noqa: E402
 from test_status import ds, WB, BIN, TMP  # noqa: E402
 from test_projectmap import MapBase  # noqa: E402
 
@@ -67,7 +67,11 @@ class PrivateBase(OffBase):
         return json.loads(buf.getvalue())
 
 
-class NeverSetsPrivate(PrivateBase):
+class NeverSetsPrivate(OffOnComputer, PrivateBase):
+    ON_COMPUTER = (
+        "test_no_request_the_plugin_sends_carries_private",
+    )  # XLI-583: on the computer sign-in fixture; class (c), kept on this one: test_keep_private_for_a_private_folder_says_so
+
     def test_keep_private_without_the_field_is_still_coming(self):
         text = self.prompt("keep web-app private")
         self.assertTrue(text.startswith(COMING), text)
@@ -228,7 +232,12 @@ class TokenHelper(PrivateBase):
         self.assertNotEqual(deny_of(self.tool("mcp__claude_ai_Ledger__ledger_rows_get")), "deny")
 
 
-class StaysLocal(PrivateBase):
+class StaysLocal(OffOnComputer, PrivateBase):
+    ON_COMPUTER = (
+        "test_status_set_in_an_ordinary_folder_still_sends",
+    )  # XLI-583: on the computer sign-in fixture; class (c), kept on this one:
+    # test_no_heartbeat_and_no_status_refresh_from_a_private_agent, test_status_set_is_kept_here_and_never_sent
+
     def test_status_set_is_kept_here_and_never_sent(self):
         self.make_private()
         rc, out, err = self.run_cmd(ds.cmd_status_set, ["-"], stdin=json.dumps({"doing": "fixing the login bug"}))

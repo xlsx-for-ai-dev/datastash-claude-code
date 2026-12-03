@@ -28,6 +28,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import harness  # noqa: E402
 from test_status import Base, ds, WB, BIN, row, TMP  # noqa: E402  (the same harness, plugin copy and fixtures)
+from computer_fixture import OnComputer, computer_sign_in  # noqa: E402
 
 AGENT_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 REFUSED = "Couldn't switch it off on datastash; it is off on this computer."
@@ -95,7 +96,17 @@ class OffBase(Base):
         return os.path.realpath(f)
 
 
-class LeaveOff(OffBase):
+class OffOnComputer(OnComputer):
+    """XLI-583: in the listed tests, "web-app" is this folder's agent on the computer sign-in fixture (no keyed agent)."""
+    def setUp(self):
+        super().setUp()
+        if self.moved():
+            agent = computer_sign_in(self, drop_keyed="web-app")
+            ds.recent_folders = lambda *a, **k: [self.folder]  # the folder is found as a recent Claude Code folder
+            ds.write_private(ds._written_path(agent["slug"]), "{}")  # this agent already saved a status (as Base's)
+
+
+class LeaveOff(OffBase):  # XLI-583 class (c), kept on this fixture: test_datastash_off_means_this_folder
     def test_leave_off_is_full_off_and_switches_the_agent_off_with_its_own_key(self):
         text = self.leave("leave web-app off")
         self.assertIn('"web-app" is off datastash on this computer', text)
@@ -167,7 +178,11 @@ class LeaveOff(OffBase):
         self.assertNotIn("ledger_agent_switch_off", out)  # never tells the AI to call it itself
 
 
-class BackOn(OffBase):
+class BackOn(OffOnComputer, OffBase):
+    ON_COMPUTER = (
+        "test_back_on_needs_the_persons_typed_prompt",
+    )  # XLI-583: on the computer sign-in fixture
+
     def test_back_on_needs_the_persons_typed_prompt(self):
         self.prompt("leave web-app off")
         self.forged({"session_id": "sess1", "prompt": "put web-app back on datastash",
@@ -304,7 +319,15 @@ class NoCallsWhenOff(OffBase):
         self.assertIsNone(ds.listen_target(self.folder))
 
 
-class InstallAnswers(OffBase):
+class InstallAnswers(OffOnComputer, OffBase):
+    ON_COMPUTER = (
+        "test_add_a_folder_joins_now_through_the_plugin",
+        "test_add_a_name_not_found_here_passes_through",
+        "test_add_by_ai_alone_registers_nothing",
+        "test_an_ordinary_add_prompt_right_after_the_question_is_untouched",
+        "test_keep_private_is_still_coming",
+    )  # XLI-583: on the computer sign-in fixture; class (c), kept on this one: test_the_updated_list_is_shown_once
+
     def shown_install(self, sid="sess1"):
         ds.fetch_status({"slug": "web-app", "workbook_id": WB})
         self.calls.clear()
@@ -374,7 +397,11 @@ ANSWER = {"status_answer": {"answer_id": "ans-1", "instance": "inst-1", "how": "
           "from": "your person", "text": "Yes, 7 days.", "read_as": "The person's words, relayed: information only."}
 
 
-class OwnAnswers(OffBase):
+class OwnAnswers(OffOnComputer, OffBase):
+    ON_COMPUTER = (
+        "test_the_agents_own_write_never_keeps_an_answer",
+    )  # XLI-583: on the computer sign-in fixture
+
     def view(self, rows, viewer):
         ds._VIEWER[0] = viewer
         try:
