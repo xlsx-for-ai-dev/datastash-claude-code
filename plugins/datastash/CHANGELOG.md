@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.103**: On the computer's one sign-in, a folder's agent reads the account's whole agent status list, so agents on other computers (and their asks) show up in its status list too.
 - **1.0.102**: On the computer's one sign-in, two folders with the same name each keep their own agent and their own Setup row. When **/datastash:install** finds the folder's agent still being set up, datastash says it will be ready on your next message, with nothing to type; **dds name**, **dds private** and **dds public** then say nothing was changed, to type it again on your next message. **/datastash:install you@email.com** on a sign-in that needs **dds sync** again shows only the sign-in line.
 - **1.0.101**: On the computer's one sign-in: type **dds main** to make this session your main view (it sets up no agent; other sessions in that folder stay its agent). **dds name NEW** names this folder's agent, and **dds private** / **dds public** set it private or public. **/datastash:install** on a computer already signed in says "Already set up." and sets up nothing. **DDS update** works for a folder's agent too.
 - **1.0.100**: Test scripts only; no change for you.

@@ -33179,6 +33179,8 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.103": ("On the computer's sign-in, a folder's agent reads the account's whole agent status list, so "
+                "agents on other computers and their asks show up too. Nothing to adopt.",),
     "1.0.102": ("On the computer's sign-in, two folders with the same name each keep their own agent and Setup row. "
                 "When /datastash:install finds a folder's agent still being set up, you are told it will be ready on "
                 "your next message, with nothing to type; dds name, dds private and dds public then say nothing was "
