@@ -28305,13 +28305,13 @@ def chat_key_binding(inp, args):
     sid = _sid(inp)
     if not CHAT_SAVE_RE.fullmatch(name) or not sid or not _datastash_call(inp, name):
         return None
-    own = _own(inp)
+    own = _chat_own(inp)
     if own is None:
         return None
     held = held_chat_key(own["slug"], sid)
     if held is None:
         try:
-            chatstash_fetch(own, read_key(own["slug"]), sid, timeout=5)
+            chatstash_fetch(own, _chat_cred(own), sid, timeout=5)
         except (ApiError, urllib.error.URLError, httpclient.HTTPException, OSError, ValueError):
             return None
         held = held_chat_key(own["slug"], sid)
@@ -28337,7 +28337,7 @@ def chat_key_hidden(inp):
     sid, tr = _sid(inp), inp.get("tool_response")
     if inp.get("hook_event_name") != "PostToolUse" or not sid or tr is None or not _datastash_call(inp, name):
         return None
-    own = _own_agent(inp)
+    own = _own_agent(inp) or _chat_folder_sess(inp)
     held = held_chat_key(own["slug"], sid) if own else None
     if held is None or held not in json.dumps(tr, ensure_ascii=False):
         return None
@@ -28351,7 +28351,7 @@ def chat_key_failed(inp):
     sid = _sid(inp)
     if inp.get("hook_event_name") != "PostToolUseFailure" or not sid or not _datastash_call(inp, name):
         return None
-    own = _own_agent(inp)
+    own = _own_agent(inp) or _chat_folder_sess(inp)
     held = held_chat_key(own["slug"], sid) if own else None
     err = inp.get("error")
     if held is None or held not in (err if isinstance(err, str) else json.dumps(err, ensure_ascii=False)):
@@ -28449,11 +28449,30 @@ def last_exchange(tp):
     return pid, _typed_text(e).strip(), "\n\n".join(last)
 
 
+def _chat_folder_sess(inp):
+    """XLI-621: this folder's agent on the computer's sign-in (as the status list reads it, XLI-613), with this session's
+    id, or None."""
+    return _folder_status_sess(project_of(inp), this_session(inp))
+
+
+def _chat_own(inp):
+    """XLI-621: the agent whose chat the plugin saves: the keyed one (_own), else this folder's agent on the computer's
+    sign-in."""
+    return _own(inp) or _chat_folder_sess(inp)
+
+
+def _chat_cred(agent):
+    """XLI-621: the credential of agent's chat calls (the chatstash read, chat_save): a folder agent's is the computer's
+    sign-in naming its folder and session; a keyed agent's is its key file. None when there is none."""
+    return _status_cred(agent)[0]
+
+
 def chat_auto_on(agent, sid=None):
-    """True when this agent's session is saved by the plugin: an agent (never the person's own view) with its key, and
-    session saving on: turned on from this computer ("datastash sync"), never after "do not save my sessions" here;
-    with no choice made here, the account's setting as this session was last told it (turned on elsewhere)."""
-    if agent is None or is_person(agent) or read_key(agent["slug"]) is None:
+    """True when this agent's session is saved by the plugin: an agent (never the person's own view) with its key or,
+    a folder agent, the computer's sign-in (XLI-621), and session saving on: turned on from this computer ("datastash
+    sync"), never after "do not save my sessions" here; with no choice made here, the account's setting as this session
+    was last told it (turned on elsewhere)."""
+    if agent is None or is_person(agent) or _chat_cred(agent) is None:
         return False
     here = sessions_on()
     if here is not None:
@@ -28514,9 +28533,30 @@ def chat_save_body(chat_key, turn, user, reply):
 MCP_ACCEPT = "application/json, text/event-stream"
 
 
-def chat_auto_save(s, sid, tp, wait=CHAT_AUTO_WAIT):
-    """The background job: save this session's last exchange once. Answers what happened (a short word, for the log)."""
-    agent = conf_agent(s)
+def _chat_job_agent(s, sid, folder):
+    """The background job's agent: a folder agent (folder given; XLI-621) when this computer is signed in, the folder
+    is not off and its agent is s; else the keyed agent s's local record. None when neither."""
+    if folder is None:
+        return conf_agent(s)
+    if not isinstance(folder, str) or not os.path.isabs(folder) or not computer_cred() or is_off(folder):
+        return None
+    fa = computer_agent(folder)
+    return dict(fa, sid=sid) if fa["slug"] == s else None
+
+
+def _chat_failed(s, sid, why):
+    """XLI-621: this session's last save did not go through (why), so the person is never told it is being saved."""
+    try:
+        _chat_put(s, sid, failed=why)
+    except OSError:
+        pass
+    return why
+
+
+def chat_auto_save(s, sid, tp, wait=CHAT_AUTO_WAIT, folder=None):
+    """The background job: save this session's last exchange once. Answers what happened (a short word, for the log).
+    folder: a folder agent's folder (XLI-621: saved on the computer's sign-in), None for a keyed agent."""
+    agent = _chat_job_agent(s, sid, folder)
     if not chat_auto_on(agent, sid):
         return "off"
     if not _transcript_ok(tp, sid):
@@ -28533,14 +28573,14 @@ def chat_auto_save(s, sid, tp, wait=CHAT_AUTO_WAIT):
         turn, done = _chat_turn(s, sid, pid)
         if done:
             return "saved already"
-        key = read_key(s)
+        key = _chat_cred(agent)
         if key is None:
-            return "no key"
+            return _chat_failed(s, sid, "no key")
         ck, st = _chat_key_for(agent, key, sid)
         if st is not None and st.get("state") == "off":
-            return "account off"
+            return _chat_failed(s, sid, "account off")
         body = chat_save_body(ck, turn, user, reply)
-        if outbox_entries(s):  # behind kept writes: in line, in order
+        if folder is None and outbox_entries(s):  # behind kept writes: in line, in order
             outbox_put(s, "POST", MCP_PATH, body, "behind kept writes", accept=MCP_ACCEPT)
             _chat_saved(s, sid, pid)
             outbox_send(s)
@@ -28552,16 +28592,21 @@ def chat_auto_save(s, sid, tp, wait=CHAT_AUTO_WAIT):
             if why is None:
                 log(s, f"chat save: refused (HTTP {e.status} {_code(e)})")
                 _chat_saved(s, sid, pid)  # a refusal is not sent again
-                return "refused"
+                return _chat_failed(s, sid, "refused")
+            if folder is not None:  # XLI-621: a folder agent has no outbox yet (XLI-612): not saved, tried again next turn
+                return _chat_failed(s, sid, "not saved (offline)")
             outbox_put(s, "POST", MCP_PATH, body, why, accept=MCP_ACCEPT)
         except (urllib.error.URLError, httpclient.HTTPException, OSError) as e:
+            if folder is not None:
+                return _chat_failed(s, sid, "not saved (offline)")
             outbox_put(s, "POST", MCP_PATH, body, unreachable(e) or "no answer", accept=MCP_ACCEPT)
         else:
             _chat_saved(s, sid, pid)
             refused = _mcp_refusal(text)
             if refused is not None:
                 log(s, f"chat save: refused by datastash ({refused})")
-                return "refused"
+                return _chat_failed(s, sid, "refused")
+            _chat_put(s, sid, failed=None)
             return "saved"
         _chat_saved(s, sid, pid)
         return "kept"
@@ -28594,12 +28639,13 @@ def conf_agent(s):
 
 
 def cmd_chat_save(args):
-    """Internal (started by the Stop and prompt hooks, detached): chat-save <slug> <session id> <transcript>."""
-    if len(args) != 3 or not re.fullmatch(SID_RE, args[1]):
+    """Internal (started by the Stop and prompt hooks, detached): chat-save <slug> <session id> <transcript> [folder]
+    (folder: a folder agent's, saved on the computer's sign-in; XLI-621)."""
+    if len(args) not in (3, 4) or not re.fullmatch(SID_RE, args[1]):
         return 1
     try:
         log(args[0] if re.fullmatch(r"[a-z0-9\-]{1,64}", args[0]) else "status",
-            "chat save: " + chat_auto_save(args[0], args[1], args[2]))
+            "chat save: " + chat_auto_save(args[0], args[1], args[2], folder=args[3] if len(args) == 4 else None))
     except Exception as e:  # noqa: BLE001 — a background job; never in the session's way
         log("status", f"chat save: {type(e).__name__}")
     return 0
@@ -28611,12 +28657,14 @@ def chat_auto_start(inp, say=True):
     sid, tp = _sid(inp), inp.get("transcript_path") if isinstance(inp, dict) else None
     if not sid or not isinstance(tp, str) or inp.get("agent_id"):
         return None
-    agent = _own(inp)
+    agent = _chat_own(inp)
     if not chat_auto_on(agent, sid) or not _transcript_ok(tp, sid, must_exist=False, cwd=inp.get("cwd")):
         return None
-    spawn_detached([sys.executable, os.path.abspath(__file__), "chat-save", agent["slug"], sid, os.path.realpath(tp)],
-                   inp.get("cwd") if isinstance(inp.get("cwd"), str) and os.path.isdir(inp["cwd"]) else HOME)
-    if not say or _chat_sessions(agent["slug"]).get(sid, {}).get("said"):
+    folder = [agent["computer"]] if isinstance(agent.get("computer"), str) else []  # XLI-621: a folder agent's folder
+    spawn_detached([sys.executable, os.path.abspath(__file__), "chat-save", agent["slug"], sid, os.path.realpath(tp)]
+                   + folder, inp.get("cwd") if isinstance(inp.get("cwd"), str) and os.path.isdir(inp["cwd"]) else HOME)
+    rec = _chat_sessions(agent["slug"]).get(sid, {})
+    if not say or rec.get("said") or rec.get("failed"):  # XLI-621: never "being saved" after a save that failed
         return None
     _chat_put(agent["slug"], sid, said=True)
     return CHAT_AUTO_LINE
@@ -28632,7 +28680,7 @@ def chat_save_refused(inp):
         return None
     if isinstance(ti, dict) and ti.get("workbook_id") not in (None, ""):
         return None
-    if not chat_auto_on(_own(inp), _sid(inp)):
+    if not chat_auto_on(_chat_own(inp), _sid(inp)):
         return None
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                    "permissionDecisionReason": CHAT_SAVE_BY_PLUGIN}}  # for the model only

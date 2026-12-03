@@ -31,19 +31,22 @@ SAVED = {"saved": True, "message": "Saved. Now give your answer to the person in
 
 
 class AutoSave(MovedOnComputer, ChatBase):
-    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+    ON_COMPUTER = (  # XLI-621: a folder agent's chat auto-save on the computer sign-in (were XLI-584 class (c))
+        "test_a_failed_save_never_says_saved",
         "test_a_refusal_in_the_tool_answer_is_logged_as_refused_not_saved",
         "test_a_retry_or_second_hook_never_saves_twice_and_turns_go_up",
         "test_a_slash_command_entry_is_not_an_exchange",
         "test_a_turn_with_no_visible_text_saves_nothing",
         "test_a_typed_message_with_no_answer_yet_is_not_saved",
-        "test_no_choice_here_follows_the_account_setting_this_session_was_told",
-        "test_offline_the_save_waits_in_the_outbox_and_goes_out_once",
         "test_saves_the_typed_message_and_the_visible_answer_only",
         "test_stop_starts_the_background_save_and_tells_the_person_once",
         "test_the_accounts_setting_off_saves_nothing",
         "test_the_models_own_chat_save_is_refused_for_the_model_only",
         "test_the_next_prompt_also_starts_it_without_a_line",
+    )
+    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+        "test_no_choice_here_follows_the_account_setting_this_session_was_told",  # rare case: park (folder start note)
+        "test_offline_the_save_waits_in_the_outbox_and_goes_out_once",  # the folder agent's outbox is XLI-612's
     )
 
     def setUp(self):
@@ -76,8 +79,22 @@ class AutoSave(MovedOnComputer, ChatBase):
     def saves(self):
         return [b for (m, p, _k, b) in self.calls if m == "POST" and p == ds.MCP_PATH]
 
+    @property
+    def slug(self):
+        """XLI-621: the saving agent's slug: the folder agent's on the computer sign-in, else the keyed web-app."""
+        return self.folder_agent["slug"] if self.folder_agent else "web-app"
+
     def run_save(self, sid="s1"):
-        return ds.chat_auto_save("web-app", sid, os.path.realpath(self.transcript(sid)), wait=0)
+        folder = self.folder_agent["computer"] if self.folder_agent else None
+        return ds.chat_auto_save(self.slug, sid, os.path.realpath(self.transcript(sid)), wait=0, folder=folder)
+
+    def assert_own_cred(self, key):
+        """XLI-621: a folder agent's chat calls go on the computer's sign-in naming its folder; a keyed agent's on its key."""
+        if self.folder_agent:
+            self.assertIsInstance(key, ds.ComputerCall)
+            self.assertEqual(key.headers[ds.FOLDER_HEADER], ds.folder_header_value(self.folder))
+        else:
+            self.assertEqual(key, KEY)
 
     def stop(self, sid="s1"):
         return self.hook(ds.cmd_status_check, {"session_id": sid, "hook_event_name": "Stop", "cwd": self.folder,
@@ -94,6 +111,9 @@ class AutoSave(MovedOnComputer, ChatBase):
                                                        "user_message": "What is the capital of France?",
                                                        "ai_reply": "The capital of France is Paris."})
         self.assertNotIn("SECRET", json.dumps(body))
+        for m, p, k, _b in self.calls:  # the chatstash read and the save: this agent's own credential
+            if p.startswith(ds.CHATSTASH_PATH) or (m == "POST" and p == ds.MCP_PATH):
+                self.assert_own_cred(k)
 
     def test_a_retry_or_second_hook_never_saves_twice_and_turns_go_up(self):
         self.exchange("s1", "q1", "a1")
@@ -167,8 +187,26 @@ class AutoSave(MovedOnComputer, ChatBase):
         self.exchange("s1", "q1", "a1")
         self.assertEqual(self.run_save(), "refused")
         self.assertEqual(self.run_save(), "saved already")  # never sent again
-        with open(ds.log_path("web-app")) as f:
+        with open(ds.log_path(self.slug)) as f:
             self.assertIn("chat save: refused by datastash (person_approval_needed)", f.read())
+
+    def test_a_failed_save_never_says_saved(self):
+        """XLI-621: a save datastash refused (or that never went out) is never reported as saved: the job's word is not
+        "saved", the log never says saved, and the person is never told this session is being saved."""
+        self.answers[ds.MCP_PATH] = (200, {"jsonrpc": "2.0", "id": 1, "result": {"isError": True, "content": [
+            {"type": "text", "text": json.dumps({"code": "agent_switched_off"})}]}})
+        self.exchange("s1", "q1", "a1")
+        self.assertEqual(self.run_save(), "refused")
+        out = self.stop()
+        self.assertNotIn(ds.CHAT_AUTO_LINE, json.dumps(out or {}))
+        self.assertNotIn("saved", json.dumps(out or {}).lower())
+        with open(ds.log_path(self.slug)) as f:
+            self.assertNotIn("chat save: saved", f.read())
+        self.answers[ds.MCP_PATH] = (200, {"jsonrpc": "2.0", "id": 1, "result": {
+            "content": [{"type": "text", "text": json.dumps(SAVED)}]}})
+        self.exchange("s1", "q2", "a2")
+        self.assertEqual(self.run_save(), "saved")
+        self.assertEqual(self.stop()["systemMessage"], ds.CHAT_AUTO_LINE)  # a save that went through: said then
 
     def test_off_after_do_not_save_my_sessions(self):
         ds.record_sessions(False)
@@ -199,7 +237,7 @@ class AutoSave(MovedOnComputer, ChatBase):
         out = self.stop()
         self.assertEqual(out["systemMessage"], ds.CHAT_AUTO_LINE)
         [(argv, _cwd)] = self.spawned
-        self.assertEqual(argv[2:5], ["chat-save", "web-app", "s1"])
+        self.assertEqual(argv[2:5], ["chat-save", self.slug, "s1"])
         self.assertIsNone(self.stop())  # said once per session
         self.assertEqual(len(self.spawned), 2)
         self.assertEqual(self.stop("s2")["systemMessage"], ds.CHAT_AUTO_LINE)  # a new session is told again
@@ -212,7 +250,8 @@ class AutoSave(MovedOnComputer, ChatBase):
 
     def test_the_models_own_chat_save_is_refused_for_the_model_only(self):
         self.setting = dict(ON)
-        self.start("s1")
+        if not self.folder_agent:  # the keyed session start (a folder agent's start note is parked, see KEPT_C)
+            self.start("s1")
         out = self.tool("PreToolUse", "chat_save", {"user_message": "q", "ai_reply": "a", "turn": 1})
         hs = out["hookSpecificOutput"]
         self.assertEqual((hs["permissionDecision"], hs["permissionDecisionReason"]), ("deny", ds.CHAT_SAVE_BY_PLUGIN))
