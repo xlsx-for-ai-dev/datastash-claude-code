@@ -114,6 +114,8 @@ stop_run_listeners() {  # XLI-606: stop only THIS run's own inbox listeners (pyt
   pkill -f "$WORK/.*scripts/datastash listen" 2>/dev/null; sleep 1; pkill -9 -f "$WORK/.*scripts/datastash listen" 2>/dev/null
 }
 FAILS=0 T="" N=0 CLEANED=0 SIGNED="" TABS_DROPPED=0
+CLEAN_DIR="e2e-cleanup-$RS"  # XLI-579 fix 2: the cleanup folder carries this run's id, so its agent is known as this run's
+declare -A CL_OWN=()  # XLI-579 fix 2: per computer, the cleanup folder agent this run's session made there
 RESULTS=()
 
 E2E_LOG="${E2E_LOG:-$REAL_HOME/x/ops/proofs/plugin-e2e-real-$(date -u +%Y%m%d-%H%M%SZ)-$$.log}"
@@ -840,6 +842,11 @@ step_E() {
 removed_line() {  # removed_line <name> <seconds>: the plugin's "NAME is removed from datastash." is on screen
   wait_until "flat | tr -d '*' | grep -qF -e '$1 is removed from datastash.' -e '\"$1\" is removed from datastash.'" "$2"
 }
+remove_said() {  # remove_said <name> <seconds>: one bounded wait for the plugin's answer to "remove NAME": its done line, or
+  # XLI-579 fix 2: its "No agent is named NAME ... Nothing was removed." ends the wait at once; 0 only when it said done
+  wait_until "flat | tr -d '*' | grep -qF -e '$1 is removed from datastash.' -e '\"$1\" is removed from datastash.' -e 'No agent is named $1 ' -e 'No agent is named \"$1\"'" "$2"
+  removed_line "$1" 1
+}
 z_computer() {  # the signed-in computer of the shared account that does the cleanup: A, else B
   local x; for x in A B; do [[ " $SIGNED " == *" $x "* ]] && eval "[[ -e \$H_$x/.config/datastash/login.email.json ]]" && { echo "$x"; return; }; done
   echo "${SIGNED##* }"
@@ -857,12 +864,14 @@ cleanup_agents() {  # cleanup_agents <id> <label>: this run's agents out of the 
 }
 remove_on() {  # remove_on <id> <label> <suffix>: this run's agents (only the labels ending in suffix, if given) out of the
   # shared test account, one typed remove each, in a session on that computer; the session's own folder's agent last
-  local id="$1" label="$2" n dir own names=()
+  local id="$1" label="$2" n dir own before names=()
   say "===== $label: this run's agents out of the shared test account, typed \"datastash remove NAME\" on computer $id"
   # PM ruling 12-02: every remove is typed from one cleanup folder "e2e-cleanup" in the run's scratch dir, never from an
-  # agent's own folder (a call from a folder makes that folder's agent, so that agent would come back)
-  local h; eval "h=\$H_$id"; dir="$WORK/$id/e2e-cleanup"; trust_folder "$h" "$dir"
+  # agent's own folder (a call from a folder makes that folder's agent, so that agent would come back); XLI-579 fix 2: the
+  # folder is named "e2e-cleanup-RUNID" ($CLEAN_DIR), so its agent is this run's by name
+  local h; eval "h=\$H_$id"; dir="$WORK/$id/$CLEAN_DIR"; trust_folder "$h" "$dir"
   own="$(basename "$dir")"
+  before="$(account_names "$id")"  # XLI-579 fix 2: the account's list before this session made its cleanup folder agent
   start "$id" "$dir" || return 1
   # XLI-579: the removes are typed from the person's main view: "dds main" first. Its calls make no agent; the agent this
   # session's start made for the cleanup folder is removed last, from this main session, so none comes back
@@ -870,22 +879,30 @@ remove_on() {  # remove_on <id> <label> <suffix>: this run's agents (only the la
   wait_until "flat | grep -qF 'Your datastash main is ready.'" 120 \
     && pass "$label: \"dds main\": the cleanup session is the person's main view" \
     || { fail "$label: \"dds main\" did not mark the cleanup session as the person's main view"; show_tail; }
-  mapfile -t names < <({ run_names "$id" "$3"; account_names "$id" | python3 -I -c 'import json,sys
-own, suf = sys.argv[1], sys.argv[2]
-for n in json.load(sys.stdin):  # the cleanup folder own agent: its plain name or its " · COMPUTER" label on this computer
-    if (n == own or n.startswith(own + " · ")) and (n.endswith(suf) if suf else not n.endswith(" · e2e-desktop-b")):
-        print(n)' "$own" "$3"; } | python3 -I -c 'import sys
-ns = [l.rstrip("\n") for l in sys.stdin if l.strip()]
-print("\n".join(sorted(ns, key=lambda n: n.split(" · ", 1)[0] == sys.argv[1])))' "$own")
+  # XLI-579 fix 2: only this run's agents: its app agents (run_names), then last the one cleanup folder agent THIS session
+  # made (on the list now, not before it started; or the one this run's earlier session made on this computer). Never
+  # another run's leftover: those are only counted by final_check
+  CL_OWN[$id]="$(cl_own "$id" "$own" "$before")"
+  mapfile -t names < <(run_names "$id" "$3"; [[ -n "${CL_OWN[$id]}" ]] && echo "${CL_OWN[$id]}")
   for n in "${names[@]}"; do
     [[ -n "$n" ]] && on_account "$id" "$n" || continue
     # XLI-545: the two spellings take turns (dds remove, datastash remove): the same line either way
     [[ "$form" == datastash ]] && form=dds || form=datastash
     idle; type_line "$form remove $n"
-    if removed_line "$n" 120; then pass "$label: \"$form remove $n\": \"$n is removed from datastash.\""
+    if remove_said "$n" 120; then pass "$label: \"$form remove $n\": \"$n is removed from datastash.\""
     else fail "$label: \"$form remove $n\" did not say it was done"; show_tail; fi
   done
   idle; stop
+}
+cl_own() {  # cl_own <id> <cleanup folder> <list before the session>: the cleanup folder's agent this run's session made on
+  # computer <id>: the one name of that folder (plain or " · COMPUTER..." label) on the list now and not before; else the one
+  # an earlier session of this run recorded there, if still listed. Nothing when there is not exactly one
+  { account_names "$1" || echo "[]"; } | python3 -I -c 'import json,sys
+own, before, prev = sys.argv[1], set(json.loads(sys.argv[2] or "[]")), sys.argv[3]
+now = json.load(sys.stdin)
+new = [n for n in now if (n == own or n.startswith(own + " · ")) and n not in before]
+if len(new) == 1: print(new[0])
+elif not new and prev and prev in now: print(prev)' "$2" "${3:-[]}" "${CL_OWN[$1]:-}"
 }
 final_check() {  # final_check <id>: only THIS run's own agent names must be gone; other agents on the shared test account
   # (another run's, a person's) are noted, never a FAIL
@@ -896,11 +913,18 @@ final_check() {  # final_check <id>: only THIS run's own agent names must be gon
   mine="$(run_names "$id" | tr '\n' ',' | sed 's/,$//')"  # the plain names and their " · COMPUTER" labels (XLI-556)
   if [[ -n "$mine" ]]; then fail "$label: this run's agents are still on the test account: $mine"
   else pass "$label: none of this run's agents is on the test account"; fi
-  # XLI-579: cleanup runs as dds main and removes its own folder's agent last, so zero cleanup agents are left
-  local cl; cl="$(python3 -I -c 'import json,sys
-print(", ".join(n for n in json.load(sys.stdin) if n == "e2e-cleanup" or n.startswith("e2e-cleanup · ")))' <<<"$names")"
-  if [[ -n "$cl" ]]; then fail "$label: cleanup agents are still on the test account: $cl"
-  else pass "$label: no cleanup agent is left on the test account (zero of this run's agents left)"; fi
+  # XLI-579: cleanup runs as dds main and removes its own folder's agent last, so zero of THIS run's cleanup agents are left
+  # (fix 2: this run's cleanup folder "$CLEAN_DIR" carries its id; older runs' cleanup agents are counted, never a FAIL)
+  local cl old; cl="$(python3 -I -c 'import json,sys
+own = sys.argv[1]
+print(", ".join(n for n in json.load(sys.stdin) if n == own or n.startswith(own + " · ")))' "$CLEAN_DIR" <<<"$names")"
+  if [[ -n "$cl" ]]; then fail "$label: this run's cleanup agents are still on the test account: $cl"
+  else pass "$label: no cleanup agent of this run is left on the test account (zero of this run's agents left)"; fi
+  old="$(python3 -I -c 'import json,sys
+own = sys.argv[1]
+print(sum(1 for n in json.load(sys.stdin) if (n.split(" · ", 1)[0] == "e2e-cleanup" or n.startswith("e2e-cleanup-"))
+          and not (n == own or n.startswith(own + " · "))))' "$CLEAN_DIR" <<<"$names")"
+  say "info: ${old:-0} older cleanup agents from other runs or computers on the test account (not this run's; not removed here)"
   left="$(python3 -I -c 'import json,sys; l = json.load(sys.stdin); print(len(l), " ".join(l))' <<<"$names")"
   ((${left%% *} > 0)) && say "note: ${left%% *} leftover test agents from other runs: ${left#* } (removed later by the test-account purge, not by this harness)"
   return 0
