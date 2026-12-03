@@ -28,6 +28,14 @@ OTHER = "8b8b8b8b-1111-4222-8333-944445555888"
 OLD = "9c9c9c9c-1111-4222-8333-944445555999"  # an agent keyed before the computer's sign-in, same name as the folder
 WB = "47ed563c-fce4-4caf-a362-ceea97b28161"
 FLEET_KEY = "dsfk_" + "f" * 43
+# ledger_workbook_list as the live server answers an agent (x-live src/mcp/manifest.ts executeLedgerWorkbookList): the
+# page is under "items"; each item has workbookId and the snake_case workbook_id; agent_workbook marks the agent workbook.
+WORKBOOK_LIST = {"items": [{"workbookId": "11111111-2222-4333-8444-555555555555", "name": "My data", "state": "active",
+                            "priceTier": "free", "kind": "data", "default": True,
+                            "workbook_id": "11111111-2222-4333-8444-555555555555", "price_tier": "free"},
+                           {"workbookId": WB, "name": "Agents", "state": "active", "priceTier": "free", "kind": "data",
+                            "default": False, "workbook_id": WB, "price_tier": "free", "agent_workbook": True}],
+                 "cursor": None}
 
 
 class FolderBase(tob.OnboardBase):
@@ -52,7 +60,7 @@ class FolderBase(tob.OnboardBase):
         self.assertTrue(ds.computer_cred())
         self.agents = [{"agent_id": FA, "name": "web-app"}, {"agent_id": OTHER, "name": "api"}]
         self.mcp = {"sync": {"sync": "on", "timers": "on", "sessions": "on"},
-                    "ledger_workbook_list": {"workbooks": [{"workbook_id": WB, "agent_workbook": True}]}}
+                    "ledger_workbook_list": WORKBOOK_LIST}
         base = ds.http
 
         def http(method, path, key=None, body=None, form=None, timeout=40, accept=None):
@@ -205,6 +213,13 @@ class OtherTypedActions(FolderBase):
         self.assertIsInstance(up[0][2], ds.ComputerCall)
         row = up[0][3]["params"]["arguments"]["rows"][0]
         self.assertEqual((row["agent"], row["registered"]), ("web-app", "yes"))
+
+    def test_the_agent_workbook_is_read_from_the_servers_items_reply(self):
+        call = ds.ComputerCall(self.folder, None)
+        self.assertEqual(ds.computer_workbook(call), WB)
+        only_camel = {k: v for k, v in WORKBOOK_LIST["items"][1].items() if k != "workbook_id"}
+        self.mcp["ledger_workbook_list"] = {"items": [only_camel], "cursor": None}
+        self.assertEqual(ds.computer_workbook(call), WB)
 
     def test_the_folder_agents_session_start_kicks_its_setup_row(self):
         kicked = []

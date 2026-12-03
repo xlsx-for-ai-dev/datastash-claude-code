@@ -212,8 +212,9 @@ class Computer(tes.EmailSignIn):
             seen.append((path, key))
             if path == "/mcp":  # the folder agent's workbooks: its inbox lives in the account's agent workbook
                 self.assertEqual(body["params"]["name"], "ledger_workbook_list")
-                text = json.dumps({"workbooks": [{"workbook_id": "11111111-2222-4333-8444-555555555555", "agent_workbook": False},
-                                                 {"workbook_id": wb, "agent_workbook": True}]})
+                text = json.dumps({"items": [{"workbookId": "11111111-2222-4333-8444-555555555555", "name": "My data", "state": "active", "rowCount": 0, "priceTier": "free",
+                                               "kind": "data", "default": True, "workbook_id": "11111111-2222-4333-8444-555555555555", "row_count": 0, "price_tier": "free"},
+                                              {"workbookId": wb, "name": "Agents", "state": "active", "priceTier": "free", "kind": "data", "default": False, "workbook_id": wb, "price_tier": "free", "agent_workbook": True}], "cursor": None})
                 return 200, "application/json", json.dumps({"result": {"content": [{"type": "text", "text": text}]}})
             return 200, "application/json", json.dumps({"messages": [{"message_id": 7, "status": "new"}], "cursor": "7"})
         ds.http = server
@@ -292,7 +293,7 @@ class Computer(tes.EmailSignIn):
         self.assertIsInstance(cred, ds.ComputerCall)
         # status: the folder agent's, sent on the sign-in with the folder header
         wb = "47ed563c-fce4-4caf-a362-ceea97b28161"
-        text = json.dumps({"workbooks": [{"workbook_id": wb, "agent_workbook": True}]})
+        text = json.dumps({"items": [{"workbookId": wb, "name": "Agents", "state": "active", "priceTier": "free", "kind": "data", "default": False, "workbook_id": wb, "price_tier": "free", "agent_workbook": True}], "cursor": None})
         self.answers[ds.MCP_PATH] = (200, {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": text}]}})
         self.answers[ds.STATUS_PATH] = (200, {"ok": True})
         for k in ("consent_for", "door_missing", "STATUS_SEND_RETRIES"):
@@ -378,7 +379,7 @@ class Computer(tes.EmailSignIn):
         self.signed_in_by_code()
         self.stop()
         wb = "47ed563c-fce4-4caf-a362-ceea97b28161"
-        text = json.dumps({"workbooks": [{"workbook_id": wb, "agent_workbook": True}]})
+        text = json.dumps({"items": [{"workbookId": wb, "name": "Agents", "state": "active", "priceTier": "free", "kind": "data", "default": False, "workbook_id": wb, "price_tier": "free", "agent_workbook": True}], "cursor": None})
         self.answers[ds.MCP_PATH] = (200, {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": text}]}})
         for k in ("consent_for", "keep_state"):
             self.addCleanup(setattr, ds, k, getattr(ds, k))
@@ -421,7 +422,7 @@ class Computer(tes.EmailSignIn):
             seen.append((method, path, key))
             if path == ds.MCP_PATH:
                 if body["params"]["name"] == "ledger_workbook_list":
-                    text = json.dumps({"workbooks": [{"workbook_id": wb, "agent_workbook": True}]})
+                    text = json.dumps({"items": [{"workbookId": wb, "name": "Agents", "state": "active", "priceTier": "free", "kind": "data", "default": False, "workbook_id": wb, "price_tier": "free", "agent_workbook": True}], "cursor": None})
                 else:
                     self.assertEqual(body["params"]["arguments"]["workbook_id"], wb)
                     text = json.dumps({"ok": True})

@@ -1261,10 +1261,13 @@ def computer_workbook(call):
         got = json.loads(json.loads(text)["result"]["content"][0]["text"])
     except (ValueError, KeyError, IndexError, TypeError):
         return None
-    for w in got.get("workbooks") or [] if isinstance(got, dict) else []:
-        if isinstance(w, dict) and w.get("agent_workbook") is True and isinstance(w.get("workbook_id"), str) \
-                and re.fullmatch(GRANT_ID_RE, w["workbook_id"].lower()):
-            return w["workbook_id"].lower()
+    # The server answers its page under "items", each with workbook_id (and the older workbookId).
+    for w in got.get("items") or [] if isinstance(got, dict) else []:
+        if not isinstance(w, dict) or w.get("agent_workbook") is not True:
+            continue
+        wid = w.get("workbook_id") or w.get("workbookId")
+        if isinstance(wid, str) and re.fullmatch(GRANT_ID_RE, wid.lower()):
+            return wid.lower()
     return None
 
 
