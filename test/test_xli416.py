@@ -160,9 +160,10 @@ class HeldCards(MovedOnComputer, Base):
 
 
 class Remember(MovedOnComputer, Base):
-    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+    ON_COMPUTER = (  # XLI-616: remember on the computer sign-in (was XLI-584 class (c))
         "test_saves_the_fact_with_source_and_date",
     )
+    COMPUTER = {"name": SLUG, "wb": WB, "drop_keyed": SLUG}
 
     def run_cmd(self, *args):
         with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
@@ -182,7 +183,9 @@ class Remember(MovedOnComputer, Base):
         self.assertEqual(code, 0)
         posts = [c for c in self.calls if c[0] == "POST" and c[1] == ds.ROWS_PATH]
         self.assertEqual(len(posts), 1)
-        self.assertEqual(posts[0][2], KEY)
+        key = posts[0][2]  # XLI-616: a folder agent saves with the computer's sign-in, naming its folder
+        self.assertIsInstance(key, ds.ComputerCall)
+        self.assertEqual(key.headers[ds.FOLDER_HEADER], ds.folder_header_value(self.folder))
         self.assertEqual(posts[0][3], {"workbook_id": WB, "tab": "Team", "row": {
             "fact": "The staging box is x-live-1.", "source": SLUG, "date": time.strftime("%Y-%m-%d")}})
         self.assertIn("remembered for every agent", out)

@@ -35410,10 +35410,15 @@ def cmd_remember(args):
     fact = " ".join(a for a in args if a != "--").strip()
     if not fact:
         die(REMEMBER_USAGE)
-    agent, _here = _agent_here([])
+    agent, here = _agent_here([])
+    if agent is None:
+        try:  # XLI-616: this folder's agent on the computer's sign-in (its workbook from one call), as setup-row does
+            agent = dds_folder_agent(here)
+        except (ApiError, ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
+            die("datastash can't tell this folder's agent workbook right now; the fact was not saved. Try again shortly.")
     if agent is None or is_person(agent):
         die("datastash: no agent here, so nothing was saved. Run it in a folder whose agent is set up.")
-    key = read_key(agent["slug"])
+    key = dds_key(agent)  # a keyed agent's own key; a folder agent's computer sign-in with its folder
     if not key:
         die("datastash: this agent has no key here, so nothing was saved.")
     row = {"fact": fact, "source": agent["name"], "date": time.strftime("%Y-%m-%d", time.localtime())}
