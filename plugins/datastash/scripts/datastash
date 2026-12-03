@@ -1219,6 +1219,38 @@ def folder_agent_here(here, me=None):
     return computer_agent(here)
 
 
+FOLDER_ID_TIMEOUT = 10  # seconds for the one list call that tells a typed proof its folder agent's id
+
+
+def folder_agent_id(here, me=None):
+    """XLI-576: this folder's agent's datastash id on the computer's sign-in, for the person's typed proof (door
+    grant:<grant>, signed with the computer's login answer key, as x-live XLI-575 accepts it). One ledger_agent_list call
+    with this folder's headers: datastash makes the folder's agent on its first call (as 6b's seed does) and lists it by
+    its label, this folder's name with this computer ("FOLDER · COMPUTER...") or the name alone. None when there is no
+    folder agent here, the call fails, or no single agent has the label (datastash checks the id is this call's own
+    folder agent, so a wrong one is refused, never used)."""
+    fa = folder_agent_here(here, me)
+    if fa is None:
+        return None
+    sid = me.get("sid") if isinstance(me, dict) else None
+    try:
+        is_err, got = mcp_tool(ComputerCall(here, sid), "ledger_agent_list", {}, timeout=FOLDER_ID_TIMEOUT)
+    except (ApiError, ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
+        return None
+    if is_err or not isinstance(got.get("agents"), list):
+        return None
+    live = [(_fold(a["name"]), a["agent_id"].lower()) for a in got["agents"]
+            if isinstance(a, dict) and isinstance(a.get("name"), str) and isinstance(a.get("agent_id"), str)
+            and re.fullmatch(GRANT_ID_RE, a["agent_id"].lower()) and not a.get("switched_off_at") and not a.get("switched_off")]
+    plain, mine = _fold(fa["name"]), _fold(f"{fa['name']}{LABEL_JOIN}{_device_name()}")
+    for match in (lambda n: n == mine or n.startswith(mine + " / ") or n.startswith(mine + LABEL_JOIN),
+                  lambda n: n == plain):
+        ids = {i for n, i in live if match(n)}
+        if ids:
+            return ids.pop() if len(ids) == 1 else None
+    return None
+
+
 def computer_workbook(call):
     """The account's agent workbook for a folder agent (its inbox lives there), by one connector call on the computer's
     sign-in (ledger_workbook_list; datastash makes the free one on a folder agent's first tool call). None when it
@@ -1292,6 +1324,9 @@ def computer_listen(inp, project, me, printer=None):
                 continue
             st = load_state(agent)
             ids = [i for i in st["new"] if i not in set(st["announced"])]
+            if ids and ab_off_until(s) is not None:  # XLI-576: the person's typed dds off: no wake-up until it ends
+                wait = COMPUTER_LISTEN_WAIT
+                continue
             if ids and time.time() - (st.get("last_wake") or 0) >= WAKE_MIN_SECONDS:
                 now = time.time()
                 line = wake_text(agent, len(ids), ids)
@@ -3716,6 +3751,8 @@ def cmd_check(_args):
                                      "types /datastash:install in this session (the plugin does it); never register an "
                                      "agent or get a key yourself.")]
         emit(" ".join(warn + _no_agent_notices(project, me)) + tail)
+        if folder_agent_here(project, me) is not None:  # XLI-576: the folder agent's own Setup row, in the background
+            setup_row_kick(computer_agent(project), project)
         return 0
     s = agent["slug"]
     if not is_person(agent):
@@ -21530,12 +21567,15 @@ def ab_prompt_context(inp):
     kind = ab_kind(prompt)
     if kind is None or off_here(inp):
         return None
-    agent = _own_agent(inp)
+    agent = _own_agent(inp) or folder_agent_here(project_of(inp), this_session(inp))  # XLI-576: or this folder's agent
     shape = hook_shape(inp)
     if agent is None or shape is None:
         return ("datastash dds: nothing changed. Make no datastash calls and run no command for it. Your whole reply is "
                 "exactly this line: \"" + (AB_NO_AGENT if agent is None else AB_NOT_READ) + "\"")
-    if not start_check(shape, kind, prompt, {"slug": agent["slug"]}):
+    data = {"slug": agent["slug"]}
+    if isinstance(agent.get("computer"), str):
+        data["folder"] = agent["computer"]
+    if not start_check(shape, kind, prompt, data):
         return None
     return ("datastash dds: the plugin itself does this once it has checked the person typed it. Make no datastash calls "
             "and run no command for it. Your whole reply is exactly this line: \""
@@ -21552,6 +21592,9 @@ def ab_typed(rec, now=None):
             or not re.fullmatch(r"[a-z0-9][a-z0-9\-]{0,63}", s):
         return []
     agent = read_json(conf_path(s), None)
+    fk = d.get("folder")
+    if not agent and isinstance(fk, str) and computer_cred() and computer_agent(fk)["slug"] == s:
+        agent = computer_agent(fk)  # XLI-576: the folder agent of the session it was typed in (computer's sign-in)
     if not agent or is_person(dict(agent, slug=s)):
         return [AB_NO_AGENT]
     name = disp(agent.get("name") or s)
@@ -22077,6 +22120,10 @@ def send_dds_delivery(rec, typed):
     kind = rec.get("kind")
     d = rec.get("data") if isinstance(rec.get("data"), dict) else {}
     aid = d.get("agent_id")
+    if aid is None and isinstance(d.get("folder"), str):  # XLI-576: this folder's agent on the computer's sign-in
+        aid = folder_agent_id(d["folder"], {"sid": d.get("sid"), "proc": None})
+        if aid is None:
+            return [DDS_DELIVER_FAILED]
     choice = dds_deliver_phrase(rec.get("prompt"))
     if kind not in DDS_DELIVER_KINDS or choice is None or kind != "dds_deliver_" + choice or not isinstance(aid, str) \
             or not re.fullmatch(GRANT_ID_RE, aid.lower()) or not isinstance(typed, dict):
@@ -22106,11 +22153,13 @@ def dds_deliver_prompt_text(inp):
     """XLI-439: the person's typed answer is handed to the checker, which saves it on the account once the transcript
     shows they typed it. The one line to relay now."""
     choice = dds_deliver_phrase(inp.get("prompt") if isinstance(inp, dict) else None)
-    agent = _own_agent(inp)
+    agent = _own_agent(inp) or folder_agent_here(project_of(inp), this_session(inp))  # XLI-576: or this folder's agent
     shape = hook_shape(inp)
     if choice is None or agent is None or shape is None:
         return "Not saved: this folder has no datastash agent. Type **/datastash:install** first."
-    if not start_check(shape, "dds_deliver_" + choice, inp.get("prompt"), {"agent_id": agent["agent_id"].lower()}):
+    data = {"folder": agent["computer"], "sid": shape[0]} if isinstance(agent.get("computer"), str) else \
+        {"agent_id": agent["agent_id"].lower()}
+    if not start_check(shape, "dds_deliver_" + choice, inp.get("prompt"), data):
         return DDS_DELIVER_FAILED
     return DDS_DELIVER_SAYING
 
@@ -23094,7 +23143,7 @@ def _pick_up_login(waiting, email=None, switch=None):
 LOGIN_SYNC_FAILED_LINE = "Not done: datastash could not be reached. Type **dds sync** again in a minute."
 
 
-def login_sync(sid, here, typed):
+def login_sync(sid, here, typed, folder=False):
     """XLI-494: the person's own typed `datastash sync` on this computer's emailed-code login (the checker found it). The
     connector's tools come only with the next session after the code, so the plugin does the connector's sync start
     itself, on this computer's login, with the typed proof the connector call would carry (x-live #519: door
@@ -23107,10 +23156,16 @@ def login_sync(sid, here, typed):
     set_timers(True, "sync")  # owner 11-25: "the timers should be turned on with datastash sync"
     own = _keyed_here(here) if isinstance(here, str) and here else None
     aid = own.get("agent_id") if isinstance(own, dict) else None
+    if own is None and folder and isinstance(here, str) and here:
+        # XLI-576: this folder's agent on the computer's sign-in (made by its first call), the start sent as it
+        aid = folder_agent_id(here, {"sid": sid, "proc": None})
+        if not isinstance(aid, str):
+            return [failed]
     if isinstance(aid, str) and re.fullmatch(GRANT_ID_RE, aid.lower()):
         login, tok = read_answer_key(), login_token()
         if login is None or not tok or not re.fullmatch(GRANT_ID_RE, str(login[1]).lower()):
             return [failed]
+        tok = ComputerCall(here, sid) if own is None else tok
         iat = int(time.time() * 1000)
         proof = typed_sync_proof(login[0], f"grant:{str(login[1]).lower()}", aid, "start", typed["pid"],
                                  typed["prompt"], min(typed["typed_at"], iat), iat)
@@ -24469,7 +24524,9 @@ def login_step_prompt(inp, shape, prompt):
         if onboard_phrase(prompt) == "sync" and email_login():
             # XLI-494: on an emailed-code login the plugin does the typed sync itself (its connector's tools come only
             # with the next session), so it finishes in this session; the Stop hook shows the Synced line
-            ok = start_check(shape, "login_sync", prompt, {"here": project_of(inp)})
+            here = project_of(inp)  # XLI-576: typed in this folder's agent's session (never the person's main one)
+            ok = start_check(shape, "login_sync", prompt, {"here": here, "folder": folder_agent_here(
+                here, this_session(inp)) is not None})
             return (None, LOGIN_STEP_AI.format(line="Checking."), False) if ok else None
         return None
     if email in EXAMPLE_EMAILS:  # XLI-470: one line, nothing started or sent
@@ -24556,7 +24613,7 @@ def login_step_verify(rec, pending=None):
             lines = email_sign_in_code(sid, data.get("code"), data.get("name"), data.get("here"))
         elif rec["kind"] == "login_sync":
             lines = login_sync(sid, data.get("here"), {"pid": rec["pid"], "prompt": rec["prompt"],
-                                                       "typed_at": int(t * 1000)})
+                                                       "typed_at": int(t * 1000)}, data.get("folder") is True)
         elif rec["kind"] == "login_install":
             line = login_install(data.get("name"), data.get("here"))
             lines = [with_onboarding(line, sid) if _login_done(line) else line]  # XLI-492: the onboarding after Done
@@ -24888,6 +24945,8 @@ def _fleet_signer(data):
     aid = data.get("agent_id")
     if login is None or not re.fullmatch(GRANT_ID_RE, str(login[1]).lower()):
         return None
+    if aid is None and isinstance(data.get("folder"), str):  # XLI-576: this folder's agent on the computer's sign-in
+        aid = folder_agent_id(data["folder"], {"sid": data.get("sid"), "proc": None})
     if not (isinstance(aid, str) and re.fullmatch(GRANT_ID_RE, aid.lower())):
         return None
     return login[0], login[1].lower(), aid.lower()
@@ -24979,12 +25038,15 @@ def fleet_step_prompt(inp, shape, prompt):
     if got[0] == "create":
         own = _own(inp)
         aid = own.get("agent_id") if isinstance(own, dict) else None
-        if not isinstance(aid, str):
+        fa = folder_agent_here(project_of(inp), this_session(inp)) if own is None else None
+        if not isinstance(aid, str) and fa is None:
             keyed = _keyed_agents()
             aid = keyed[0].get("agent_id") if keyed else None
-        if not isinstance(aid, str):
+        if not isinstance(aid, str) and fa is None:
             return FLEET_NO_AGENT_LINE, None, True
-        data = {"name": got[1], "expires": got[2], "agent_id": aid}
+        # XLI-576: on the computer's sign-in this folder's agent signs (its id is asked for by the checker)
+        data = {"name": got[1], "expires": got[2]}
+        data.update({"folder": fa["computer"], "sid": shape[0]} if fa is not None else {"agent_id": aid})
     elif got[0] == "revoke":
         data = {"name": got[1]}
     if not start_check(shape, "fleet_" + got[0], prompt, data):
@@ -25856,11 +25918,15 @@ def sync_typed_input(inp, kind, sid):
         return None
     own = _own(inp)
     aid = own.get("agent_id") if isinstance(own, dict) else None
+    if own is None:  # XLI-576: on the computer's sign-in, this folder's agent (made by its first call), signed by the login
+        aid = folder_agent_id(project_of(inp), this_session(inp))
     if not isinstance(aid, str) or not re.fullmatch(GRANT_ID_RE, aid.lower()):
         return None
     login = read_answer_key()
     if login is not None and re.fullmatch(GRANT_ID_RE, str(login[1]).lower()):
         key, door = login[0], f"grant:{login[1].lower()}"  # this computer's datastash login (the plugin's connector)
+    elif own is None:
+        return None  # a folder agent has no key of its own: only the computer's login signs for it
     else:
         key, door = read_agent_answer(own["slug"]), "connector"  # a connector sign-in: this agent signs
     if not key:
@@ -32702,6 +32768,9 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.98": ("On the computer's sign-in, the person's typed dds sync, turn on timers, save my sessions, dds off for a "
+               "day, dds on, DDS update delivery answer and dds fleet-key create are signed for this folder's agent; its "
+               "Setup row is written too. Nothing to adopt.",),
     "1.0.97": ("This computer signs in once (dds sync EMAIL, then dds sync CODE, or a fleet key); on that sign-in every "
                "datastash call from a folder (the dds command, the connector, the listener) is that folder's agent, "
                "worked out by datastash itself. Nothing to adopt.",
@@ -33614,7 +33683,7 @@ def setup_row_cells(agent, here, checks=None, habits=None):
         host = "this computer"
     running = plugin_version()
     installed = _installed_version() or running
-    reg = agent is not None and read_key(agent["slug"]) is not None
+    reg = agent is not None and _check_item("registered", agent, here) is True  # XLI-576: a folder agent counts
     signed = _check_item("signed_in", agent, here)
     sync = sync_on()
     miss = missing_items(checks)
@@ -33737,7 +33806,7 @@ def _share_setup_tab(agent, key):
 
 def write_setup_row(agent, here):
     """Write this agent's own Setup row. Returns "written", "no_key" or raises on a network or server fault."""
-    key = read_key(agent["slug"])
+    key = dds_key(agent)  # XLI-576: a folder agent's is the computer's sign-in with its folder headers
     if not key:
         return "no_key"
     rows = read_setup_rows(key, agent["workbook_id"])
@@ -33774,8 +33843,9 @@ def setup_row_kick(agent, here):
     """Write the row in the background (the hook goes on at once)."""
     if agent is None or is_person(agent):
         return
+    who = [] if isinstance(agent.get("computer"), str) else ["--agent", agent["name"]]  # XLI-576: a folder agent: its folder
     try:
-        spawn_detached([sys.executable, os.path.realpath(__file__), "--agent", agent["name"], "setup-row", "--retry",
+        spawn_detached([sys.executable, os.path.realpath(__file__), *who, "setup-row", "--retry",
                         "--folder", here or ""], here if here and os.path.isdir(here) else HOME)
     except OSError:
         pass
@@ -33793,6 +33863,11 @@ def _agent_here(args):
 def cmd_setup_row(args):
     """`datastash setup-row`: write this agent's own row in its Setup tab now."""
     agent, here = _agent_here(args)
+    if agent is None:
+        try:  # XLI-576: this folder's agent on the computer's sign-in (its workbook from one call)
+            agent = dds_folder_agent(here)
+        except (ApiError, ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
+            agent = None
     if agent is None:
         print("datastash: no agent here, so there is no Setup row to write.")
         return 1
