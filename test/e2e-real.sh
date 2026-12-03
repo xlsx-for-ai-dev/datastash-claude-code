@@ -317,9 +317,12 @@ PY
   # the datastash connector's tools may run without a dialog (the person would answer Yes); anything else asks
   printf '{"permissions": {"allow": ["mcp__plugin_datastash_datastash"]}}\n' > "$h/.claude/settings.json"
   local E=(env -i PATH="$(dirname "$CLAUDE_BIN"):/usr/local/bin:/usr/bin:/bin" HOME="$h")
-  "${E[@]}" "$CLAUDE_BIN" plugin marketplace add "$4" >/dev/null 2>&1 \
-    && "${E[@]}" "$CLAUDE_BIN" plugin install datastash@datastash --scope user >/dev/null 2>&1 \
-    || { fail "$id: the plugin did not install from $4"; return 1; }
+  local ilog="$WORK/$1/install.log"  # this computer's marketplace add + plugin install output, kept for a failure
+  "${E[@]}" "$CLAUDE_BIN" plugin marketplace add "$4" >"$ilog" 2>&1 \
+    && "${E[@]}" "$CLAUDE_BIN" plugin install datastash@datastash --scope user >>"$ilog" 2>&1 \
+    || { say "$id: last lines of its install output (secrets masked):"
+         tail -n 40 "$ilog" | mask | sed -E 's/((key|token|secret|password|authorization|bearer)[A-Za-z_-]*[[:space:]:="]+(bearer[[:space:]]+)?)[^[:space:]"]+/\1<masked>/Ig; s/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<email>/g; s/[A-Za-z0-9_-]{32,}/<masked>/g; s/[0-9]{6}/<code>/g' | sed 's/^/    | /'
+         fail "$id: the plugin did not install from $4"; return 1; }
   eval "H_$id='$h' D_$id='$dir' U_$id='$2' C_$id='$3'"
   say "$id: fresh HOME, user $2, computer \"$3\", folder ~/code/$FOLDER, plugin $(installed "$h" version) installed from ${4/$WORK/<run>}"
 }
