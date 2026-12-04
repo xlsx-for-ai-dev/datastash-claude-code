@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.113**: Agents can share a private tab with named agents, and take it back: **dds share TAB --with AGENT** and **dds share TAB --with AGENT --unshare**.
 - **1.0.112**: Works with a second Claude Code account on the same computer.
 - **1.0.111**: On the computer's one sign-in, a folder's agent now has the jobs board (**datastash jobs**) and held cards: an edit on a card another agent holds is stopped with the same words as for keyed agents, and the session start says when your card is held.
 - **1.0.110**: The typed phrases **status**, **full context of N**, **more of N** and **show asks** also work with a leading **dds** (or **datastash**), as do the timer and standing-request phrases.

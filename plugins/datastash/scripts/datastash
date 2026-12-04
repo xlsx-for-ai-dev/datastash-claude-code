@@ -33497,6 +33497,8 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.113": ("Agents can share a private tab with named agents, and take it back: dds share TAB --with AGENT "
+                "and dds share TAB --with AGENT --unshare. Nothing to adopt.",),
     "1.0.112": ("Works with a second Claude Code account on the same computer. Nothing to adopt.",),
     "1.0.111": ("On the computer's sign-in, a folder's agent has the jobs board and held cards: an edit on a card "
                 "another agent holds is stopped. Nothing to adopt.",),
