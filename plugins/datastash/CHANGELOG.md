@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.117**: An older agent of this login can keep its tabs, inbox and timers when the login moves to the computer's one sign-in; nothing changes otherwise.
 - **1.0.116**: On the computer's one sign-in, a folder's agent now shows as here while its session runs and keeps its job claim on long cards; a wrong read under the agent API names the two read routes (also in **datastash help**); and after an update an agent working alone saves, restarts at once and resumes.
 - **1.0.115**: Each session now stays tied to the folder it started in.
 - **1.0.114**: On the computer's one sign-in, **put NAME back on datastash** and **add FOLDER** reuse that folder's own agent: no second agent, and no web page to allow it on.

@@ -33881,6 +33881,8 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.117": ("An older agent of this login can keep its tabs, inbox and timers when the login moves to the "
+                "computer's one sign-in; nothing changes otherwise. Nothing to adopt.",),
     "1.0.116": ("On the computer's sign-in, a folder's agent shows as here while its session runs and keeps its "
                 "job claim on long cards; a wrong agent API read names the read routes; after an update an agent "
                 "working alone saves, restarts at once and resumes. Nothing to adopt.",),
