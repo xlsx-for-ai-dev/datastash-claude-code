@@ -51,8 +51,13 @@ class Base(unittest.TestCase):
 
         def fake_http(method, path, key=None, body=None, form=None, timeout=40, **kw):
             self.calls.append((method, path, key, json.loads(json.dumps(body))))
+            if getattr(self, "folder_agent", None):  # XLI-615: a folder agent asks on the computer's sign-in, as its folder
+                assert isinstance(key, ds.ComputerCall), key  # never an agent key
+                assert key.headers.get(ds.FOLDER_HEADER) == ds.folder_header_value(self.folder), key.headers
             if self.fail:
                 raise ds.urllib.error.URLError("down")
+            if path.startswith(ds.INBOX_PATH + "?"):  # the folder agent's session start counts its inbox
+                return 200, "application/json", json.dumps({"messages": [], "cursor": "0"})
             if path.startswith(ds.JOB_PATH + "?"):
                 q = urllib.parse.parse_qs(path.split("?", 1)[1])
                 return 200, "application/json", json.dumps({"jobs": [j for j in self.jobs if j["job"] == q["job"][0]]})
@@ -96,12 +101,18 @@ class Base(unittest.TestCase):
 
 
 class HeldCards(MovedOnComputer, Base):
-    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+    ON_COMPUTER = (  # XLI-615: held cards on the computer sign-in (were XLI-584 class (c))
         "test_agent_call_for_a_held_card_is_refused",
         "test_branch_names_the_card",
         "test_edits_refused_while_this_sessions_card_is_held_with_a_short_lived_copy",
         "test_session_start_says_stop_and_lists_remembered_facts",
     )
+    COMPUTER = {"name": SLUG, "wb": WB, "drop_keyed": SLUG}
+
+    def setUp(self):
+        super().setUp()
+        if self.folder_agent:  # XLI-615: the held lookup's one workbook call (bounded), when no local copy names it
+            ds.computer_workbook = lambda call, timeout=30: WB
 
     def test_agent_call_for_a_held_card_is_refused(self):
         self.hold("XLI-12")
@@ -145,8 +156,14 @@ class HeldCards(MovedOnComputer, Base):
                      {"fact": "Use role terms, never real names.", "source": "Gamma", "date": "2026-11-26"},
                      {"note": "a row saved by hand"}]
         out = {}
-        ds.session_extras(self.agent(), KEY, self.folder, out)
-        held, facts = out["lines"]
+        if self.folder_agent:  # XLI-615: the folder agent's own session start line carries the same two lines
+            ds._folder_check_counts(self.folder_agent, self.folder, {"sid": "s416"}, out)
+            text = out["ctx"]
+            held = text[text.index(ds.NOTE + ": card XLI-31"):]
+            facts = text[text.index(ds.FACTS_NOTE):]
+        else:
+            ds.session_extras(self.agent(), KEY, self.folder, out)
+            held, facts = out["lines"]
         self.assertIn('card XLI-31 is held by "Beta"', held)
         self.assertTrue(facts.startswith(ds.FACTS_NOTE))
         self.assertIn("1. note: a row saved by hand", facts)  # newest first

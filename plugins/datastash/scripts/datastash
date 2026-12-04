@@ -1362,12 +1362,12 @@ def _folder_identity_lookup(here, me=None):
     return aid, own["inbox"].strip(), True
 
 
-def computer_workbook(call):
+def computer_workbook(call, timeout=30):
     """The account's agent workbook for a folder agent (its inbox lives there), by one connector call on the computer's
     sign-in (ledger_workbook_list; datastash makes the free one on a folder agent's first tool call). None when it
-    can't be told."""
+    can't be told. timeout: XLI-615's held lookup bounds it (HELD_TIMEOUT)."""
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "ledger_workbook_list", "arguments": {}}}
-    _st, _ct, text = http("POST", "/mcp", key=call, body=body, timeout=30, accept="application/json, text/event-stream")
+    _st, _ct, text = http("POST", "/mcp", key=call, body=body, timeout=timeout, accept="application/json, text/event-stream")
     try:
         got = json.loads(json.loads(text)["result"]["content"][0]["text"])
     except (ValueError, KeyError, IndexError, TypeError):
@@ -4175,6 +4175,9 @@ def _folder_check_counts(fa, project, me, out):
                           "unknown. The listener wakes this session when a message comes.")
             return
         agent = dict(fa, workbook_id=wb)
+        ex, t_ex = {}, time.time()  # XLI-615: the held-card line and the remembered facts, as a keyed agent's start
+        t_extras = threading.Thread(target=session_extras, args=(agent, call, project, ex), daemon=True)
+        t_extras.start()
         done = catch_up(agent, call, CHECK_BUDGET_SECONDS)
         ids, n = unannounced(agent)
         more = "" if done else " (still counting; there may be more)"
@@ -4182,6 +4185,9 @@ def _folder_check_counts(fa, project, me, out):
                f"{what(agent, n)}{more}.")
         if n:
             ctx += " " + inbox_pointer(agent)
+        t_extras.join(max(0.0, t_ex + HELD_TIMEOUT - time.time()))
+        for line in ex.get("lines") or []:
+            ctx += " " + line
         out["agent"], out["ids"] = agent, ids
     except ApiError as e:
         ctx = f'{NOTE}: agent "{name}" (this folder\'s agent): inbox check failed (HTTP {e.status}); counts unknown.'
@@ -31298,10 +31304,13 @@ def _jobs_file_ok(p):
 
 
 def _jobs_who(inp):
-    """(agent, folder) for this hook's session when its folder's own agent keeps jobs (on this computer), else None."""
+    """(agent, folder) for this hook's session when its folder's own agent keeps jobs (on this computer), else None.
+    XLI-615: with no keyed agent, this folder's agent on the computer's sign-in (its own slug and jobs file)."""
     if not isinstance(inp, dict) or off_here(inp):
         return None
     agent = _own_agent(inp)
+    if agent is None:
+        agent = folder_agent_here(project_of(inp), this_session(inp))
     if agent is None or not JOBS_SLUG_RE.fullmatch(str(agent.get("slug") or "")):
         return None
     return agent, os.path.realpath(project_of(inp))
@@ -35562,13 +35571,37 @@ def held_cached(agent, key, card, fresh=HELD_CHECK_SECONDS):
 
 
 def _held_agent(inp):
-    """(agent, key) for this hook's folder: an agent of its own with a key, never the person; else (None, None)."""
+    """(agent, key) for this hook's folder: an agent of its own with a key, never the person; else (None, None).
+    XLI-615: with no keyed agent, this folder's agent on the computer's sign-in (the call names its folder and session,
+    never a key); its workbook from the newest local copy, else one bounded workbook call. Can't tell: (None, None)."""
     here = project_of(inp)
-    agent = agent_for(here, me=this_session(inp)) if here else None
-    if agent is None or is_person(agent) or off_here(inp):
+    me = this_session(inp)
+    agent = agent_for(here, me=me) if here else None
+    if off_here(inp) or (agent is not None and is_person(agent)):
         return None, None, here
-    key = read_key(agent["slug"])
-    return (agent, key, here) if key else (None, None, here)
+    if agent is not None:
+        key = read_key(agent["slug"])
+        return (agent, key, here) if key else (None, None, here)
+    fa = _folder_status_sess(here, me) if here else None
+    key = _status_cred(fa)[0] if fa is not None else None
+    if key is None or not _held_card_asked(inp, here):
+        return None, None, here
+    wb = fa.get("workbook_id")
+    if wb is None:
+        try:
+            wb = computer_workbook(key, timeout=HELD_TIMEOUT)
+        except (ApiError, urllib.error.URLError, httpclient.HTTPException, OSError, ValueError):
+            wb = None
+    return (dict(fa, workbook_id=wb), key, here) if wb else (None, None, here)
+
+
+def _held_card_asked(inp, here):
+    """XLI-615: whether this call names a card at all (an Agent call's description, else this session's card), so a
+    folder agent's edit with no card makes no workbook call."""
+    ti = inp.get("tool_input") if isinstance(inp.get("tool_input"), dict) else {}
+    if inp.get("tool_name") in SPAWN_TOOLS:
+        return tpc_card(ti.get("description")) is not None
+    return card_of_session(here) is not None
 
 
 def held_card_deny(inp):
