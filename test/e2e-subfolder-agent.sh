@@ -189,11 +189,15 @@ key_files() {  # the per-agent key files' names in this HOME's datastash folder,
   dspy "$H" 'm.json.dumps(sorted(n for n in (m.os.listdir(m.CONF) if m.os.path.isdir(m.CONF) else []) if m.re.fullmatch(r"agent-.+[.]key", n)))'
 }
 signin_kept() {  # signin_kept <folder> <name>: XLI-556, in the plugin's own words: no per-agent key here ("datastash
-  # status": "no linked agents on this machine", and no per-agent key file); the email sign-in and the computer sign-in
+  # status": no keyed agent, only this folder's own line, "NAME": ... this folder's agent on this computer's sign-in (no key
+  # of its own) (XLI-624), and no per-agent key file); the email sign-in and the computer sign-in
   # recorded; doctor in that folder: signed in, and the folder is "<name>", its folder agent on the computer's sign-in
   local st doc
   st="$(dsx "$1" status)"; doc="$(dsx "$1" doctor)"
-  grep -qx "no linked agents on this machine" <<<"$st" || { say "  status: $(head -n 2 <<<"$st" | tr '\n' ' ')"; return 1; }
+  python3 -I -c 'import re, sys
+lines = [l for l in sys.stdin.read().splitlines() if l.strip()]
+want = "^\"" + re.escape(sys.argv[1]) + "\": workbook [^;]+; this folder.s agent on this computer.s sign-in \\(no key of its own\\); "
+sys.exit(0 if len(lines) == 1 and re.match(want, lines[0]) else 1)' "$2" <<<"$st" || { say "  status: $(head -n 2 <<<"$st" | tr '\n' ' ')"; return 1; }
   [[ "$(key_files)" == "[]" ]] || { say "  per-agent key files: $(key_files)"; return 1; }
   [[ "$(dspy "$1" 'm.os.path.exists(m.EMAIL_LOGIN_FILE) and m.computer_cred()')" == True ]] || { say "  the sign-in records are not both there"; return 1; }
   grep -q "^ok: sign-in: this computer is signed in" <<<"$doc" \

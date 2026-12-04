@@ -2364,6 +2364,9 @@ def wake_text(agent, n, ids):
         return person_line(agent, ids)
     flag = f' with --agent {agent["slug"]}' if agent.get("via") else ""
     who = _new_senders(agent)
+    if isinstance(agent.get("computer"), str) and agent.get("workbook_id"):
+        # XLI-624: a folder agent on the computer's sign-in has no link file to name its workbook: the line names it
+        flag = f' as "{disp(agent["name"])}" (workbook {disp(agent["workbook_id"])})'
     return (f'datastash: {n} new message{"s" if n != 1 else ""}{" from " + who if who else ""}; read your inbox{flag} '
             "(see the datastash-agent skill).")
 
@@ -3881,7 +3884,19 @@ def cmd_check(_args):
                     waiting["line"] = " ".join(x for x in (waiting.get("line"), outbox_waiting_line(disp(fa["name"]), kept)) if x)
             except Exception:  # noqa: BLE001 — the session start goes on whatever this hits
                 pass
+        fc = {}
+        if fa is not None:  # XLI-624: this folder agent's own line (its workbook and inbox count), as a keyed agent's
+            t_fc = threading.Thread(target=_folder_check_counts, args=(fa, project, me, fc), daemon=True)
+            t_fc.start()
+            t_fc.join(CHECK_WAIT_SECONDS)
+            warn = warn + [fc.get("ctx") or (f'{NOTE}: agent "{disp(fa["name"])}" (this folder\'s agent): inbox check '
+                                             "could not reach datastash; counts unknown.")]
         emit(" ".join(warn + _no_agent_notices(project, me)) + tail)
+        if fc.get("ids") and not t_fc.is_alive():
+            try:  # told first, then marked: a crash in between re-counts, never loses. Counts as a wake (pacing).
+                announce_ids(fc["agent"], fc["ids"], time.time())
+            except OSError as e:
+                log(fa["slug"], f"check: state not saved ({type(e).__name__})")
         if fa is not None:  # XLI-576: the folder agent's own Setup row, in the background
             setup_row_kick(computer_agent(project), project)
             dds_auto_kick(fa, project)  # XLI-635: its DDS implemented at its first session, in the background
@@ -4135,6 +4150,37 @@ def _check_counts(agent, key, name, out):
     except (urllib.error.URLError, httpclient.HTTPException, OSError, ValueError) as e:
         ctx = f'{NOTE}: agent "{name}": inbox check could not reach datastash; counts unknown.'
         log(s, f"check: network {type(e).__name__}")
+    out["ctx"] = ctx
+
+
+def _folder_check_counts(fa, project, me, out):
+    """XLI-624: the SessionStart check's line for this folder's agent on the computer's sign-in (in a helper thread): its
+    agent workbook (one connector call) and its inbox count, read as this folder (the sign-in plus the folder and session
+    headers, as its listener reads), never with a key. Sets out["ctx"], and out["agent"] and out["ids"] (to mark
+    announced once the line is printed)."""
+    name = disp(fa["name"])
+    try:
+        call = ComputerCall(project, me.get("sid") if isinstance(me, dict) else None)
+        wb = computer_workbook(call)
+        if wb is None:
+            out["ctx"] = (f'{NOTE}: agent "{name}" (this folder\'s agent): its agent workbook is not known yet; counts '
+                          "unknown. The listener wakes this session when a message comes.")
+            return
+        agent = dict(fa, workbook_id=wb)
+        done = catch_up(agent, call, CHECK_BUDGET_SECONDS)
+        ids, n = unannounced(agent)
+        more = "" if done else " (still counting; there may be more)"
+        ctx = (f'{NOTE}: agent "{name}" (this folder\'s agent on this computer\'s sign-in, workbook {disp(wb)}): '
+               f"{what(agent, n)}{more}.")
+        if n:
+            ctx += " " + inbox_pointer(agent)
+        out["agent"], out["ids"] = agent, ids
+    except ApiError as e:
+        ctx = f'{NOTE}: agent "{name}" (this folder\'s agent): inbox check failed (HTTP {e.status}); counts unknown.'
+        log(fa["slug"], f"check: HTTP {e.status} {_code(e)}")
+    except (urllib.error.URLError, httpclient.HTTPException, OSError, ValueError) as e:
+        ctx = f'{NOTE}: agent "{name}" (this folder\'s agent): inbox check could not reach datastash; counts unknown.'
+        log(fa["slug"], f"check: network {type(e).__name__}")
     out["ctx"] = ctx
 
 
@@ -5024,11 +5070,17 @@ def cmd_status(args):
     if args:
         die("usage: datastash status  |  datastash status --all [--install]  |  datastash status --details N  |  "
             "datastash status --more N")
-    auto_setup_check(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd(), me=this_session())
+    here = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    me = this_session()
+    auto_setup_check(here, me=me)
     agents = all_agents()
     person = person_for(None)
     if person is not None:
         agents = agents + [person]
+    fa = folder_agent_here(here, me)
+    if fa is not None:  # XLI-624: this folder's agent on the computer's sign-in (no link file); local only, no network
+        fa["workbook_id"], fa["projects"] = _folder_wb_here(fa), [fa["computer"]]
+        agents = agents + [fa]
     if not agents:
         print("no linked agents on this machine")
         return 0
@@ -5044,7 +5096,11 @@ def cmd_status(args):
             keyinfo = f"key file {kp} ({mode})"
         except OSError:
             keyinfo = "no key file"
+        if a is fa:  # XLI-624: no key of its own; its calls are the computer's sign-in naming this folder
+            keyinfo = "this folder's agent on this computer's sign-in (no key of its own)"
         st = load_state(a)
+        if a is fa and a["workbook_id"] is None:
+            a = dict(a, workbook_id="not known here yet (its listener learns it at its first read)")
         running, info = listener_running(s)
         folders = [f + (" (ignored: inside \"datastash main\", always the person's)" if not is_person(a) and main_root(f) else "")
                    for f in (a.get("projects") or [])]
@@ -5056,6 +5112,13 @@ def cmd_status(args):
               + (f"; kept writes waiting for datastash: {len(outbox_entries(s))}" if outbox_entries(s) else "")
               )
     return 0
+
+
+def _folder_wb_here(fa):
+    """XLI-624: the agent workbook this folder agent's listener reads (its state's mark), or None; local only."""
+    sig = read_json(state_path(fa["slug"]), {}).get("sig")
+    wb = sig[:-1].lower() if isinstance(sig, str) and sig.endswith("|") else ""
+    return wb if re.fullmatch(GRANT_ID_RE, wb) else None
 
 
 # ------------------------------------------------------------------ setup checks (doctor)

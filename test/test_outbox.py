@@ -390,6 +390,7 @@ class Background(MovedOnComputer, Base):
         "test_the_listener_sends_the_kept_writes_by_itself",
         "test_the_folder_agents_session_start_sends_its_kept_writes",
         "test_the_computer_listener_starts_the_background_send",
+        "test_status_counts_the_kept_writes",  # XLI-624: moved off KEPT_C (`datastash status` lists the folder agent)
     )
 
     def test_the_folder_agents_session_start_sends_its_kept_writes(self):
@@ -431,9 +432,6 @@ class Background(MovedOnComputer, Base):
         finally:
             ds.start_outbox_sender, ds.fetch_page = old, old_poll
         self.assertEqual(started, [(self.ob(), {"key": True})])
-    KEPT_C = (  # XLI-584 class (c): `datastash status` lists keyed agents only (not the outbox; XLI-613's list)
-        "test_status_counts_the_kept_writes",
-    )
 
     def test_the_listener_sends_the_kept_writes_by_itself(self):
         self.fake.down = ds.urllib.error.URLError("down")
