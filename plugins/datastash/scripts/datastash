@@ -33265,6 +33265,8 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.106": ("On the computer's sign-in, a folder's agent's writes made while datastash can't be reached are "
+                "kept and sent later as that agent. Nothing to adopt.",),
     "1.0.105": ("On the computer's sign-in, a folder's agent saves its chats too once chat saving is on. "
                 "Nothing to adopt.",),
     "1.0.104": ("On the computer's sign-in, datastash remember saves a fact for this folder's agent too. "
