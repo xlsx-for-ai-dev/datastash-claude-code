@@ -32,11 +32,11 @@ Subcommands (run `datastash help`); `datastash --agent NAME COMMAND ...` runs an
                             (XLI-408: a POST datastash can't take now, no connection, a timeout or a 5xx, is kept
                             on this computer and sent in order, once, when it answers: "saved, will send when the
                             server is back"; a GET is never kept and says to try again shortly)
-  share TAB --with AGENT[,AGENT] [--write] [--workbook ID]
+  share TAB --with AGENT[,AGENT] [--write] [--unshare] [--workbook ID]
                             share a tab this folder's agent made with other agents of the account, by name: read only, or
-                            read and write with --write (XLI-425: POST /api/v1/agent/tabs/share, the connector's own share
-                            rules: only the tab's maker or the person shares it). The workbook is the agent's own unless
-                            --workbook names one. The answer is printed as for api
+                            read and write with --write; --unshare takes them back (XLI-425: POST /api/v1/agent/tabs/share,
+                            the connector's own share rules: only the tab's maker or the person shares it). The workbook is
+                            the agent's own unless --workbook names one. The answer is printed as for api
   timer set WHEN [--repeat hourly|daily|weekdays|weekly] [--tz ZONE] -- PROMPT | timer list | timer delete ID
                             XLI-433: wake this folder's agent later with PROMPT (an inbox alert), with no connector:
                             WHEN is 06:00, 2026-12-02T06:00, a time with its zone, or 90m / 2h / 1d; --tz defaults to
@@ -8293,13 +8293,14 @@ def cmd_api(args):
 
 
 AGENT_TAB_SHARE_PATH = "/api/v1/agent/tabs/share"
-SHARE_USAGE = "usage: datastash share TAB --with AGENT[,AGENT] [--write] [--workbook ID]"
+SHARE_USAGE = "usage: datastash share TAB --with AGENT[,AGENT] [--write] [--unshare] [--workbook ID]"
 
 
 def share_args(args):
-    """XLI-425: `datastash share` arguments as (tab, [agents], access, workbook or None); dies with the usage line on
-    anything else. --with takes a comma list and may be given more than once (--with=A,B too)."""
-    tab, names, access, wb = None, [], "read", None
+    """XLI-425: `datastash share` arguments as (tab, [agents], access, workbook or None, action or None); dies with the
+    usage line on anything else. --with takes a comma list and may be given more than once (--with=A,B too).
+    XLI-631: --unshare takes the agents back off the tab (action "unshare"); with --write it is the usage line."""
+    tab, names, access, wb, action = None, [], "read", None, None
     i = 0
     while i < len(args):
         a = args[i]
@@ -8313,6 +8314,9 @@ def share_args(args):
         elif a == "--write":
             access, i = "write", i + 1
             continue
+        elif a == "--unshare":
+            action, i = "unshare", i + 1
+            continue
         elif a.startswith("--") or tab is not None or not a.strip():
             die(SHARE_USAGE)
         else:
@@ -8322,21 +8326,19 @@ def share_args(args):
             names += [n.strip() for n in v.split(",") if n.strip()]
         else:
             wb = v.strip() or None
-    if tab is None or not names:
+    if tab is None or not names or (action == "unshare" and access == "write"):
         die(SHARE_USAGE)
-    return tab, list(dict.fromkeys(names)), access, wb
+    return tab, list(dict.fromkeys(names)), access, wb, action
 
 
 def cmd_share(args):
-    """`datastash share TAB --with AGENT[,AGENT] [--write]`: the connector's ledger_agent_workbook share over REST, as
-    this folder's agent (every guard of `datastash api` applies: never in the person's main, the agent's own key)."""
-    tab, names, access, wb = share_args(args)
-    if wb is None:
-        agent = agent_for(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd(), me=this_session())
-        wb = (agent or {}).get("workbook_id")
-        if not wb:
-            die("no agent workbook is linked to this folder (datastash link NAME --workbook ID, or --workbook ID)")
-    body = {"workbook_id": wb, "tab": tab, "agents": names, "access": access}
+    """`datastash share TAB --with AGENT[,AGENT] [--write] [--unshare]`: the connector's ledger_agent_workbook share (or
+    unshare) over REST, as this folder's agent (every guard of `datastash api` applies: never in the person's main; the
+    agent's own key, or the folder agent on the computer's sign-in, XLI-631)."""
+    tab, names, access, wb, action = share_args(args)
+    body = {"workbook_id": folder_workbook(wb), "tab": tab, "agents": names, "access": access}
+    if action:
+        body["action"] = action
     return cmd_api(["POST", AGENT_TAB_SHARE_PATH, json.dumps(body)])
 
 
@@ -8624,13 +8626,21 @@ def _timer_flags(args):
     return wb, words
 
 
-def _timer_workbook(wb):
+def folder_workbook(wb):
+    """The workbook a folder agent's `datastash timer` / `share` acts on: --workbook ID when given; on the computer's
+    sign-in the folder agent's own (XLI-556, one ledger_workbook_list call; XLI-631: a switched-off folder agent gets
+    datastash's own message); else the keyed agent's linked workbook. Dies, sending nothing, when it can't be told."""
     if wb is not None:
         return wb
     if computer_cred():  # XLI-556: the folder agent's workbook, from datastash on the computer's sign-in
         try:
             wb = computer_workbook(ComputerCall(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd(), this_session()["sid"]))
-        except (ApiError, urllib.error.URLError, httpclient.HTTPException, OSError):
+        except ApiError as e:
+            off = (e.body.get("error") or e.body.get("code")) == "agent_switched_off"
+            if off and isinstance(e.body.get("message"), str) and e.body["message"].strip():
+                die(e.body["message"].strip())
+            wb = None
+        except (urllib.error.URLError, httpclient.HTTPException, OSError):
             wb = None
         if not wb:
             die("datastash can't tell this folder's agent workbook right now: try again shortly, or give --workbook ID")
@@ -8662,18 +8672,18 @@ def cmd_timer(args):
     action, rest = args[0].lower(), args[1:]
     if action in ("set", "add", "new"):
         body, wb = timer_set_body(rest)
-        body = dict({"workbook_id": _timer_workbook(wb)}, **body)
+        body = dict({"workbook_id": folder_workbook(wb)}, **body)
         return cmd_api(["POST", AGENT_TIMERS_PATH, json.dumps(body)])
     if action in ("list", "ls"):
         wb, words = _timer_flags(rest)
         if words:
             die(TIMER_USAGE)
-        return cmd_api(["GET", AGENT_TIMERS_PATH + "?" + urllib.parse.urlencode({"workbook_id": _timer_workbook(wb)})])
+        return cmd_api(["GET", AGENT_TIMERS_PATH + "?" + urllib.parse.urlencode({"workbook_id": folder_workbook(wb)})])
     if action in ("delete", "remove", "rm", "cancel"):
         wb, words = _timer_flags(rest)
         if len(words) != 1 or not _TIMER_ID.fullmatch(words[0].strip()):
             die("datastash timer delete ID: the timer_id from `datastash timer list`\n" + TIMER_USAGE)
-        wb = _timer_workbook(wb)
+        wb = folder_workbook(wb)
         return cmd_api(["DELETE", AGENT_TIMERS_PATH + "/" + words[0].strip().lower() + "?"
                         + urllib.parse.urlencode({"workbook_id": wb})])
     die(TIMER_USAGE)

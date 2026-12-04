@@ -6,6 +6,9 @@
 - Bad arguments die with the usage line and send nothing; a folder with no agent sends nothing.
 - datastash's refusal (403 not_tab_maker: only the tab's maker or the person shares it) is printed as untrusted data and
   exits 1, as `datastash api` does.
+- XLI-631: on the computer sign-in the folder agent's workbook comes from one ledger_workbook_list call; --unshare sends
+  action "unshare" (with --write: the usage line); can't tell the workbook, or the folder agent is switched off: nothing
+  is sent (the "can't tell" line, or datastash's own message).
 No network, no key; under test/harness.py.
 Run: python3 -I test/test_share.py"""
 import io
@@ -37,12 +40,17 @@ class ShareBase(unittest.TestCase):
 
         def fake_http(method, path, key=None, body=None, form=None, timeout=40, **kw):
             self.calls.append((method, path, key, json.loads(json.dumps(body))))
+            if path == "/mcp":  # XLI-631: ledger_workbook_list on the computer sign-in (the folder agent's workbook)
+                page = {"items": [{"workbook_id": OTHER_WB, "agent_workbook": False},
+                                  {"workbook_id": WB, "agent_workbook": True}]}
+                return 200, "application/json", json.dumps({"result": {"content": [{"text": json.dumps(page)}]}})
             if self.refuse is not None:
                 raise ds.ApiError(*self.refuse)
             return 200, "application/json", json.dumps({"tab": body["tab"], "shared": body["agents"],
                                                          "shared_with": [{"agent": n, "access": body["access"]}
                                                                          for n in body["agents"]]})
         self.saved = {}
+        self.real_computer_workbook = ds.computer_workbook  # XLI-631: before the computer fixture stubs it
         for name, new in (("http", fake_http), ("read_key", lambda s: KEY), ("auto_setup_check", lambda *a, **k: None),
                           ("spawn_detached", lambda argv, cwd: None)):
             self.saved[name] = getattr(ds, name)
@@ -76,17 +84,51 @@ class ShareBase(unittest.TestCase):
     def sent(self):
         posts = [c for c in self.calls if c[0] == "POST" and c[1] == ds.AGENT_TAB_SHARE_PATH]
         self.assertEqual(len(posts), 1, self.calls)
-        self.assertEqual(posts[0][2], KEY)
+        if self.folder_agent:  # XLI-631: as the folder agent, on the computer's sign-in (no per-agent key)
+            self.assertIsInstance(posts[0][2], ds.ComputerCall)
+        else:
+            self.assertEqual(posts[0][2], KEY)
         return posts[0][3]
 
 
 class Sends(MovedOnComputer, ShareBase):
-    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+    COMPUTER = {"name": SLUG, "wb": WB, "drop_keyed": SLUG}
+    ON_COMPUTER = (  # XLI-631: the folder agent on the computer sign-in (were XLI-584 class (c))
         "test_read_by_default_on_the_agents_own_workbook",
         "test_repeated_with_equals_form_and_workbook",
         "test_the_command_table_has_it",
         "test_write_and_a_comma_list",
+        "test_computer_signin_uses_folder_workbook",
+        "test_unshare_sends_action",
+        "test_unshare_with_write_is_usage",
     )
+
+    def test_computer_signin_uses_folder_workbook(self):
+        ds.computer_workbook = self.real_computer_workbook  # the real lookup: one ledger_workbook_list call
+        code, out, err = self.share("plan", "--with", "B")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.sent(), {"workbook_id": WB, "tab": "plan", "agents": ["B"], "access": "read"})
+        lists = [c for c in self.calls if c[1] == "/mcp"]
+        self.assertEqual(len(lists), 1, self.calls)
+        self.assertEqual(lists[0][3]["params"]["name"], "ledger_workbook_list")
+        self.assertIsInstance(lists[0][2], ds.ComputerCall)
+        self.assertIn('"shared"', out)
+
+    def test_unshare_sends_action(self):
+        for args in (("plan", "--with", "B", "--unshare"), ("--unshare", "plan", "--with=B")):
+            self.calls = []
+            code, _, err = self.share(*args)
+            self.assertEqual(code, 0, (args, err))
+            self.assertEqual(self.sent(), {"workbook_id": WB, "tab": "plan", "agents": ["B"], "access": "read",
+                                           "action": "unshare"}, args)
+
+    def test_unshare_with_write_is_usage(self):
+        for args in (("plan", "--with", "B", "--unshare", "--write"), ("plan", "--write", "--unshare", "--with", "B")):
+            code, _, err = self.share(*args)
+            self.assertNotEqual(code, 0, args)
+            self.assertIn(ds.SHARE_USAGE, err, args)
+        self.assertEqual(self.calls, [])
+        self.assertIn("[--unshare]", ds.SHARE_USAGE)
 
     def test_read_by_default_on_the_agents_own_workbook(self):
         code, out, _ = self.share("Setup", "--with", "Builder")
@@ -119,9 +161,39 @@ class Sends(MovedOnComputer, ShareBase):
 
 
 class Refuses(MovedOnComputer, ShareBase):
+    COMPUTER = {"name": SLUG, "wb": WB, "drop_keyed": SLUG}
+    ON_COMPUTER = (  # XLI-631: the folder agent on the computer sign-in
+        "test_computer_workbook_unknown_says_cant_tell",
+        "test_switched_off_prints_datastash_message",
+    )
     KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
         "test_not_the_tabs_maker_is_datastashs_refusal_printed_as_data",
+        "test_no_agent_here_sends_nothing",  # XLI-631: the keyed agent's line, unchanged
     )
+
+    def test_computer_workbook_unknown_says_cant_tell(self):
+        for lookup in (lambda call: None, lambda call: (_ for _ in ()).throw(ds.ApiError(503, {"code": "busy"}))):
+            ds.computer_workbook = lookup
+            code, _, err = self.share("plan", "--with", "B")
+            self.assertEqual(code, 1)
+            self.assertIn("datastash can't tell this folder's agent workbook right now: try again shortly, or give "
+                          "--workbook ID", err)
+            self.assertNotIn("no agent workbook is linked", err)
+        self.assertEqual(self.calls, [])
+
+    def test_switched_off_prints_datastash_message(self):
+        msg = ("Nothing was done: this folder's agent (share-agent) is switched off. The person switches it back on "
+               "from their dds main session.")
+
+        def off(call):
+            raise ds.ApiError(403, {"ok": False, "error": "agent_switched_off", "code": "agent_switched_off",
+                                    "message": msg})
+        ds.computer_workbook = off
+        code, _, err = self.share("plan", "--with", "B")
+        self.assertEqual(code, 1)
+        self.assertIn(msg, err)
+        self.assertNotIn("can't tell", err)
+        self.assertEqual(self.calls, [])
 
     def test_bad_arguments_send_nothing(self):
         for args in ((), ("Setup",), ("Setup", "--with"), ("Setup", "--with", ""), ("Setup", "--with", " , "),
