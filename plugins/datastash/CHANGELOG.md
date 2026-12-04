@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.108**: On the computer's one sign-in, a folder's agent woken by new mail is told its name and agent workbook and reads its own inbox; the session start shows its inbox count, and **dds status** lists this folder's agent.
 - **1.0.107**: On the computer's one sign-in, your typed **dds sync** with the emailed code also sets up DDS for this folder's agent, with nothing more to type: each item not decided yet gets a first decision (a step only you can take, and that is not on, is left off). A folder opened later gets the same at its first session.
 - **1.0.106**: On the computer's one sign-in, a folder's agent keeps its writes on this computer while datastash can't be reached and sends them later, once and in order, as that same folder's agent, not only an agent with its own key.
 - **1.0.105**: On the computer's one sign-in, a folder's agent saves this session's chats too once chat saving is on (**sync chatstash**), not only an agent with its own key. A save that did not go through is never called saved.

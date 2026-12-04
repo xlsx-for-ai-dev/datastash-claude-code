@@ -33330,6 +33330,8 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.108": ("On the computer's sign-in, a folder's agent woken by new mail is told its name and workbook and "
+                "reads its own inbox. Nothing to adopt.",),
     "1.0.107": ("On the computer's sign-in, the typed dds sync records a first decision on each of this agent's "
                 "DDS items. Nothing to adopt.",),
     "1.0.106": ("On the computer's sign-in, a folder's agent's writes made while datastash can't be reached are "
