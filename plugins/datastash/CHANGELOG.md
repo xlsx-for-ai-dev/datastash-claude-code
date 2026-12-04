@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.110**: The typed phrases **status**, **full context of N**, **more of N** and **show asks** also work with a leading **dds** (or **datastash**), as do the timer and standing-request phrases.
 - **1.0.109**: On the computer's one sign-in, typing **dds main** makes that session your main view: **datastash list** shows your agents' open asks and messages, you can read and answer them there, and an agent's ask to you wakes it.
 - **1.0.108**: On the computer's one sign-in, a folder's agent woken by new mail is told its name and agent workbook and reads its own inbox; the session start shows its inbox count, and **dds status** lists this folder's agent.
 - **1.0.107**: On the computer's one sign-in, your typed **dds sync** with the emailed code also sets up DDS for this folder's agent, with nothing more to type: each item not decided yet gets a first decision (a step only you can take, and that is not on, is left off). A folder opened later gets the same at its first session.
