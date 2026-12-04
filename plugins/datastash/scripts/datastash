@@ -1134,9 +1134,22 @@ def folder_header_value(folder):
 
 
 def computer_headers(project, sid):
-    """The folder and session headers for a call from project (a folder) in session sid. {} in the person's "datastash
-    main" folder (the person's, as before), in a session the person marked with dds main (XLI-579: its calls are the
-    sign-in itself and never make or reach the folder's agent), or with no folder."""
+    """The folder and session headers for a call from project (a folder) in session sid. XLI-668: inside a Claude Code
+    session, project and sid are ignored: the session's pinned start folder and its own session id are sent
+    (pinned_session); none known = NoStartFolder, nothing sent."""
+    chain = _claude_chain()
+    if chain:
+        pin = pinned_session({"sid": os.environ.get("CLAUDE_CODE_SESSION_ID"), "proc": chain[0], "chain": chain})
+        if pin is None:
+            raise NoStartFolder()
+        project, sid = pin["folder"], pin["sid"]
+    return _folder_headers(project, sid)
+
+
+def _folder_headers(project, sid):
+    """The headers for project and sid as given. {} in the person's "datastash main" folder (the person's, as before),
+    in a session the person marked with dds main (XLI-579: its calls are the sign-in itself and never make or reach
+    the folder's agent), or with no folder."""
     if not project or main_root(project) is not None or main_marked(sid):
         return {}
     fk = folder_key(project)
@@ -1217,6 +1230,112 @@ def note_session_folder(inp, project):
         pass
 
 
+# XLI-668 (part B of XLI-664): a Claude Code session is the agent of the folder it started in, for its whole life. Its
+# SessionStart records the start folder (the hook env's CLAUDE_PROJECT_DIR, never inp.cwd) once per session id and once
+# per Claude Code process (first wins), and every call of the session sends that folder and the session id from the
+# process's own record: a cd, CLAUDE_PROJECT_DIR, a made-up or unset CLAUDE_CODE_SESSION_ID or a /clear never change it.
+SESSION_STARTS = "session-start-"  # STATE/session-start-<sid>.json: {sid, folder, proc, at}, written once
+PROCESS_STARTS = "process-start-"  # STATE/process-start-<pid>-<start>.json: {folder (first), sid (latest), at}
+NO_START_FOLDER_LINE = ("Not done: datastash has no start folder for this session. Start a new Claude Code session in the "
+                        "folder you want. Nothing changed.")
+
+
+class NoStartFolder(ApiError):
+    """A Claude Code process is above the call but no start folder is known for it: refused here, nothing sent."""
+
+    def __init__(self):
+        super().__init__(403, {"error": "no_start_folder", "message": NO_START_FOLDER_LINE})
+
+
+def session_start_path(sid):
+    return os.path.join(STATE, f"{SESSION_STARTS}{sid}.json")
+
+
+def _process_start_path(proc):
+    return _proc_map_path(proc).replace(COMPUTER_SESSIONS, PROCESS_STARTS, 1)
+
+
+def _write_once(path, rec):
+    """Writes rec to path (mode 600) only when path does not exist yet: the first writer wins. True when written."""
+    ensure_dirs()
+    tmp = f"{path}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    write_private(tmp, json.dumps(rec))
+    try:
+        os.link(tmp, path)
+        return True
+    except OSError:
+        return False
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def _start_rec(sid):
+    rec = read_json(session_start_path(sid), None) if isinstance(sid, str) and re.fullmatch(SID_RE, sid) else None
+    return rec if isinstance(rec, dict) and isinstance(rec.get("folder"), str) and os.path.isabs(rec["folder"]) else None
+
+
+def note_session_start(inp, project):
+    """SessionStart: the session's start folder, once. project is project_of(inp) (a worktree session is its parent
+    repo's, XLI-509 D4), taken only when the hook env's CLAUDE_PROJECT_DIR is set (never from inp.cwd). A sid that has
+    one keeps it (resume, compact); a new sid in a process that has one (/clear) gets the process's."""
+    me = this_session(inp)
+    if me["sid"] is None or me["proc"] is None:
+        return
+    prec = read_json(_process_start_path(me["proc"]), None)
+    prec = prec if isinstance(prec, dict) and isinstance(prec.get("folder"), str) else None
+    own = _start_rec(me["sid"])
+    if own is not None:
+        folder = own["folder"]
+    elif prec is not None:
+        folder = prec["folder"]
+    elif os.environ.get("CLAUDE_PROJECT_DIR") and isinstance(project, str) and project:
+        folder = os.path.realpath(project)
+    else:
+        return
+    try:
+        _write_once(session_start_path(me["sid"]), {"sid": me["sid"], "folder": folder, "proc": me["proc"],
+                                                    "at": int(time.time())})
+        write_private(_process_start_path(me["proc"]), json.dumps(
+            {"folder": prec["folder"] if prec else folder, "sid": me["sid"], "at": int(time.time())}))
+    except (OSError, GoneError):
+        pass
+
+
+def pinned_session(me):
+    """{"sid", "folder"} of the Claude Code session above this call (me: this_session()), or None. The sid comes from
+    this process's own record (an env id that differs is ignored; with no record, the env id only when its start record
+    names this same process); the folder from that sid's start record. A session already running when this version
+    came (no record of its own yet) takes its per-process record's folder once (upgrade)."""
+    proc = me.get("proc") if isinstance(me, dict) else None
+    if proc is None:
+        return None
+    prec = read_json(_process_start_path(proc), None)
+    legacy = read_json(_proc_map_path(proc), None)
+    sid = None
+    if isinstance(prec, dict):
+        sid = prec.get("sid")
+    elif isinstance(legacy, dict):
+        sid = legacy.get("sid")
+    else:
+        env = _start_rec(me.get("sid"))
+        sid = me.get("sid") if env is not None and env.get("proc") == list(proc) else None
+    if not (isinstance(sid, str) and re.fullmatch(SID_RE, sid)):
+        return None
+    rec = _start_rec(sid)
+    if rec is None and not isinstance(prec, dict) and isinstance(legacy, dict) \
+            and isinstance(legacy.get("folder"), str) and os.path.isabs(legacy["folder"]):
+        try:
+            _write_once(session_start_path(sid), {"sid": sid, "folder": legacy["folder"], "proc": list(proc),
+                                                  "at": int(time.time()), "from": "upgrade"})
+        except (OSError, GoneError):
+            pass
+        rec = _start_rec(sid) or {"folder": legacy["folder"]}
+    return {"sid": sid, "folder": rec["folder"]} if rec is not None else None
+
+
 HELPER_RECORD_WAIT = 2.5  # seconds the helper waits for its session's SessionStart record before working the folder out
 HELPER_RECORD_STEP = 0.1
 _helper_sleep = time.sleep  # TEST SEAM
@@ -1245,22 +1364,24 @@ def helper_computer_headers(wait=None):
     is written, and keeps the headers for the whole connection, so the helper never answers without the folder: it waits
     briefly for that process's record (the folder and the session), else works the folder out itself from that process's
     own working folder (the folder the record would name), else CLAUDE_PROJECT_DIR. {} only when none is known, in the
-    person's "datastash main" folder, or in a folder the person left off."""
+    person's "datastash main" folder, or in a folder the person left off. XLI-668: the record is the session's pinned
+    start folder and session (pinned_session); with a Claude Code process above, never CLAUDE_PROJECT_DIR."""
     wait = HELPER_RECORD_WAIT if wait is None else wait
     chain = _claude_chain()
     if chain:
-        path = _proc_map_path(chain[0])
+        me = {"sid": os.environ.get("CLAUDE_CODE_SESSION_ID"), "proc": chain[0], "chain": chain}
         deadline = time.monotonic() + wait
         while True:
-            rec = read_json(path, None)
-            if isinstance(rec, dict) and isinstance(rec.get("folder"), str) and os.path.isabs(rec["folder"]):
-                return computer_headers(rec["folder"], rec.get("sid"))
+            pin = pinned_session(me)
+            if pin is not None:
+                return _folder_headers(pin["folder"], pin["sid"])
             if time.monotonic() >= deadline:
                 break
             _helper_sleep(HELPER_RECORD_STEP)
         cwd = _proc_cwd(chain[0][0])
         if isinstance(cwd, str) and os.path.isabs(cwd) and os.path.isdir(cwd):
-            return {} if is_off(cwd) else computer_headers(cwd, None)
+            return {} if is_off(cwd) else _folder_headers(cwd, None)
+        return {}
     project = os.environ.get("CLAUDE_PROJECT_DIR")
     return computer_headers(project, os.environ.get("CLAUDE_CODE_SESSION_ID")) if project else {}
 
@@ -3757,6 +3878,10 @@ def cmd_check(_args):
             out["systemMessage"] = upd
         print(json.dumps(out))
         return 0
+    try:  # XLI-668: the session's start folder, once (before the per-process record, so the upgrade path never runs)
+        note_session_start(inp, project_of(inp))
+    except Exception:  # noqa: BLE001
+        pass
     try:  # XLI-556: first, so the connector's helper (started about 0.3 s after this hook) finds this session's folder
         note_session_folder(inp, project_of(inp))
     except Exception:  # noqa: BLE001
@@ -3774,6 +3899,7 @@ def cmd_check(_args):
         except Exception:  # noqa: BLE001  never in the session's way
             joined = None
         try:  # XLI-556: again after a fleet join, which may have just made the computer's sign-in
+            note_session_start(inp, project_of(inp))  # XLI-668: first wins, so this changes nothing already noted
             note_session_folder(inp, project_of(inp))
         except Exception:  # noqa: BLE001
             pass
@@ -36098,6 +36224,15 @@ def typed_command_kind(text):
         return None
 
 
+def run_refusing(fn, args):
+    """XLI-668: a command whose call would leave its session's start folder unknown is refused with the fixed line."""
+    try:
+        return fn(args)
+    except NoStartFolder:
+        print(NO_START_FOLDER_LINE, file=sys.stderr)
+        return 1
+
+
 def main():
     argv = take_agent_flag(sys.argv[1:])
     cmd = argv[0] if argv else "help"
@@ -36128,11 +36263,11 @@ def main():
     except Exception:
         pass
     if not _STOP_SWITCH:
-        return table[cmd](args)
+        return run_refusing(table[cmd], args)
     tee = _StopTee(sys.stdout)  # XLI-506 review 1: the Stop hook records a switch only when it ended the turn
     sys.stdout = tee
     try:
-        rc = table[cmd](args)
+        rc = run_refusing(table[cmd], args)
     finally:
         sys.stdout = tee.out
     stop_switch_after(tee.blocked())

@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""Offline tests for XLI-668 (part B of XLI-664): a Claude Code session is the agent of the folder it started in.
+- SessionStart records the start folder once per session id (session-start-<sid>.json, first wins) and once per Claude
+  Code process (first wins), from the hook env's CLAUDE_PROJECT_DIR, never inp.cwd.
+- Every call of the session (dds/datastash command, hooks, the connector's helper) sends that folder and the session id
+  from the process's own record: never the cwd, CLAUDE_PROJECT_DIR, inp.cwd or a made-up CLAUDE_CODE_SESSION_ID.
+- A Claude Code process above the call with no record: the fixed local refusal, nothing sent.
+- datastash's session_folder_mismatch answer is printed verbatim, once, no retry.
+No network; a throwaway HOME and config folder, enforced by test/harness.py.
+Run: python3 -I test/test_session_folder_pin.py"""
+import io
+import json
+import os
+import subprocess
+import sys
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import test_email_signin as tes  # noqa: E402  (the module, so its own tests are not collected here)
+from test_email_signin import ACCESS, ds  # noqa: E402
+
+SID = "0f9c2a7e-1b2c-4d5e-8f90-123456789abc"
+SID2 = "7a7a7a7a-2b2b-4c4c-8d8d-9e9e9e9e9e9e"
+MADE_UP = "made-up-session-0000-1111"
+PROC = [4242, "start-A"]
+INBOX = "/api/v1/agent/inbox"
+MISMATCH = {"error": "session_folder_mismatch", "code": "session_folder_mismatch",
+            "message": "Not done: this session is already another folder's agent. A session keeps the folder it started "
+                       "in. To work as this folder's agent, start a new Claude Code session in it. Nothing changed."}
+
+
+def git(*args, cwd=None):
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, timeout=30,
+                   env=dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
+                            GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid"))
+
+
+class Pin(tes.EmailSignIn):
+    """XLI-664 / XLI-668: the session's start folder pin."""
+
+    def setUp(self):
+        super().setUp()
+        ds.computer_cred = lambda: True  # this file covers the computer sign-in's headers
+        ds._FOLDER_KEYS.clear()
+        self.addCleanup(ds._FOLDER_KEYS.clear)
+        for k in ("_claude_chain", "_proc_cwd", "_helper_sleep", "HELPER_RECORD_WAIT", "login_token", "fleet_join"):
+            self.addCleanup(setattr, ds, k, getattr(ds, k))
+        ds.fleet_join = lambda: None
+        self.A = os.path.realpath(self.folder)
+        self.B = os.path.join(os.path.dirname(self.A), "other-app")
+        os.makedirs(self.B, exist_ok=True)
+        self.saved_env = {k: os.environ.get(k) for k in ("CLAUDE_PROJECT_DIR", "CLAUDE_CODE_SESSION_ID")}
+        self.addCleanup(self.put_env_back)
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+
+    def put_env_back(self):
+        for k, v in self.saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def set_env(self, project=None, sid=None):
+        for k, v in (("CLAUDE_PROJECT_DIR", project), ("CLAUDE_CODE_SESSION_ID", sid)):
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def start(self, sid=SID, project=None, cwd=None, source="startup"):
+        """A real SessionStart hook: Claude Code sets CLAUDE_PROJECT_DIR in the hook env; inp.cwd is cwd."""
+        self.set_env(project=project or self.A)
+        self.hook(ds.cmd_check, {"session_id": sid, "hook_event_name": "SessionStart", "source": source,
+                                 "cwd": cwd or project or self.A})
+        self.set_env()
+
+    def api(self, cwd=None, project=None, sid=SID, path=INBOX):
+        """`datastash api GET` from a tool call of the session: (exit code, stderr, the calls it sent)."""
+        self.set_env(project=project, sid=sid)
+        os.chdir(cwd or self.A)
+        self.answers.setdefault(path, (200, {"messages": [], "cursor": "0"}))
+        n = len(self.calls)
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = ds.run_refusing(ds.cmd_api, ["GET", path])
+        self.set_env()
+        self.out = out.getvalue()
+        return rc, err.getvalue(), [c for c in self.calls[n:] if c[1] == path]
+
+    def sent(self, **kw):
+        rc, err, calls = self.api(**kw)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(len(calls), 1)
+        self.assertIsInstance(calls[0][2], ds.ComputerCall)
+        return calls[0][2].headers
+
+    def head(self, folder, sid=SID):
+        return {"DDS-Folder": ds.folder_header_value(folder), "DDS-Session": sid}
+
+    # --- every call of the session sends its start folder
+    def test_cwd_B_sends_A(self):
+        self.start()
+        self.assertEqual(self.sent(cwd=self.B), self.head(self.A))
+
+    def test_project_dir_B_sends_A(self):
+        self.start()
+        self.assertEqual(self.sent(cwd=self.B, project=self.B), self.head(self.A))
+
+    def test_made_up_sid_ignored(self):
+        self.start()
+        self.assertEqual(self.sent(cwd=self.B, sid=MADE_UP), self.head(self.A))
+
+    def test_unset_sid_uses_record(self):
+        self.start()
+        self.assertEqual(self.sent(cwd=self.B, sid=None), self.head(self.A))
+
+    def test_hook_cwd_B_sends_A(self):
+        self.start()
+        inp = {"session_id": SID, "hook_event_name": "PreToolUse", "cwd": self.B}
+        self.assertEqual(ds.ComputerCall(ds.project_of(inp), inp["session_id"]).headers, self.head(self.A))
+
+    def test_helper_after_cd_sends_A(self):
+        self.start()
+        self.start(sid=SID2, project=self.B)  # a /clear after cd B: same process, new session id
+        ds._proc_cwd = lambda pid: self.B
+        ds.login_token = lambda *a, **k: ACCESS
+        os.environ["CLAUDE_CODE_MCP_SERVER_URL"] = ds.CONNECTOR_URL
+        self.addCleanup(os.environ.pop, "CLAUDE_CODE_MCP_SERVER_URL", None)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(ds.cmd_token(["--header"]), 0)
+        self.assertEqual(json.loads(out.getvalue()), dict(self.head(self.A, SID2), Authorization="Bearer " + ACCESS))
+
+    def test_second_sessionstart_keeps_A(self):
+        self.start()
+        self.start(project=self.B, source="compact")
+        self.assertEqual(ds.read_json(ds.session_start_path(SID), {})["folder"], self.A)
+        self.assertEqual(self.sent(cwd=self.B, project=self.B), self.head(self.A))
+
+    def test_clear_after_cd_B_new_sid_still_A(self):
+        self.start()
+        self.start(sid=SID2, project=self.B, cwd=self.B, source="clear")
+        self.assertEqual(self.sent(cwd=self.B, project=self.B, sid=SID2), self.head(self.A, SID2))
+
+    def test_resume_in_B_keeps_A(self):
+        self.start()
+        ds._claude_chain = lambda: [[5555, "start-R"]]  # claude --resume SID typed in B: a new process
+        self.start(project=self.B, cwd=self.B, source="resume")
+        self.assertEqual(self.sent(cwd=self.B, project=self.B), self.head(self.A))
+
+    def test_start_folder_from_project_dir_not_inp_cwd(self):
+        self.start(project=self.A, cwd=self.B)
+        rec = ds.read_json(ds.session_start_path(SID), {})
+        self.assertEqual((rec["sid"], rec["folder"], rec["proc"]), (SID, self.A, PROC))
+        self.assertEqual(oct(os.stat(ds.session_start_path(SID)).st_mode & 0o777), "0o600")
+        self.assertEqual(self.sent(cwd=self.B), self.head(self.A))
+
+    def test_subfolder_sends_A(self):
+        self.start()
+        sub = os.path.join(self.A, "src", "deep")
+        os.makedirs(sub)
+        self.assertEqual(self.sent(cwd=sub, project=sub), self.head(self.A))
+
+    def test_worktree_session_unchanged(self):
+        git("init", "-q", self.A)
+        git("commit", "-q", "--allow-empty", "-m", "x", cwd=self.A)
+        wt = os.path.join(os.path.dirname(self.A), "web-app-wt")
+        git("worktree", "add", "-q", wt, cwd=self.A)
+        self.start(project=wt)  # a session started in a worktree is its repo's agent, as today
+        self.assertEqual(self.sent(cwd=wt, project=wt), self.head(self.A))
+        self.assertEqual(self.sent(cwd=self.B), self.head(self.A))
+
+    def test_upgrade_writes_once(self):
+        """A session already running when this version came: only the per-process record its SessionStart wrote."""
+        ds.note_session_folder({"session_id": SID, "cwd": self.A}, self.A)
+        self.assertFalse(os.path.exists(ds.session_start_path(SID)))
+        self.assertEqual(self.sent(cwd=self.B, project=self.B), self.head(self.A))
+        self.assertEqual(ds.read_json(ds.session_start_path(SID), {})["folder"], self.A)
+        ds.note_session_folder({"session_id": SID, "cwd": self.B}, self.B)  # the old record changes later
+        self.assertEqual(self.sent(cwd=self.B, project=self.B), self.head(self.A))
+        self.assertEqual(ds.read_json(ds.session_start_path(SID), {})["folder"], self.A)
+
+    def test_no_record_refused_exact_line(self):
+        rc, err, calls = self.api(cwd=self.A, project=self.A)
+        self.assertEqual((rc, err, calls), (1, ds.NO_START_FOLDER_LINE + "\n", []))
+        self.assertEqual(ds.NO_START_FOLDER_LINE, "Not done: datastash has no start folder for this session. Start a "
+                                                  "new Claude Code session in the folder you want. Nothing changed.")
+        self.assertEqual([c for c in self.calls if isinstance(c[2], ds.ComputerCall)], [])
+        ds.ensure_dirs()
+        ds.write_private(ds.session_start_path(MADE_UP), json.dumps({"sid": MADE_UP, "folder": self.B,
+                                                                     "proc": [1, "other"]}))
+        rc, err, calls = self.api(cwd=self.B, sid=MADE_UP)  # another process's record names nothing here
+        self.assertEqual((rc, calls), (1, []))
+
+    def test_every_in_session_call_has_session_header(self):
+        self.start()
+        for project, sid in ((self.A, SID), (self.B, None), (self.B, MADE_UP), (None, None), (self.A, "short")):
+            self.assertEqual(ds.ComputerCall(project, sid).headers, self.head(self.A), (project, sid))
+
+    def test_server_mismatch_printed_no_retry(self):
+        self.start()
+        self.answers[INBOX] = (403, MISMATCH)
+        rc, _err, calls = self.api(cwd=self.B)
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][2].headers, self.head(self.A))
+        self.assertIn(json.dumps(MISMATCH["message"]), self.out)
+
+
+for _name in dir(tes.EmailSignIn):  # only this file's tests run here (the sign-in file runs its own)
+    if _name.startswith("test_") and _name not in vars(Pin):
+        setattr(Pin, _name, None)
+
+
+if __name__ == "__main__":
+    unittest.main()
