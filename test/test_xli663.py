@@ -1,0 +1,374 @@
+#!/usr/bin/env python3
+"""Offline tests for XLI-663 (the zero-touch fleet switch, plugin part A; removed by XLI-676 with the switch).
+- A login still on an old sign-in (login_present() and not computer_cred()) whose old agents' own linked folders are on
+  this login sends the adopt list (one {folder, agent_key} per such agent) on the fleet join and on the emailed code, so
+  datastash keeps those same agents. Never on a fresh sign-in, never on the computer sign-in, never with an empty list
+  (then today's request, byte for byte).
+- The fleet join over an old sign-in answered 403 adopt_not_allowed: nothing saved, no fleet-refused mark, the old
+  sign-in and every key file untouched, one log line without a key.
+- An answer naming adopted agents: state/adopted.json {slug: agent_id} (mode 600) and one sign-in line per agent.
+- The session's own folder holding .datastash-claim (exactly an agent name) adds DDS-Claim to every folder call's
+  headers (the plugin's own and the connector helper's), until an answer names that agent; then the file is deleted.
+No network; a throwaway HOME and config folder, enforced by test/harness.py.
+Run: python3 -I test/test_xli663.py"""
+import io
+import json
+import os
+import stat
+import sys
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import test_email_signin as tes  # noqa: E402  (the modules, so their own tests are not collected here)
+import test_fleet_key as tfk  # noqa: E402
+from computer_fixture import computer_sign_in  # noqa: E402
+from test_install import WB, ds  # noqa: E402
+
+KEY_A, KEY_B, KEY_C = ("ldgr_ag_" + c * 40 for c in "pqs")  # made-up old agent keys
+AID_A, AID_B = "0a0a0a0a-1b1b-4c2c-8d3d-4e4e4e4e4e4e", "0b0b0b0b-2c2c-4d3d-9e4e-5f5f5f5f5f5f"
+AID_C, AID_SPM = "0c0c0c0c-3d3d-4e4e-af5f-606060606060", "0d0d0d0d-4e4e-4f5f-b060-717171717171"
+SID = "0f9c2a7e-1b2c-4d5e-8f90-123456789abc"
+
+
+def own_tests_only(cls):
+    """Only the class's own tests run here (the base classes' tests are their files')."""
+    for base in cls.__mro__[1:]:
+        for n in vars(base):
+            if n.startswith("test_") and n not in vars(cls):
+                setattr(cls, n, None)
+    return cls
+
+
+def adopt_of(body):
+    return sorted((e["folder"], e["agent_key"]) for e in body.get("adopt", []))
+
+
+class OldAgents:
+    """A login still on an old sign-in (made before 1.0.97: no computer credential) with old keyed agents A (folder app)
+    and B (folder docs), each key in its mode-600 file in the config folder."""
+
+    def old_signin(self):
+        ds._save_login(tfk.REFRESH, tfk.ACCESS, 900, tfk.LOGIN_ANSWER, tfk.GRANT)  # computer=False: the old sign-in
+        ds.write_private(ds.EMAIL_LOGIN_FILE, json.dumps({"at": 1}))
+
+    def old_agents(self):
+        root = os.path.dirname(self.folder)
+        self.app, self.docs = os.path.join(root, "app"), os.path.join(root, "docs")
+        for f in (self.app, self.docs):
+            os.makedirs(f, exist_ok=True)
+        ds.save_agent("old-a", AID_A, KEY_A, WB, self.app)
+        ds.save_agent("old-b", AID_B, KEY_B, WB, self.docs)
+        self.want = sorted([(ds.folder_key(self.app), KEY_A), (ds.folder_key(self.docs), KEY_B)])
+
+    def key_files(self):
+        out = {}
+        for s in ("old-a", "old-b", "old-c"):
+            for p in (ds.key_path(s), ds.conf_path(s)):
+                if os.path.exists(p):
+                    with open(p) as f:
+                        out[p] = f.read()
+        return out
+
+    def adopted_answer(self, base):
+        return dict(base, adopted=[{"agent_id": AID_A, "name": "old-a", "folder": ds.folder_key(self.app)},
+                                   {"agent_id": AID_B, "name": "old-b", "folder": ds.folder_key(self.docs)}])
+
+    def no_key_text_anywhere(self, *texts):
+        for k in (KEY_A, KEY_B, KEY_C):
+            for t in texts:
+                self.assertNotIn(k, str(t))
+            keyfiles = {os.path.realpath(ds.key_path(s)) for s in ("old-a", "old-b", "old-c")}
+            for d, _dirs, files in os.walk(ds.CONF):
+                for n in files:
+                    p = os.path.join(d, n)
+                    if os.path.realpath(p) in keyfiles:
+                        continue
+                    with open(p, "rb") as f:
+                        self.assertNotIn(k.encode(), f.read(), p)
+
+
+@own_tests_only
+class FleetOverOldSignIn(OldAgents, tfk.FleetKey):
+    def setUp(self):
+        super().setUp()
+        self.saved.setdefault("LOGIN_PREVIOUS_FILE", ds.LOGIN_PREVIOUS_FILE)
+        ds.LOGIN_PREVIOUS_FILE = os.path.join(ds.CONF, os.path.basename(ds.LOGIN_PREVIOUS_FILE))
+        ds.computer_cred = self.saved["computer_cred"]  # this file covers the computer credential itself
+        self.saved.setdefault("recent_folders", ds.recent_folders)
+        ds.recent_folders = lambda now=None, days=None: []
+        ds._FOLDER_KEYS.clear()
+
+    def hold_key(self):
+        ds.ensure_dirs()
+        fd = os.open(ds.FLEET_KEY_FILE, os.O_WRONLY | os.O_CREAT, 0o600)
+        os.write(fd, (tfk.FLEET_KEY + "\n").encode())
+        os.close(fd)
+
+    def joins(self):
+        return [c[3] for c in self.calls if c[1] == ds.FLEET_JOIN_PATH]
+
+    # 1
+    def test_fleet_join_over_an_old_signin_sends_adopt_for_both_folders(self):
+        self.old_signin()
+        self.old_agents()
+        self.hold_key()
+        self.assertFalse(ds.computer_cred())
+        self.assertEqual(ds.fleet_join(), ds.FLEET_JOINED_LINE.format(fleet="my-fleet"))
+        joins = self.joins()
+        self.assertEqual(len(joins), 1)
+        self.assertEqual(adopt_of(joins[0]), self.want)
+        self.assertEqual(joins[0]["fleet_key"], tfk.FLEET_KEY)
+        self.assertEqual(joins[0]["previous_refresh_token"], tfk.REFRESH)  # the old sign-in is named, so one per computer
+        self.assertTrue(ds.computer_cred())  # the fleet sign-in replaced the old one
+
+    def test_adopted_answer_on_the_fleet_join_writes_the_adopted_list(self):
+        self.old_signin()
+        self.old_agents()
+        self.hold_key()
+        self.answers[ds.FLEET_JOIN_PATH] = (200, self.adopted_answer(self.answers[ds.FLEET_JOIN_PATH][1]))
+        ds.fleet_join()
+        path = os.path.join(ds.STATE, "adopted.json")
+        self.assertEqual(ds.read_json(path, {}), {"old-a": AID_A, "old-b": AID_B})
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+
+    # 9 (empty_list_no_join_over_signin, adopt_only_with_old_signin: fleet half)
+    def test_empty_list_no_join_over_signin(self):
+        self.old_signin()
+        self.hold_key()
+        self.assertIsNone(ds.fleet_join())
+        self.assertEqual(self.joins(), [])
+        self.assertFalse(ds.computer_cred())
+
+    def test_adopt_only_with_old_signin_fresh_fleet_join_sends_no_adopt(self):
+        self.old_signin()
+        self.old_agents()
+        ds._forget_login()  # no login at all: stale key files only
+        self.assertFalse(ds.login_present())
+        self.hold_key()
+        ds.fleet_join()
+        joins = self.joins()
+        self.assertEqual(len(joins), 1)
+        self.assertNotIn("adopt", joins[0])
+
+    def test_no_join_over_the_computer_signin(self):
+        self.old_agents()
+        ds._save_login(tfk.REFRESH, tfk.ACCESS, 900, tfk.LOGIN_ANSWER, tfk.GRANT, computer=True)
+        self.hold_key()
+        self.assertIsNone(ds.fleet_join())
+        self.assertEqual(self.joins(), [])
+
+    # 10
+    def test_join_403_keeps_old_login(self):
+        self.old_signin()
+        self.old_agents()
+        self.hold_key()
+        self.answers[ds.FLEET_JOIN_PATH] = (403, {"error": "adopt_not_allowed"})
+        before = {p: open(p).read() for p in (ds.LOGIN_FILE, ds.LOGIN_REFRESH_FILE)}
+        keys = self.key_files()
+        line = ds.fleet_join()
+        self.assertIsNone(line)
+        self.assertNotEqual(line, ds.FLEET_REFUSED_LINE)
+        self.assertEqual(len(self.joins()), 1)
+        self.assertFalse(os.path.exists(os.path.join(ds.STATE, "fleet-refused.json")))  # the key stays usable later
+        self.assertFalse(ds.computer_cred())
+        self.assertEqual({p: open(p).read() for p in before}, before)  # the old sign-in untouched
+        self.assertEqual(self.key_files(), keys)  # every key file untouched
+        self.assertFalse(os.path.exists(ds.FLEET_LOGIN_FILE))
+        self.assertFalse(os.path.exists(os.path.join(ds.STATE, "adopted.json")))
+        with open(ds.log_path("enroll")) as f:
+            lines = [ln for ln in f if "adopt_not_allowed" in ln]
+        self.assertEqual(len(lines), 1)
+        self.no_key_text_anywhere(line, tfk.FLEET_KEY)
+        self.assertIsNone(ds.fleet_join())  # tried again at the next start (no mark), still nothing changed
+        self.assertEqual(len(self.joins()), 2)
+
+    # 7
+    def test_home_only_linked_agent_not_sent(self):
+        self.old_signin()
+        self.old_agents()
+        ds.save_agent("old-c", AID_C, KEY_C, WB, ds.HOME)  # the home folder: its record, never a link
+        c = ds.read_json(ds.conf_path("old-c"), {})
+        c["projects"] = [os.path.realpath(ds.HOME), "/"]  # an old link to home or "/" never counts either
+        ds.write_private(ds.conf_path("old-c"), json.dumps(c))
+        self.assertEqual(sorted((e["folder"], e["agent_key"]) for e in ds.adopt_entries()), self.want)
+
+    # 11
+    def test_folder_not_on_this_login_not_sent(self):
+        self.old_signin()
+        self.old_agents()
+        ds.save_agent("old-c", AID_C, KEY_C, WB, self.folder)
+        c = ds.read_json(ds.conf_path("old-c"), {})
+        c["projects"] = [os.path.join(os.path.dirname(self.folder), "not-here", "gone")]
+        ds.write_private(ds.conf_path("old-c"), json.dumps(c))
+        self.assertEqual(sorted((e["folder"], e["agent_key"]) for e in ds.adopt_entries()), self.want)
+
+    def test_agent_with_no_key_file_not_sent(self):
+        self.old_signin()
+        self.old_agents()
+        os.replace(ds.key_path("old-b"), os.path.join(os.path.dirname(self.folder), "moved-old-b.key"))
+        self.assertEqual([(e["folder"], e["agent_key"]) for e in ds.adopt_entries()], [self.want[0]])
+
+    def test_multi_folder_agent_sends_the_most_recent_folder(self):
+        self.old_signin()
+        self.old_agents()
+        third = os.path.join(os.path.dirname(self.folder), "app-2")
+        os.makedirs(third)
+        ds.save_agent("old-a", AID_A, KEY_A, WB, third)  # old-a now linked to app and app-2
+        self.assertEqual([e["folder"] for e in ds.adopt_entries() if e["agent_key"] == KEY_A], [ds.folder_key(self.app)])
+        ds.recent_folders = lambda now=None, days=None: [os.path.realpath(third)]
+        self.assertEqual([e["folder"] for e in ds.adopt_entries() if e["agent_key"] == KEY_A], [ds.folder_key(third)])
+
+    # 8
+    def test_no_key_text_in_any_log_or_output(self):
+        self.old_signin()
+        self.old_agents()
+        self.hold_key()
+        self.answers[ds.FLEET_JOIN_PATH] = (200, self.adopted_answer(self.answers[ds.FLEET_JOIN_PATH][1]))
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            line = ds.fleet_join()
+        self.no_key_text_anywhere(line, out.getvalue(), err.getvalue())
+
+
+@own_tests_only
+class EmailCodeOverOldSignIn(OldAgents, tes.EmailSignIn):
+    def setUp(self):
+        super().setUp()
+        self.saved_files.setdefault("LOGIN_PREVIOUS_FILE", ds.LOGIN_PREVIOUS_FILE)
+        ds.LOGIN_PREVIOUS_FILE = os.path.join(ds.CONF, os.path.basename(ds.LOGIN_PREVIOUS_FILE))
+        ds.computer_cred = self.saved_files["computer_cred"]
+        self.saved_files.setdefault("recent_folders", ds.recent_folders)
+        ds.recent_folders = lambda now=None, days=None: []
+        ds._FOLDER_KEYS.clear()
+        self.session_started(sid=SID)
+
+    def token_bodies(self):
+        return [c[3] for c in self.calls if c[1] == ds.DEVICE_TOKEN_PATH]
+
+    # 2
+    def test_emailed_code_body_carries_adopt(self):
+        self.old_signin()
+        self.old_agents()
+        self.assertEqual(ds._pick_up_login(tes.WAITING), "same")  # the same grant: kept in place, now the computer's
+        body = self.token_bodies()[0]
+        self.assertEqual(adopt_of(body), self.want)
+        self.assertEqual(body["device_code"], tes.WAITING)
+        self.assertTrue(ds.computer_cred())
+
+    # 3
+    def test_adopted_answer_writes_the_list_and_the_signin_block_names_both(self):
+        self.old_signin()
+        self.old_agents()
+        self.answers[ds.DEVICE_TOKEN_PATH] = (200, self.adopted_answer(self.answers[ds.DEVICE_TOKEN_PATH][1]))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            ds._pick_up_login(tes.WAITING)
+            block = ds.signed_in_block(SID, "web-app", self.folder)
+        path = os.path.join(ds.STATE, "adopted.json")
+        self.assertEqual(ds.read_json(path, {}), {"old-a": AID_A, "old-b": AID_B})
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        for n in ("old-a", "old-b"):
+            self.assertEqual(block.count(f"{n} keeps its tabs, inbox and timers here."), 1, block)
+        self.no_key_text_anywhere(block, out.getvalue())
+
+    # 6
+    def test_adopted_empty_or_missing_writes_nothing(self):
+        self.old_signin()
+        self.old_agents()
+        keys = self.key_files()
+        base = dict(self.answers[ds.DEVICE_TOKEN_PATH][1])
+        for answer in (dict(base, adopted=[]), base):
+            self.answers[ds.DEVICE_TOKEN_PATH] = (200, answer)
+            ds._pick_up_login(tes.WAITING)
+            self.assertFalse(os.path.exists(os.path.join(ds.STATE, "adopted.json")))
+            self.assertEqual(self.key_files(), keys)
+            block = ds.signed_in_block(SID, "web-app", self.folder)
+            self.assertNotIn("keeps its tabs", block)
+
+    # 9 (adopt_only_with_old_signin: emailed-code half; byte-equal body otherwise)
+    def test_adopt_only_with_old_signin_emailed_code_fresh_sends_no_adopt(self):
+        self.old_signin()
+        self.old_agents()
+        ds._forget_login()
+        self.assertFalse(ds.login_present())
+        ds._pick_up_login(tes.WAITING)
+        self.assertEqual(self.token_bodies(), [{"device_code": tes.WAITING, "previous_refresh_token": tfk.REFRESH}])
+
+    def test_emailed_code_with_no_entries_is_byte_equal(self):
+        self.old_signin()
+        ds._pick_up_login(tes.WAITING)
+        self.assertEqual(self.token_bodies(), [{"device_code": tes.WAITING, "previous_refresh_token": tfk.REFRESH}])
+
+    def test_emailed_code_on_the_computer_signin_sends_no_adopt(self):
+        self.old_agents()
+        ds._save_login(tfk.REFRESH, tfk.ACCESS, 900, tfk.LOGIN_ANSWER, tfk.GRANT, computer=True)
+        ds._pick_up_login(tes.WAITING)
+        self.assertEqual(self.token_bodies(), [{"device_code": tes.WAITING, "previous_refresh_token": tfk.REFRESH}])
+
+
+@own_tests_only
+class Claim(tes.EmailSignIn):
+    """The SPM claim (ruling B4): DDS-Claim from the session's own folder's claim file, on every folder call."""
+
+    def signed_in(self, name):
+        self.agent = computer_sign_in(self, name=name)
+        self.claim = os.path.join(self.folder, ".datastash-claim")
+
+    def write_claim(self, text):
+        with open(self.claim, "w") as f:
+            f.write(text)
+
+    def fake_lookup(self, inbox, aid):
+        saved = ds.mcp_tool
+        self.addCleanup(setattr, ds, "mcp_tool", saved)
+
+        def mcp_tool(call, name, args, timeout=60, path=None):
+            self.seen.append(dict(call.headers))
+            if name == "ledger_agent_list":
+                return False, {"agents": [{"name": inbox, "agent_id": aid}]}
+            return False, {"inbox": inbox}
+        self.seen = []
+        ds.mcp_tool = mcp_tool
+
+    # 12
+    def test_claim_header_from_own_folder(self):
+        self.signed_in("spm-home")
+        self.write_claim("SPM\n")
+        head = ds.ComputerCall(self.folder, SID).headers
+        self.assertEqual(head.get("DDS-Claim"), "SPM")
+        self.assertIn(ds.FOLDER_HEADER, head)
+        # an answer naming another agent: the file stays and the header goes on
+        self.fake_lookup("web-app", AID_C)
+        ds._folder_identity_lookup(self.folder, {"sid": SID, "proc": None})
+        self.assertTrue(os.path.exists(self.claim))
+        self.assertEqual(self.seen[0].get("DDS-Claim"), "SPM")
+        # an answer naming SPM: the file is deleted, later calls carry no claim
+        self.fake_lookup("SPM", AID_SPM)
+        aid, _label, _reached = ds._folder_identity_lookup(self.folder, {"sid": SID, "proc": None})
+        self.assertEqual(aid, AID_SPM)
+        self.assertFalse(os.path.exists(self.claim))
+        self.assertNotIn("DDS-Claim", ds.ComputerCall(self.folder, SID).headers)
+
+    def test_helper_headers_carry_claim(self):
+        self.signed_in("spm-home")
+        self.write_claim("SPM")
+        self.assertEqual(ds.helper_computer_headers(wait=0).get("DDS-Claim"), "SPM")
+
+    # 13
+    def test_claim_file_folder_name_only_never_matches(self):
+        self.signed_in("spm")
+        self.assertFalse(os.path.exists(self.claim))
+        self.assertNotIn("DDS-Claim", ds.ComputerCall(self.folder, SID).headers)
+        self.assertNotIn("DDS-Claim", ds.helper_computer_headers(wait=0))
+
+    def test_claim_file_that_is_not_one_name_sends_nothing(self):
+        self.signed_in("spm-home")
+        for bad in ("", "SPM\nEPM", "SPM: x", "a" * 80, "\x00SPM"):
+            self.write_claim(bad)
+            self.assertNotIn("DDS-Claim", ds.ComputerCall(self.folder, SID).headers, repr(bad))
+
+
+if __name__ == "__main__":
+    unittest.main()

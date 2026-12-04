@@ -1157,10 +1157,50 @@ def _detached_headers(project):
     never a no-folder call) and no DDS-Session (no session id or dds main mark from the env counts). The folder is the
     one the call works in: session_here() (the real working folder here, never CLAUDE_PROJECT_DIR), or the pinned
     folder a plugin background job was given."""
-    fk = folder_key(project if isinstance(project, str) and os.path.isabs(project) else os.getcwd())
+    here = project if isinstance(project, str) and os.path.isabs(project) else os.getcwd()
+    fk = folder_key(here)
     if not fk:
         raise NoStartFolder()
-    return {FOLDER_HEADER: folder_header_value(fk)}
+    return dict({FOLDER_HEADER: folder_header_value(fk)}, **_claim_head(here))
+
+
+# XLI-663 (switch, ruling B4; removed by XLI-676): the session's own folder holding the one-line claim file (exactly an
+# agent name, e.g. "SPM") adds DDS-Claim to every folder call (the plugin's own and the connector helper's), so datastash
+# (XLI-670) can give that folder the named agent on its first call; sent until an answer names that agent, then the file
+# is deleted. The folder's own name never counts.
+CLAIM_HEADER = "DDS-Claim"
+CLAIM_FILE = ".datastash-claim"
+CLAIM_NAME_RE = r"[A-Za-z0-9][A-Za-z0-9._ -]{0,63}"
+_CLAIMS = {}  # claimed name -> the claim file it came from (this process)
+
+
+def _claim_head(folder):
+    """{DDS-Claim: name} when folder itself holds this user's claim file whose text is exactly one agent name, else {}."""
+    path = os.path.join(os.path.realpath(folder), CLAIM_FILE) if isinstance(folder, str) and folder else None
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)) if path else None
+    except OSError:
+        return {}
+    if fd is None:
+        return {}
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or (hasattr(os, "getuid") and st.st_uid != os.getuid()):
+            return {}
+        text = os.read(fd, 200).decode("utf-8", "replace").strip()
+    finally:
+        os.close(fd)
+    if not re.fullmatch(CLAIM_NAME_RE, text):
+        return {}
+    _CLAIMS[text] = path
+    return {CLAIM_HEADER: text}
+
+
+def _claim_answered(name):
+    """An answer named this folder's agent: the claim file that named it is done (deleted)."""
+    path = _CLAIMS.pop(name.strip(), None) if isinstance(name, str) else None
+    if path:
+        _drop(path)
 
 
 def _folder_headers(project, sid):
@@ -1172,7 +1212,7 @@ def _folder_headers(project, sid):
     fk = folder_key(project)
     if not fk:
         return {}
-    head = {FOLDER_HEADER: folder_header_value(fk)}
+    head = dict({FOLDER_HEADER: folder_header_value(fk)}, **_claim_head(project))
     if isinstance(sid, str) and re.fullmatch(DDS_SESSION_RE, sid):
         head[SESSION_HEADER] = sid
     return head
@@ -1611,6 +1651,8 @@ def _folder_identity_lookup(here, me=None):
     if len(found) != 1:  # none: the not-found answer; two: an answer that can't be used
         return None, None, FOLDER_NOT_FOUND if not found else True
     aid = found.pop()
+    if call.headers.get(CLAIM_HEADER) == own["inbox"].strip():
+        _claim_answered(own["inbox"])  # XLI-663: datastash answers as the claimed agent
     _keep_folder_identity(here, sid, aid, own["inbox"])
     return aid, own["inbox"].strip(), True
 
@@ -23794,11 +23836,14 @@ def _pick_up_login(waiting, email=None, switch=None):
     could not say so beforehand): the existing sign-in is kept, its agents stay attached, and the new grant is signed
     out again; nothing is saved. "kept" (review 2, XPM ruling 2) on a computer already signed in, unless the person
     answered the switch question for an email known to be different (switch) and datastash does not show the new sign-in
-    as the same account: the existing sign-in is kept and the new one signed out; nothing is saved."""
+    as the same account: the existing sign-in is kept and the new one signed out; nothing is saved. XLI-663: on a login
+    still on an old sign-in, a non-empty adopt list goes with it (else the body is today's)."""
+    adopt, folders = _adopt_over_old_signin()
     for _ in range(6):
         try:
             # XLI-556: the computer's earlier sign-in goes with it, so datastash keeps one sign-in per computer
-            got = _post_json(DEVICE_TOKEN_PATH, with_previous({"device_code": waiting}))
+            got = _post_json(DEVICE_TOKEN_PATH, with_previous(dict({"device_code": waiting},
+                                                                   **({"adopt": adopt} if adopt else {}))))
         except ApiError as e:
             if e.body.get("error") in ("authorization_pending", "slow_down"):
                 time.sleep(1)
@@ -23810,6 +23855,8 @@ def _pick_up_login(waiting, email=None, switch=None):
         rt, at = got.get("refresh_token"), got.get("access_token")
         if not (isinstance(rt, str) and re.fullmatch(REFRESH_RE, rt) and isinstance(at, str) and re.fullmatch(ACCESS_RE, at)):
             return False
+        adopt = None
+        _record_adopted(got, folders)  # XLI-663
         old = _answer_meta() if login_present() else None
         if old is not None and isinstance(got.get("grant_id"), str) and got["grant_id"].lower() == old["grant_id"]:
             # XLI-556: datastash gave this computer's own sign-in new tokens in place (the same account and computer):
@@ -23957,6 +24004,7 @@ def signed_in_block(sid, name, here):
     if computer_cred():  # XLI-556: this folder's agent is datastash's folder agent; nothing registered or keyed here
         fk = folder_key(here) if isinstance(here, str) and here else None
         lines.append(SIGNED_IN_AGENT.format(agent=disp(os.path.basename(fk) or name) if fk else name))
+        lines += [ADOPTED_LINE.format(name=n) for n in _ADOPTED_NOW]  # XLI-663: the old agents datastash kept
         dds = dds_auto_at_sync(sid, here)  # XLI-635: the typed sync implements DDS for this folder's agent
         return "\n".join(lines + ([dds] if dds else []) + [NEXT_SESSION_LINE] + onboard_lines(sid))
     line = login_install(name, here)
@@ -25727,11 +25775,71 @@ def fleet_login():
     return f if isinstance(f, str) and re.fullmatch(FLEET_NAME_RE, f) else None
 
 
+# XLI-663 (switch, part A; removed by XLI-676): a login still on an old sign-in (login_present() and not computer_cred())
+# names, at its new sign-in, each old agent whose own linked folder is on this login, with that agent's live key, so
+# datastash (XLI-662) keeps that same agent for the folder. Only adopt_entries() reads the old agents and keys (the one
+# written exception to the old-key freeze). A key goes only into the adopt body of the sign-in call, never printed or
+# logged. The answer's adopted agents are kept in state/adopted.json {slug: agent_id} (XLI-671 removes their dead files).
+ADOPTED_FILE = "adopted.json"
+ADOPTED_LINE = "{name} keeps its tabs, inbox and timers here."
+_ADOPTED_NOW = []  # the names this process's sign-in answer adopted, for its sign-in lines
+
+
+def adopt_entries():
+    """[{slug, folder, agent_key}]: one per old agent with a live key file and a linkable linked folder that exists on
+    this login (the most recent one by recent_folders(), else the first linked); none for an agent with no such folder."""
+    out, recent = [], None
+    for a in all_agents():
+        mine = [os.path.realpath(p) for p in (a.get("projects") or []) if isinstance(p, str) and p]
+        mine = [p for p in mine if linkable(p) and os.path.isdir(p)]
+        key = read_key(a["slug"]) if mine else None
+        if not key:
+            continue
+        recent = recent_folders() if recent is None else recent
+        fk = folder_key(next((p for p in recent if p in mine), mine[0]))
+        if fk:
+            out.append({"slug": a["slug"], "folder": fk, "agent_key": key})
+    return out
+
+
+def _adopt_over_old_signin():
+    """(the adopt list for the sign-in body, {folder: slug}) on a login still on an old sign-in, else (None, {})."""
+    if not login_present() or computer_cred():
+        return None, {}
+    entries = adopt_entries()
+    return ([{"folder": e["folder"], "agent_key": e["agent_key"]} for e in entries] or None,
+            {e["folder"]: e["slug"] for e in entries})
+
+
+def _record_adopted(got, folders):
+    """The sign-in answer's adopted agents (each {agent_id, name, folder} for a folder sent): kept in adopted.json and
+    named in this process's sign-in lines. adopted [] or no field: nothing written."""
+    del _ADOPTED_NOW[:]
+    rows = got.get("adopted") if isinstance(got, dict) else None
+    found = {}
+    for r in rows if isinstance(rows, list) else []:
+        s = folders.get(r.get("folder")) if isinstance(r, dict) and isinstance(r.get("folder"), str) else None
+        aid = r.get("agent_id") if s else None
+        if isinstance(aid, str) and re.fullmatch(AGENT_ID_RE, aid):
+            found[s] = aid.lower()
+            _ADOPTED_NOW.append(disp(r["name"]) if isinstance(r.get("name"), str) and r["name"].strip() else s)
+    if found:
+        ensure_dirs()
+        path = os.path.join(STATE, ADOPTED_FILE)
+        write_private(path, json.dumps(dict(read_json(path, {}), **found)))
+
+
 def fleet_join():
     """Session start on a machine with no login and a fleet key: join (this machine's own login, no typing). The line for
-    the person, or None when there is nothing to do."""
+    the person, or None when there is nothing to do. XLI-663: on a login still on an old sign-in, it joins only when the
+    adopt list is not empty, and sends it."""
+    adopt, folders = None, {}
     if login_present():
-        return None
+        if computer_cred() or not fleet_key_held()[0]:
+            return None
+        adopt, folders = _adopt_over_old_signin()
+        if not adopt:
+            return None
     key, line = fleet_key_held()
     if not key:
         return line
@@ -25740,9 +25848,14 @@ def fleet_join():
     if read_json(mark, {}).get("k") == kh:
         return None  # this key was refused before: said once, not tried at every start
     try:
-        got = _post_json(FLEET_JOIN_PATH, with_previous(dict(_computer(), fleet_key=key)),  # XLI-556: one per computer
-                         timeout=HOOK_START_SECONDS - 0.5)
+        got = _post_json(FLEET_JOIN_PATH, with_previous(dict(_computer(), fleet_key=key, **(  # XLI-556: one per computer
+            {"adopt": adopt} if adopt else {}))), timeout=HOOK_START_SECONDS - 0.5)
     except ApiError as e:
+        if adopt and e.status == 403 and "adopt_not_allowed" in (e.body.get("error"), e.body.get("code")):
+            # XLI-663: not a switch account (or the switch is off): the old sign-in and every key file stay as they are
+            # and the fleet key is not marked refused
+            log("enroll", "fleet: join over the old sign-in refused (adopt_not_allowed); old sign-in kept")
+            return None
         if e.status in (400, 401, 403):
             ensure_dirs()
             write_private(mark, json.dumps({"k": kh, "at": int(time.time())}))
@@ -25751,13 +25864,14 @@ def fleet_join():
     except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
         return None
     finally:
-        key = None
+        key = adopt = None
     rt, at = got.get("refresh_token"), got.get("access_token")
     fleet = got.get("fleet") if isinstance(got.get("fleet"), str) and re.fullmatch(FLEET_NAME_RE, got["fleet"]) else "fleet"
     if not (isinstance(rt, str) and re.fullmatch(REFRESH_RE, rt) and isinstance(at, str) and re.fullmatch(ACCESS_RE, at)):
         return None
     with _login_lock():
         _save_login(rt, at, got.get("expires_in"), got.get("answer_key"), got.get("grant_id"), computer=True)
+    _record_adopted(got, folders)  # XLI-663
     rt = at = got = None
     write_private(EMAIL_LOGIN_FILE, json.dumps({"at": int(time.time())}))  # installs run on this login's REST routes
     write_private(FLEET_LOGIN_FILE, json.dumps({"fleet": fleet, "at": int(time.time())}))
