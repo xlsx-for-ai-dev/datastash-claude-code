@@ -55,9 +55,12 @@ class DdsMain(p2.Base):
 
     def test_the_marked_sessions_calls_never_remake_the_folder_agent_another_session_is_it(self):
         self.answers[ds.MAIN_SESSION_PATH] = (200, {"main": True})
+        self.session_started(sid=SID)  # XLI-668: this Claude Code session SID started in the folder
         self.typed_phrase("dds main", sid=SID)
         self.assertEqual(ds.ComputerCall(self.folder, SID).headers, {})  # no DDS-Folder: the sign-in itself
         self.assertIsNone(ds.folder_agent_here(self.folder, {"sid": SID, "proc": None}))
+        ds._claude_chain = lambda: [[5353, "start-N"]]  # XLI-668: another session in that folder is its own process
+        self.session_started(sid=SID2)
         other = ds.ComputerCall(self.folder, SID2).headers
         self.assertEqual(other["DDS-Folder"], ds.folder_header_value(os.path.realpath(self.folder)))
         self.assertIsNotNone(ds.folder_agent_here(self.folder, {"sid": SID2, "proc": None}))

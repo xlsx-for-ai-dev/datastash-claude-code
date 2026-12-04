@@ -132,6 +132,8 @@ class Base(unittest.TestCase):
         self.env = {k: os.environ.get(k) for k in ("CLAUDE_PROJECT_DIR", "CLAUDE_CODE_SESSION_ID")}
         os.environ["CLAUDE_PROJECT_DIR"] = self.folder
         os.environ["CLAUDE_CODE_SESSION_ID"] = "sess1"
+        from computer_fixture import start_session  # here: computer_fixture imports this file
+        start_session(ds, self.folder)  # XLI-668: this test's Claude Code session started in its folder
 
     def tearDown(self):
         for k, v in self.saved.items():

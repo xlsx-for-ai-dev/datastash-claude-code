@@ -306,7 +306,14 @@ class SameNameFolders(FolderBase):
         self.assertEqual(ds.this_session()["sid"], sid)
         return sid
 
+    def in_session_of(self, folder):
+        """XLI-668: calls for a folder come from a Claude Code session started in that folder (its own process)."""
+        proc = [6001 if os.path.realpath(folder) == os.path.realpath(self.folder) else 6002, "start-same-name"]
+        ds._claude_chain = lambda: [list(proc)]
+        self.session_started(folder, ds.this_session()["sid"])
+
     def upsert(self, folder):
+        self.in_session_of(folder)
         start = len(self.mcp_calls("ledger_rows_upsert"))
         self.assertEqual(ds.cmd_setup_row(["--folder", folder]), 0)
         up = self.mcp_calls("ledger_rows_upsert")[start:]
@@ -319,7 +326,9 @@ class SameNameFolders(FolderBase):
         return args["rows"][0]
 
     def test_two_folders_same_name_each_find_their_own_agent(self):
+        self.in_session_of(self.folder)
         self.assertEqual(ds.folder_agent_id(self.folder, {"sid": "s1", "proc": None}), FA)
+        self.in_session_of(self.second)
         self.assertEqual(ds.folder_agent_id(self.second, {"sid": "s2", "proc": None}), OTHER)
 
     def test_two_folders_same_name_setup_row_each_keyed_by_its_agent_id(self):

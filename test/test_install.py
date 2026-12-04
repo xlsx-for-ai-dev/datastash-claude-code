@@ -89,6 +89,7 @@ def signed_in_msg(rest=None, agent="web-app", failed=None):
 
 class Base(unittest.TestCase):
     CONNECTOR_SIGNED_IN = False  # 1.0.23 (card 1): the connector-install tests below set it
+    SESSION_STARTED = True  # XLI-668: the test's Claude Code session started in its folder (a fresh HOME has none yet)
 
     def setUp(self):
         self.saved = {k: getattr(ds, k) for k in PATCHED}
@@ -131,6 +132,15 @@ class Base(unittest.TestCase):
             real_signed_in = ds.computer_signed_in
             ds.computer_signed_in = lambda deep=False: True
             self.addCleanup(setattr, ds, "computer_signed_in", real_signed_in)
+        if self.SESSION_STARTED:
+            self.session_started()
+
+    def session_started(self, folder=None, sid=None):
+        """XLI-668: this test's Claude Code process starts session sid in folder (this test's folder), as a real
+        SessionStart records it: the session's start folder, the one every call of the session sends. Called again (a
+        test whose folder changes), it is a new session start in that folder (the earlier one's records set aside)."""
+        from computer_fixture import start_session  # here: computer_fixture imports test_status, which imports this
+        start_session(ds, folder or self.folder, sid)
 
     def tearDown(self):
         for k, v in self.saved.items():
@@ -1545,6 +1555,7 @@ class FreshHome(Base):
     helper sent "Bearer signed-out", which hid Claude Code's /mcp Authenticate, and no hook starts a sign-in, so a new
     person could never sign in. Now (XLI-390: identity rides on the connector's own OAuth sign-in) the helper sends no
     header there; an earlier 0.9.x datastash login still gets its token (and the placeholder only while it fails)."""
+    SESSION_STARTED = False  # a fresh computer: nothing datastash on it yet
 
     def helper(self, home, entry="cli"):
         """`token --header` exactly as Claude Code runs the connector's headersHelper, in a clean environment."""

@@ -46,6 +46,21 @@ class MovedOnComputer(OnComputer):
         return dict(self.folder_agent, workbook_id=None) if self.folder_agent else {"slug": keyed, "workbook_id": WB}
 
 
+def start_session(d, folder, sid=None):
+    """XLI-668: the test's Claude Code process (d._claude_chain()'s first) starts session sid in folder, as a real
+    SessionStart records it: the start folder every call of the session sends. Called again (a test whose folder
+    changes), it is a new session start there: the earlier start's records are set aside first."""
+    sid = sid or os.environ.get("CLAUDE_CODE_SESSION_ID") or "s1"  # the test's own session id, as its hooks send
+    chain = d._claude_chain()
+    if not chain:
+        return  # no Claude Code process above the test (CI): nothing to start
+    proc = chain[0]
+    for p in (d.session_start_path(sid), d._process_start_path(proc)):
+        if os.path.exists(p):
+            os.replace(p, p + ".before")
+    d.pin_start(sid, proc, folder)
+
+
 from test_status import TMP, WB, ds  # noqa: E402  (after the classes: test_status imports them once its Base is defined)
 
 
@@ -102,6 +117,7 @@ def computer_sign_in(case, name="web-app", wb=WB, drop_keyed=None, save=True, mo
         os.makedirs(case.folder)
         os.environ["CLAUDE_PROJECT_DIR"] = case.folder
         d.record_consent([case.folder], [])
+    start_session(d, case.folder)  # XLI-668: the test's Claude Code session starts in its folder
     if isinstance(getattr(case, "answers", None), dict):  # the sign-in is live at datastash (its login's agents list)
         case.answers.setdefault(d.AGENTS_LIST_PATH, (200, {"list_id": LIST_ID, "agents": []}))
     if save:

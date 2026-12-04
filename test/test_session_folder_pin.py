@@ -24,7 +24,7 @@ from test_email_signin import ACCESS, ds  # noqa: E402
 SID = "0f9c2a7e-1b2c-4d5e-8f90-123456789abc"
 SID2 = "7a7a7a7a-2b2b-4c4c-8d8d-9e9e9e9e9e9e"
 MADE_UP = "made-up-session-0000-1111"
-PROC = [4242, "start-A"]
+PROC = [4343, "start-P"]  # this file's Claude Code process (the shared fixture's session start is another one's)
 INBOX = "/api/v1/agent/inbox"
 MISMATCH = {"error": "session_folder_mismatch", "code": "session_folder_mismatch",
             "message": "Not done: this session is already another folder's agent. A session keeps the folder it started "
@@ -48,6 +48,8 @@ class Pin(tes.EmailSignIn):
         for k in ("_claude_chain", "_proc_cwd", "_helper_sleep", "HELPER_RECORD_WAIT", "login_token", "fleet_join"):
             self.addCleanup(setattr, ds, k, getattr(ds, k))
         ds.fleet_join = lambda: None
+        ds._claude_chain = lambda: [list(PROC)]
+        ds._proc_cwd = lambda pid: None  # the Claude Code process's own folder can't be read (each test sets it)
         self.A = os.path.realpath(self.folder)
         self.B = os.path.join(os.path.dirname(self.A), "other-app")
         os.makedirs(self.B, exist_ok=True)
@@ -194,6 +196,42 @@ class Pin(tes.EmailSignIn):
                                                                      "proc": [1, "other"]}))
         rc, err, calls = self.api(cwd=self.B, sid=MADE_UP)  # another process's record names nothing here
         self.assertEqual((rc, calls), (1, []))
+
+    def test_mid_session_upgrade_is_never_refused_and_pins_once(self):
+        """An update landed in place in a running session (no restart, no new SessionStart, signed in later so no old
+        record either): its first call pins the Claude Code process's own folder, once; never the refusal line."""
+        ds._proc_cwd = lambda pid: self.A if pid == PROC[0] else None
+        rc, err, calls = self.api(cwd=self.B, project=self.B)
+        self.assertNotIn(ds.NO_START_FOLDER_LINE, err)
+        self.assertEqual((rc, len(calls)), (0, 1), err)
+        self.assertEqual(calls[0][2].headers, self.head(self.A))
+        self.assertEqual(ds.read_json(ds.session_start_path(SID), {})["folder"], self.A)
+        ds._proc_cwd = lambda pid: self.B  # written once: later calls never move it
+        self.assertEqual(self.sent(cwd=self.B, project=self.B, sid=MADE_UP), self.head(self.A))
+        self.assertEqual(ds.read_json(ds.session_start_path(SID), {})["folder"], self.A)
+
+    def test_listener_with_no_start_folder_stops_at_once(self):
+        self.addCleanup(setattr, ds, "_session_pid", ds._session_pid)
+        ds._session_pid = lambda: None
+        slept = []
+        self.addCleanup(setattr, ds, "_sleep", ds._sleep)
+        ds._sleep = lambda secs, parent=None: slept.append(secs)
+        n = len(self.calls)
+        with redirect_stderr(io.StringIO()):
+            r = ds.computer_listen({"session_id": SID, "cwd": self.A}, self.A, ds.this_session({"session_id": SID}))
+        self.assertEqual((r, slept, self.calls[n:]), (0, [], []))
+
+    def test_back_on_pins_the_running_session_at_once(self):
+        ds.turn_off([self.A], "web-app")
+        self.start()  # started in a folder left off: no start folder written
+        self.assertFalse(os.path.exists(ds.session_start_path(SID)))
+        self.set_env(project=self.A)
+        _v, pid = self.prompt("put web-app back on datastash", sid=SID)
+        self.check(pid)
+        self.set_env()
+        self.assertFalse(ds.is_off(self.A))
+        self.assertEqual(ds.read_json(ds.session_start_path(SID), {})["folder"], self.A)
+        self.assertEqual(self.sent(cwd=self.B, sid=SID), self.head(self.A))
 
     def test_every_in_session_call_has_session_header(self):
         self.start()

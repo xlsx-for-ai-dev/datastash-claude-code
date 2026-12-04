@@ -146,7 +146,8 @@ class SyncImplements(t556.Computer):
         os.makedirs(other)
         ds.record_consent([other], [])
         self.spawned.clear()
-        ctx = self.session_start(sid=SID, cwd=other)
+        ds._claude_chain = lambda: [[5353, "start-N"]]  # XLI-668: a session in the other folder is its own process
+        ctx = self.session_start(sid="1e1e1e1e-2f2f-4a4a-8b8b-9c9c9c9c9c9c", cwd=other)
         self.assertNotIn("dds implement", json.dumps(ctx))
         kicks = [a for a, _cwd in self.spawned if a[-4:-2] == ["dds", "auto"]]
         self.assertEqual(kicks, [[ds.sys.executable, os.path.realpath(ds.__file__), "dds", "auto", "--folder", other]])
@@ -154,6 +155,7 @@ class SyncImplements(t556.Computer):
             self.assertEqual(ds.cmd_dds(["auto", "--folder", other]), 0)
         self.assert_implemented(other)
         self.spawned.clear()
+        ds._claude_chain = lambda: [[5454, "start-M"]]  # XLI-668: its next session, another process
         self.session_start(sid="s3", cwd=other)  # implemented: no second run is started
         self.assertEqual([a for a, _cwd in self.spawned if "auto" in a], [])
 

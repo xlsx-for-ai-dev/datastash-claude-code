@@ -1277,63 +1277,79 @@ def _start_rec(sid):
     return rec if isinstance(rec, dict) and isinstance(rec.get("folder"), str) and os.path.isabs(rec["folder"]) else None
 
 
-def note_session_start(inp, project):
-    """SessionStart: the session's start folder, once. project is project_of(inp) (a worktree session is its parent
-    repo's, XLI-509 D4), taken only when the hook env's CLAUDE_PROJECT_DIR is set (never from inp.cwd). A sid that has
-    one keeps it (resume, compact); a new sid in a process that has one (/clear) gets the process's."""
-    me = this_session(inp)
-    if me["sid"] is None or me["proc"] is None:
-        return
-    prec = read_json(_process_start_path(me["proc"]), None)
+def pin_start(sid, proc, folder):
+    """Writes session sid's start folder (once) and its Claude Code process's (folder once, sid latest): a sid that has
+    one keeps it (resume, compact); a new sid in a process that has one (/clear) gets the process's; else folder (a real
+    path, or None: nothing written). {"sid", "folder"} as recorded, or None."""
+    if not (isinstance(sid, str) and re.fullmatch(SID_RE, sid)) or proc is None:
+        return None
+    prec = read_json(_process_start_path(proc), None)
     prec = prec if isinstance(prec, dict) and isinstance(prec.get("folder"), str) else None
-    own = _start_rec(me["sid"])
-    if own is not None:
-        folder = own["folder"]
-    elif prec is not None:
-        folder = prec["folder"]
-    elif os.environ.get("CLAUDE_PROJECT_DIR") and isinstance(project, str) and project:
-        folder = os.path.realpath(project)
-    else:
-        return
+    own = _start_rec(sid)
+    folder = own["folder"] if own else prec["folder"] if prec else os.path.realpath(folder) if folder else None
+    if folder is None:
+        return None
     try:
-        _write_once(session_start_path(me["sid"]), {"sid": me["sid"], "folder": folder, "proc": me["proc"],
-                                                    "at": int(time.time())})
-        write_private(_process_start_path(me["proc"]), json.dumps(
-            {"folder": prec["folder"] if prec else folder, "sid": me["sid"], "at": int(time.time())}))
+        _write_once(session_start_path(sid), {"sid": sid, "folder": folder, "proc": list(proc), "at": int(time.time())})
+        write_private(_process_start_path(proc), json.dumps(
+            {"folder": prec["folder"] if prec else folder, "sid": sid, "at": int(time.time())}))
     except (OSError, GoneError):
         pass
+    got = _start_rec(sid)
+    return {"sid": sid, "folder": got["folder"] if got else folder}
 
 
-def pinned_session(me):
+def note_session_start(inp, project):
+    """SessionStart: the session's start folder, once. project is project_of(inp) (a worktree session is its parent
+    repo's, XLI-509 D4), taken only when the hook env's CLAUDE_PROJECT_DIR is set (never from inp.cwd)."""
+    me = this_session(inp)
+    pin_start(me["sid"], me["proc"], project if os.environ.get("CLAUDE_PROJECT_DIR") and isinstance(project, str) else None)
+
+
+def pin_on_session(on):
+    """The person turned folders back on in a running session (on: {sid, proc, folder} the prompt hook read inside it):
+    that session's start folder is written now, so it works at once (a session started in an off folder has none)."""
+    if isinstance(on, dict) and isinstance(on.get("folder"), str) and os.path.isabs(on["folder"]) \
+            and isinstance(on.get("proc"), list) and len(on["proc"]) == 2 and not is_off(on["folder"]):
+        pin_start(on.get("sid"), on["proc"], on["folder"])
+
+
+def on_session(inp, project):
+    """The running session a back-on prompt was typed in, for pin_on_session (read in the prompt hook)."""
+    me = this_session(inp)
+    pd = os.environ.get("CLAUDE_PROJECT_DIR")
+    return {"sid": me["sid"], "proc": me["proc"], "folder": os.path.realpath(project) if pd and project else None}
+
+
+def pinned_session(me, adopt=True):
     """{"sid", "folder"} of the Claude Code session above this call (me: this_session()), or None. The sid comes from
-    this process's own record (an env id that differs is ignored; with no record, the env id only when its start record
-    names this same process); the folder from that sid's start record. A session already running when this version
-    came (no record of its own yet) takes its per-process record's folder once (upgrade)."""
+    this process's own record (an env id that differs is ignored); the folder from that sid's start record. A session
+    already running when this version came (no process record of its own: the update landed in place) is pinned on its
+    first call, once: the sid of its old per-process record (else the env id, unless another process's start record
+    names it), the folder of that record, else the Claude Code process's own working folder (adopt; never the caller's
+    cwd or CLAUDE_PROJECT_DIR). Never waits."""
     proc = me.get("proc") if isinstance(me, dict) else None
     if proc is None:
         return None
     prec = read_json(_process_start_path(proc), None)
+    if isinstance(prec, dict) and isinstance(prec.get("sid"), str) and re.fullmatch(SID_RE, prec["sid"]):
+        rec = _start_rec(prec["sid"])
+        folder = rec["folder"] if rec else prec.get("folder")
+        return {"sid": prec["sid"], "folder": folder} if isinstance(folder, str) and os.path.isabs(folder) else None
     legacy = read_json(_proc_map_path(proc), None)
-    sid = None
-    if isinstance(prec, dict):
-        sid = prec.get("sid")
-    elif isinstance(legacy, dict):
-        sid = legacy.get("sid")
-    else:
-        env = _start_rec(me.get("sid"))
-        sid = me.get("sid") if env is not None and env.get("proc") == list(proc) else None
+    legacy = legacy if isinstance(legacy, dict) else {}
+    sid = legacy.get("sid") if isinstance(legacy.get("sid"), str) else me.get("sid")
     if not (isinstance(sid, str) and re.fullmatch(SID_RE, sid)):
         return None
     rec = _start_rec(sid)
-    if rec is None and not isinstance(prec, dict) and isinstance(legacy, dict) \
-            and isinstance(legacy.get("folder"), str) and os.path.isabs(legacy["folder"]):
-        try:
-            _write_once(session_start_path(sid), {"sid": sid, "folder": legacy["folder"], "proc": list(proc),
-                                                  "at": int(time.time()), "from": "upgrade"})
-        except (OSError, GoneError):
-            pass
-        rec = _start_rec(sid) or {"folder": legacy["folder"]}
-    return {"sid": sid, "folder": rec["folder"]} if rec is not None else None
+    if rec is not None and rec.get("proc") != list(proc) and not legacy:
+        return None  # another process's session id in this one's env: names nothing here
+    folder = rec["folder"] if rec else legacy.get("folder") if isinstance(legacy.get("folder"), str) \
+        and os.path.isabs(legacy["folder"]) else None
+    if folder is None and adopt:
+        cwd = _proc_cwd(proc[0])
+        folder = cwd if isinstance(cwd, str) and os.path.isabs(cwd) and os.path.isdir(cwd) and not is_off(cwd) else None
+    return pin_start(sid, proc, folder) if folder else None
 
 
 HELPER_RECORD_WAIT = 2.5  # seconds the helper waits for its session's SessionStart record before working the folder out
@@ -1372,10 +1388,11 @@ def helper_computer_headers(wait=None):
         me = {"sid": os.environ.get("CLAUDE_CODE_SESSION_ID"), "proc": chain[0], "chain": chain}
         deadline = time.monotonic() + wait
         while True:
-            pin = pinned_session(me)
+            late = time.monotonic() >= deadline
+            pin = pinned_session(me, adopt=late)  # the session start's own record first, while it may still come
             if pin is not None:
                 return _folder_headers(pin["folder"], pin["sid"])
-            if time.monotonic() >= deadline:
+            if late:
                 break
             _helper_sleep(HELPER_RECORD_STEP)
         cwd = _proc_cwd(chain[0][0])
@@ -1573,6 +1590,9 @@ def computer_listen(inp, project, me, printer=None):
                 cur = load_state(agent).get("cursor")
                 items, nxt, more = fetch_page(agent, ComputerCall(project, sid), cur, wait,
                                               timeout=wait + 20 if wait else 20)
+            except NoStartFolder:  # XLI-668: no start folder for this session: it stops at once, never waits
+                log(s, "listen: no start folder for this session; stops")
+                return 0
             except ApiError as e:
                 log(s, f"listen: HTTP {e.status} {e.body.get('error') or ''}; waits {int(backoff)}s")
                 _sleep(backoff, parent)
@@ -16609,6 +16629,7 @@ def install_answer(kind, data):
         if not folders:
             return []
         record_back_on(folders)
+        pin_on_session(data.get("session"))  # XLI-668: the session it was typed in works at once
         said = [joined.get(enroll_folder(f, prefer=name), "") for f in folders]
         return [" ".join(x for x in [f'"{name}" is back on datastash.'] + sorted(set(said)) if x)] + install_update_lines()
     folder = data.get("folder")
@@ -17017,7 +17038,8 @@ def status_prompt_context(inp):
         # XLI-328 (D4): "back on" means more sharing, so only the person's own typed prompt does it (the checker)
         folders = _off_matches(arg)
         shape = hook_shape(inp)
-        if not folders or shape is None or not start_check(shape, "back_on", text, {"folders": folders, "name": arg}):
+        if not folders or shape is None or not start_check(shape, "back_on", text, {"folders": folders, "name": arg,
+                                                                                     "session": on_session(inp, here)}):
             return None
         return BACK_ON_NOTE.format(note=STATUS_NOTE, name=_clean(arg, 64), url=AGENTS_URL)
     if kind in ("add", "add_ds"):
@@ -17032,7 +17054,8 @@ def status_prompt_context(inp):
             return None
         if is_off(folder):
             folders = [f for f in off_folders() if _within(folder, f)]
-            if not start_check(shape, "back_on", text, {"folders": folders, "name": arg}):
+            if not start_check(shape, "back_on", text, {"folders": folders, "name": arg,
+                                                         "session": on_session(inp, here)}):
                 return None
             return BACK_ON_NOTE.format(note=STATUS_NOTE, name=_clean(arg, 64), url=AGENTS_URL)
         if _covered(folder):

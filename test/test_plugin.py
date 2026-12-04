@@ -977,6 +977,11 @@ class MainBase(Base):
             os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
         else:
             os.environ["CLAUDE_CODE_SESSION_ID"] = sid
+            env = dict(os.environ)  # test_status (the fixture's own import) sets its own; this file keeps its own
+            from computer_fixture import start_session  # XLI-668: the session started in this test's folder
+            os.environ.clear()
+            os.environ.update(env)
+            start_session(ds, os.environ.get("CLAUDE_PROJECT_DIR") or self.folder, sid)
         return {"sid": sid, "proc": list(proc), "chain": [list(proc)] + [list(p) for p in parents]}
 
     def prompt(self, sid, text="datastash main"):

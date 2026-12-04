@@ -62,6 +62,7 @@ class Computer(tes.EmailSignIn):
         ds.LOGIN_PREVIOUS_FILE = os.path.join(ds.CONF, os.path.basename(ds.LOGIN_PREVIOUS_FILE))
         ds._FOLDER_KEYS.clear()
         ds.computer_cred = self.saved_files["computer_cred"]  # this file covers the computer credential itself
+        self.session_started(sid=SID)  # XLI-668: these tests' Claude Code session SID started in the folder
 
     def token_bodies(self):
         return [c[3] for c in self.calls if c[1] == ds.DEVICE_TOKEN_PATH]
@@ -160,7 +161,9 @@ class Computer(tes.EmailSignIn):
 
     def test_the_persons_main_folder_sends_no_folder_header(self):
         os.makedirs(ds.MAIN_DIR, exist_ok=True)
+        self.session_started(ds.MAIN_DIR, SID)  # XLI-668: a session that started in the main folder
         self.assertEqual(ds.computer_headers(ds.MAIN_DIR, SID), {})
+        self.session_started(self.folder, "short")  # XLI-668: a session whose id datastash would refuse
         self.assertEqual(ds.computer_headers(self.folder, "short"), {"DDS-Folder": ds.folder_header_value(
             os.path.realpath(self.folder))})  # a session id datastash would refuse is not sent
 
@@ -245,7 +248,17 @@ class Computer(tes.EmailSignIn):
         return [c[1] for c in self.calls[since:] if c[1] in (ds.AGENT_REGISTER_PATH, ds.AGENT_KEY_PATH, ds.PICKUP_PATH)]
 
     def session_start(self, sid="s1", cwd=None):
-        return self.hook(ds.cmd_check, {"session_id": sid, "hook_event_name": "SessionStart", "cwd": cwd or self.folder})
+        """A real SessionStart hook: Claude Code gives it the session's folder as CLAUDE_PROJECT_DIR (XLI-668)."""
+        saved = os.environ.get("CLAUDE_PROJECT_DIR")
+        os.environ["CLAUDE_PROJECT_DIR"] = cwd or self.folder
+        try:
+            return self.hook(ds.cmd_check, {"session_id": sid, "hook_event_name": "SessionStart",
+                                            "cwd": cwd or self.folder})
+        finally:
+            if saved is None:
+                os.environ.pop("CLAUDE_PROJECT_DIR", None)
+            else:
+                os.environ["CLAUDE_PROJECT_DIR"] = saved
 
     def background_setups(self):
         return [a for a, _cwd in self.spawned if "fleet-setup" in a or "key-heal" in a]
@@ -325,8 +338,10 @@ class Computer(tes.EmailSignIn):
         os.makedirs(other, exist_ok=True)
         a, b = ds.computer_agent(self.folder), ds.computer_agent(other)
         self.assertNotEqual(a["slug"], b["slug"])
-        self.assertNotEqual(ds.ComputerCall(self.folder, SID).headers["DDS-Folder"],
-                            ds.ComputerCall(other, SID).headers["DDS-Folder"])
+        first = ds.ComputerCall(self.folder, SID).headers["DDS-Folder"]
+        ds._claude_chain = lambda: [[5353, "start-N"]]  # XLI-668: the other folder is another Claude Code session
+        self.session_started(other, "1e1e1e1e-2f2f-4a4a-8b8b-9c9c9c9c9c9c")
+        self.assertNotEqual(first, ds.ComputerCall(other, SID).headers["DDS-Folder"])
         self.assertEqual(ds.computer_agent(self.folder), a)  # the same folder is the same agent every time
 
     # --- XLI-556 piece 6b: the plugin's folder-agent fixes from the 1.0.97 real e2e
@@ -347,6 +362,9 @@ class Computer(tes.EmailSignIn):
         for k in ("_helper_sleep", "_proc_cwd", "HELPER_RECORD_WAIT"):
             self.addCleanup(setattr, ds, k, getattr(ds, k))
         self.assertIsNone(os.environ.get("CLAUDE_PROJECT_DIR"))  # Claude Code gives the helper no folder
+        for n in os.listdir(ds.STATE):  # XLI-668: the session has not started yet (its start records come below)
+            if n.startswith((ds.SESSION_STARTS, ds.PROCESS_STARTS)):
+                os.replace(os.path.join(ds.STATE, n), os.path.join(ds.STATE, n + ".before"))
         folder = ds.folder_header_value(os.path.realpath(self.folder))
         # 1. the record is written while the helper waits (the session start finishes a moment later)
         late = []
@@ -361,6 +379,9 @@ class Computer(tes.EmailSignIn):
                                                  "DDS-Session": SID})
         # 2. no record at all (a session started before the sign-in): the folder of the Claude Code process itself
         os.rename(ds._proc_map_path([4242, "start-A"]), os.path.join(os.path.dirname(self.folder), "moved-record"))
+        for n in os.listdir(ds.STATE):  # XLI-668: nor the start records step 1 wrote
+            if n.startswith((ds.SESSION_STARTS, ds.PROCESS_STARTS)) and not n.endswith(".before"):
+                os.replace(os.path.join(ds.STATE, n), os.path.join(ds.STATE, n + ".step1"))
         ds.HELPER_RECORD_WAIT, ds._helper_sleep = 0, lambda _s: None
         ds._proc_cwd = lambda pid: self.folder if pid == 4242 else None
         self.assertEqual(self.helper_headers(), {"Authorization": "Bearer " + ACCESS, "DDS-Folder": folder})
