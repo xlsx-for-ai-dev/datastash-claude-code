@@ -235,13 +235,53 @@ class Computer(tes.EmailSignIn):
         self.assertIn("1 new message", err.getvalue())
         # XLI-613: beside the inbox, the listener's status refresher reads the account's status list (same credential)
         self.assertEqual([p for p, _k in seen if not p.startswith(ds.STATUS_PATH + "?")],
-                         ["/mcp", ds.INBOX_PATH + "?" + urllib.parse.urlencode({"workbook_id": wb})])
+                         ["/mcp", ds.INBOX_PATH + "?" + urllib.parse.urlencode(  # XLI-681: the first poll beats
+                             {"workbook_id": wb, "beat": "1", "project": os.path.basename(os.path.realpath(self.folder))})])
         for _p, cred in seen:  # every call: the sign-in with the folder and session, never an agent key
             self.assertIsInstance(cred, ds.ComputerCall)
             self.assertEqual(cred.headers["DDS-Session"], SID)
             self.assertEqual(cred.headers["DDS-Folder"], ds.folder_header_value(os.path.realpath(self.folder)))
         # the same message never wakes the session twice
         self.assertEqual(ds.load_state(dict(ds.computer_agent(self.folder), workbook_id=wb))["announced"], ["7"])
+
+    def test_the_listeners_poll_carries_the_beat_paced_by_poll_beat_min_seconds(self):
+        """XLI-681: the computer listener's inbox poll asks for beat=1 with the folder name (the agent's presence, so a
+        job claim keeps its lease), at most every POLL_BEAT_MIN_SECONDS, never on a page-through read."""
+        self.signed_in_by_code()
+        wb = "47ed563c-fce4-4caf-a362-ceea97b28161"
+        polls = []
+
+        def server(method, path, key=None, body=None, form=None, timeout=40, accept=None):
+            if path == "/mcp":
+                text = json.dumps({"items": [{"workbookId": wb, "name": "Agents", "state": "active", "priceTier": "free", "kind": "data", "default": False, "workbook_id": wb, "price_tier": "free", "agent_workbook": True}], "cursor": None})
+                return 200, "application/json", json.dumps({"result": {"content": [{"type": "text", "text": text}]}})
+            if not path.startswith(ds.INBOX_PATH + "?"):
+                return 200, "application/json", json.dumps({"items": [], "cursor": None})
+            polls.append(dict(urllib.parse.parse_qsl(path.split("?", 1)[1])))
+            n = len(polls)
+            if n == 2:  # the first page of a page-through: the next read pages on with no beat
+                return 200, "application/json", json.dumps({"messages": [], "cursor": "2", "more": True})
+            if n == 4:  # within POLL_BEAT_MIN_SECONDS of the last beat: no beat; the fifth is past it
+                ds.POLL_BEAT_MIN_SECONDS = 0
+            if n == 5:
+                return 200, "application/json", json.dumps({"messages": [{"message_id": 9, "status": "new"}], "cursor": "9"})
+            return 200, "application/json", json.dumps({"messages": [], "cursor": str(n)})
+        ds.http = server
+        self.addCleanup(setattr, ds, "_session_pid", ds._session_pid)
+        ds._session_pid = lambda: None
+        self.addCleanup(setattr, ds, "WAKE_MIN_SECONDS", ds.WAKE_MIN_SECONDS)
+        ds.WAKE_MIN_SECONDS = 0
+        self.addCleanup(setattr, ds, "POLL_BEAT_MIN_SECONDS", ds.POLL_BEAT_MIN_SECONDS)
+        ds.POLL_BEAT_MIN_SECONDS = 3600
+        sys_err, sys.stderr = sys.stderr, io.StringIO()
+        try:
+            r = ds.computer_listen({"session_id": SID, "cwd": self.folder}, self.folder, ds.this_session({"session_id": SID}))
+        finally:
+            sys.stderr = sys_err
+        self.assertEqual(r, 2)
+        name = ds._project_name(ds.computer_agent(self.folder)["computer"])
+        self.assertEqual([(q.get("beat"), q.get("project")) for q in polls],
+                         [("1", name), (None, None), (None, None), (None, None), ("1", name)])
 
     # --- XLI-556 ruling (review 1, MEDIUM 1 and 2): on the computer's sign-in, agent identity uses only the new path
     def keyed_calls(self, since=0):

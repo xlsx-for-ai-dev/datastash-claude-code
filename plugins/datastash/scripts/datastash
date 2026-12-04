@@ -1662,6 +1662,7 @@ def computer_listen(inp, project, me, printer=None):
         start_outbox_sender(agent, {"key": True}, stop)  # XLI-612: the kept writes go out once datastash answers
         backoff = BACKOFF_START
         wait = 0
+        paging, beat_asked = False, 0.0  # XLI-681: the poll is the presence beat, as in _listen_loop
         while True:
             if parent is not None and not _parent_alive(parent):
                 return 0
@@ -1678,8 +1679,11 @@ def computer_listen(inp, project, me, printer=None):
                         raise ApiError(404, {"error": "no_agent_workbook"})
                     start_status_refresher(dict(agent, sid=sid))  # XLI-613: the status copy, read as this folder
                 cur = load_state(agent).get("cursor")
+                beat_ask = None
+                if not paging and time.time() - beat_asked >= POLL_BEAT_MIN_SECONDS:
+                    beat_ask, beat_asked = {"project": _project_name(agent["computer"])}, time.time()
                 items, nxt, more = fetch_page(agent, ComputerCall(project, sid), cur, wait,
-                                              timeout=wait + 20 if wait else 20)
+                                              timeout=wait + 20 if wait else 20, beat=beat_ask)
             except NoStartFolder:  # XLI-668: no start folder for this session: it stops at once, never waits
                 log(s, "listen: no start folder for this session; stops")
                 return 0
@@ -1693,6 +1697,7 @@ def computer_listen(inp, project, me, printer=None):
                 backoff = min(backoff * 2, BACKOFF_MAX)
                 continue
             backoff = BACKOFF_START
+            paging = bool(more)
             apply_page(agent, cur, items, nxt, more)
             if more:
                 wait = 0
