@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.112**: Works with a second Claude Code account (CLAUDE_CONFIG_DIR).
 - **1.0.111**: On the computer's one sign-in, a folder's agent now has the jobs board (**datastash jobs**) and held cards: an edit on a card another agent holds is stopped with the same words as for keyed agents, and the session start says when your card is held.
 - **1.0.110**: The typed phrases **status**, **full context of N**, **more of N** and **show asks** also work with a leading **dds** (or **datastash**), as do the timer and standing-request phrases.
 - **1.0.109**: On the computer's one sign-in, typing **dds main** makes that session your main view: **datastash list** shows your agents' open asks and messages, you can read and answer them there, and an agent's ask to you wakes it.
