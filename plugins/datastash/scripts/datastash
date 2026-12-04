@@ -1415,8 +1415,9 @@ def pinned_session(me, adopt=True):
 def session_pin(me):
     """pinned_session, and never None for a call with a Claude Code process above it (XPM 12-04 ruling): a session with
     no start record (it started before the install, its id is another Claude Code's or not passed on, e.g. env -i or
-    the Claude desktop app) is pinned once, the way the mid-session upgrade is, to the call's own working folder, then
-    goes on. Its process's first folder wins; the env id is kept only when no other process's record names it. A folder
+    the Claude desktop app) is pinned once, the way the mid-session upgrade is, to the folder the call works in, then
+    goes on: a command's cwd (Claude Code sets CLAUDE_PROJECT_DIR only for hooks, where it names the project), the
+    same folder session_here used for such a session before. Its process's first folder wins; the env id is kept only when no other process's record names it. A folder
     the person left off is used for this call only (nothing written, so a later back-on still pins the session)."""
     pin = pinned_session(me)
     proc = me.get("proc") if isinstance(me, dict) else None
@@ -1424,7 +1425,7 @@ def session_pin(me):
         return pin
     prec = read_json(_process_start_path(proc), None)
     first = prec.get("folder") if isinstance(prec, dict) else None
-    folder = first if isinstance(first, str) and os.path.isabs(first) else os.path.realpath(os.getcwd())
+    folder = first if isinstance(first, str) and os.path.isabs(first) else os.path.realpath(_named_folder(None))
     if first != folder and is_off(folder):
         return {"sid": None, "folder": folder}
     sid = me.get("sid")

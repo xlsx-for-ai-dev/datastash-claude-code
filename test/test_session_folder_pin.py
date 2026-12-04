@@ -187,8 +187,9 @@ class Pin(tes.EmailSignIn):
 
     def test_no_record_is_never_refused_and_pins_the_cwd_once(self):
         """XPM 12-04 ruling: a session with no start record (started before the install; the Claude Code process's own
-        folder unreadable) is pinned once to the call's working folder and goes on; never the refusal line."""
-        rc, err, calls = self.api(cwd=self.A, project=self.B)
+        folder unreadable) is pinned once to the folder the command works in (its cwd: Claude Code sets no
+        CLAUDE_PROJECT_DIR for a tool call) and goes on; never the refusal line."""
+        rc, err, calls = self.api(cwd=self.A)
         self.assertNotIn(ds.NO_START_FOLDER_LINE, err)
         self.assertEqual((rc, len(calls)), (0, 1), err)
         self.assertEqual(calls[0][2].headers, self.head(self.A))
