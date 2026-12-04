@@ -4,7 +4,7 @@
   Code process (first wins), from the hook env's CLAUDE_PROJECT_DIR, never inp.cwd.
 - Every call of the session (dds/datastash command, hooks, the connector's helper) sends that folder and the session id
   from the process's own record: never the cwd, CLAUDE_PROJECT_DIR, inp.cwd or a made-up CLAUDE_CODE_SESSION_ID.
-- A Claude Code process above the call with no record: the fixed local refusal, nothing sent.
+- A Claude Code process above the call with no record (XPM 12-04): pinned once to the call's working folder, never refused.
 - datastash's session_folder_mismatch answer is printed verbatim, once, no retry.
 No network; a throwaway HOME and config folder, enforced by test/harness.py.
 Run: python3 -I test/test_session_folder_pin.py"""
@@ -185,17 +185,69 @@ class Pin(tes.EmailSignIn):
         self.assertEqual(self.sent(cwd=self.B, project=self.B), self.head(self.A))
         self.assertEqual(ds.read_json(ds.session_start_path(SID), {})["folder"], self.A)
 
-    def test_no_record_refused_exact_line(self):
-        rc, err, calls = self.api(cwd=self.A, project=self.A)
-        self.assertEqual((rc, err, calls), (1, ds.NO_START_FOLDER_LINE + "\n", []))
+    def test_no_record_is_never_refused_and_pins_the_cwd_once(self):
+        """XPM 12-04 ruling: a session with no start record (started before the install; the Claude Code process's own
+        folder unreadable) is pinned once to the call's working folder and goes on; never the refusal line."""
+        rc, err, calls = self.api(cwd=self.A, project=self.B)
+        self.assertNotIn(ds.NO_START_FOLDER_LINE, err)
+        self.assertEqual((rc, len(calls)), (0, 1), err)
+        self.assertEqual(calls[0][2].headers, self.head(self.A))
+        self.assertEqual(ds.read_json(ds.session_start_path(SID), {})["folder"], self.A)
+        self.assertEqual(self.sent(cwd=self.B, project=self.B), self.head(self.A))  # written once: a cd never moves it
         self.assertEqual(ds.NO_START_FOLDER_LINE, "Not done: datastash has no start folder for this session. Start a "
                                                   "new Claude Code session in the folder you want. Nothing changed.")
-        self.assertEqual([c for c in self.calls if isinstance(c[2], ds.ComputerCall)], [])
+
+    def test_no_session_id_is_never_refused_and_pins_the_process_once(self):
+        """The 1.0.115 e2e red: `env -i ... datastash dds list` under an outer Claude Code that has no record here (no
+        session id passed on: a script, env -i, the Claude desktop app): the cwd folder, no session id, pinned once."""
+        rc, err, calls = self.api(cwd=self.A, project=self.A, sid=None)
+        self.assertEqual((rc, len(calls)), (0, 1), err)
+        self.assertEqual(calls[0][2].headers, {"DDS-Folder": ds.folder_header_value(self.A)})
+        self.assertEqual(self.sent(cwd=self.B, project=self.B, sid=None), {"DDS-Folder": ds.folder_header_value(self.A)})
+        self.assertEqual(self.sent(cwd=self.B, sid=SID), self.head(self.A))  # its id, when it comes: the same folder
+        self.assertEqual(ds.read_json(ds.session_start_path(SID), {})["folder"], self.A)
+
+    def test_another_processs_session_id_is_never_refused_and_never_taken(self):
         ds.ensure_dirs()
         ds.write_private(ds.session_start_path(MADE_UP), json.dumps({"sid": MADE_UP, "folder": self.B,
                                                                      "proc": [1, "other"]}))
-        rc, err, calls = self.api(cwd=self.B, sid=MADE_UP)  # another process's record names nothing here
-        self.assertEqual((rc, calls), (1, []))
+        rc, err, calls = self.api(cwd=self.A, sid=MADE_UP)  # another process's record names nothing here
+        self.assertEqual((rc, len(calls)), (0, 1), err)
+        self.assertEqual(calls[0][2].headers, {"DDS-Folder": ds.folder_header_value(self.A)})
+        self.assertEqual(ds.read_json(ds.session_start_path(MADE_UP), {})["folder"], self.B)
+
+    def test_dds_list_with_no_record_runs_and_writes_the_record(self):
+        seen = []
+
+        def server(method, path, key=None, body=None, form=None, timeout=40, accept=None):
+            seen.append(key)
+            if path == ds.MCP_PATH:
+                wb = "47ed563c-fce4-4caf-a362-ceea97b28161"
+                text = json.dumps({"items": [{"workbookId": wb, "workbook_id": wb, "name": "Agents", "state": "active",
+                                              "agent_workbook": True}], "cursor": None}) \
+                    if body["params"]["name"] == "ledger_workbook_list" else json.dumps({"ok": True})
+                return 200, "application/json", json.dumps({"result": {"content": [{"type": "text", "text": text}]}})
+            return 200, "application/json", json.dumps({"rows": [], "more": False})
+        self.addCleanup(setattr, ds, "http", ds.http)
+        ds.http = server
+        self.set_env(project=self.A)  # as the e2e's `env -i ... datastash dds list`: no session id
+        os.chdir(self.A)
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            rc = ds.run_refusing(ds.cmd_dds, ["list"])
+        self.set_env()
+        self.assertNotIn(ds.NO_START_FOLDER_LINE, err.getvalue())
+        self.assertEqual(rc, 0, err.getvalue())
+        self.assertTrue(seen)
+        self.assertEqual({tuple(c.headers.items()) for c in seen}, {(("DDS-Folder", ds.folder_header_value(self.A)),)})
+        self.assertEqual(ds.read_json(ds._process_start_path(PROC), {})["folder"], self.A)
+
+    def test_no_record_in_a_folder_left_off_writes_nothing(self):
+        ds.turn_off([self.A], "web-app")
+        os.chdir(self.A)
+        self.assertEqual(ds.session_pin({"sid": SID, "proc": list(PROC), "chain": [list(PROC)]}),
+                         {"sid": None, "folder": self.A})
+        self.assertFalse(os.path.exists(ds.session_start_path(SID)) or os.path.exists(ds._process_start_path(PROC)))
 
     def test_mid_session_upgrade_is_never_refused_and_pins_once(self):
         """An update landed in place in a running session (no restart, no new SessionStart, signed in later so no old
@@ -210,16 +262,30 @@ class Pin(tes.EmailSignIn):
         self.assertEqual(self.sent(cwd=self.B, project=self.B, sid=MADE_UP), self.head(self.A))
         self.assertEqual(ds.read_json(ds.session_start_path(SID), {})["folder"], self.A)
 
-    def test_listener_with_no_start_folder_stops_at_once(self):
+    def test_listener_with_no_start_folder_never_stops_or_waits_on_it(self):
+        """668 ruling 3, with XPM's 12-04 ruling 1 (a missing record never refuses): a listener in a session with no
+        start record is pinned once like any call and polls as that folder's agent at once (no wait before it)."""
         self.addCleanup(setattr, ds, "_session_pid", ds._session_pid)
         ds._session_pid = lambda: None
         slept = []
+
+        class Stop(Exception):
+            pass
+
+        def sleep(secs, parent=None):
+            slept.append((secs, len(self.calls)))
+            raise Stop()
         self.addCleanup(setattr, ds, "_sleep", ds._sleep)
-        ds._sleep = lambda secs, parent=None: slept.append(secs)
+        ds._sleep = sleep
+        os.chdir(self.A)
         n = len(self.calls)
-        with redirect_stderr(io.StringIO()):
-            r = ds.computer_listen({"session_id": SID, "cwd": self.A}, self.A, ds.this_session({"session_id": SID}))
-        self.assertEqual((r, slept, self.calls[n:]), (0, [], []))
+        with redirect_stderr(io.StringIO()), self.assertRaises(Stop):
+            ds.computer_listen({"session_id": SID, "cwd": self.A}, self.A, ds.this_session({"session_id": SID}))
+        sent = [c[2].headers for c in self.calls[n:] if isinstance(c[2], ds.ComputerCall)]
+        self.assertTrue(sent)
+        self.assertGreater(slept[0][1], n)  # it polled before its first wait
+        self.assertEqual({tuple(h.items()) for h in sent}, {(("DDS-Folder", ds.folder_header_value(self.A)),)})
+        self.assertEqual(ds.read_json(ds._process_start_path(PROC), {})["folder"], self.A)
 
     def test_back_on_pins_the_running_session_at_once(self):
         ds.turn_off([self.A], "web-app")
@@ -395,6 +461,32 @@ class Lookups(Pin):
         self.assertEqual(ds.ComputerCall(main, None).headers, {})  # the main folder's session: the person, as in it
         ds.carry_session({"sid": "not a sid", "folder": "relative"})  # a bad record carries nothing (ruling 5)
         self.assertEqual(ds.ComputerCall(None, None).headers, {"DDS-Folder": ds.folder_header_value(ds.CONF)})
+
+    def test_the_real_checker_carries_the_typed_lines_session(self):
+        """669 review M1: the typed lines run through the real path: the prompt hook (in session SID, pinned to A, the
+        hook env naming B) saves its record, then cmd_status_verify runs detached (no Claude Code above it, in the config
+        folder). Every computer-sign-in call it sends is A's agent in session SID, never the config folder's."""
+        ds.computer_cred = self.saved_files["computer_cred"]  # the real computer sign-in (as test_xli556)
+        self.start()
+
+        def typed(line):
+            ds._claude_chain = lambda: [list(PROC)]
+            self.set_env(project=self.B, sid=SID)
+            os.chdir(self.B)
+            _v, pid = self.prompt(line, sid=SID)
+            self.set_env()
+            self.assertEqual(ds.read_json(ds._pending_path(pid), {}).get("session"), {"sid": SID, "folder": self.A})
+            self.detached()
+            os.chdir(ds.CONF)
+            n = len(self.calls)
+            self.check(pid)
+            self.assertEqual(ds._CARRIED, {})  # the checker clears what it carried
+            return [c[2].headers for c in self.calls[n:] if isinstance(c[2], ds.ComputerCall)]
+        typed(f"dds sync {tes.EMAIL}")
+        sent = typed("dds sync 482913") + typed("dds sync")
+        self.assertTrue(ds.computer_cred())
+        self.assertTrue(sent)
+        self.assertEqual([h for h in sent if h != self.head(self.A)], [])
 
     def test_no_site_left_outside_session_here(self):
         """Every CLAUDE_PROJECT_DIR read is in session_here, the SessionStart record, the connector helper, or a guard

@@ -1136,10 +1136,10 @@ def folder_header_value(folder):
 def computer_headers(project, sid):
     """The folder and session headers for a call from project (a folder) in session sid. XLI-668: inside a Claude Code
     session, project and sid are ignored: the session's pinned start folder and its own session id are sent
-    (pinned_session); none known = NoStartFolder, nothing sent."""
+    (session_pin: a session with no start record is pinned once to the call's working folder, never refused)."""
     chain = _claude_chain()
     if chain:
-        pin = pinned_session({"sid": os.environ.get("CLAUDE_CODE_SESSION_ID"), "proc": chain[0], "chain": chain})
+        pin = session_pin({"sid": os.environ.get("CLAUDE_CODE_SESSION_ID"), "proc": chain[0], "chain": chain})
         if pin is None:
             raise NoStartFolder()
         project, sid = pin["folder"], pin["sid"]
@@ -1345,7 +1345,8 @@ def session_here(inp=None):
     chain = _claude_chain()
     if not chain:
         return _CARRIED["folder"] if _CARRIED else os.getcwd()
-    pin = pinned_session({"sid": os.environ.get("CLAUDE_CODE_SESSION_ID"), "proc": chain[0], "chain": chain})
+    me = {"sid": os.environ.get("CLAUDE_CODE_SESSION_ID"), "proc": chain[0], "chain": chain}
+    pin = pinned_session(me) if inp is not None else session_pin(me)  # a command never stops on a missing record
     return pin["folder"] if pin is not None else _named_folder(inp)
 
 
@@ -1409,6 +1410,35 @@ def pinned_session(me, adopt=True):
         cwd = _proc_cwd(proc[0])
         folder = cwd if isinstance(cwd, str) and os.path.isabs(cwd) and os.path.isdir(cwd) and not is_off(cwd) else None
     return pin_start(sid, proc, folder) if folder else None
+
+
+def session_pin(me):
+    """pinned_session, and never None for a call with a Claude Code process above it (XPM 12-04 ruling): a session with
+    no start record (it started before the install, its id is another Claude Code's or not passed on, e.g. env -i or
+    the Claude desktop app) is pinned once, the way the mid-session upgrade is, to the call's own working folder, then
+    goes on. Its process's first folder wins; the env id is kept only when no other process's record names it. A folder
+    the person left off is used for this call only (nothing written, so a later back-on still pins the session)."""
+    pin = pinned_session(me)
+    proc = me.get("proc") if isinstance(me, dict) else None
+    if pin is not None or proc is None:
+        return pin
+    prec = read_json(_process_start_path(proc), None)
+    first = prec.get("folder") if isinstance(prec, dict) else None
+    folder = first if isinstance(first, str) and os.path.isabs(first) else os.path.realpath(os.getcwd())
+    if first != folder and is_off(folder):
+        return {"sid": None, "folder": folder}
+    sid = me.get("sid")
+    if isinstance(sid, str) and re.fullmatch(SID_RE, sid) and _start_rec(sid) is None:
+        return pin_start(sid, proc, folder)
+    if first == folder:
+        return {"sid": None, "folder": folder}
+    try:
+        _write_once(_process_start_path(proc), {"folder": folder, "sid": None, "at": int(time.time())})
+    except (OSError, GoneError):
+        pass
+    prec = read_json(_process_start_path(proc), None)
+    got = prec.get("folder") if isinstance(prec, dict) else None
+    return {"sid": None, "folder": got if isinstance(got, str) and os.path.isabs(got) else folder}
 
 
 HELPER_RECORD_WAIT = 2.5  # seconds the helper waits for its session's SessionStart record before working the folder out
