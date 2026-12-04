@@ -54,7 +54,7 @@ What it adds:
   catalog pin is set only by the release step (`release-gate pin vX.Y.Z`), never on a feature branch.
 - **Claude Code's own auto-update** (1.0.17): `/datastash:install` turns on auto-update for the `datastash`
   marketplace only, the way the `/plugin` Marketplaces toggle does: `autoUpdate` on the datastash entry of Claude
-  Code's `known_marketplaces.json`, and on the datastash entry of `extraKnownMarketplaces` in `~/.claude/settings.json`
+  Code's `known_marketplaces.json`, and on the datastash entry of `extraKnownMarketplaces` in `settings.json` in Claude Code's config folder (~/.claude, or CLAUDE_CONFIG_DIR)
   only when that file already declares it. Only that one value changes (the file's formatting kept, written
   atomically over a `.datastash-backup` copy); never permissions, hooks or another marketplace. A file this user
   can't write (a root-owned settings file) is never replaced: the folder's own `.claude/settings.local.json` is used
@@ -79,7 +79,7 @@ What it adds:
   folder-only fallback. The person's own off (`autoUpdate: false` on the datastash entry, from the `/plugin` toggle or
   their settings) stays off, and so do the settings that turn updates off. When nothing that holds the setting can be
   written, nothing is changed (never an owner or mode) and the agent gets one plain line, for example "your settings
-  folder (~/.claude/plugins) belongs to admin; ask the box admin to give it back", never "type /datastash:install".
+  folder (~/.claude/plugins, or the one in CLAUDE_CONFIG_DIR) belongs to admin; ask the box admin to give it back", never "type /datastash:install".
   `datastash doctor` shows auto-update's state and why.
 
 Requires `python3` (3.8 or later, standard library only) and Claude Code with plugin hooks.
@@ -378,7 +378,7 @@ workbook) and **Prices** (your price per million tokens per model, so models can
 
 - **When.** At each subagent stop and session end the hook starts a background send and returns at once; a session is
   never slowed or failed by it. The send reads this session's own Claude Code transcripts on this computer (the main one
-  and its subagents' files, only inside `~/.claude/projects`), from where the last send stopped.
+  and its subagents' files, only inside `projects` in Claude Code's config folder (~/.claude, or CLAUDE_CONFIG_DIR)), from where the last send stopped.
 - **What is sent.** Minutes, tool calls, token counts (in, out, cache read, cache write), retries and wakes, per card,
   activity and model. Never a prompt, answer, file text, command text or path: commands and paths are read in memory
   only to pick the activity. The split is by activity only.
@@ -933,7 +933,7 @@ list, asks first and idle agents last, from any session: "status", "status of al
 ### If datastash isn't waking you
 
 Run `datastash doctor`. It checks that the plugin's hooks fire (they write a heartbeat), that Claude Code's settings
-files (`~/.claude/settings.json` and the project's `.claude/settings*.json`) belong to this user and are readable and
+files (`settings.json` in Claude Code's config folder (~/.claude, or CLAUDE_CONFIG_DIR) and the project's `.claude/settings*.json`) belong to this user and are readable and
 writable, that the plugin is turned on, that the key files are private (mode 600), that https://getdatastash.com
 answers, that the datastash connector is signed in, and whether the listener runs for this session. It also names the datastash version this session runs, the one installed, and the newest published one (1.0.27); when this computer is behind it says so, with the one fix line (`claude plugin marketplace update datastash && claude plugin update datastash@datastash`, then restart Claude Code). Each problem comes with its exact fix. The cheap checks also
 run on their own at an agent's first datastash use (`auto-name`, `status`, the session's first `api` call); on a
@@ -949,7 +949,7 @@ Common causes:
 - **A settings file owned by another user** (for example root, after a setup script ran with sudo): Claude Code skips
   the plugin's hooks, so nothing wakes the session. Give your user ownership of the file, then restart Claude Code.
 - **The plugin was installed or turned on after the session started**: restart Claude Code or type `/reload-plugins`.
-- **A locked-down machine** where the install fails: the install needs to write `~/.claude/` and to reach github.com.
+- **A locked-down machine** where the install fails: the install needs to write Claude Code's config folder (~/.claude, or CLAUDE_CONFIG_DIR) and to reach github.com.
   If it can't, run from a copy with `claude --plugin-dir <copy>/plugins/datastash`.
 - **This computer isn't signed in**: type **datastash sync you@email.com** on every machine you are using, then **datastash sync CODE**
   with the code from the email.

@@ -52,6 +52,47 @@ ds.signin_state()  # this test computer is a fresh install (the device mode); Tr
 
 AGENT = {"name": "Tester", "slug": "tester", "workbook_id": "wb1"}
 
+# XLI-645: the plugin finds Claude Code's config folder ($CLAUDE_CONFIG_DIR, else ~/.claude). That folder also holds
+# Claude Code's own secret store, so the plugin may name only these children of it (and of its plugins folder):
+CONFIG_CHILDREN = {'"projects"', '"settings.json"', '"plugins"', '"skills"', '"agents"', 'NEEDS_AUTH_CACHE'}
+PLUGINS_CHILDREN = {'"installed_plugins.json"', '"known_marketplaces.json"', '"marketplaces"', '"cache"'}
+_CFG_VALUE = r"(?:CLAUDE_DIR|claude_config_dir\(\)|_claude_config_env\(\)|claude_home_dir\([^()]*\))"
+_PLUGINS_VALUE = r"(?:claude_plugins_dir\([^()]*\))"
+_ENV_READERS = {"_claude_config_env", "claude_dirs"}
+
+
+def config_dir_reads(src):
+    """XLI-645: every way the plugin's source could reach a file in Claude Code's config folder other than the allowed
+    children, as [(line number, line)]: a join on the config folder (or its plugins folder) whose first child is not
+    allowed; the folder glued to a name by + or an f-string; a join on the home folder's .claude with a child; and the
+    CLAUDE_CONFIG_DIR name read anywhere but the two helpers (the plugin's _claude_config_env and the launcher's
+    claude_dirs, which only build the folder)."""
+    lines = src.splitlines()
+    bad = []
+
+    def owner(i):
+        for k in range(i, -1, -1):
+            m = re.match(r"\s*def (\w+)\(", lines[k])
+            if m:
+                return m.group(1)
+        return None
+
+    for i, line in enumerate(lines):
+        code = line.split("#", 1)[0] if not line.lstrip().startswith(('"', "'")) else line
+        for vals, allowed in ((_CFG_VALUE, CONFIG_CHILDREN), (_PLUGINS_VALUE, PLUGINS_CHILDREN)):
+            for m in re.finditer(r"os\.path\.join\(\s*" + vals + r"\s*,\s*([^,)]+)", code):
+                if m.group(1).strip() not in allowed:
+                    bad.append((i + 1, line.strip()))
+            if re.search(vals + r"\s*\+|\+\s*" + vals + r"|\{" + vals + r"\}\s*[/\\]", code):
+                bad.append((i + 1, line.strip()))
+        if re.search(r'os\.path\.join\((?:HOME|os\.path\.expanduser\("~"\)), "\.claude"\s*,', code):
+            bad.append((i + 1, line.strip()))
+        if re.search(r"""os\.path\.join\(claude_dir\s*,(?!\s*"plugins")""", code):
+            bad.append((i + 1, line.strip()))
+        if re.search(r"""["']CLAUDE_CONFIG_DIR["']""", code) and owner(i) not in _ENV_READERS:
+            bad.append((i + 1, line.strip()))
+    return bad
+
 
 class Stop(BaseException):
     """Ends a listener loop from inside a fake (not caught by the listener's except clauses)."""
@@ -3113,6 +3154,13 @@ class Transition(Base):
                         # 1.0.18: the local hours counter finds each Claude config folder's projects/ transcripts (and
                         # only them: test_the_counter_reads_only_transcripts); every other name stays banned there
                         continue
+                    if n == "datastash" and os.path.basename(d) == "scripts" and b == "claude_config" + "_dir":
+                        # XLI-645: the plugin finds Claude Code's config folder as Claude Code does (CLAUDE_CONFIG_DIR,
+                        # else ~/.claude). Kept as strict here: config_dir_reads() (below) allows only the named
+                        # non-secret children of that folder, and test_no_secret_store_read_in_any_config_dir opens
+                        # none of the secret files under either folder; every other name stays banned
+                        self.assertEqual(config_dir_reads(text), [], f"{n}: a config-folder path outside the allowed list")
+                        continue
                     self.assertNotIn(b, low, f"{n} references {b!r}")
                 for line in text.splitlines():
                     if re.search(r'"(security|secret-tool)"\s*,', line):
@@ -4751,6 +4799,92 @@ class AllowRules(unittest.TestCase):
             os.environ.pop("DATASTASH_AGENT", None)
             if saved is not None:
                 os.environ["DATASTASH_AGENT"] = saved
+
+
+class ConfigDirSecrets(unittest.TestCase):
+    """XLI-645: reading CLAUDE_CONFIG_DIR keeps the secret-store guard's purpose (no read of Claude Code's own secret
+    stores, ever) for every config folder: ~/.claude and the CLAUDE_CONFIG_DIR folder."""
+    SECRET = "." + "cred" + "entials.json"  # Claude Code's sign-in file (named only by concatenation, as the guard bans it)
+
+    def test_the_guard_catches_a_planted_read_through_the_helper(self):  # red: each planted line is caught
+        with open(BIN) as f:
+            src = f.read()
+        self.assertEqual(config_dir_reads(src), [])
+        planted = [
+            'x = open(os.path.join(claude_config_dir(), ".cred" + "entials.json")).read()',
+            'x = open(os.path.join(CLAUDE_DIR, NAME)).read()',
+            'x = open(claude_config_dir() + "/.cred" + "entials.json").read()',
+            'x = open(f"{CLAUDE_DIR}/x.json").read()',
+            'x = open(os.path.join(_claude_config_env(), "x.json")).read()',
+            'x = open(os.path.join(claude_home_dir(), "x.json")).read()',
+            'x = open(os.path.join(claude_plugins_dir(), "x.json")).read()',
+            'x = open(os.path.join(HOME, ".claude", "x.json")).read()',
+            'x = os.environ.get("CLAUDE_CONFIG_DIR") + "/x.json"',
+        ]
+        for p in planted:
+            self.assertEqual([ln for _, ln in config_dir_reads(src + "\n\ndef planted():\n    " + p + "\n")], [p], p)
+
+    def test_no_secret_store_read_in_any_config_dir(self):
+        """The plugin loaded with CLAUDE_CONFIG_DIR set, both folders holding a sign-in file: every function that reads
+        Claude Code's config folder runs, and neither sign-in file is ever opened, listed into or stat'ed by name."""
+        import builtins
+        home = os.path.realpath(harness.tmpdir(self))
+        ms, default = os.path.join(home, ".claude-ms"), os.path.join(home, ".claude")
+        secrets_ = []
+        for d in (ms, default):
+            os.makedirs(os.path.join(d, "projects", "-p"))
+            os.makedirs(os.path.join(d, "skills", "s"))
+            for n in (self.SECRET, "settings.json"):
+                with open(os.path.join(d, n), "w") as f:
+                    f.write("{}")
+            secrets_.append(os.path.realpath(os.path.join(d, self.SECRET)))
+        saved = {k: os.environ.get(k) for k in ("HOME", "CLAUDE_CONFIG_DIR")}
+        os.environ.update(HOME=home, CLAUDE_CONFIG_DIR=ms)
+        try:
+            loader = importlib.machinery.SourceFileLoader("ds_cfg_secrets", BIN)
+            m = importlib.util.module_from_spec(importlib.util.spec_from_loader("ds_cfg_secrets", loader))
+            loader.exec_module(m)
+            seen = []
+            real = {"open": builtins.open, "os_open": os.open, "stat": os.stat, "lstat": os.lstat}
+
+            busy = []
+
+            def rec(p):
+                if busy:
+                    return  # realpath's own lstat calls
+                busy.append(1)
+                try:
+                    seen.append(os.path.realpath(os.fspath(p)))
+                except TypeError:
+                    pass
+                finally:
+                    busy.pop()
+
+            with mock.patch("builtins.open", lambda p, *a, **k: (rec(p), real["open"](p, *a, **k))[1]), \
+                    mock.patch("os.open", lambda p, *a, **k: (rec(p), real["os_open"](p, *a, **k))[1]), \
+                    mock.patch("os.stat", lambda p, *a, **k: (rec(p), real["stat"](p, *a, **k))[1]), \
+                    mock.patch("os.lstat", lambda p, *a, **k: (rec(p), real["lstat"](p, *a, **k))[1]):
+                calls = [lambda: m.autoupdate_env_off(), lambda: m.recent_folders(), lambda: m._settings_files(home),
+                         lambda: m.clean_own_skill({"skill": "s"}, cwd=home), lambda: m.claude_home_dir(home),
+                         lambda: m.claude_plugins_dir(home), lambda: m.installed_entries(home),
+                         lambda: m.installed_version(home), lambda: m.duplicate_connectors(home),
+                         lambda: m._dup_own_mark("x"), lambda: m.week_numbers(m.CLAUDE_DIR),
+                         lambda: m._autoupdate_files(), lambda: m.autoupdate_state(), lambda: m.est_setup(None, home),
+                         lambda: m.clear_connector_auth_mark(signed_in_now=True), lambda: m._tpc_projects_root(),
+                         lambda: m.setup_findings(home)]
+                for c in calls:
+                    try:
+                        c()
+                    except Exception:  # noqa: BLE001  (only what is opened matters here)
+                        pass
+            self.assertIn(os.path.realpath(os.path.join(ms, "settings.json")), seen)  # the config folder was read
+            self.assertEqual([p for p in seen if p in secrets_], [])
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
 
 if __name__ == "__main__":

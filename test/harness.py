@@ -48,7 +48,9 @@ for _k, _d in (("XDG_CONFIG_HOME", ".config"), ("XDG_DATA_HOME", ".local/share")
                ("XDG_CACHE_HOME", ".cache")):
     os.environ[_k] = os.path.join(FAKE_HOME, _d)
 os.environ["DATASTASH_CONFIG_DIR"] = CONF
-os.environ["CLAUDE_CONFIG_DIR"] = os.path.join(FAKE_HOME, ".claude")
+# XLI-645: the plugin reads CLAUDE_CONFIG_DIR (Claude Code's config folder) when set, so it is unset by default: Claude
+# Code's folder is then FAKE_HOME/.claude, under the throwaway folder; only a test that sets it on purpose sees it.
+os.environ.pop("CLAUDE_CONFIG_DIR", None)
 os.environ["DATASTASH_NO_NETWORK"] = "1"
 os.environ.pop("CLAUDE_CODE_ENTRYPOINT", None)
 os.environ.pop("DBUS_SESSION_BUS_ADDRESS", None)
@@ -104,6 +106,8 @@ def _guard_popen_init(self, args, *a, **k):
     if os.path.basename(str(argv0)).split()[0:1] == ["claude"]:
         raise _breach("a test started Claude Code itself")
     for name in ("HOME", "CLAUDE_CONFIG_DIR", "DATASTASH_CONFIG_DIR"):
+        if name == "CLAUDE_CONFIG_DIR" and name not in env:
+            continue  # XLI-645: unset means HOME/.claude, and HOME is checked here too
         if not _under_tmp(env.get(name)):
             raise _breach(f"a process started with {name} outside the throwaway folder")
     if env.get("DATASTASH_NO_NETWORK") != "1":
