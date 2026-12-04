@@ -3884,6 +3884,7 @@ def cmd_check(_args):
         emit(" ".join(warn + _no_agent_notices(project, me)) + tail)
         if fa is not None:  # XLI-576: the folder agent's own Setup row, in the background
             setup_row_kick(computer_agent(project), project)
+            dds_auto_kick(fa, project)  # XLI-635: its DDS implemented at its first session, in the background
         return 0
     s = agent["slug"]
     if not is_person(agent):
@@ -23463,7 +23464,8 @@ def signed_in_block(sid, name, here):
     if computer_cred():  # XLI-556: this folder's agent is datastash's folder agent; nothing registered or keyed here
         fk = folder_key(here) if isinstance(here, str) and here else None
         lines.append(SIGNED_IN_AGENT.format(agent=disp(os.path.basename(fk) or name) if fk else name))
-        return "\n".join(lines + [NEXT_SESSION_LINE] + onboard_lines(sid))
+        dds = dds_auto_at_sync(sid, here)  # XLI-635: the typed sync implements DDS for this folder's agent
+        return "\n".join(lines + ([dds] if dds else []) + [NEXT_SESSION_LINE] + onboard_lines(sid))
     line = login_install(name, here)
     if not _login_done(line):
         return "\n".join(lines + [line, NEXT_SESSION_LINE])
@@ -34690,6 +34692,8 @@ def cmd_dds(args):
         del rest[i:i + 2]
     if rest and rest[0] in ("implement", "summary"):
         return cmd_dds_implement(rest[0], args)  # XLI-503: the person's typed "datastash implement"
+    if rest and rest[0] == "auto":
+        return cmd_dds_auto(args)  # XLI-635: a folder agent's first session on the computer's sign-in (background)
     agent, here = _agent_here(args)
     if agent is None:
         try:  # XLI-556: on the computer's sign-in, this folder's agent is datastash's folder agent
@@ -35098,6 +35102,111 @@ def cmd_dds_implement(sub, args):
               "(keep its bold). Never show this list to the person."]
     print("\n".join(lines))
     return 0
+
+
+# ------------------------------------------------------------------ XLI-635 (owner 12-03)
+# "it should implement as part of dds sync": on the computer's sign-in, the person's typed dds sync (the emailed code
+# accepted) implements DDS for this folder's agent, by this fixed code, with no further typed step; a folder opened later
+# gets the same at its folder agent's first session (in the background). Each item not decided yet gets one fixed
+# decision, once: adopted; an item only the person can do that is not in use is declined with the fixed reason naming
+# what the person types (the 1.0.78 default). A1 to A4 are datastash's "adopted (required)" and never decided here; an
+# item already decided is never changed. Done once per folder agent and workbook (a mark on this computer), so a second
+# sync or a re-run sends nothing. Keyed agents are unchanged (their person-typed "dds implement" stays as it was).
+DDS_AUTO_LINE = "DDS: implemented for this agent."
+
+
+def _dds_auto_path(agent):
+    return os.path.join(STATE, f"dds-auto-{agent['slug']}.json")
+
+
+def dds_auto_marked(agent, workbook_id=None):
+    """True when this folder agent's DDS was implemented on this computer (for that workbook, when given)."""
+    got = read_json(_dds_auto_path(agent), {})
+    return isinstance(got, dict) and bool(got.get("workbook_id")) and (
+        workbook_id is None or got.get("workbook_id") == workbook_id)
+
+
+def _dds_auto_decision(iid, c, item):
+    """(decision, reason or None): the fixed decision of one item not decided yet."""
+    _id, _what, _kind, step, who = item
+    c = c if isinstance(c, dict) else {}
+    if _fold(_clean(c.get("who"), 40) or who or "") == "the person" and _clean(c.get("status"), 20) != "in use":
+        return "declined", _person_only_reason(_clean(c.get("fix"), 300) or step)
+    return "adopted", None
+
+
+def dds_auto_implement(agent, here):
+    """Implement DDS for a folder agent (with its workbook_id): "done" (now or before) or "no_key"; raises on a network
+    or server fault (nothing is marked then, so its next session tries again)."""
+    if not isinstance(agent.get("computer"), str) or is_person(agent):
+        return "no_key"
+    if dds_auto_marked(agent, agent["workbook_id"]):
+        return "done"
+    key = dds_key(agent)
+    if not key:
+        return "no_key"
+    if write_dds_rows(agent, here) != "written":
+        return "no_key"
+    rows = read_json(_dds_cache_path(agent), {}).get("rows") or {}
+    open_ids = _dds_undecided(rows)
+    if open_ids:
+        full = {it[0]: it for it in dds_items()}
+        out = dds_rows(agent, here, only=set(open_ids))
+        for r in out:
+            r["decision"], reason = _dds_auto_decision(r["item"], rows.get(r["item"]), full[r["item"]])
+            if reason:
+                r["reason"] = reason
+        is_err, body = mcp_tool(key, "ledger_rows_upsert", {"workbook_id": agent["workbook_id"], "tab": DDS_TAB,
+                                                            "key": DDS_TAB_KEY, "rows": out}, timeout=DDS_TIMEOUT)
+        if is_err:
+            raise ApiError(400, body if isinstance(body, dict) else {})
+        read_dds_rows(agent, key)
+    ensure_dirs()
+    write_private(_dds_auto_path(agent), json.dumps({"workbook_id": agent["workbook_id"], "at": int(time.time())}))
+    log(agent["slug"], f"dds auto: implemented ({len(open_ids)} decided)")
+    return "done"
+
+
+def dds_auto_at_sync(sid, here):
+    """The signed-in block's DDS line once the typed sync implemented this folder's agent, else None (no folder agent
+    here, or datastash could not be reached: its first session tries again)."""
+    try:
+        fa = folder_agent_here(here, {"sid": sid, "proc": None}) if isinstance(here, str) and here else None
+        if fa is None or is_person(fa):
+            return None
+        wb = computer_workbook(ComputerCall(here, sid))
+        if not wb:
+            return None
+        return DDS_AUTO_LINE if dds_auto_implement(dict(fa, workbook_id=wb, sid=sid), here) == "done" else None
+    except Exception as e:  # noqa: BLE001 — the sign-in stands whatever this hits
+        log("status", f"dds auto at sync: not done ({type(e).__name__})")
+        return None
+
+
+def cmd_dds_auto(args):
+    """`datastash dds auto [--folder F]`: dds_auto_implement for this folder's agent on the computer's sign-in. Silent;
+    nothing for a keyed agent, the person's main folder or a folder left off."""
+    _agent, here = _agent_here(args)
+    if not computer_cred():
+        return 0
+    try:
+        agent = dds_folder_agent(here)
+        if agent is not None:
+            dds_auto_implement(agent, here)
+    except (ApiError, urllib.error.URLError, httpclient.HTTPException, OSError, ValueError) as e:
+        log("status", f"dds auto: not done ({type(e).__name__})")  # not marked: the next session tries again
+    return 0
+
+
+def dds_auto_kick(agent, here):
+    """A folder agent's first session on this computer: implement DDS in the background, unless done already."""
+    if agent is None or is_person(agent) or not isinstance(agent.get("computer"), str) or dds_auto_marked(agent):
+        return
+    try:
+        spawn_detached([sys.executable, os.path.realpath(__file__), "dds", "auto", "--folder", here or ""],
+                       here if here and os.path.isdir(here) else HOME)
+    except OSError:
+        pass
 
 
 # --- who are you

@@ -43,3 +43,4 @@ test_xli521.py
 test_xli530.py
 test_command_table.py
 test_xli556.py
+test_xli635.py  # XLI-635: the typed dds sync implements DDS for the folder agent
