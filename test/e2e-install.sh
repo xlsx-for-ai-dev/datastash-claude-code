@@ -38,6 +38,9 @@
 #                    commit (the plugin still comes from GitHub at that tag). Used to prove the check fails on 1.0.1.
 #   E2E_FOLDERS      "home", "repo" or "home repo" (default).
 #   E2E_KEEP=1       keep the throwaway HOMEs (moved to ~/trash either way; this only prints where).
+#   E2E_CONFIG_DIR=.claude-ms   (XLI-645) Claude Code runs with CLAUDE_CONFIG_DIR=<HOME>/<this> (a second Claude Code
+#                    account on one computer): every step reads that folder, and a last step per folder passes only
+#                    when <HOME>/.claude was never made (the plugin wrote nothing to the default account's folder).
 # Nothing is printed from any credential; the throwaway HOMEs hold no login of any kind. Cleanup (pass or fail): the
 # tmux sessions end, any process still running from a throwaway HOME is stopped, and the HOMEs go to ~/trash.
 set -uo pipefail
@@ -47,6 +50,8 @@ TAG="${E2E_TAG:-}"
 FOLDERS="${E2E_FOLDERS:-home repo}"
 MARKETPLACE="xlsx-for-ai-dev/datastash-claude-code"
 CLAUDE_BIN="$(command -v claude || true)"
+CONFIG_SUB="${E2E_CONFIG_DIR:-}"  # XLI-645: Claude Code's config folder inside each HOME ("" = the default ~/.claude)
+[[ "$CONFIG_SUB" =~ ^[A-Za-z0-9._-]*$ && "$CONFIG_SUB" != .claude ]] || { echo "CAN'T RUN: E2E_CONFIG_DIR must be one plain folder name other than .claude"; exit 2; }
 REAL_HOME="$HOME"
 RUN="dse2e-$$"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ds-e2e-install.XXXXXX")"
@@ -100,11 +105,21 @@ wait_for() {  # wait_for <ERE> [seconds]: the pane shows it
 type_line() { tmux send-keys -t "$T" -l -- "$1"; sleep 1; tmux send-keys -t "$T" Enter; }
 show_tail() { screen | tail -n "${1:-12}" | sed 's/^/    | /'; }
 
+cfg_dir() {  # cfg_dir <HOME>: Claude Code's config folder in that HOME (XLI-645: E2E_CONFIG_DIR, else .claude)
+  printf '%s/%s' "$1" "${CONFIG_SUB:-.claude}"
+}
+cfg_env() {  # cfg_env <HOME>: the CLAUDE_CONFIG_DIR=... word for env, or nothing when E2E_CONFIG_DIR is not given
+  [[ -n "$CONFIG_SUB" ]] && printf 'CLAUDE_CONFIG_DIR=%s' "$(cfg_dir "$1")"
+}
+user_config() {  # user_config <HOME>: Claude Code's user file (.claude.json): in the config folder when one is given
+  if [[ -n "$CONFIG_SUB" ]]; then printf '%s/.claude.json' "$(cfg_dir "$1")"; else printf '%s/.claude.json' "$1"; fi
+}
+
 start_claude() {  # start_claude <HOME> <folder>: an interactive session, the folder trusted as a person does
   local h="$1" dir="$2"
   T="$RUN-$((++STARTS))"
   tmux new-session -d -s "$T" -x 200 -y 50 -c "$dir" \
-    "env -i PATH='$(dirname "$CLAUDE_BIN"):/usr/local/bin:/usr/bin:/bin' HOME='$h' USER=sam LOGNAME=sam TERM=xterm-256color LANG=C.UTF-8 '$CLAUDE_BIN'"
+    "env -i PATH='$(dirname "$CLAUDE_BIN"):/usr/local/bin:/usr/bin:/bin' HOME='$h' $(cfg_env "$h") USER=sam LOGNAME=sam TERM=xterm-256color LANG=C.UTF-8 '$CLAUDE_BIN'"
   if wait_for "trust this folder" 40; then
     tmux send-keys -t "$T" Down; sleep 0.5; tmux send-keys -t "$T" Enter
   fi
@@ -133,7 +148,8 @@ run_folder() {  # run_folder home|repo
   # name datastash keeps, so a user named that gets "person-2")
   mkdir -p "$h"
   # A brand-new computer, past Claude Code's first-run theme screen (the person picks a theme), with no Claude login.
-  printf '{"hasCompletedOnboarding": true, "theme": "dark"}\n' > "$h/.claude.json"
+  mkdir -p "$(dirname "$(user_config "$h")")"
+  printf '{"hasCompletedOnboarding": true, "theme": "dark"}\n' > "$(user_config "$h")"
   if [[ "$where" == repo ]]; then
     dir="$h/code/web-app"; want="web-app"
     mkdir -p "$dir" && git -C "$dir" init -q && git -C "$dir" -c user.name=Test -c user.email=test@example.invalid \
@@ -158,7 +174,7 @@ run_folder() {  # run_folder home|repo
 
   stop_claude
   start_claude "$h" "$dir" || { fail "$where step 3: claude did not start again"; show_tail; return; }
-  pass "$where step 3: claude restarted ($(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(*(e.get("version") for e in d["plugins"]["datastash@datastash"]))' "$h/.claude/plugins/installed_plugins.json" 2>/dev/null || echo '?'))"
+  pass "$where step 3: claude restarted ($(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(*(e.get("version") for e in d["plugins"]["datastash@datastash"]))' "$(cfg_dir "$h")/plugins/installed_plugins.json" 2>/dev/null || echo '?'))"
 
   type_line "/mcp"
   if ! wait_for "plugin:datastash:datastash" 30; then fail "$where step 4: /mcp does not list datastash"; show_tail; return; fi
@@ -225,8 +241,8 @@ check_install_hook() {  # step 5, the plugin's half: the typed /datastash:instal
   # Review 1 LOW (XLI-420): the agent name the plugin picks for this folder, as before 1.0.23 ("sam" in the home folder,
   # "web-app" in the repo), from the installed plugin's own name picker in this HOME and folder.
   local ds_script
-  ds_script="$(ls -d "$h"/.claude/plugins/cache/*/datastash/*/scripts/datastash 2>/dev/null | head -1)"
-  got="$( [[ -n "$ds_script" ]] && cd "$dir" && env -i PATH="$PATH" HOME="$h" USER=sam CLAUDE_PROJECT_DIR="$dir" \
+  ds_script="$(ls -d "$(cfg_dir "$h")"/plugins/cache/*/datastash/*/scripts/datastash 2>/dev/null | head -1)"
+  got="$( [[ -n "$ds_script" ]] && cd "$dir" && env -i PATH="$PATH" HOME="$h" $(cfg_env "$h") USER=sam CLAUDE_PROJECT_DIR="$dir" \
     python3 -I "$ds_script" auto-name 2>/dev/null | grep -m1 -E '^name: ' )"
   if [[ "$got" == "name: $want" ]]; then
     pass "$where step 5: the agent name picked here is \"$want\""
@@ -258,7 +274,7 @@ check_command_after_update() {  # step 7 (XLI-545): dds runs in a session that w
   old="$(dirname "$(dirname "$ds_script")")"
   next="$(python3 -I -c 'import sys; a=sys.argv[1].split("."); a[-1]=str(int(a[-1])+1); print(".".join(a))' "$(basename "$old")")"
   new="$(dirname "$old")/$next"
-  cp -a "$old" "$new" && python3 -I - "$h/.claude/plugins/installed_plugins.json" "$next" "$new" <<'PY'
+  cp -a "$old" "$new" && python3 -I - "$(cfg_dir "$h")/plugins/installed_plugins.json" "$next" "$new" <<'PY'
 import json, sys
 f, v, p = sys.argv[1:]
 d = json.load(open(f))
@@ -279,6 +295,13 @@ PY
     fi
     tmux send-keys -t "$T" Escape; sleep 1
   done
+  if [[ -n "$CONFIG_SUB" ]]; then  # XLI-645: the default account's folder was never made
+    if [[ -e "$h/.claude" || -e "$h/.claude.json" ]]; then
+      fail "$where step 8: CLAUDE_CONFIG_DIR=$CONFIG_SUB, but $(ls -d "$h/.claude" "$h/.claude.json" 2>/dev/null | sed "s|$h/||" | tr '\n' ' ')exists"
+    else
+      pass "$where step 8: CLAUDE_CONFIG_DIR=$CONFIG_SUB: everything is in it; no .claude or .claude.json in the HOME"
+    fi
+  fi
 }
 
 STARTS=0

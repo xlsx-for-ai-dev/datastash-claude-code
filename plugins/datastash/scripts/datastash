@@ -311,6 +311,28 @@ CHECK_WAIT_SECONDS = float(os.environ.get("DATASTASH_CHECK_WAIT_SECONDS", "6"))
 LOG_MAX_BYTES = 256 * 1024
 
 HOME = os.path.expanduser("~")
+
+
+def _claude_config_env():
+    """XLI-645: CLAUDE_CONFIG_DIR as Claude Code reads it (a second Claude Code account on one computer sets it), when
+    it is set, non-empty and absolute after ~ expansion; else None."""
+    d = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "")
+    return os.path.normpath(d) if d and os.path.isabs(d) else None
+
+
+def claude_config_dir():
+    """XLI-645: Claude Code's config folder (settings.json, plugins/, projects/, skills/, agents/), found the way Claude
+    Code finds it: $CLAUDE_CONFIG_DIR when set, else ~/.claude."""
+    return _claude_config_env() or os.path.join(HOME, ".claude")
+
+
+def claude_user_config():
+    """XLI-645: Claude Code's user MCP file: $CLAUDE_CONFIG_DIR/.claude.json when CLAUDE_CONFIG_DIR is set, else
+    ~/.claude.json."""
+    d = _claude_config_env()
+    return os.path.join(d, ".claude.json") if d else os.path.join(HOME, ".claude.json")
+
+
 CONF = os.environ.get("DATASTASH_CONFIG_DIR") or os.path.join(HOME, ".config", "datastash")
 # The person's own session ("datastash main"): a folder named "datastash main" in the home folder, made by the plugin
 # itself, so the person never picks a folder.
@@ -5143,7 +5165,7 @@ def _folder_wb_here(fa):
 HEARTBEAT = os.path.join(STATE, "hooks-heartbeat.json")  # the last hook run on this machine (event and time only)
 HEARTBEAT_FRESH_SECONDS = 60  # any hook this recent counts as this session's (the PreToolUse hook runs just before us)
 TOOL_HEARTBEAT_EVERY = 30  # the tool hooks refresh the heartbeat at most this often
-CLAUDE_DIR = os.path.join(HOME, ".claude")  # where Claude Code's settings.json lives (the plugin reads no Claude Code env path)
+CLAUDE_DIR = claude_config_dir()  # where Claude Code's settings.json lives ($CLAUDE_CONFIG_DIR, else ~/.claude; XLI-645)
 FIX_ASK = ("Datastash can fix this for you or give you instructions to fix it yourself. "
            "Would you like us to fix this?")
 WATCH_FALLBACK = "Until then, `datastash watch` under a Monitor still delivers messages."
@@ -5843,8 +5865,27 @@ def pick(run_root, claude_dir):
     return max(found)[1] if found else None
 
 
+def claude_dirs():
+    """XLI-645: Claude Code's config folders to look in: $CLAUDE_CONFIG_DIR when set (non-empty, absolute after ~
+    expansion), then ~/.claude."""
+    home = os.path.join(os.path.expanduser("~"), ".claude")
+    d = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "")
+    d = os.path.normpath(d) if d and os.path.isabs(d) else None
+    return [d, home] if d and d != home else [home]
+
+
+def find_root():
+    """The copy to run: DATASTASH_RUN_ROOT while whole, else the copy in $CLAUDE_CONFIG_DIR/plugins, else ~/.claude's."""
+    run_root = os.environ.get("DATASTASH_RUN_ROOT")
+    for d in claude_dirs():
+        root = pick(run_root, d)
+        if root is not None:
+            return root
+    return None
+
+
 def main():
-    root = pick(os.environ.get("DATASTASH_RUN_ROOT"), os.path.join(os.path.expanduser("~"), ".claude"))
+    root = find_root()
     if root is None:
         sys.stderr.write("datastash: the plugin is not installed on this computer. Type dds install in Claude Code.\n")
         return 127
@@ -6520,8 +6561,8 @@ def remove_copies(version, plugins, extras):
 
 def claude_home_dir(root=None):
     """XLI-500 review L2: Claude Code's own config folder, the one this copy was installed in (<config>/plugins/cache/
-    datastash/datastash/<v>, so a custom config folder counts too; the plugin reads no Claude Code env path), when that
-    folder has a settings.json; else ~/.claude."""
+    datastash/datastash/<v>, so a custom config folder counts too), when that folder has a settings.json; else
+    $CLAUDE_CONFIG_DIR when set, else ~/.claude (XLI-645)."""
     try:
         root = os.path.realpath(root or os.environ.get("CLAUDE_PLUGIN_ROOT") or PLUGIN_ROOT)
         if installed_from_marketplace(root):
@@ -6791,7 +6832,7 @@ NEW_SESSION_LINE = "Start a new session to use datastash {version}."
 
 
 def _claude_dirs():
-    """Claude Code's config folder: ~/.claude only (the plugin reads no Claude Code env path)."""
+    """Claude Code's config folder: $CLAUDE_CONFIG_DIR when set, else ~/.claude (XLI-645)."""
     return [CLAUDE_DIR]
 
 
@@ -9081,7 +9122,7 @@ _DS_CMD = r"(?:python3\s+)?(?:\"\$\{CLAUDE_PLUGIN_ROOT\}/(?:bin|scripts)/datasta
 MAIN_STEP_RE = re.compile(r"\s*(?:printf\s+'%s\\n'\s+'dsmk_[A-Za-z0-9_\-]{6,200}'\s*\|\s*" + _DS_CMD + r"\s+main\s+--key\s+-"
                           r"|" + _DS_CMD + r"\s+main(?:\s+--on|\s+--workbook\s+[0-9a-fA-F\-]{36})?"
                           r"|" + _DS_CMD + r"\s+login(?:\s+--check)?)\s*(?:2>&1)?\s*")  # XLI-278: the login carries no datastash content
-CLAUDE_USER_CONFIG = os.path.join(HOME, ".claude.json")  # Claude Code's user (and per-project) MCP servers
+CLAUDE_USER_CONFIG = claude_user_config()  # Claude Code's user (and per-project) MCP servers (XLI-645: in CLAUDE_CONFIG_DIR when set)
 FILE_TOOLS = ("Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Grep", "Glob")
 
 
@@ -12989,14 +13030,14 @@ def clean_tool_ok(inp, no_code=False):
 def clean_own_skill(ti, cwd=None):
     """1.0.18 (11-25: clean sessions blocked an agent's own rehydrate skill, and deadlocked against the gate that asked
     for it): the agent's own skills always run. Own = a plain skill name (no plugin: prefix, no path) with a SKILL.md
-    the person keeps in their own ~/.claude/skills or in this project's .claude/skills. A plugin's or an unknown skill stays refused (its !`command` lines run outside this hook)."""
+    the person keeps in their own ~/.claude/skills (CLAUDE_CONFIG_DIR's skills when set) or in this project's .claude/skills. A plugin's or an unknown skill stays refused (its !`command` lines run outside this hook)."""
     name = ti.get("skill") if isinstance(ti, dict) else None
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", name.strip().lstrip("/")):
         return False
     name = name.strip().lstrip("/")
     if ".." in name:
         return False
-    roots = [os.path.join(HOME, ".claude")]
+    roots = [claude_config_dir()]
     for proj in (os.environ.get("CLAUDE_PROJECT_DIR"), cwd):
         if isinstance(proj, str) and proj:
             roots.append(os.path.join(proj, ".claude"))
@@ -20417,7 +20458,8 @@ def autoupdate_env_off():
 
 def claude_plugins_dir(root=None):
     """Claude Code's plugins folder: the one this copy was installed in (<plugins>/cache/datastash/datastash/<v>), else
-    CLAUDE_CODE_PLUGIN_CACHE_DIR, else ~/.claude/plugins."""
+    CLAUDE_CODE_PLUGIN_CACHE_DIR, else the plugins folder in Claude Code's config folder ($CLAUDE_CONFIG_DIR, else
+    ~/.claude; XLI-645)."""
     root = os.path.realpath(root or os.environ.get("CLAUDE_PLUGIN_ROOT") or PLUGIN_ROOT)
     if installed_from_marketplace(root):
         return os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(root))))
@@ -35513,7 +35555,7 @@ SPAWN_TOOLS = ("Agent", "Task")
 JOB_PATH = "/api/v1/agent/job"
 TEAM_TAB = "Team"
 SKILLS_MCP_PATH = "/skills/mcp"
-SKILLS_DIR = os.path.join(HOME, ".claude", "skills")
+SKILLS_DIR = os.path.join(claude_config_dir(), "skills")
 SKILLS_SYNC_PATH = os.path.join(CONF, "skills-sync.json")
 SKILLS_SYNC_EVERY = 600  # pacing only: a burst of session starts runs one sync
 SKILL_BUILT_IN_OWNER = "skillstash (built in)"
