@@ -90,6 +90,9 @@
 # Exit 0 PASS, 1 FAIL (the summary names the first failing step), 2 can't run here.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
+# XLI-669 fix 2: every direct call of the plugin runs through e2e_fresh.py, as a person's own terminal (no Claude Code
+# process above it, even when this e2e runs under an agent's Claude Code); it must be able to do that here
+python3 -I "$HERE/e2e_fresh.py" true || { echo "CAN'T RUN: the e2e calls can't be run without a Claude Code process above them"; exit 2; }
 REPO="$(cd "$HERE/.." && pwd)"
 MARKET="xlsx-for-ai-dev/datastash-claude-code"
 CLAUDE_BIN="$(command -v claude || true)"
@@ -341,7 +344,7 @@ codes_asked() { ls "$1"/.config/datastash/state/email-code-*.json 2>/dev/null | 
 ds() {  # ds <id> ARGS...: the installed plugin's datastash command, as that computer's agent session runs it
   local id="$1" h d u c; shift
   eval "h=\$H_$id d=\$D_$id u=\$U_$id c=\$C_$id"
-  (cd "$d" && env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$h" USER="$u" DATASTASH_DEVICE_NAME="$c" CLAUDE_PROJECT_DIR="$d" python3 "$(installed "$h" path)/scripts/datastash" "$@")
+  (cd "$d" && python3 -I "$HERE/e2e_fresh.py" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$h" USER="$u" DATASTASH_DEVICE_NAME="$c" CLAUDE_PROJECT_DIR="$d" python3 "$(installed "$h" path)/scripts/datastash" "$@")
 }
 agents_here() { ls "$1"/.config/datastash/ 2>/dev/null | sed -n 's/^agent-\(.*\)\.key$/\1/p' | tr '\n' ' '; }
 workbook_of() {  # workbook_of <id>: the folder agent's workbook: ledger_workbook_list's agent_workbook, as the plugin's own
@@ -350,7 +353,7 @@ workbook_of() {  # workbook_of <id>: the folder agent's workbook: ledger_workboo
 }
 ds_py() {  # ds_py <id> <python expression over m>: a value from that computer's installed plugin, with its HOME
   local id="$1" h d u c; eval "h=\$H_$id d=\$D_$id u=\$U_$id c=\$C_$id"
-  (cd "$d" && env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$h" USER="$u" DATASTASH_DEVICE_NAME="$c" CLAUDE_PROJECT_DIR="$d" \
+  (cd "$d" && python3 -I "$HERE/e2e_fresh.py" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$h" USER="$u" DATASTASH_DEVICE_NAME="$c" CLAUDE_PROJECT_DIR="$d" \
     python3 -I - "$(installed "$h" path)/scripts/datastash" "$2" <<'PY'
 import importlib.machinery, importlib.util, sys
 loader = importlib.machinery.SourceFileLoader("dsm", sys.argv[1])

@@ -15,6 +15,9 @@
 # Exit 0 PASS, 1 FAIL, 2 can't run. Cleanup: tmux session ends, the throwaway HOME goes to ~/trash.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
+# XLI-669 fix 2: every direct call of the plugin runs through e2e_fresh.py, as a person's own terminal (no Claude Code
+# process above it, even when this e2e runs under an agent's Claude Code); it must be able to do that here
+python3 -I "$HERE/e2e_fresh.py" true || { echo "CAN'T RUN: the e2e calls can't be run without a Claude Code process above them"; exit 2; }
 REPO="$(cd "$HERE/.." && pwd)"
 CLAUDE_BIN="$(command -v claude || true)"
 CLAUDE_ENV="${E2E_CLAUDE_ENV:-/home/xpm/handover/claude-e2e.env}"
@@ -108,7 +111,7 @@ wait_until() { local end=$(( $(date +%s) + $2 )); while (( $(date +%s) < end ));
 idle() { local i q=0; for ((i = 0; i < ${1:-600}; i++)); do
   if tmux capture-pane -t "$T" -p | grep -qE "esc to interrupt"; then q=0; else q=$((q + 1)); fi; ((q >= 6)) && return 0; sleep 1; done; return 1; }
 ds() { local bin; bin="$(find "$h/.claude/plugins" -path '*/scripts/datastash' -type f 2>/dev/null | head -n 1)"
-  (cd "$dir" && env -i "${BASE_ENV[@]}" CLAUDE_PROJECT_DIR="$dir" python3 -I "$bin" "$@"); }
+  (cd "$dir" && python3 -I "$HERE/e2e_fresh.py" env -i "${BASE_ENV[@]}" CLAUDE_PROJECT_DIR="$dir" python3 -I "$bin" "$@"); }
 selftest_code() {
   python3 -I - "$SECRET_FILE" "$ACCOUNT" <<'PY'
 import json, sys, time, urllib.request

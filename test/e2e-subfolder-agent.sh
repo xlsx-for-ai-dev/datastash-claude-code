@@ -27,6 +27,9 @@
 # sessions end, the throwaway HOME goes to ~/trash.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
+# XLI-669 fix 2: every direct call of the plugin runs through e2e_fresh.py, as a person's own terminal (no Claude Code
+# process above it, even when this e2e runs under an agent's Claude Code); it must be able to do that here
+python3 -I "$HERE/e2e_fresh.py" true || { echo "CAN'T RUN: the e2e calls can't be run without a Claude Code process above them"; exit 2; }
 REPO="$(cd "$HERE/.." && pwd)"
 CLAUDE_BIN="$(command -v claude || true)"
 CLAUDE_ENV="${E2E_CLAUDE_ENV:-/home/xpm/handover/claude-e2e.env}"
@@ -171,11 +174,11 @@ sign_in_again() {  # sign_in_again <label>: XLI-530 item 1: the same email typed
 PLUGIN="$CAT/plugins/datastash/scripts/datastash"
 dsx() {  # dsx <folder> ARGS...: the plugin's datastash command, run in that folder on this throwaway HOME
   local d="$1"; shift
-  (cd "$d" && timeout 120 env -i PATH="$CLEAN_PATH" HOME="$H" USER="$LOGIN" LOGNAME="$LOGIN" DATASTASH_CONFIG_DIR="$DS" \
+  (cd "$d" && python3 -I "$HERE/e2e_fresh.py" timeout 120 env -i PATH="$CLEAN_PATH" HOME="$H" USER="$LOGIN" LOGNAME="$LOGIN" DATASTASH_CONFIG_DIR="$DS" \
     CLAUDE_PROJECT_DIR="$d" python3 "$PLUGIN" "$@" 2>&1)
 }
 dspy() {  # dspy <folder> <python expression over m>: a value from the plugin's own code, in that folder on this HOME
-  (cd "$1" && timeout 60 env -i PATH="$CLEAN_PATH" HOME="$H" USER="$LOGIN" LOGNAME="$LOGIN" DATASTASH_CONFIG_DIR="$DS" \
+  (cd "$1" && python3 -I "$HERE/e2e_fresh.py" timeout 60 env -i PATH="$CLEAN_PATH" HOME="$H" USER="$LOGIN" LOGNAME="$LOGIN" DATASTASH_CONFIG_DIR="$DS" \
     CLAUDE_PROJECT_DIR="$1" python3 -I - "$PLUGIN" "$2" 2>/dev/null <<'PY'
 import importlib.machinery, importlib.util, sys
 loader = importlib.machinery.SourceFileLoader("dsm", sys.argv[1])
