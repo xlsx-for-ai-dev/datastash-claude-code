@@ -1135,6 +1135,21 @@ class ComputerCall:
         return "ComputerCall()"
 
 
+class FolderCall(ComputerCall):
+    """XLI-612: a kept write of a folder agent, sent later on the computer's sign-in naming only its folder (DDS-Folder),
+    so it goes out as that same folder agent whatever session sends it (no session header: a later session is never it)."""
+
+    def __init__(self, folder):  # noqa: super is not called: the folder was worked out when the write was kept
+        self.headers = {FOLDER_HEADER: folder_header_value(folder)}
+
+
+def kept_folder(call):
+    """XLI-612: the folder a computer-sign-in call names (its DDS-Folder, decoded), or None (the person's own call, a
+    call with no folder): only a folder agent's write is kept for later on the computer's sign-in."""
+    v = getattr(call, "headers", {}).get(FOLDER_HEADER) if isinstance(call, ComputerCall) else None
+    return urllib.parse.unquote(v) if isinstance(v, str) and v else None
+
+
 class SessionCall(ComputerCall):
     """XLI-579: a call on the computer's sign-in that names only its session (DDS-Session), never a folder: the dds main
     mark and its end."""
@@ -1390,8 +1405,10 @@ def computer_listen(inp, project, me, printer=None):
         if parent is not None and not _parent_alive(parent):
             return 0
         lock = _take_listener_lock(s, sid)
+    stop = threading.Event()
     try:
         log(s, f"listen: computer sign-in, session={sid[:8]}")
+        start_outbox_sender(agent, {"key": True}, stop)  # XLI-612: the kept writes go out once datastash answers
         backoff = BACKOFF_START
         wait = 0
         while True:
@@ -1443,6 +1460,7 @@ def computer_listen(inp, project, me, printer=None):
                     return 2
             wait = COMPUTER_LISTEN_WAIT
     finally:
+        stop.set()
         os.close(lock)
 
 
@@ -3854,8 +3872,17 @@ def cmd_check(_args):
             warn = warn + [setup or (f'{LINK_NOTE}: this session is not a datastash agent yet. To set it up, the person '
                                      "types /datastash:install in this session (the plugin does it); never register an "
                                      "agent or get a key yourself.")]
+        fa = folder_agent_here(project, me)
+        if fa is not None:
+            try:  # XLI-612: this folder agent's writes kept while datastash could not be reached go out now, in order
+                kept = len(outbox_entries(fa["slug"]))
+                outbox_kick(fa["slug"], project)
+                if kept:
+                    waiting["line"] = " ".join(x for x in (waiting.get("line"), outbox_waiting_line(disp(fa["name"]), kept)) if x)
+            except Exception:  # noqa: BLE001 — the session start goes on whatever this hits
+                pass
         emit(" ".join(warn + _no_agent_notices(project, me)) + tail)
-        if folder_agent_here(project, me) is not None:  # XLI-576: the folder agent's own Setup row, in the background
+        if fa is not None:  # XLI-576: the folder agent's own Setup row, in the background
             setup_row_kick(computer_agent(project), project)
         return 0
     s = agent["slug"]
@@ -7878,9 +7905,10 @@ def outbox_entries(s):
     return sorted(n for n in names if re.fullmatch(r"\d{16}\.json", n))
 
 
-def outbox_put(s, method, path, body, why, accept=None):
+def outbox_put(s, method, path, body, why, accept=None, folder=None):
     """Keep one write at the end of the line (fsynced before this returns). Answers its place (1 = next to go out).
-    accept: the Accept header it is sent with, when not the REST door's (the plugin's own chat save on /mcp)."""
+    accept: the Accept header it is sent with, when not the REST door's (the plugin's own chat save on /mcp).
+    folder (XLI-612): a folder agent's write on the computer's sign-in: sent later as that folder (no key kept)."""
     ensure_dirs()
     d = outbox_dir(s)
     os.makedirs(d, mode=0o700, exist_ok=True)
@@ -7894,6 +7922,8 @@ def outbox_put(s, method, path, body, why, accept=None):
         rec = {"method": method, "path": path, "body": body, "kept_at": time.time(), "why": why}
         if accept:
             rec["accept"] = accept
+        if folder:
+            rec["folder"] = folder
         write_private(os.path.join(d, f"{n:016d}.json"), json.dumps(rec))
     log(_outbox_slug(s), f"outbox: kept {method} {path.split('?', 1)[0]} ({why}); {len(have) + 1} waiting")
     return len(have) + 1, n
@@ -7952,9 +7982,13 @@ def outbox_send(s, want=None):
                 log(_outbox_slug(s), f"outbox: kept write {name} unreadable; set aside")
                 _set_aside(path)
                 continue
-            key = read_key(s)
+            folder = rec.get("folder") if isinstance(rec.get("folder"), str) and rec.get("folder") else None
+            if folder is not None:  # XLI-612: a folder agent's write goes out as that folder, on the computer's sign-in
+                key = FolderCall(folder) if computer_cred() else None
+            else:
+                key = read_key(s)
             if key is None:
-                res["why"] = "no usable key now"
+                res["why"] = "no usable key now" if folder is None else "this computer is not signed in now"
                 break
             try:
                 status, _ct, text = http(rec["method"], rec["path"], key=key, body=rec.get("body"), timeout=30,
@@ -7963,7 +7997,7 @@ def outbox_send(s, want=None):
                 why = unreachable(e)
                 if why is not None or e.status in (401, 403, 410, 429):
                     res["why"] = why or f"HTTP {e.status}"
-                    if e.status == 401:
+                    if e.status == 401 and folder is None:
                         _mark_refused(s)  # XLI-516: the next hook asks for a new key by itself
                     break  # kept, in its place: sent again later (a new key or a quiet minute fixes these; a 410 is the
                     # removed agent's own cleanup, which drops its line with it)
@@ -8034,7 +8068,7 @@ def start_outbox_sender(agent, live, stop=None):
     return t
 
 
-def outbox_call(s, key, method, path, body):
+def outbox_call(s, key, method, path, body, folder=None):
     """One write as the caller, kept when datastash can't be reached. Prints the answer framed as data (or the saved line)
     and answers the exit code. A write behind kept ones waits its turn: it joins the end of the line, and the line is
     sent now if datastash answers."""
@@ -8043,7 +8077,7 @@ def outbox_call(s, key, method, path, body):
     body = replay_safe(path, body)
     if outbox_entries(s):
         try:
-            _place, n = outbox_put(s, method, path, body, "behind kept writes")
+            _place, n = outbox_put(s, method, path, body, "behind kept writes", folder=folder)
         except OSError as e:
             die(f"datastash can't be reached and this write could not be kept on this computer ({type(e).__name__})")
         r = outbox_send(s, want={n})
@@ -8067,7 +8101,7 @@ def outbox_call(s, key, method, path, body):
     except (urllib.error.URLError, httpclient.HTTPException, OSError) as e:
         why = unreachable(e)
     try:
-        place, _n = outbox_put(s, method, path, body, why)
+        place, _n = outbox_put(s, method, path, body, why, folder=folder)
     except OSError as e:
         die(f"datastash can't be reached ({why}) and this write could not be kept on this computer ({type(e).__name__})")
     print(f"{OUTBOX_SAVED} (datastash cannot be reached right now: {why}; kept on this computer"
@@ -8118,7 +8152,11 @@ def cmd_api(args):
     _no_agent_in_main(me, "uses an agent key (the person uses the datastash connector here)")
     if computer_cred():  # XLI-556: this folder's agent, worked out by datastash from the computer's sign-in and folder
         mark_agent_use(me, "api")
-        return plain_call(method, path, ComputerCall(here, me["sid"]), body)
+        call = ComputerCall(here, me["sid"])
+        folder = kept_folder(call)
+        if folder is not None and outbox_keeps(method, path, body):  # XLI-612: kept as this folder's agent, sent once later
+            return outbox_call(computer_agent(here)["slug"], call, method, path, body, folder=folder)
+        return plain_call(method, path, call, body)
     agent = agent_for(here, me=me)
     if agent is None:
         die("no agent is linked to this folder (datastash link NAME --workbook ID, or set DATASTASH_AGENT)")

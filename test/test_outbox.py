@@ -96,11 +96,18 @@ class Base(unittest.TestCase):
         os.environ["CLAUDE_PROJECT_DIR"] = self.folder
         self.addCleanup(self.clear_outbox)
 
+    def ob(self):
+        """XLI-612: the outbox this test's agent writes to: the folder agent's on the computer sign-in, else the keyed
+        agent's."""
+        fa = getattr(self, "folder_agent", None)
+        return fa["slug"] if fa else SLUG
+
     def clear_outbox(self):
-        d = ds.outbox_dir(SLUG)
-        for n in (os.listdir(d) if os.path.isdir(d) else []):
-            os.unlink(os.path.join(d, n))  # test code clearing its own throwaway folder
-        ds._drop(ds._outbox_refused_path(SLUG))
+        for s in {SLUG, self.ob()}:
+            d = ds.outbox_dir(s)
+            for n in (os.listdir(d) if os.path.isdir(d) else []):
+                os.unlink(os.path.join(d, n))  # test code clearing its own throwaway folder
+            ds._drop(ds._outbox_refused_path(s))
 
     def tearDown(self):
         for k, v in self.saved.items():
@@ -124,15 +131,13 @@ class Base(unittest.TestCase):
         return self.api("POST", "/api/v1/agent/inbox", {"workbook_id": WB, "to": to, "message": text})
 
     def kept(self):
-        return len(ds.outbox_entries(SLUG))
+        return len(ds.outbox_entries(self.ob()))
 
 
 class DownThenUp(MovedOnComputer, Base):
     COMPUTER = {"name": SLUG, "wb": WB, "drop_keyed": SLUG}
-    ON_COMPUTER = (  # XLI-584: on the computer sign-in fixture
+    ON_COMPUTER = (  # XLI-584: on the computer sign-in fixture; XLI-612: the outbox ones too (were KEPT_C)
         "test_a_write_datastash_refuses_is_answered_as_before_never_kept",
-    )
-    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
         "test_a_key_or_busy_answer_on_resend_keeps_the_write_in_its_place",
         "test_a_new_write_while_kept_ones_wait_joins_the_end_of_the_line",
         "test_every_way_of_not_reaching_datastash_is_kept",
@@ -159,7 +164,7 @@ class DownThenUp(MovedOnComputer, Base):
         keys = [b["idempotency_key"] for _p, b in self.fake.applied]
         self.assertEqual(len(set(keys)), 6)
         self.assertTrue(all(k.startswith("dso_") for k in keys))
-        self.assertEqual(ds.outbox_send(SLUG)["sent"], 0)  # nothing left, nothing sent twice
+        self.assertEqual(ds.outbox_send(self.ob())["sent"], 0)  # nothing left, nothing sent twice
         self.assertEqual(len(self.fake.applied), 6)
 
     def test_every_way_of_not_reaching_datastash_is_kept(self):
@@ -173,7 +178,7 @@ class DownThenUp(MovedOnComputer, Base):
             self.assertIn(ds.OUTBOX_SAVED, out, type(e).__name__)
         self.assertEqual(self.kept(), 8)
         self.fake.down = None
-        self.assertEqual(ds.outbox_send(SLUG)["sent"], 8)
+        self.assertEqual(ds.outbox_send(self.ob())["sent"], 8)
         self.assertEqual(len(self.fake.applied), 8)
 
     def test_a_write_datastash_refuses_is_answered_as_before_never_kept(self):
@@ -192,7 +197,7 @@ class DownThenUp(MovedOnComputer, Base):
             ds.outbox_put(SLUG, "POST", "/api/v1/agent/inbox", ds.replay_safe("/api/v1/agent/inbox", {"workbook_id": WB, "message": f"n{i}"}), "test")
         self.assertEqual(self.kept(), 300)
         self.fake.down = None
-        r = ds.outbox_send(SLUG)
+        r = ds.outbox_send(self.ob())
         self.assertEqual((r["sent"], r["left"]), (300, 0))
         self.assertEqual(self.fake.texts(), [f"n{i}" for i in range(300)])
 
@@ -218,10 +223,10 @@ class DownThenUp(MovedOnComputer, Base):
                 raise ds.ApiError(503, {})
             return real(method, path, **kw)
         ds.http = flaky
-        r = ds.outbox_send(SLUG)
+        r = ds.outbox_send(self.ob())
         self.assertEqual((r["sent"], r["left"]), (1, 2))
         ds.http = real
-        ds.outbox_send(SLUG)
+        ds.outbox_send(self.ob())
         self.assertEqual(self.fake.texts(), ["a", "b", "c"])
 
     def test_a_key_or_busy_answer_on_resend_keeps_the_write_in_its_place(self):
@@ -229,14 +234,15 @@ class DownThenUp(MovedOnComputer, Base):
         self.send("a")
         for st in (401, 403, 410, 429):  # 1.0.15: a 410 (agent removed) too: its own cleanup drops the line
             self.fake.down = ds.ApiError(st, {})
-            self.assertEqual(ds.outbox_send(SLUG)["left"], 1, st)
+            self.assertEqual(ds.outbox_send(self.ob())["left"], 1, st)
         self.fake.down = None
-        ds.outbox_send(SLUG)
+        ds.outbox_send(self.ob())
         self.assertEqual(self.fake.texts(), ["a"])
 
 
 class Replay(MovedOnComputer, Base):
-    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+    COMPUTER = {"name": SLUG, "wb": WB, "drop_keyed": SLUG}
+    ON_COMPUTER = (  # XLI-612: moved off KEPT_C (the folder agent's outbox)
         "test_a_crash_mid_send_resends_with_the_same_key_and_makes_no_second_copy",
         "test_a_duplicate_key_datastash_refuses_leaves_the_line_and_is_said_once",
         "test_a_process_killed_after_the_answer_before_the_line_moved_on_sends_once",
@@ -250,10 +256,10 @@ class Replay(MovedOnComputer, Base):
         self.fake.down = None
         self.fake.calls = []
         self.fake.after_apply = ConnectionResetError(104, "reset after datastash applied it")
-        r = ds.outbox_send(SLUG)
+        r = ds.outbox_send(self.ob())
         self.assertEqual((r["sent"], r["left"]), (0, 2))  # the answer never came: kept in its place
         self.assertEqual(len(self.fake.applied), 1)
-        r = ds.outbox_send(SLUG)
+        r = ds.outbox_send(self.ob())
         self.assertEqual((r["sent"], r["left"]), (2, 0))
         self.assertEqual(self.fake.texts(), ["only once", "after it"])
         first = [c for c in self.fake.calls if c[2] and c[2].get("message") == "only once"]
@@ -271,11 +277,11 @@ class Replay(MovedOnComputer, Base):
         ds._drop = killed
         try:
             with self.assertRaises(SystemExit):
-                ds.outbox_send(SLUG)
+                ds.outbox_send(self.ob())
         finally:
             ds._drop = real_drop
         self.assertEqual(self.kept(), 1)
-        ds.outbox_send(SLUG)
+        ds.outbox_send(self.ob())
         self.assertEqual(self.kept(), 0)
         self.assertEqual(self.fake.texts(), ["killed mid-send"])  # the resend was answered replayed: one copy
 
@@ -285,7 +291,7 @@ class Replay(MovedOnComputer, Base):
         self.assertEqual(code, 0)
         self.assertIn(ds.OUTBOX_SAVED, out)
         sent_key = self.fake.calls[-1][2]["idempotency_key"]
-        ds.outbox_send(SLUG)
+        ds.outbox_send(self.ob())
         self.assertEqual(self.fake.texts(), ["slow answer"])
         self.assertEqual(self.fake.calls[-1][2]["idempotency_key"], sent_key)
 
@@ -293,11 +299,11 @@ class Replay(MovedOnComputer, Base):
         self.fake.down = ds.urllib.error.URLError("down")
         self.send("mine", to="A")
         self.send("next", to="B")
-        with open(os.path.join(ds.outbox_dir(SLUG), ds.outbox_entries(SLUG)[0])) as f:
+        with open(os.path.join(ds.outbox_dir(self.ob()), ds.outbox_entries(self.ob())[0])) as f:
             key = json.load(f)["body"]["idempotency_key"]
         self.fake.taken.add(key)
         self.fake.down = None
-        r = ds.outbox_send(SLUG)
+        r = ds.outbox_send(self.ob())
         self.assertEqual((r["sent"], r["left"]), (2, 0))  # refused: out of the line; the next one still goes
         self.assertEqual(self.fake.texts(), ["next"])
         code, _out, err = self.send("later")
@@ -321,7 +327,8 @@ class Replay(MovedOnComputer, Base):
 
 
 class TwoSenders(MovedOnComputer, Base):
-    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+    COMPUTER = {"name": SLUG, "wb": WB, "drop_keyed": SLUG}
+    ON_COMPUTER = (  # XLI-612: moved off KEPT_C (the folder agent's outbox)
         "test_a_sender_in_another_process_holds_the_line",
         "test_two_sessions_sending_one_outbox_at_once_send_each_write_once",
     )
@@ -338,7 +345,7 @@ class TwoSenders(MovedOnComputer, Base):
 
         def sender():
             go.wait()
-            results.append(ds.outbox_send(SLUG))
+            results.append(ds.outbox_send(self.ob()))
         ts = [threading.Thread(target=sender) for _ in range(4)]
         for t in ts:
             t.start()
@@ -355,7 +362,7 @@ class TwoSenders(MovedOnComputer, Base):
         self.fake.down = ds.urllib.error.URLError("down")
         self.send("held")
         self.fake.down = None
-        lock = ds._outbox_lock_path(SLUG, "send")
+        lock = ds._outbox_lock_path(self.ob(), "send")
         holder = subprocess.Popen([sys.executable, "-I", "-c",
                                    "import fcntl,os,sys,time\nfd=os.open(sys.argv[1],os.O_WRONLY|os.O_CREAT,0o600)\n"
                                    "fcntl.flock(fd,fcntl.LOCK_EX)\nprint('held',flush=True)\ntime.sleep(30)", lock],
@@ -363,7 +370,7 @@ class TwoSenders(MovedOnComputer, Base):
         self.addCleanup(holder.stdout.close)
         try:
             self.assertEqual(holder.stdout.readline().strip(), "held")
-            r = ds.outbox_send(SLUG)
+            r = ds.outbox_send(self.ob())
             self.assertTrue(r["busy"])
             self.assertEqual((r["sent"], self.fake.applied), (0, []))
             code, out, _err = self.send("behind it")
@@ -372,15 +379,18 @@ class TwoSenders(MovedOnComputer, Base):
         finally:
             holder.kill()
             holder.wait()
-        ds.outbox_send(SLUG)
+        ds.outbox_send(self.ob())
         self.assertEqual(self.fake.texts(), ["held", "behind it"])
 
 
 class Background(MovedOnComputer, Base):
-    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+    COMPUTER = {"name": SLUG, "wb": WB, "drop_keyed": SLUG}
+    ON_COMPUTER = (  # XLI-612: moved off KEPT_C (the folder agent's outbox)
         "test_session_start_kicks_one_background_send_and_says_so",
-        "test_status_counts_the_kept_writes",
         "test_the_listener_sends_the_kept_writes_by_itself",
+    )
+    KEPT_C = (  # XLI-584 class (c): `datastash status` lists keyed agents only (not the outbox; XLI-613's list)
+        "test_status_counts_the_kept_writes",
     )
 
     def test_the_listener_sends_the_kept_writes_by_itself(self):
@@ -392,7 +402,7 @@ class Background(MovedOnComputer, Base):
         stop = threading.Event()
         live = {"key": None}
         try:
-            t = ds.start_outbox_sender({"slug": SLUG}, live, stop)
+            t = ds.start_outbox_sender({"slug": self.ob()}, live, stop)
             time.sleep(0.3)
             self.assertEqual(self.fake.applied, [])  # parked (no live key): nothing goes
             live["key"] = KEY
@@ -407,16 +417,16 @@ class Background(MovedOnComputer, Base):
         self.assertEqual(self.fake.texts(), ["from the background"])
 
     def test_session_start_kicks_one_background_send_and_says_so(self):
-        ds.outbox_kick(SLUG, self.folder)
+        ds.outbox_kick(self.ob(), self.folder)
         self.assertEqual(self.spawned, [])  # nothing kept: nothing started
         self.fake.down = ds.urllib.error.URLError("down")
         self.send("kept")
-        ds.outbox_kick(SLUG, self.folder)
+        ds.outbox_kick(self.ob(), self.folder)
         self.assertEqual(len(self.spawned), 1)
         argv = self.spawned[0][0]
-        self.assertEqual(argv[-2:], ["outbox-send", SLUG])
+        self.assertEqual(argv[-2:], ["outbox-send", self.ob()])
         self.fake.down = None
-        self.assertEqual(ds.cmd_outbox_send([SLUG]), 0)
+        self.assertEqual(ds.cmd_outbox_send([self.ob()]), 0)
         self.assertEqual(self.fake.texts(), ["kept"])
         self.assertEqual(ds.cmd_outbox_send(["../x"]), 1)
 
@@ -464,15 +474,16 @@ class Reads(MovedOnComputer, Base):
 
 
 class Guarded(MovedOnComputer, Base):
-    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
+    COMPUTER = {"name": SLUG, "wb": WB, "drop_keyed": SLUG}
+    ON_COMPUTER = (  # XLI-612: moved off KEPT_C (the folder agent's outbox)
         "test_the_outbox_is_in_the_guarded_folder",
     )
 
     def test_the_outbox_is_in_the_guarded_folder(self):
         self.fake.down = ds.urllib.error.URLError("down")
         self.send("private words")
-        d = ds.outbox_dir(SLUG)
-        f = os.path.join(d, ds.outbox_entries(SLUG)[0])
+        d = ds.outbox_dir(self.ob())
+        f = os.path.join(d, ds.outbox_entries(self.ob())[0])
         self.assertEqual(oct(os.stat(d).st_mode & 0o777), "0o700")
         self.assertEqual(oct(os.stat(f).st_mode & 0o777), "0o600")
         for ti in ({"tool_name": "Read", "tool_input": {"file_path": f}},
@@ -480,6 +491,48 @@ class Guarded(MovedOnComputer, Base):
                    {"tool_name": "Bash", "tool_input": {"command": f"ls {d}"}}):
             out = ds.key_path_deny(dict(ti, session_id="sess-outbox", hook_event_name="PreToolUse", cwd=self.folder))
             self.assertEqual(((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision"), "deny", ti)
+
+
+class FolderAgentOffline(MovedOnComputer, Base):
+    """XLI-612: a folder agent on the computer's sign-in: a write made while datastash can't be reached is kept, and
+    once datastash answers it is sent once, as that same folder agent (the sign-in plus its folder), never as another."""
+    COMPUTER = {"name": SLUG, "wb": WB, "drop_keyed": SLUG}
+    ON_COMPUTER = ("test_an_offline_write_is_queued_then_sent_once_as_the_same_folder_agent",)
+
+    def test_an_offline_write_is_queued_then_sent_once_as_the_same_folder_agent(self):
+        creds = []
+        real = self.fake.http
+
+        def seen(method, path, key=None, **kw):
+            creds.append((method, path, key))
+            return real(method, path, key=key, **kw)
+        ds.http = seen
+        folder = ds.folder_key(self.folder)
+        want = {ds.FOLDER_HEADER: ds.folder_header_value(folder)}
+        self.fake.down = ds.urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
+        row = {"workbook_id": WB, "tab": "Leads", "row": {"name": "kept offline"}}
+        code, out, err = self.api("POST", "/api/v1/agent/rows", row)
+        self.assertEqual(code, 0, err)
+        self.assertIn(ds.OUTBOX_SAVED, out)  # told it is kept and sent later, never that it is saved at datastash
+        self.assertNotIn("<<datastash-data", out)
+        self.assertEqual((self.kept(), self.fake.applied), (1, []))
+        self.assertEqual(len(ds.outbox_entries(SLUG)), 0)  # never in a keyed agent's line
+        with open(os.path.join(ds.outbox_dir(self.ob()), ds.outbox_entries(self.ob())[0])) as f:
+            rec = json.load(f)
+        self.assertEqual(rec["folder"], folder)
+        self.assertTrue(isinstance(creds[-1][2], ds.ComputerCall))  # the first try: the sign-in plus this folder
+        self.assertEqual(creds[-1][2].headers.get(ds.FOLDER_HEADER), want[ds.FOLDER_HEADER])
+        self.fake.down = None  # datastash answers again: the session start's background send
+        creds.clear()
+        self.assertEqual(ds.cmd_outbox_send([self.ob()]), 0)
+        self.assertEqual(self.fake.texts(), [json.dumps({"name": "kept offline"})])
+        self.assertEqual(self.kept(), 0)
+        [(m, p, key)] = creds
+        self.assertEqual((m, p), ("POST", "/api/v1/agent/rows"))
+        self.assertTrue(isinstance(key, ds.ComputerCall), key)  # the computer's sign-in, never an agent key
+        self.assertEqual(key.headers, want)  # that same folder agent
+        self.assertEqual(ds.outbox_send(self.ob())["sent"], 0)  # sent once: nothing left, nothing doubled
+        self.assertEqual(len(self.fake.applied), 1)
 
 
 class Person(Base):
@@ -503,9 +556,7 @@ class ProofsAndCleanup(MovedOnComputer, Base):
     COMPUTER = {"name": SLUG, "wb": WB, "drop_keyed": SLUG}
     ON_COMPUTER = (  # XLI-584: on the computer sign-in fixture
         "test_a_body_with_a_proof_or_code_fails_plainly_and_is_never_kept",
-    )
-    KEPT_C = (  # XLI-584 class (c): fail on the computer sign-in fixture, so kept on this one
-        "test_the_kept_write_holds_no_key",
+        "test_the_kept_write_holds_no_key",  # XLI-612: was KEPT_C
     )
 
     def test_a_body_with_a_proof_or_code_fails_plainly_and_is_never_kept(self):
@@ -523,24 +574,24 @@ class ProofsAndCleanup(MovedOnComputer, Base):
     def test_the_kept_write_holds_no_key(self):
         self.fake.down = ds.urllib.error.URLError("down")
         self.send("words")
-        with open(os.path.join(ds.outbox_dir(SLUG), ds.outbox_entries(SLUG)[0])) as f:
+        with open(os.path.join(ds.outbox_dir(self.ob()), ds.outbox_entries(self.ob())[0])) as f:
             self.assertNotIn(KEY, f.read())
 
     def test_a_removed_agents_outbox_goes_with_its_fixed_paths(self):
         self.fake.down = ds.urllib.error.URLError("down")
         self.send("a")
         self.send("b")
-        d = ds.outbox_dir(SLUG)
+        d = ds.outbox_dir(self.ob())
         self.assertTrue(os.path.isdir(d))
         for t in ("{st}/outbox-{s}.add.lock", "{st}/outbox-{s}.send.lock", "{st}/outbox-{s}.refused.json"):
             self.assertIn(t, ds.AGENT_FILES)
         stray = os.path.join(d, "not-ours.txt")
         with open(stray, "w") as f:
             f.write("x")
-        ds._drop_outbox(SLUG)
+        ds._drop_outbox(self.ob())
         self.assertEqual(os.listdir(d), ["not-ours.txt"])  # only the fixed names go
         os.unlink(stray)  # test code clearing its own throwaway file
-        ds._drop_outbox(SLUG)
+        ds._drop_outbox(self.ob())
         self.assertFalse(os.path.exists(d))
 
     def test_the_person_line_is_short_and_says_what_waits(self):
