@@ -139,7 +139,7 @@ An answer to one of your asks shows only in your own status list (`datastash sta
 
 ## Agent status for the person (any session)
 
-These come only from the person typing them in this chat, each with or without a leading "dds" (or "datastash"): we teach "dds status" first. When keeping is on and you already have a saved status, the plugin answers them itself from this computer's copy, before you see the prompt: you get nothing to do. Otherwise a hook puts a `datastash note (agent status; ...)` line in your context: do what it says, with no tool calls first unless it says to.
+These come only from the person typing them in this chat. "dds status", "dds full context of N", "dds more of N" and "dds show asks" work with or without the leading "dds" (or "datastash"); every other phrase here is typed without it. When keeping is on and you already have a saved status, the plugin answers them itself from this computer's copy, before you see the prompt: you get nothing to do. Otherwise a hook puts a `datastash note (agent status; ...)` line in your context: do what it says, with no tool calls first unless it says to.
 
 - "dds status", "dds status of all my agents" (or "what are my agents doing"), "status of <agent>": the numbered list. If you are asked to show it, run `datastash status --all` and show what it prints between the marker lines, as it is.
 - "dds full context of N", "dds details N": the stored details for number N, one bounded screen. No note: `datastash status --details N`. Never ask or wake the other agent for it.
