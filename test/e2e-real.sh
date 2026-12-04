@@ -679,10 +679,18 @@ step_U() {
     stop; hold_self_update "$H_B"; start B || return 1
   fi
   # XLI-688: a session that ran $OLD_TAG switched to the installed target, whose skills wait for /reload-plugins; the next
-  # prompt hook gives the agent the new note once: stop at the nearest safe point, save, restart at once, resume
-  ds_py B "m.ensure_dirs() or m.write_private(m._run_version_path('e2e688'), m.json.dumps({'version': '$TARGET_VERSION', 'from': '${OLD_TAG#v}', 'reload': ['skills'], 'at': 1, 'told': False}))" >/dev/null
-  local hin="{\"session_id\": \"e2e688\", \"cwd\": \"$D_B\", \"hook_event_name\": \"UserPromptSubmit\", \"prompt\": \"hi\"}" n1 n2
-  n1="$(ds B prompt <<<"$hin" 2>/dev/null | tr -s ' \n' ' ' | grep -cF 'stop at the nearest safe point now, save your results, status and memory')"; n2="$(ds B prompt <<<"$hin" 2>/dev/null | grep -cF 'nearest safe point')"
+  # prompt hook gives the agent the new note once: stop at the nearest safe point, save, restart at once, resume.
+  # The record is shaped as the old copy writes it (a live session pid and its start; B's own hooks drop a record whose
+  # session ended) and the hook runs as the old copy's exec runs the target (DATASTASH_LOADED_ROOT: the copy it loaded;
+  # without it the target's hook is a session that loaded the target itself, which drops the record by design)
+  local hold688 old688 n1 n2; sleep 600 & hold688=$!
+  old688="$(dirname "$(installed "$H_B" path)")/${OLD_TAG#v}"
+  ds_py B "m.ensure_dirs() or m.write_private(m._run_version_path('e2e688'), m.json.dumps({'version': '$TARGET_VERSION', 'from': '${OLD_TAG#v}', 'loaded_root': '$old688', 'reload': ['skills'], 'at': 1, 'told': False, 'project': '$D_B', 'pid': $hold688, 'start': m._proc_start($hold688)}))" >/dev/null
+  local hin="{\"session_id\": \"e2e688\", \"cwd\": \"$D_B\", \"hook_event_name\": \"UserPromptSubmit\", \"prompt\": \"hi\"}"
+  hook688() { (cd "$D_B" && python3 -I "$HERE/e2e_fresh.py" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$H_B" USER="$U_B" DATASTASH_DEVICE_NAME="$C_B" CLAUDE_PROJECT_DIR="$D_B" \
+    DATASTASH_LOADED_ROOT="$old688" DATASTASH_SWITCHED_FROM="${OLD_TAG#v}" python3 "$(installed "$H_B" path)/scripts/datastash" prompt <<<"$hin" 2>/dev/null); }
+  n1="$(hook688 | tr -s ' \n' ' ' | grep -cF 'stop at the nearest safe point now, save your results, status and memory')"; n2="$(hook688 | grep -cF 'nearest safe point')"
+  kill "$hold688" 2>/dev/null; wait "$hold688" 2>/dev/null
   [[ "$n1" == 1 && "$n2" == 0 ]] && pass "U: after the update the agent is told once to stop at the nearest safe point, save, restart at once and resume" || fail "U: the update note to the agent: told $n1 then $n2 times, wanted 1 then 0"
 }
 
@@ -774,7 +782,9 @@ step_R() {  # the owner's install, remove, reinstall gate on computer A (the sha
   grep -q "(HTTP 200)" <<<"$out" && grep -q "hello-share" <<<"$out" && pass "R-share: A reads $keep's shared tab with GET /api/v1/agent/rows (200)" \
     || { fail "R-share: A's GET /api/v1/agent/rows on the shared tab"; sed 's/^/    | /' <<<"$out" | cut -c1-300 | head -n 4; }
   idle; type_line "Start one subagent (the Agent tool) and have it call the datastash connector tool ledger_rows_filter on workbook $wk, tab $TAB_S, with no agent_id (load it with ToolSearch if deferred; no Bash), then reply with exactly: SUBREAD <note of row share-1>, or SUBREAD refused <error code>."
-  wait_until 'dialog; pane | grep -qE "SUBREAD (hello-share|refused)"' 300; idle
+  # the typed line itself holds "SUBREAD refused <error code>": wait for the reply only (the subagent may run in the
+  # background; the main agent answers after it reports), a real error code after "refused", never the prompt's "<"
+  wait_until 'dialog; pane | grep -qE "SUBREAD (hello-share|refused [A-Za-z_])"' 300; idle
   pane | grep -qE "SUBREAD hello-share" && ! pane | grep -q "agent_id_needed" \
     && pass "R-share: a subagent's ledger_rows_filter on the shared tab, no agent_id, answers its rows" || { fail "R-share: the subagent's read"; show_tail; }
   step_T
