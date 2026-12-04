@@ -141,6 +141,15 @@ class Base(unittest.TestCase):
         ds._session_pid = lambda: os.getpid()
         ds.hook_heartbeat("check", {})  # the plugin's hooks run on this test machine (see SetupDoctor for when not)
 
+    def session_in(self, folder, sid=None):
+        """XLI-669: the test's next calls run in a fresh Claude Code session started in folder (computer_fixture's
+        session_in on this file's plugin copy: its own process, pinned there)."""
+        from computer_fixture import session_in  # here: computer_fixture imports test_status
+        env = dict(os.environ)  # test_status (the fixture's own import) sets its own; this file keeps its own
+        os.environ.clear()
+        os.environ.update(env)
+        session_in(ds, folder, sid, case=self)
+
     @staticmethod
     def thread_starter():
         threading.Thread(target=lambda: ds._start_code(hook=True, timeout=20), daemon=True).start()
@@ -568,6 +577,7 @@ class PersonSession(OnComputerHere, Base):
     def test_reply_and_send_post_as_the_person(self):
         old_env = os.environ.get("CLAUDE_PROJECT_DIR")
         os.environ["CLAUDE_PROJECT_DIR"] = TMP  # a folder the person linked: the person's own session
+        self.session_in(TMP)  # XLI-669: a session started in that folder
         self.addCleanup(lambda: os.environ.__setitem__("CLAUDE_PROJECT_DIR", old_env) if old_env is not None else os.environ.pop("CLAUDE_PROJECT_DIR", None))
         sent = []
         ds.read_key = lambda s: "ldgr_pw_test" if s == ds.PERSON_SLUG else None
@@ -713,6 +723,7 @@ class MainFolderIdentity(OnComputerHere, Base):
         """The agent links its own folder (run from it: another folder needs the person's named yes, Addendum 6 N3)."""
         old = os.environ.get("CLAUDE_PROJECT_DIR")
         os.environ["CLAUDE_PROJECT_DIR"] = proj
+        self.session_in(proj)  # XLI-669: run from that folder's own session
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
             try:
                 ds.cmd_link([name, "--workbook", "wb-x", "--project", proj])
@@ -735,6 +746,7 @@ class MainFolderIdentity(OnComputerHere, Base):
 
     def api(self, folder):
         os.environ["CLAUDE_PROJECT_DIR"] = folder
+        self.session_in(folder)  # XLI-669: a session started in that folder
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
             try:
                 return ds.cmd_api(["GET", "/api/v1/agent/inbox"]), err.getvalue()
@@ -796,6 +808,7 @@ class MainFolderIdentity(OnComputerHere, Base):
         # The session-start note carries that line, then the person's counts; never an agent key.
         ds.hook_input = lambda: {"cwd": stale}
         os.environ.pop("CLAUDE_PROJECT_DIR", None)
+        self.session_in(stale)  # XLI-669: a session started in that folder
         ds.fetch_page = lambda *a, **k: ([], "c", False)
         with redirect_stdout(io.StringIO()) as out:
             self.assertEqual(ds.cmd_check([]), 0)
@@ -1710,6 +1723,7 @@ class SelfRegistration(MainBase):
 
     def name_in(self, folder, after=None, me=None):
         os.environ["CLAUDE_PROJECT_DIR"] = folder
+        self.session_in(folder)  # XLI-669: a session started in that folder
         with redirect_stdout(io.StringIO()) as out:
             self.assertEqual(ds.cmd_auto_name(["--after", after] if after else []), 0)
         return out.getvalue().strip().splitlines()[0]  # the answer; setup-check lines follow it (SetupDoctor)
@@ -1723,6 +1737,7 @@ class SelfRegistration(MainBase):
         os.makedirs(odd)
         self.assertEqual(self.name_in(odd), "name: we-ird-name")
         # The session-start note says it is not an agent yet (one line, no command for the person).
+        self.session_in(proj)  # XLI-669: the session started in that folder
         ds.hook_input = lambda: {"session_id": "sess-R", "cwd": proj}
         os.environ.pop("CLAUDE_PROJECT_DIR")
         with redirect_stdout(io.StringIO()) as out:

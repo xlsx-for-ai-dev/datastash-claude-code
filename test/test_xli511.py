@@ -445,6 +445,7 @@ class RemoveOne(CodeOnComputer, Base511):
         self.answers[ds.PICKUP_PATH] = (200, {"agent_id": new, "name": "old-helper", "key": KEY, "answer_key": ANSWER})
         self.calls.clear()
         self.folder = old_folder
+        self.session_in(self.folder)  # XLI-669: a session started in that folder
         _v, pid = self.slash("/datastash:install")
         self.check(pid)
         reg = self.sent(ds.AGENT_REGISTER_PATH)

@@ -135,6 +135,12 @@ class Base(unittest.TestCase):
         from computer_fixture import start_session  # here: computer_fixture imports this file
         start_session(ds, self.folder)  # XLI-668: this test's Claude Code session started in its folder
 
+    def session_in(self, folder, sid=None):
+        """XLI-669: the test's next calls run in a fresh Claude Code session started in folder (computer_fixture's
+        session_in: its own process, pinned there), as a test standing in for another folder's session needs."""
+        from computer_fixture import session_in  # here: computer_fixture imports this file
+        session_in(ds, folder, sid, case=self)
+
     def tearDown(self):
         for k, v in self.saved.items():
             setattr(ds, k, v)
@@ -540,6 +546,7 @@ class Write(MovedOnComputer, Base):
         self.assertNotEqual(rc, 0)
         self.assertIn('"doing" is needed', err)
         os.environ["CLAUDE_PROJECT_DIR"] = harness.tmpdir(self, dir=TMP)
+        self.session_in(os.environ["CLAUDE_PROJECT_DIR"])  # XLI-669: a session started in that folder
         rc, _, err, _ = self.status_set({"doing": "x"})
         self.assertIn("no agent is linked", err)
 

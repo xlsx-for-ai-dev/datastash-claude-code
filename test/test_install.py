@@ -142,6 +142,12 @@ class Base(unittest.TestCase):
         from computer_fixture import start_session  # here: computer_fixture imports test_status, which imports this
         start_session(ds, folder or self.folder, sid)
 
+    def session_in(self, folder, sid=None):
+        """XLI-669: the test's next calls run in a fresh Claude Code session started in folder (computer_fixture's
+        session_in: its own process, pinned there), as a test standing in for another folder's session needs."""
+        from computer_fixture import session_in  # here: computer_fixture imports test_status, which imports this
+        session_in(ds, folder, sid, case=self)
+
     def tearDown(self):
         for k, v in self.saved.items():
             setattr(ds, k, v)
@@ -600,6 +606,7 @@ class ReservedWords(Base):
 
     def test_install_command_in_a_folder_named_all_names_the_agent_all_2(self):
         self.folder = self.mkdir("all")
+        self.session_in(self.folder)  # XLI-669: a session started in that folder
         _, ai = self.slash("/datastash:install")
         v = self.prompt("/datastash:install")[0]
         ctx = (v or {}).get("hookSpecificOutput", {}).get("additionalContext", "")
@@ -788,6 +795,7 @@ class PlainNames(Base):
 
     def test_the_install_command_registers_the_plain_name(self):
         self.folder = self.mkdir("\u13a2his Project")
+        self.session_in(self.folder)  # XLI-669: a session started in that folder
         self.slash("/datastash:install")
         ctx = ((self.prompt("/datastash:install")[0] or {}).get("hookSpecificOutput") or {}).get("additionalContext", "")
         self.assertIn('ledger_agent_register with name "his-project"', ctx)
@@ -1338,6 +1346,7 @@ class HomeFolderInstall(Base):
         super().setUp()
         self.home_saved = ds.HOME
         self.folder = os.path.join(os.path.dirname(self.folder), "home-user")  # the person's home folder (its name is the computer's user)
+        self.session_in(self.folder)  # XLI-669: a session started in that folder
         os.makedirs(self.folder)
         ds.HOME = self.folder
         self.user = mock.patch("getpass.getuser", return_value="home-user")  # 1.0.16: the home agent is the user's name
@@ -1371,6 +1380,7 @@ class HomeFolderInstall(Base):
         """The person's next session runs in this folder ("home" is the home folder)."""
         home = self.folder if os.path.realpath(self.folder) == os.path.realpath(ds.HOME) else ds.HOME
         self.folder = home if name == "home" else os.path.join(os.path.dirname(home), name)
+        self.session_in(self.folder)  # XLI-669: a session started in that folder
         os.makedirs(self.folder, exist_ok=True)
 
     def install(self, sid, register=None, own=OWN, real=REAL_NOTE_1):
@@ -1436,6 +1446,7 @@ class HomeFolderInstall(Base):
         c["projects"] = [home]
         ds.write_private(ds.conf_path("home-user"), json.dumps(c))
         self.folder = os.path.join(home, "code", "web-app")
+        self.session_in(self.folder)  # XLI-669: a session started in that folder
         os.makedirs(self.folder)
         self.assertIsNone(ds.session_for(self.folder))  # never the home agent
         self.install("s2", register="web-app", own=ALPHA)  # its own agent, as a repo beside home would get
@@ -1524,6 +1535,7 @@ class HomeFolderInstall(Base):
     def test_a_linkable_folder_still_takes_its_own_name(self):
         here = os.path.join(os.path.dirname(self.folder), "web-app")
         self.folder = here
+        self.session_in(self.folder)  # XLI-669: a session started in that folder
         v, _ = self.slash("/datastash:install")
         self.assertIn('ledger_agent_register with name "web-app"', v["hookSpecificOutput"]["additionalContext"])
 

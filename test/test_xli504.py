@@ -156,6 +156,7 @@ class LaptopHome(Base504):
         ds.hook_input = lambda: {"session_id": sid, "cwd": self.home, "hook_event_name": "SessionStart"}
         old = {k: os.environ.get(k) for k in ("CLAUDE_PROJECT_DIR", "CLAUDE_CODE_SESSION_ID")}
         os.environ.update({"CLAUDE_PROJECT_DIR": self.home, "CLAUDE_CODE_SESSION_ID": sid})
+        self.session_in(self.home, sid)  # XLI-669: a new session's own Claude Code process, started in that folder
         try:
             with redirect_stdout(io.StringIO()):
                 ds.cmd_check([])

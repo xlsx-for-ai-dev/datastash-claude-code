@@ -26,7 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_status import ds, TMP  # noqa: E402  (the same harness and plugin copy)
 import harness  # noqa: E402
-from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
+from computer_fixture import MovedOnComputer, session_in  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 CANARY = "TPC_CANARY_51ab"
 WB = "0b6a3f9e-1c2d-4e5f-8a9b-0c1d2e3f4a5b"
@@ -638,6 +638,7 @@ class OptIn(MovedOnComputer, Base):
         ds.read_key = lambda s: KEY
         self.env = os.environ.get("CLAUDE_PROJECT_DIR")
         os.environ["CLAUDE_PROJECT_DIR"] = self.folder
+        session_in(ds, os.environ["CLAUDE_PROJECT_DIR"], case=self)  # XLI-669: a session started in that folder
         self.saved["cli_person_here"] = ds.cli_person_here
         ds.cli_person_here = lambda: True  # XLI-489: `time-per-card off` run in the person's own terminal
         if os.path.exists(ds.TPC_PATH):

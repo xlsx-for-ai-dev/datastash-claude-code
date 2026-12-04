@@ -18,7 +18,7 @@ from contextlib import redirect_stdout
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_status import Base, ds  # noqa: E402
-from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
+from computer_fixture import MovedOnComputer, session_in  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 SID = "aaaaaaaa-1111-2222-3333-444444444444"
 SID2 = "bbbbbbbb-1111-2222-3333-444444444444"
@@ -118,6 +118,7 @@ class First(MovedOnComputer, Base):
             self.assertIsNone(ds.first_hook(w))
         finally:
             ds.off_here = orig
+        session_in(ds, "/", case=self)  # XLI-669: a session started in that folder
         self.assertIsNone(ds.first_hook(dict(w, cwd="/")))  # no agent there
 
     def test_hooks_print_model_only_context_and_never_block(self):

@@ -19,7 +19,7 @@ from contextlib import redirect_stdout, redirect_stderr
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_outbox import Base, ds  # noqa: E402  (the same harness and plugin copy)
-from computer_fixture import MovedOnComputer  # noqa: E402
+from computer_fixture import MovedOnComputer, session_in  # noqa: E402
 import harness  # noqa: E402
 
 WB = "0b6a3f9e-1c2d-4e5f-8a9b-0c1d2e3f4a5b"
@@ -96,8 +96,10 @@ class WokenFolderAgent(MovedOnComputer, Base):
     def as_folder(self, folder, sid):
         os.environ["CLAUDE_PROJECT_DIR"] = folder
         os.environ["CLAUDE_CODE_SESSION_ID"] = sid
+        session_in(ds, folder, sid, case=self)  # XLI-669: that folder's own Claude Code session
 
     def listen(self, folder, sid):
+        session_in(ds, folder, sid, case=self)  # XLI-669: the listener of that folder's own session
         err = io.StringIO()
         with redirect_stderr(err):
             rc = ds.computer_listen({"session_id": sid, "cwd": folder}, folder, ds.this_session({"session_id": sid}))

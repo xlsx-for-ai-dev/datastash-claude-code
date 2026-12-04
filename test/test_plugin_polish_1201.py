@@ -32,7 +32,7 @@ from test_status import EXAMPLE, Base, ds  # noqa: E402
 from test_xli515 import STRAY, Base515  # noqa: E402
 from test_install import TOOL  # noqa: E402
 import harness  # noqa: E402
-from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
+from computer_fixture import MovedOnComputer, session_in  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 TMP = harness.CONF
 
@@ -368,6 +368,7 @@ class MadeRecord(Base515):
         self.signed_in()
         self.assertEqual(self.auto_setup(self.sub), 0)
         self.folder = self.sub
+        session_in(ds, self.sub, case=self)  # XLI-669: a session in that folder
         self.spawned.clear()
         v, pid = self.slash("/datastash:install")
         self.assertNotEqual((v or {}).get("decision"), "block")  # not the early Done: the checker does it

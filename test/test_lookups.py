@@ -22,7 +22,7 @@ import urllib.parse
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_status import Base, ds, WB  # noqa: E402  (the same harness, plugin copy and fixtures)
-from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
+from computer_fixture import MovedOnComputer, session_in  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 HOOK_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 
@@ -180,6 +180,7 @@ class Counting(MovedOnComputer, LookupBase):
         other = os.path.realpath(os.path.join(ds.CONF, "..", "unlinked-proj"))
         os.makedirs(other, exist_ok=True)
         os.environ["CLAUDE_PROJECT_DIR"] = other
+        session_in(ds, other, case=self)  # XLI-669: a session started in that folder
         self.hook(ds.cmd_agent_tool, bash("gh run list", cwd=other))
         counts = ds.read_json(ds.LOOKUPS_PATH, {})["counts"]
         (who,) = counts

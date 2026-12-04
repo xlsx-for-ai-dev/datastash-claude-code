@@ -371,6 +371,31 @@ class Lookups(Pin):
             got = ds.lookup_folder_agent(self.slug(self.B))
             self.assertEqual(got[1].headers, {"DDS-Folder": ds.folder_header_value(self.B)})
 
+    def test_checker_carries_its_sessions_pin(self):
+        """(b) the typed-proof checker runs detached (no Claude Code above it, started in the config folder): it works
+        as the session that typed the line (its pinned folder and id; dds main stays the person's), never as its cwd."""
+        self.start()
+        self.set_env(project=self.B, sid=SID)
+        os.chdir(self.B)
+        self.addCleanup(setattr, ds, "spawn_detached", ds.spawn_detached)
+        ds.spawn_detached = lambda argv, cwd: None
+        shape = ds._Shape((SID, os.path.join(self.A, "t.jsonl"), "abcdef12-1111-0000-0000-000000000669"), self.B)
+        self.assertTrue(ds.start_check(shape, "keep", "keep", {}))
+        self.set_env()
+        rec = ds.read_json(ds._pending_path(shape[2]), {})
+        self.detached()
+        os.chdir(ds.CONF)
+        self.addCleanup(ds.carry_session, None)
+        ds.carry_session(rec.get("session"))
+        self.assertEqual(os.path.realpath(ds.session_here()), self.A)
+        self.assertEqual(ds.ComputerCall(ds.session_here(), None).headers, self.head(self.A))
+        main = os.path.realpath(ds.MAIN_DIR)
+        os.makedirs(main, exist_ok=True)
+        ds.carry_session({"sid": SID, "folder": main})
+        self.assertEqual(ds.ComputerCall(main, None).headers, {})  # the main folder's session: the person, as in it
+        ds.carry_session({"sid": "not a sid", "folder": "relative"})  # a bad record carries nothing (ruling 5)
+        self.assertEqual(ds.ComputerCall(None, None).headers, {"DDS-Folder": ds.folder_header_value(ds.CONF)})
+
     def test_no_site_left_outside_session_here(self):
         """Every CLAUDE_PROJECT_DIR read is in session_here, the SessionStart record, the connector helper, or a guard
         that refuses more (either folder off or private, a repo's own files); nothing else works a folder out from it."""

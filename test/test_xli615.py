@@ -24,7 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_status import ds, TMP  # noqa: E402  (the same harness and plugin copy)
 import harness  # noqa: E402
-from computer_fixture import MovedOnComputer  # noqa: E402
+from computer_fixture import MovedOnComputer, session_in  # noqa: E402
 
 WB = "0b6a3f9e-1c2d-4e5f-8a9b-0c1d2e3f4a7d"
 KEY = "ldgr_ag_xli615testkeyxli615testkey"
@@ -113,10 +113,12 @@ class Base(unittest.TestCase):
 
     def pre(self, folder, sid, tool, ti):
         os.environ["CLAUDE_PROJECT_DIR"] = folder
+        session_in(ds, folder, sid, case=self)  # XLI-669: that folder's own Claude Code session
         return {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": ti, "cwd": folder, "session_id": sid}
 
     def jobs_cmd(self, folder):
         os.environ["CLAUDE_PROJECT_DIR"] = folder
+        session_in(ds, folder, case=self)  # XLI-669: that folder's own Claude Code session
         os.chdir(folder)
         with redirect_stdout(io.StringIO()) as out:
             rc = ds.cmd_jobs([])

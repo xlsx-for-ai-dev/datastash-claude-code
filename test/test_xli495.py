@@ -71,6 +71,7 @@ class SignInTurnNoReminder(t492.EmailInstallOnboarding):
     def test_install_on_the_email_login_in_a_new_folder_with_a_tool_call_gets_no_reminder(self):
         self.sign_in()
         self.folder = os.path.realpath(harness.tmpdir(self, prefix="second-", dir=os.path.dirname(self.folder)))
+        self.session_in(self.folder)  # XLI-669: a session started in that folder
         v, pid = self.slash("/datastash:install", sid="s3")
         self.tool_call("s3")
         self.check(pid)

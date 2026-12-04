@@ -59,6 +59,7 @@ class NewFolderKey(Base):
         ds.write_private(ds.EMAIL_LOGIN_FILE, json.dumps({"at": 1}))
 
     def start_inp(self, sid="s1", folder=None):
+        self.session_in(folder or self.folder)  # XLI-669: a SessionStart there is a session started in that folder
         return {"session_id": sid, "cwd": folder or self.folder, "hook_event_name": "SessionStart",
                 "transcript_path": self.transcript(sid)}
 

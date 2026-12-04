@@ -1144,6 +1144,8 @@ def computer_headers(project, sid):
             raise NoStartFolder()
         project, sid = pin["folder"], pin["sid"]
         return _folder_headers(project, sid)
+    if _CARRIED:  # XLI-669 (b): the typed-proof checker works as the live session that started it
+        return _folder_headers(_CARRIED["folder"], _CARRIED["sid"])
     return _detached_headers(project)
 
 
@@ -1342,9 +1344,29 @@ def session_here(inp=None):
     off): the folder Claude Code names, as before (its calls are refused before anything is sent)."""
     chain = _claude_chain()
     if not chain:
-        return os.getcwd()
+        return _CARRIED["folder"] if _CARRIED else os.getcwd()
     pin = pinned_session({"sid": os.environ.get("CLAUDE_CODE_SESSION_ID"), "proc": chain[0], "chain": chain})
     return pin["folder"] if pin is not None else _named_folder(inp)
+
+
+_CARRIED = {}  # XLI-669 (b): the session a detached checker works for (carry_session), else empty
+
+
+def session_pin_now():
+    """The pinned {sid, folder} of the Claude Code session above this hook, or None: what a detached job it starts carries."""
+    chain = _claude_chain()
+    return pinned_session({"sid": os.environ.get("CLAUDE_CODE_SESSION_ID"), "proc": chain[0], "chain": chain}) \
+        if chain else None
+
+
+def carry_session(pin):
+    """XLI-669 (b): the typed-proof checker (started detached by the prompt hook, so no Claude Code is above it) works
+    as the live session that started it: that session's pinned folder and id, as its hook saved them. A missing or bad
+    record carries nothing: ruling 5 (the checker's own folder, no session)."""
+    _CARRIED.clear()
+    if isinstance(pin, dict) and isinstance(pin.get("sid"), str) and re.fullmatch(SID_RE, pin["sid"]) \
+            and isinstance(pin.get("folder"), str) and os.path.isabs(pin["folder"]):
+        _CARRIED.update(sid=pin["sid"], folder=pin["folder"])
 
 
 def _named_folder(inp):
@@ -16451,7 +16473,8 @@ def start_check(shape, kind, prompt, data):
                                                       # every setting phrase, on and off, the same way
                                                       "midturn": (kind in LOGIN_STEP_KINDS[:2] or kind in TYPED_WAIT_KINDS)
                                                       and terminal_host_proven(),
-                                                      "cwd": getattr(shape, "cwd", None)}))
+                                                      "cwd": getattr(shape, "cwd", None),
+                                                      "session": session_pin_now()}))  # XLI-669: what the checker works as
         # XLI-495 L1 (XLI-489): the sign-in turn's mark (no status reminder) is written by the checker once it found the
         # person's typed line, never here: a made-up hook input can no longer silence a turn's reminder
         spawn_detached([sys.executable, os.path.abspath(__file__), "status-verify", pid], CONF)
@@ -16462,6 +16485,14 @@ def start_check(shape, kind, prompt, data):
 
 
 def cmd_status_verify(args):
+    """The checker (below); the session it carried ends with it (XLI-669)."""
+    try:
+        return _status_verify(args)
+    finally:
+        carry_session(None)
+
+
+def _status_verify(args):
     """Internal (started by the prompt hook, detached): act on the person's phrase only once the session transcript
     shows it as their own typed entry for that prompt id (used once, recent). Otherwise nothing happens. XLI-337: the
     keep phrase (turns keeping on). "leave <name> off" is recorded by the prompt hook itself (a blocked prompt is never
@@ -16474,6 +16505,7 @@ def cmd_status_verify(args):
                                                                                   cwd=rec.get("cwd")):
         _drop(path)
         return 0
+    carry_session(rec.get("session"))  # XLI-669 (b): the session that typed it, never this job's own folder
     if rec.get("kind") in LOGIN_STEP_KINDS:
         return login_step_verify(rec, path)  # card 1: the email sign-in and the install and uninstall on that login
     if rec.get("kind") in CLEAN_TYPED_KINDS:

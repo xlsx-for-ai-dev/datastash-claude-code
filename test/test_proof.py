@@ -48,6 +48,7 @@ class ProofBase(PrivateBase):
     def call(self, tool, args, folder=None, event="PreToolUse"):
         if folder is not None:
             os.environ["CLAUDE_PROJECT_DIR"] = folder
+            self.session_in(folder)  # XLI-669: that folder's own Claude Code session
         inp = {"session_id": "sess1", "hook_event_name": event, "tool_name": tool, "tool_input": args,
                "cwd": folder or self.folder}
         ds.hook_input = lambda: inp

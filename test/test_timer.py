@@ -23,7 +23,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_status import ds, TMP  # noqa: E402  (the same harness and plugin copy)
 import harness  # noqa: E402
-from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
+from computer_fixture import MovedOnComputer, session_in  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 WB = "0b6a3f9e-1c2d-4e5f-8a9b-0c1d2e3f4a5c"
 OTHER_WB = "0b6a3f9e-1c2d-4e5f-8a9b-0c1d2e3f4a5d"
@@ -55,6 +55,7 @@ class TimerBase(unittest.TestCase):
             setattr(ds, name, new)
         self.env = {k: os.environ.get(k) for k in ("CLAUDE_PROJECT_DIR", "DATASTASH_TZ", "TZ")}
         os.environ["CLAUDE_PROJECT_DIR"] = self.folder
+        session_in(ds, os.environ["CLAUDE_PROJECT_DIR"], case=self)  # XLI-669: a session started in that folder
         os.environ["DATASTASH_TZ"] = "America/Chicago"
         self.addCleanup(self.clear_outbox)
 
@@ -295,6 +296,7 @@ class HelpAndRefusals(MovedOnComputer, TimerBase):
 
     def test_no_agent_here_sends_nothing(self):
         os.environ["CLAUDE_PROJECT_DIR"] = os.path.realpath(harness.tmpdir(self, prefix="none-", dir=TMP))
+        session_in(ds, os.environ["CLAUDE_PROJECT_DIR"], case=self)  # XLI-669: a session started in that folder
         code, _, err = self.timer("list")
         self.assertNotEqual(code, 0)
         self.assertIn("no agent workbook is linked", err)

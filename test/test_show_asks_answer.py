@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import harness  # noqa: E402,F401
 from test_status import Base, ds, KEY, GRANT, WB  # noqa: E402
-from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
+from computer_fixture import MovedOnComputer, session_in  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 WB2 = "bbbbbbbb-0000-4000-8000-00000000000b"
 I_P = "cccccccc-0000-4000-8000-000000000001"
@@ -152,6 +152,7 @@ class WelcomeBack(MovedOnComputer, AsksBase):
     def test_no_welcome_in_a_folder_with_no_agent(self):
         self.folder = os.path.realpath(harness.tmpdir(self, prefix="noagent-", dir=os.path.dirname(self.folder)))
         os.environ["CLAUDE_PROJECT_DIR"] = self.folder
+        session_in(ds, self.folder, case=self)  # XLI-669: a session started in that folder
         pc = ds.conf_path(ds.PERSON_SLUG)  # an earlier test file's person watch (its folders may hold this one): aside
         if os.path.exists(pc):
             aside = pc + f".aside-{time.time()}"

@@ -259,6 +259,7 @@ class Folders(EmailSignIn):
         os.makedirs(os.path.join(cc, "lib"))
         for folder in (wt, sub, cc, os.path.join(cc, "lib")):
             self.assertEqual(ds.worktree_parent(folder), os.path.realpath(repo), folder)
+            self.session_in(folder)  # XLI-669: a session started in that folder
             self.assertEqual(ds.project_of({"cwd": folder}), os.path.realpath(repo), folder)
             self.assertFalse(ds.linkable(folder), folder)
             self.assertTrue(ds.throwaway_folder(folder), folder)
@@ -270,6 +271,7 @@ class Folders(EmailSignIn):
     def test_a_worktree_session_is_its_repos_agent_and_never_registers(self):
         repo, wt = self.repo_with_worktree()
         ds.save_agent("repo", aid(1), akey(1), WB, repo)
+        self.session_in(wt)  # XLI-669: a session started in the worktree
         got = ds.agent_for(ds.project_of({"cwd": wt}))
         self.assertEqual(got["slug"], "repo")
         self.assertEqual(ds.auto_name(ds.project_of({"cwd": wt}), None), ("linked", "repo"))
@@ -285,10 +287,12 @@ class Folders(EmailSignIn):
         sub = os.path.join(wt, "src")
         os.makedirs(sub)
         for folder in (wt, sub):
+            self.session_in(folder)  # XLI-669: a session started in that folder
             self.assertEqual(ds.project_of({"cwd": folder}), folder)
             self.assertEqual(ds.agent_for(ds.project_of({"cwd": folder}))["slug"], "builder", folder)
         other = os.path.join(repo, ".claude", "worktrees", "agent-x")  # a worktree with no agent: the repo's
         os.makedirs(other)
+        self.session_in(other)  # XLI-669: a session started in that folder
         self.assertEqual(ds.project_of({"cwd": other}), os.path.realpath(repo))
         self.assertEqual(ds.agent_for(ds.project_of({"cwd": other}))["slug"], "repo-agent")
 
@@ -320,6 +324,7 @@ class Folders(EmailSignIn):
             self.assertEqual(ds.auto_name("/", None), ("main", None))
             self.assertIsNone(ds.auto_setup_name(ds.HOME, None))
             self.folder = ds.HOME
+            self.session_in(self.folder)  # XLI-669: a session started in that folder
             v, _ = self.signed_in_by_code()  # sign in from the home folder: the computer signs in, no agent is made
             self.stop()
             self.assertTrue(ds.email_login())

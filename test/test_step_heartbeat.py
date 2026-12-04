@@ -18,7 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_status import ds, TMP  # noqa: E402  (the same harness and plugin copy)
 import harness  # noqa: E402
-from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
+from computer_fixture import MovedOnComputer, session_in  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 WB = "0b6a3f9e-1c2d-4e5f-8a9b-0c1d2e3f4a5b"
 KEY = "ldgr_ag_testkeytestkeytestkey"
@@ -54,6 +54,7 @@ class Heartbeat(MovedOnComputer, unittest.TestCase):
             setattr(ds, name, new)
         self.env = {k: os.environ.get(k) for k in ("CLAUDE_PROJECT_DIR", "DATASTASH_STEP", "DATASTASH_STEP_TAB")}
         os.environ["CLAUDE_PROJECT_DIR"] = self.folder
+        session_in(ds, os.environ["CLAUDE_PROJECT_DIR"], case=self)  # XLI-669: a session started in that folder
         os.environ.pop("DATASTASH_STEP", None)
         os.environ.pop("DATASTASH_STEP_TAB", None)
         for p in [ds.STEP_CONF] + [os.path.join(ds.STATE, n) for n in os.listdir(ds.STATE) if n.startswith("step-touch-")]:

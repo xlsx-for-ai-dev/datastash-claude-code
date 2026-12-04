@@ -314,6 +314,7 @@ class Implement(MovedOnComputer, Base):
         other = os.path.realpath(os.path.join(self.folder, "..", "elsewhere-503"))
         os.makedirs(other, exist_ok=True)
         os.environ["CLAUDE_PROJECT_DIR"] = other
+        self.session_in(other)  # XLI-669: a session started in that folder
         with mock.patch.object(ds, "_fallback_allowed", lambda p, m: False):
             note = self.hook(ds.cmd_prompt, {"session_id": "sess1", "prompt": "datastash implement",
                                              "hook_event_name": "UserPromptSubmit", "cwd": other,

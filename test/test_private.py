@@ -335,6 +335,7 @@ class LinkRefusals(PrivateBase):
         self.make_private()
         other = self.other_folder("elsewhere")
         os.environ["CLAUDE_PROJECT_DIR"] = other
+        self.session_in(other)  # XLI-669: a session started in that folder
         rc, out, err = self.run_cmd(ds.cmd_link, ["web-app", "--workbook", WB])
         self.assertNotEqual(rc, 0)
         self.assertIn("private", err)
