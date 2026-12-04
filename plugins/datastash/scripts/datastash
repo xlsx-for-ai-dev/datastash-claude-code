@@ -33443,6 +33443,8 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.111": ("On the computer's sign-in, a folder's agent has the jobs board and held cards: an edit on a card "
+                "another agent holds is stopped. Nothing to adopt.",),
     "1.0.110": ("Typed phrases such as status, show asks and full context of N also work with a leading dds or "
                 "datastash. Nothing to adopt.",),
     "1.0.109": ("On the computer's sign-in, typing dds main makes that session your main view: your agents' asks "
