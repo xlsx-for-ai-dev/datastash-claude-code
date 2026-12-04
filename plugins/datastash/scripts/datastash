@@ -3090,13 +3090,16 @@ def enroll(open_page=False):
 def enroll_folder(folder, prefer=None):
     """XLI-328: the person's own typed "add <folder>" (or "put <name> back on datastash"), checked by the checker:
     register the agent for this one folder now, as enroll does for recent folders. Only the registration: the key comes
-    later, after the person allows it on the agents page. Returns "joined", "already", "off", "signed_out" or
-    "not_reached"."""
+    later, after the person allows it on the agents page. Returns "joined", "already", "off", "signed_out",
+    "not_reached" or "folder_agent" (XLI-632: the computer sign-in: datastash's folder agent is reused, nothing
+    registered)."""
     folder = os.path.realpath(folder)
     if is_off(folder):
         return "off"
     if _covered(folder):
         return "already"
+    if computer_cred():
+        return "folder_agent"
     if not signed_in():
         return "signed_out"
     lock = _try_lock(os.path.join(STATE, "enroll.lock"), wait=5)
@@ -16474,7 +16477,7 @@ def install_answer(kind, data):
     name = _clean(data.get("name"), 64) or "it"
     joined = {"joined": f"Allow it on {AGENTS_URL}.", "already": "", "signed_out":
               "It joins once this computer is signed in to datastash.", "not_reached":
-              "datastash was not reached; it joins at the next Claude Code session in that folder.", "off": ""}
+              "datastash was not reached; it joins at the next Claude Code session in that folder.", "off": "", "folder_agent": ""}
     if kind == "back_on":
         folders = [f for f in (data.get("folders") or []) if isinstance(f, str) and f.startswith("/")]
         if not folders:
@@ -16486,7 +16489,8 @@ def install_answer(kind, data):
     if not isinstance(folder, str) or not folder.startswith("/") or not os.path.isdir(folder) or not linkable(folder):
         return []
     r = enroll_folder(folder)
-    head = {"joined": f'"{name}" joins datastash now.', "already": f'"{name}" is already on datastash.',
+    head = {"joined": f'"{name}" joins datastash now.', "folder_agent": f'"{name}" joins datastash now.',
+            "already": f'"{name}" is already on datastash.',
             "off": f'"{name}" is off datastash: type "put {name} back on datastash" to turn it on.'}.get(r, f'"{name}" did not join yet.')
     return [" ".join(x for x in (head, joined.get(r, "")) if x)] + install_update_lines()
 

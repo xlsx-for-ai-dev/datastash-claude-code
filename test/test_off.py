@@ -181,6 +181,8 @@ class LeaveOff(OffBase):  # XLI-583 class (c), kept on this fixture: test_datast
 class BackOn(OffOnComputer, OffBase):
     ON_COMPUTER = (
         "test_back_on_needs_the_persons_typed_prompt",
+        "test_back_on_twice_on_the_computer_sign_in_keeps_one_agent",
+        "test_enroll_folder_on_the_computer_sign_in_registers_nothing",
     )  # XLI-583: on the computer sign-in fixture
 
     def test_back_on_needs_the_persons_typed_prompt(self):
@@ -195,9 +197,42 @@ class BackOn(OffOnComputer, OffBase):
         self.assertIn("checks it was typed by them", ctx)
         self.assertFalse(ds.is_off(self.folder))
         said = " ".join(self.outcomes())
+        self.assertIn('"web-app" is back on datastash.', said)
+        # XLI-632: on the computer sign-in the folder agent is datastash's and works again; nothing is registered
+        self.assertEqual(self.registered, [])
+        self.assertEqual(ds._enrolled(), {})
+        self.assertNotIn(ds.AGENTS_URL, said)
+
+    def test_back_on_twice_on_the_computer_sign_in_keeps_one_agent(self):
+        slugs = []
+        for _ in range(2):
+            self.prompt("leave web-app off")
+            self.assertTrue(ds.is_off(self.folder))
+            self.assertIsNone(ds.folder_agent_here(self.folder))
+            self.prompt("put web-app back on datastash")
+            self.assertFalse(ds.is_off(self.folder))
+            agent = ds.folder_agent_here(self.folder)
+            self.assertIsNotNone(agent)
+            self.assertTrue(agent["slug"].startswith("c-"))
+            slugs.append(agent["slug"])
+        self.assertEqual(slugs[0], slugs[1])  # still the one folder agent
+        self.assertEqual(self.registered, [])
+        self.assertEqual([c for c in self.calls if c[1] == ds.AGENT_REGISTER_PATH], [])
+
+    def test_back_on_on_a_keyed_login_registers_again(self):
+        self.prompt("leave web-app off")
+        self.assertTrue(ds.is_off(self.folder))
+        self.prompt("put web-app back on datastash")
+        self.assertFalse(ds.is_off(self.folder))
+        said = " ".join(self.outcomes())
         self.assertIn('"web-app" is back on datastash', said)
-        self.assertEqual(len(self.registered), 1)  # it joins again (the person allows it on /agents)
-        self.assertEqual(self.registered[0]["name"], "web-app")
+        self.assertEqual([b["name"] for b in self.registered], ["web-app"])  # the keyed login: unchanged
+
+    def test_enroll_folder_on_the_computer_sign_in_registers_nothing(self):
+        self.calls.clear()
+        self.assertEqual(ds.enroll_folder(self.folder), "folder_agent")
+        self.assertEqual([c for c in self.calls if c[1] == ds.AGENT_REGISTER_PATH], [])
+        self.assertEqual(self.registered, [])
 
     def test_back_on_for_a_folder_that_is_not_off_is_an_ordinary_prompt(self):
         self.assertIsNone(self.prompt("put nothing-here back on datastash"))
@@ -340,11 +375,20 @@ class InstallAnswers(OffOnComputer, OffBase):
         ds.known_folders = lambda: [api]
         ctx = self.prompt("add billing-api")
         self.assertIn("checks it was typed by them", ctx)
-        self.assertEqual([b["name"] for b in self.registered], ["billing-api"])
-        self.assertIn(api, ds._enrolled())
+        self.assertEqual(self.registered, [])  # XLI-632: datastash makes its folder agent on the folder's first call
+        self.assertNotIn(api, ds._enrolled())
         said = " ".join(self.outcomes())
         self.assertIn('"billing-api" joins datastash now', said)
         self.assertIn("Your agents on datastash now:", said)  # the updated list, once
+
+    def test_add_on_a_keyed_login_registers(self):
+        self.shown_install()
+        api = self.other_folder("billing-api")
+        ds.known_folders = lambda: [api]
+        ctx = self.prompt("add billing-api")
+        self.assertIn("checks it was typed by them", ctx)
+        self.assertEqual([b["name"] for b in self.registered], ["billing-api"])  # the keyed login: unchanged
+        self.assertIn(api, ds._enrolled())
 
     def test_add_by_ai_alone_registers_nothing(self):
         self.shown_install()
