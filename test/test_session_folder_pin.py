@@ -248,9 +248,150 @@ class Pin(tes.EmailSignIn):
         self.assertIn(json.dumps(MISMATCH["message"]), self.out)
 
 
+class Lookups(Pin):
+    """XLI-669 (part C of XLI-664): every local folder lookup follows the session's pinned start folder (session_here);
+    with no Claude Code above the call (ruling 5) it is the real working folder's agent, never the person."""
+
+    def setUp(self):
+        super().setUp()
+        for k in ("LOOKUPS_PATH", "_sleep", "_take_listener_lock", "_session_pid", "http"):
+            self.addCleanup(setattr, ds, k, getattr(ds, k))
+        ds.LOOKUPS_PATH = os.path.join(ds.CONF, "lookups.json")
+        ds._session_pid = lambda: None
+        self.locks = []
+
+        def lock(s, sid):
+            self.locks.append(s)
+            return os.open(os.path.join(ds.CONF, f"lock-{len(self.locks)}"), os.O_CREAT | os.O_RDWR, 0o600)
+        ds._take_listener_lock = lock
+
+    def slug(self, folder):
+        return ds.computer_agent(folder)["slug"]
+
+    def detached(self):
+        """No Claude Code process above the call: setsid, cron, a script or the person's own terminal."""
+        ds._claude_chain = lambda: []
+
+    def listen(self, inp):
+        """The listener's start, stopped at its first wait: (the local slug it listened as, the calls it sent)."""
+        class Stop(Exception):
+            pass
+
+        def stop(secs, parent=None):
+            raise Stop()
+        ds._sleep = stop
+        n = len(self.calls)
+        with redirect_stderr(io.StringIO()):
+            try:
+                ds._listen_start(inp, None, None)
+            except Stop:
+                pass
+        return self.locks, [c for c in self.calls[n:] if isinstance(c[2], ds.ComputerCall)]
+
+    def test_outbox_slug_from_pinned_folder(self):
+        self.start()
+        inner = ds.http
+
+        def down(method, path, key=None, **kw):
+            if path == "/api/v1/agent/rows":
+                self.calls.append((method, path, key, kw.get("body")))
+                raise ds.urllib.error.URLError("offline")
+            return inner(method, path, key=key, **kw)
+        ds.http = down
+        self.set_env(project=self.B, sid=SID)
+        os.chdir(self.B)
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            rc = ds.run_refusing(ds.cmd_api, ["POST", "/api/v1/agent/rows", '{"tab": "Notes", "rows": [{"a": 1}]}'])
+        self.set_env()
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(ds.outbox_entries(self.slug(self.A))), 1)
+        self.assertEqual(ds.outbox_entries(self.slug(self.B)), [])
+
+    def test_local_agent_record_from_pinned_folder(self):
+        self.start()
+        self.set_env(project=self.B, sid=SID)
+        inp = {"session_id": SID, "hook_event_name": "PostToolUse", "tool_name": "Bash",
+               "tool_input": {"command": "gh pr view 1"}, "cwd": self.B}
+        self.assertEqual(os.path.realpath(ds.project_of(inp)), self.A)
+        ds.lookup_hook(inp)
+        self.set_env()
+        self.assertEqual(ds.read_json(ds._lookup_folders_path(), {}), {self.slug(self.A): self.A})
+
+    def test_listener_folder_pinned(self):
+        self.start()
+        self.set_env(project=self.B, sid=SID)
+        os.chdir(self.B)
+        locks, calls = self.listen({"session_id": SID, "hook_event_name": "SessionStart", "cwd": self.B})
+        self.set_env()
+        self.assertEqual(locks, [self.slug(self.A)])
+        self.assertTrue(calls)
+        self.assertEqual({tuple(sorted(c[2].headers.items())) for c in calls}, {tuple(sorted(self.head(self.A).items()))})
+
+    def test_listener_detached_never_person(self):
+        self.start()
+        self.detached()
+        self.set_env(project=self.B, sid=SID)  # CLAUDE_PROJECT_DIR=B and the session's id: both ignored
+        os.chdir(self.A)
+        locks, calls = self.listen({"session_id": SID, "hook_event_name": "SessionStart", "cwd": self.B})
+        self.set_env()
+        self.assertEqual(locks, [self.slug(self.A)])
+        self.assertTrue(calls)
+        self.assertEqual({tuple(c[2].headers.items()) for c in calls},
+                         {(("DDS-Folder", ds.folder_header_value(self.A)),)})
+
+    def test_detached_main_folder_sends_folder_not_person(self):
+        self.detached()
+        main = os.path.realpath(ds.MAIN_DIR)
+        os.makedirs(main, exist_ok=True)
+        self.assertIsNotNone(ds.main_root(main))
+        self.assertEqual(ds.ComputerCall(main, SID).headers, {"DDS-Folder": ds.folder_header_value(main)})
+        n = len(self.calls)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.api(cwd=main, sid=SID)  # the main folder never acts as an agent: refused here, nothing sent
+        self.set_env()
+        self.assertEqual(self.calls[n:], [])
+        ds.ensure_dirs()  # the person's dds main mark on this session id: no live session above, so never the person
+        ds.write_private(ds._main_mark_path(SID), "{}")
+        self.assertEqual(self.sent(cwd=self.A, sid=SID), {"DDS-Folder": ds.folder_header_value(self.A)})
+
+    def test_cron_like_call_sends_cwd_folder(self):
+        self.start()
+        self.detached()
+        self.assertEqual(self.sent(cwd=self.A, project=self.B, sid=SID), {"DDS-Folder": ds.folder_header_value(self.A)})
+        self.assertEqual(self.sent(cwd=self.B, project=self.A, sid=None), {"DDS-Folder": ds.folder_header_value(self.B)})
+
+    def test_named_folder_agent_lookup_keeps_its_folder(self):
+        """668 review LOW: the "do K" checker's named folder agent is its recorded folder, no session, whatever runs it."""
+        ds._note_lookup_folder(ds.computer_agent(self.B))
+        ds.computer_workbook = lambda call: "wb-1"
+        self.addCleanup(setattr, ds, "computer_workbook", ds.computer_workbook)
+        for chain in ([list(PROC)], []):
+            ds._claude_chain = lambda c=chain: c
+            self.start() if chain else None
+            got = ds.lookup_folder_agent(self.slug(self.B))
+            self.assertEqual(got[1].headers, {"DDS-Folder": ds.folder_header_value(self.B)})
+
+    def test_no_site_left_outside_session_here(self):
+        """Every CLAUDE_PROJECT_DIR read is in session_here, the SessionStart record, the connector helper, or a guard
+        that refuses more (either folder off or private, a repo's own files); nothing else works a folder out from it."""
+        import ast
+        with open(ds.__file__, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        allowed = {"session_here", "_named_folder", "note_session_start", "on_session", "helper_computer_headers",
+                   "off_here", "private_here", "private_helper_header", "_ds_inside", "clean_own_skill",
+                   "clean_refusal_record"}
+        reads = sorted({n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
+                        for c in ast.walk(n) if isinstance(c, ast.Constant) and c.value == "CLAUDE_PROJECT_DIR"})
+        self.assertEqual([r for r in reads if r not in allowed], [])
+        self.assertIn("_named_folder", reads)
+
+
 for _name in dir(tes.EmailSignIn):  # only this file's tests run here (the sign-in file runs its own)
     if _name.startswith("test_") and _name not in vars(Pin):
         setattr(Pin, _name, None)
+for _name in dir(Pin):  # Lookups runs its own tests only (Pin's run once, above)
+    if _name.startswith("test_") and _name not in vars(Lookups):
+        setattr(Lookups, _name, None)
 
 
 if __name__ == "__main__":

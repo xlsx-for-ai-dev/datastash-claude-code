@@ -1143,7 +1143,20 @@ def computer_headers(project, sid):
         if pin is None:
             raise NoStartFolder()
         project, sid = pin["folder"], pin["sid"]
-    return _folder_headers(project, sid)
+        return _folder_headers(project, sid)
+    return _detached_headers(project)
+
+
+def _detached_headers(project):
+    """XLI-669 (ruling 5): no Claude Code process above the call (setsid or detached, cron, a script, the person's own
+    terminal): the agent of the call's folder, never the person: DDS-Folder always (the "datastash main" folder too,
+    never a no-folder call) and no DDS-Session (no session id or dds main mark from the env counts). The folder is the
+    one the call works in: session_here() (the real working folder here, never CLAUDE_PROJECT_DIR), or the pinned
+    folder a plugin background job was given."""
+    fk = folder_key(project if isinstance(project, str) and os.path.isabs(project) else os.getcwd())
+    if not fk:
+        raise NoStartFolder()
+    return {FOLDER_HEADER: folder_header_value(fk)}
 
 
 def _folder_headers(project, sid):
@@ -1300,7 +1313,7 @@ def pin_start(sid, proc, folder):
 
 
 def note_session_start(inp, project):
-    """SessionStart: the session's start folder, once. project is project_of(inp) (a worktree session is its parent
+    """SessionStart: the session's start folder, once. project is start_project_of(inp) (a worktree session is its parent
     repo's, XLI-509 D4), taken only when the hook env's CLAUDE_PROJECT_DIR is set (never from inp.cwd)."""
     me = this_session(inp)
     pin_start(me["sid"], me["proc"], project if os.environ.get("CLAUDE_PROJECT_DIR") and isinstance(project, str) else None)
@@ -1319,6 +1332,30 @@ def on_session(inp, project):
     me = this_session(inp)
     pd = os.environ.get("CLAUDE_PROJECT_DIR")
     return {"sid": me["sid"], "proc": me["proc"], "folder": os.path.realpath(project) if pd and project else None}
+
+
+def session_here(inp=None):
+    """XLI-669 (part C of XLI-664): the one folder every local lookup works in (agent records, outbox slugs, the
+    listener, every command). Inside a Claude Code session: its pinned start folder (pinned_session), so a cd,
+    CLAUDE_PROJECT_DIR, a hook's cwd or a made-up session id never move it. No Claude Code above the call (ruling 5):
+    the real working folder, never CLAUDE_PROJECT_DIR or a hook input's cwd. A session with no start folder known (left
+    off): the folder Claude Code names, as before (its calls are refused before anything is sent)."""
+    chain = _claude_chain()
+    if not chain:
+        return os.getcwd()
+    pin = pinned_session({"sid": os.environ.get("CLAUDE_CODE_SESSION_ID"), "proc": chain[0], "chain": chain})
+    return pin["folder"] if pin is not None else _named_folder(inp)
+
+
+def _named_folder(inp):
+    """The folder Claude Code names for a hook or command: the hook env's CLAUDE_PROJECT_DIR, the hook's cwd, the cwd."""
+    return os.environ.get("CLAUDE_PROJECT_DIR") or (inp or {}).get("cwd") or os.getcwd()
+
+
+def start_project_of(inp):
+    """SessionStart only: the project folder Claude Code names for the starting session (project_of's worktree rule on
+    _named_folder), before any start folder is recorded: what note_session_start pins."""
+    return _repo_project(_named_folder(inp))
 
 
 def pinned_session(me, adopt=True):
@@ -2471,8 +2508,13 @@ def hook_input():
 
 def project_of(inp):
     """The session's project folder. XLI-509 D4: a session in a worktree (git's, or .claude/worktrees/NAME) is its parent
-    repo's session, so it uses that repo's agent (or none) and never sets one up of its own."""
-    here = os.environ.get("CLAUDE_PROJECT_DIR") or inp.get("cwd") or os.getcwd()
+    repo's session, so it uses that repo's agent (or none) and never sets one up of its own. XLI-669: the folder is
+    session_here (the session's pinned start folder)."""
+    return _repo_project(session_here(inp))
+
+
+def _repo_project(here):
+    """project_of's worktree rule on one folder."""
     try:
         top, parent = worktree_split(here)
         if parent is None or worktree_has_agent(here, top):
@@ -3899,7 +3941,7 @@ def cmd_check(_args):
         print(json.dumps(out))
         return 0
     try:  # XLI-668: the session's start folder, once (before the per-process record, so the upgrade path never runs)
-        note_session_start(inp, project_of(inp))
+        note_session_start(inp, start_project_of(inp))
     except Exception:  # noqa: BLE001
         pass
     try:  # XLI-556: first, so the connector's helper (started about 0.3 s after this hook) finds this session's folder
@@ -3919,7 +3961,7 @@ def cmd_check(_args):
         except Exception:  # noqa: BLE001  never in the session's way
             joined = None
         try:  # XLI-556: again after a fleet join, which may have just made the computer's sign-in
-            note_session_start(inp, project_of(inp))  # XLI-668: first wins, so this changes nothing already noted
+            note_session_start(inp, start_project_of(inp))  # XLI-668: first wins, so this changes nothing already noted
             note_session_folder(inp, project_of(inp))
         except Exception:  # noqa: BLE001
             pass
@@ -5201,17 +5243,17 @@ def cmd_link(args):
         else:
             die(f"unknown option {a}")
     proj_opt = opts.get("--project")
+    cur = session_here()  # XLI-669: the session's pinned start folder
     if proj_opt is not None:  # Addendum 6 N3: the same named-yes gate as `auto-name --project`
         if not os.path.isdir(proj_opt):
             die(f"{proj_opt} is not a folder")
-        if (os.path.realpath(proj_opt) != os.path.realpath(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+        if (os.path.realpath(proj_opt) != os.path.realpath(cur)
                 and not consent_for(proj_opt)):
             die(f"{os.path.realpath(proj_opt)} is not kept in datastash: keeping is not on for this computer (the person "
                 "turns it on by typing the keep phrase), or the person left that folder off")
-    if is_off(proj_opt or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()):
-        die(OFF_REFUSAL.format(folder=os.path.realpath(proj_opt or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())))
-    refused = private_link_refusal(slug(name), proj_opt or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd(),
-                                   os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())  # XLI-328 card 3
+    if is_off(proj_opt or cur):
+        die(OFF_REFUSAL.format(folder=os.path.realpath(proj_opt or cur)))
+    refused = private_link_refusal(slug(name), proj_opt or cur, cur)  # XLI-328 card 3
     if refused:
         die(refused)
     s = slug(name)
@@ -5219,7 +5261,7 @@ def cmd_link(args):
     _no_agent_in_main(me, "links an agent")
     ensure_dirs()
     mark_agent_use(me, "link")
-    proj = os.path.realpath(opts.get("--project") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    proj = os.path.realpath(opts.get("--project") or cur)
     if main_root(proj) is not None:
         die(f'{proj} is the person\'s "datastash main" folder or inside it; an agent is never linked there. '
             "Link the agent from its own project folder.")
@@ -5249,7 +5291,7 @@ def cmd_status(args):
     if args[:1] in (["--details"], ["--more"]):
         if len(args) != 2 or not re.fullmatch(r"\d{1,3}", args[1]):
             die(f"usage: datastash status {args[0]} N")
-        print("\n".join(render_status_details(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd(), lazy_me(), int(args[1]),
+        print("\n".join(render_status_details(session_here(), lazy_me(), int(args[1]),
                                               more=args[0] == "--more")))
         return 0
     if args and set(args) <= {"--all", "--install"}:
@@ -5257,7 +5299,7 @@ def cmd_status(args):
     if args:
         die("usage: datastash status  |  datastash status --all [--install]  |  datastash status --details N  |  "
             "datastash status --more N")
-    here = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    here = session_here()
     me = this_session()
     auto_setup_check(here, me=me)
     agents = all_agents()
@@ -6577,7 +6619,7 @@ def next_session_version(project=None, entries=None):
     that can't be known (no readable list, or no entry for this folder)."""
     if entries is None:
         entries = installed_entries()[1]
-    project = project or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    project = project or session_here()
     return next((e["version"] for e in (entries or []) if _entry_applies(e, project)), None)
 
 
@@ -7134,7 +7176,7 @@ def duplicate_connectors(project=None):
     """Manually configured MCP servers at the datastash connector's URL, which make Claude Code drop the plugin's own
     connector: [{name, scope, where, own_auth}]. Reads only Claude Code's config files (no secrets)."""
     want = _url_sig(CONNECTOR_URL)
-    project = os.path.realpath(project or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    project = os.path.realpath(project or session_here())
     out = []
 
     def add(servers, scope, where):
@@ -7300,7 +7342,7 @@ def remove_duplicate_connectors(project=None, signed=None, probe=None):
             return [], []  # not signed in: the manual server's own sign-in may be the way in; leave it alone
         ok, why_not = _user_config_writable()
         claude = shutil.which("claude")
-        project = os.path.realpath(project or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+        project = os.path.realpath(project or session_here())
         removed, left, checked = [], [], None
         for d in dups:
             if d["scope"] == "project":
@@ -7686,7 +7728,7 @@ def cmd_doctor(_args):
     """Every setup check, each with ok/problem/note, and each problem's exact fix."""
     if _args and _args[0] == "--host-proof":
         return cmd_host_proof()  # XLI-489: the release's one real-Mac check
-    project = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    project = session_here()
     if is_off(project):
         # XLI-328: nothing is checked against datastash from a folder the person left off (no network call)
         names = [n or os.path.basename(f.rstrip("/")) for f, n in off_folders().items() if _within(os.path.realpath(project), f)]
@@ -8415,7 +8457,7 @@ def cmd_api(args):
     if posixpath.normpath(urllib.parse.unquote(path.split("?", 1)[0])).rstrip("/").lower() in NEW_NAME_PATHS \
             and isinstance(body, dict) and new_name_refused(body.get("name")):
         die(new_name_refused(body["name"]))
-    here = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    here = session_here()
     me = this_session()
     if main_root(here) is not None:
         die('this is the person\'s "datastash main" folder: it never acts as an agent and never uses an agent key '
@@ -8783,7 +8825,7 @@ def folder_workbook(wb):
         return wb
     if computer_cred():  # XLI-556: the folder agent's workbook, from datastash on the computer's sign-in
         try:
-            wb = computer_workbook(ComputerCall(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd(), this_session()["sid"]))
+            wb = computer_workbook(ComputerCall(session_here(), this_session()["sid"]))
         except ApiError as e:
             off = (e.body.get("error") or e.body.get("code")) == "agent_switched_off"
             if off and isinstance(e.body.get("message"), str) and e.body["message"].strip():
@@ -8794,7 +8836,7 @@ def folder_workbook(wb):
         if not wb:
             die("datastash can't tell this folder's agent workbook right now: try again shortly, or give --workbook ID")
         return wb
-    agent = agent_for(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd(), me=this_session())
+    agent = agent_for(session_here(), me=this_session())
     wb = (agent or {}).get("workbook_id")
     if not wb:
         die("no agent workbook is linked to this folder (datastash link NAME --workbook ID, or --workbook ID)")
@@ -8932,13 +8974,13 @@ def cmd_watch(args):
             return person_setup(rest[1:])
         if rest:
             die("usage: datastash watch --person  |  datastash watch --person --setup WORKBOOK_ID [-|CODE] [--project DIR]")
-        if not _person_allowed(this_session(), os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()):
+        if not _person_allowed(this_session(), session_here()):
             die('only the person\'s datastash main session watches as the person (the person types "datastash main")')
         person = person_for(None)
         if person is None:
             die('the person\'s watch is not set up on this machine (the person types "datastash main")')
         return cmd_listen([], printer=out, forced=person)
-    if listen_target(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd(), me=this_session()) is None:
+    if listen_target(session_here(), me=this_session()) is None:
         die("no agent is linked to this folder (and this computer has not exactly one agent with no folder)")
     return cmd_listen([], printer=out)
 
@@ -9237,7 +9279,7 @@ def cmd_auto_name(args):
         args = args[:i] + args[i + 2:]
         if not os.path.isdir(project):
             die(f"{project} is not a folder")
-        if (os.path.realpath(project) != os.path.realpath(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+        if (os.path.realpath(project) != os.path.realpath(session_here())
                 and not consent_for(project)):
             die(f"{os.path.realpath(project)} is not kept in datastash: keeping is not on for this computer (the person "
                 "turns it on by typing the keep phrase), or the person left that folder off")
@@ -9245,10 +9287,10 @@ def cmd_auto_name(args):
         after = args[1].strip()[:44] or None
     elif args:
         die("usage: datastash auto-name [--after NAME] [--project DIR]")
-    here = os.path.realpath(project or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    cur = os.path.realpath(session_here())  # XLI-669: the session's pinned start folder
+    here = os.path.realpath(project or cur)
     if is_off(here):
         die(OFF_REFUSAL.format(folder=here))
-    cur = os.path.realpath(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
     if here != cur and is_private(cur):
         die(PRIVATE_REFUSAL.format(folder=cur, url=AGENTS_URL))  # XLI-328 card 3: a private session names no other agent
     me = this_session()
@@ -9299,7 +9341,7 @@ def _mcp_configs(inp):
     """{server name: config} from the user and project MCP configs Claude Code reads, and this plugin's own (as
     plugin_datastash_<name>). Unreadable files are skipped (the caller then can't find the server and records)."""
     out = {}
-    project = os.path.realpath(inp.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    project = os.path.realpath(session_here(inp))  # XLI-669: the session's own project (Claude Code reads its config)
     user = read_json(CLAUDE_USER_CONFIG, {})
     if isinstance(user, dict):
         for k, v in (user.get("mcpServers") or {}).items() if isinstance(user.get("mcpServers"), dict) else ():
@@ -9308,7 +9350,7 @@ def _mcp_configs(inp):
         for path, pc in projects.items():
             if isinstance(pc, dict) and isinstance(pc.get("mcpServers"), dict) and _within(project, os.path.realpath(path)):
                 out.update(pc["mcpServers"])
-    for d in {project, os.path.realpath(os.environ.get("CLAUDE_PROJECT_DIR") or project)}:
+    for d in {project, os.path.realpath(inp.get("cwd") or project)}:
         pj = read_json(os.path.join(d, ".mcp.json"), {})
         if isinstance(pj, dict) and isinstance(pj.get("mcpServers"), dict):
             out.update(pj["mcpServers"])
@@ -10777,7 +10819,7 @@ def cmd_main(args):
         return {"--on": _main_on, "--workbook": _main_workbook}[args[0]](me, args[1:])
     if args:
         die("usage: datastash main  |  datastash main --on  |  datastash main --workbook ID")
-    here = os.path.realpath(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    here = os.path.realpath(session_here())
     on = is_main_session(me)
     books = None
     if on and main_marked(me["sid"]) and not (read_json(conf_path(PERSON_SLUG), None) or {}).get("workbook_id"):
@@ -10967,7 +11009,7 @@ def _person_call(method, path, body=None, need_main=False, query=None):
     """One call as the person, from the person's own session only: never from a session that acts as an agent (its folder
     or DATASTASH_AGENT names an agent, or it used an agent key), whatever key files are on the machine. need_main: the
     main key only (list, read, filter). The answer is printed framed as untrusted data."""
-    if not _person_allowed(this_session(), os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()):
+    if not _person_allowed(this_session(), session_here()):
         die('only the person\'s datastash main session acts as the person (the person types "datastash main")')
     person = person_for(None)
     if person is None and path != PERSON_WORKBOOKS_PATH:
@@ -11011,7 +11053,7 @@ def cmd_filter(args, hidden=True):
         body = {"agent": args[0].strip()}
     else:
         die(f"usage: datastash {'filter' if hidden else 'unfilter'} AGENT  |  --kind KIND")
-    if not _person_allowed(this_session(), os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()):
+    if not _person_allowed(this_session(), session_here()):
         die('only the person\'s datastash main session acts as the person (the person types "datastash main")')
     key = read_main_key()
     if key is None:
@@ -15242,7 +15284,7 @@ def cmd_status_set(args):
     if fcntl is None:  # Windows (no file locking): no agent status there yet, as before 0.3.0; no local copy
         print("agent status isn't kept on this computer yet (Windows); nothing was saved.")
         return 0
-    cur = os.path.realpath(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    cur = os.path.realpath(session_here())
     here = os.path.realpath(opts["--project"]) if opts.get("--project") else cur
     me = this_session()
     _no_agent_in_main(me, "writes an agent status")
@@ -17121,7 +17163,7 @@ def lazy_me(inp=None):
 
 def cmd_status_all(args):
     install = "--install" in args
-    here = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    here = session_here()
     print("\n".join(render_status_all(here, lazy_me(), install=install)))
     return 0
 
@@ -17188,7 +17230,7 @@ def cmd_keep(args):
     names = sorted({disp(a["name"]) for a in all_agents() if not is_person(a)})
     line = ("Keeping status for: " + ", ".join(names) + ".") if names else \
         "Keeping status for this computer's agents; each one joins when it saves its first status."
-    here = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    here = session_here()
     _agent, missing = own_status_missing(here, this_session())
     print(f"{STATUS_NOTE}: keeping is on for this computer's agents. Tell the person in one plain line: \"{line}\" "
           "From now on, also save in datastash what the person asks you to remember (datastash-agent skill).")
@@ -17451,7 +17493,7 @@ def lookup_folder_agent(who):
     folder = read_json(_lookup_folders_path(), {}).get(who) if isinstance(who, str) and computer_cred() else None
     if not isinstance(folder, str) or not os.path.isabs(folder) or computer_agent(folder)["slug"] != who:
         return None
-    call = ComputerCall(folder, None)
+    call = FolderCall(folder)  # XLI-669: the named agent's own recorded (pinned) folder, no session, whatever runs this
     wb = computer_workbook(call)
     return (dict(computer_agent(folder), workbook_id=wb, projects=[folder]), call) if wb else None
 
@@ -19989,7 +20031,7 @@ def boundary_switch(sid, inp):
     new session) drops the record."""
     if not sid or not re.fullmatch(SID_RE, str(sid)) or os.environ.get("DATASTASH_LOADED_ROOT"):
         return None
-    folder = os.environ.get("CLAUDE_PROJECT_DIR") or (inp or {}).get("cwd") or os.getcwd()
+    folder = session_here(inp)
     rec = read_run_version(sid)
     t = switch_target(folder)
     if t is None:
@@ -20041,7 +20083,7 @@ def stop_switch_after(blocked):
         if not _STOP_SWITCH or blocked:
             return
         sid, inp = _STOP_SWITCH
-        folder = os.environ.get("CLAUDE_PROJECT_DIR") or (inp or {}).get("cwd") or os.getcwd()
+        folder = session_here(inp)
         t = switch_target(folder)
         if t is not None:
             loaded = os.environ.get("DATASTASH_LOADED_ROOT") or os.path.realpath(PLUGIN_ROOT)
@@ -20252,7 +20294,7 @@ def self_update_now():
         print(f"datastash: {SELF_UPDATE_OFF_SAY} Nothing was changed.")
         return 0
     res = self_update_locked(force=True, trigger="now")
-    folder = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    folder = session_here()
     t = switch_target(folder)
     if t is not None:
         parts = reload_parts(os.environ.get("DATASTASH_LOADED_ROOT") or os.path.realpath(PLUGIN_ROOT), t[1])
@@ -20419,7 +20461,7 @@ def cmd_version(_args):
     this computer knows of and the last check. Fetches nothing, changes nothing, records nothing."""
     st = read_json(SELF_UPDATE_FILE, {})
     now = time.time()
-    project = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    project = session_here()
     _plugins, entries = installed_entries()
     if entries:
         inst = ", ".join(f"{scope_name(e)} {e['version']}" for e in entries)
@@ -22750,7 +22792,7 @@ def dds_deliver_prompt_text(inp):
 
 def dds_prompt_text(inp):
     """The typed "DDS update" answer: the update, then (once in the first week) the where-to-deliver question."""
-    here = inp.get("cwd") if isinstance(inp, dict) and isinstance(inp.get("cwd"), str) else None
+    here = session_here(inp) if isinstance(inp, dict) else None  # XLI-669: the session's pinned start folder
     _a, key = _dds_update_agent(here, me=this_session(inp) if isinstance(inp, dict) else None)
     if key is None:
         return "\n".join([DDS_UPDATE_HEAD, "  - **Open list:** not connected on this computer yet"])
@@ -22835,7 +22877,7 @@ def cmd_dds_update(args):
     auto = args == ["--auto"]
     if args and not auto:
         die("usage: datastash dds-update [--auto]")
-    here = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    here = session_here()
     me = this_session()
     agent, key = _dds_update_agent(here, me=me)
     if key is None:
@@ -33007,7 +33049,7 @@ def _trk_repo():
         return None
     try:
         p = subprocess.run(["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"], capture_output=True,
-                           text=True, timeout=20, cwd=os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+                           text=True, timeout=20, cwd=session_here())
     except (OSError, subprocess.SubprocessError):
         return None
     r = p.stdout.strip()
@@ -34792,7 +34834,7 @@ def _agent_here(args):
     if "--folder" in args:
         i = args.index("--folder")
         folder = args[i + 1] if i + 1 < len(args) and args[i + 1] else None
-    here = os.path.realpath(folder or os.getcwd())
+    here = os.path.realpath(folder or session_here())
     return agent_for(here), here
 
 
