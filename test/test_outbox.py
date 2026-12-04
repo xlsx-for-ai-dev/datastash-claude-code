@@ -388,7 +388,49 @@ class Background(MovedOnComputer, Base):
     ON_COMPUTER = (  # XLI-612: moved off KEPT_C (the folder agent's outbox)
         "test_session_start_kicks_one_background_send_and_says_so",
         "test_the_listener_sends_the_kept_writes_by_itself",
+        "test_the_folder_agents_session_start_sends_its_kept_writes",
+        "test_the_computer_listener_starts_the_background_send",
     )
+
+    def test_the_folder_agents_session_start_sends_its_kept_writes(self):
+        """XLI-612 review: the real SessionStart hook (cmd_check) of a folder agent starts the background send of its
+        kept writes and tells the person what waits."""
+        self.fake.down = ds.urllib.error.URLError("down")
+        self.send("kept before the session")
+        self.fake.down = None
+        self.spawned.clear()
+        old = ds.hook_input
+        ds.hook_input = lambda: {"session_id": "sess-612", "hook_event_name": "SessionStart", "cwd": self.folder}
+        try:
+            with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
+                ds.cmd_check([])
+        finally:
+            ds.hook_input = old
+        sends = [a for a, _c in self.spawned if a[-2:] == ["outbox-send", self.ob()]]
+        self.assertEqual(len(sends), 1, self.spawned)
+        self.assertIn("1 write from", json.loads(out.getvalue()).get("systemMessage") or "")
+
+    def test_the_computer_listener_starts_the_background_send(self):
+        """XLI-612 review: the computer sign-in listener starts the outbox's background sender for its folder agent."""
+        started = []
+
+        class Stop(Exception):
+            pass
+
+        def record(agent, live, stop=None):
+            started.append((agent["slug"], dict(live)))
+            raise Stop()  # ends the listener here: only its start is checked
+        def polled(*a, **k):
+            raise Stop()  # the listener's first poll: it never started the sender (fails below, never hangs)
+        old, old_poll = ds.start_outbox_sender, ds.fetch_page
+        ds.start_outbox_sender, ds.fetch_page = record, polled
+        try:
+            with self.assertRaises(Stop):
+                ds.computer_listen({"session_id": "sess-612-listen"}, self.folder, {"sid": "sess-612-listen", "proc": None},
+                                   printer=lambda line: None)
+        finally:
+            ds.start_outbox_sender, ds.fetch_page = old, old_poll
+        self.assertEqual(started, [(self.ob(), {"key": True})])
     KEPT_C = (  # XLI-584 class (c): `datastash status` lists keyed agents only (not the outbox; XLI-613's list)
         "test_status_counts_the_kept_writes",
     )
