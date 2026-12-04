@@ -1710,10 +1710,18 @@ def _same_proc(rec, me):
 
 
 def is_main_session(me):
-    """True when this session is the person's main session: a record for its session id, bound to its own process."""
+    """True when this session is the person's main session: a record for its session id, bound to its own process; or,
+    on the computer's sign-in (XLI-625), the person's typed dds main marked this session (main-mark-<sid>.json) and
+    this Claude Code process's own session record names the same session (never a session id from the environment
+    alone)."""
     if me is None or not me["sid"] or me["proc"] is None:
         return False
-    return _same_proc(read_json(_main_path(me["sid"]), None), me)
+    if _same_proc(read_json(_main_path(me["sid"]), None), me):
+        return True
+    if not (computer_cred() and main_marked(me["sid"])):
+        return False
+    rec = read_json(_proc_map_path(me["proc"]), None)
+    return isinstance(rec, dict) and rec.get("sid") == me["sid"]
 
 
 def mark_agent_use(me, why):
@@ -4802,8 +4810,9 @@ def cmd_end(_args):
     """SessionEnd: stop this session's listener."""
     inp = hook_input()
     me = this_session(inp)
+    was_main = is_main_session(me)  # XLI-625: before the dds main mark (which makes a session main) is ended
     end_main_mark(me["sid"])
-    if is_main_session(me):
+    if was_main:
         _drop(_main_path(me["sid"]))  # main lasts for the session's lifetime only
         _drop(state_path(f"{PERSON_SLUG}-{me['sid']}"))
     if me["sid"]:
@@ -10515,13 +10524,22 @@ def cmd_main(args):
     if args:
         die("usage: datastash main  |  datastash main --on  |  datastash main --workbook ID")
     here = os.path.realpath(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    on = is_main_session(me)
+    books = None
+    if on and main_marked(me["sid"]) and not (read_json(conf_path(PERSON_SLUG), None) or {}).get("workbook_id"):
+        books = _pick_person_workbook(login_token())  # XLI-625: the dds main session's watch, picked once here
     c = read_json(conf_path(PERSON_SLUG), None)
     set_up = bool(c and c.get("workbook_id")) and read_key(PERSON_SLUG) is not None
-    on = is_main_session(me)
     why = None if on else main_refusal(me)
     print(f"this session is the person's datastash main: {'yes' if on else 'no'}")
     print(f"person watch set up on this machine: {'yes, agent workbook ' + disp(c['workbook_id']) if set_up else 'no'}")
     print(f"this computer signed in to datastash (datastash login): {'yes' if signed_in() else 'no'}")
+    if books is not None and not set_up:
+        if not books:
+            print("no agent workbook in this account yet: nothing to watch until one is made")
+        else:
+            print("several agent workbooks; ask the person which one, then run datastash main --workbook ID: "
+                  + "; ".join(f'{disp(b.get("name", ""))} ({disp(b["workbook_id"])})' for b in books))
     if not on:
         print(f"the person asked for main in this session: {'yes' if why is None and main_request_ok(me) else 'no'}")
         if why is not None:
@@ -10634,11 +10652,10 @@ def _main_key_works(key):
         return None
 
 
-def _main_finish(me, key):
-    """Mark this session as the person's main and pick the agent workbook it watches."""
-    why = main_refusal(me)  # it may have acted as an agent since the person typed the phrase
-    if why is not None:
-        die(f"this session can't become the person's datastash main: {why}")
+def _pick_person_workbook(key):
+    """The account's agent workbooks (a list of {workbook_id, name}; [] when none or datastash can't be reached). The
+    person's watch (conf_path(PERSON_SLUG)) gets the one workbook when there is exactly one and none of them is chosen
+    yet; with several, nothing is written (the person picks: datastash main --workbook ID)."""
     try:
         _status, _ctype, text = http("GET", PERSON_WORKBOOKS_PATH, key=key, timeout=30)
         books = json.loads(text).get("agent_workbooks")
@@ -10652,6 +10669,17 @@ def _main_finish(me, key):
         c.setdefault("projects", [])
         ensure_dirs()
         write_private(conf_path(PERSON_SLUG), json.dumps(c, indent=2))
+    return books
+
+
+def _main_finish(me, key):
+    """Mark this session as the person's main and pick the agent workbook it watches."""
+    why = main_refusal(me)  # it may have acted as an agent since the person typed the phrase
+    if why is not None:
+        die(f"this session can't become the person's datastash main: {why}")
+    books = _pick_person_workbook(key)
+    c = read_json(conf_path(PERSON_SLUG), {})
+    ids = [b["workbook_id"] for b in books]
     ensure_dirs()
     write_private(_main_path(me["sid"]), json.dumps({"sid": me["sid"], "pid": me["proc"][0], "start": me["proc"][1],
                                                      "since": int(time.time())}))
@@ -24910,6 +24938,10 @@ def dds_main_mark(sid, typed):
         return MAIN_FAILED_LINE
     ensure_dirs()
     write_private(_main_mark_path(sid), json.dumps({"sid": sid, "at": int(time.time())}))
+    try:  # XLI-625: the person's watch gets the account's one agent workbook at once (several or none: datastash main)
+        _pick_person_workbook(login_token())
+    except Exception:  # noqa: BLE001  the mark is made; the next datastash main picks again
+        log("status", "main mark: workbook pick not done")
     return MAIN_READY
 
 
