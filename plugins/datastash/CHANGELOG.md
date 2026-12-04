@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.115**: Each session now stays tied to the folder it started in.
 - **1.0.114**: On the computer's one sign-in, **put NAME back on datastash** and **add FOLDER** reuse that folder's own agent: no second agent, and no web page to allow it on.
 - **1.0.113**: Agents can share a private tab with named agents, and take it back: **dds share TAB --with AGENT** and **dds share TAB --with AGENT --unshare**.
 - **1.0.112**: Works with a second Claude Code account on the same computer.
