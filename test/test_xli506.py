@@ -323,7 +323,13 @@ class Reload(Base):
         self.assertIn("/reload-plugins", person)
         self.assertIn("slash commands", person)
         self.assertNotIn("restart", person.replace("no restart", ""))
-        self.assertIn("restart at your next seam", ai)
+        self.assertEqual(person, "datastash updated to v1.0.74 in this session, with no restart. Its new slash commands "
+                                 "load with /reload-plugins: type /reload-plugins here (or start a new session).")
+        for want in ("stop at the nearest safe point", "save your results, status and memory", "restart at once",
+                     "resume from what you saved"):
+            self.assertIn(want, ai)  # XLI-688: an agent alone saves and restarts at once, not at a later seam
+        self.assertNotIn("next seam", ai)
+        self.assertNotIn("never mid-work", ai)
         self.assertIsNone(ds.reload_told(SID))  # once
         _p, ran, _o, err = self.run_copy(self.old, ["prompt"], self.hook_inp())  # the next turn: same version, same parts
         self.assertTrue(self.record()["told"])

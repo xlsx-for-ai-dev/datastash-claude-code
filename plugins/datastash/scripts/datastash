@@ -19992,7 +19992,8 @@ RELOAD_LINE = ("datastash updated to v{version} in this session, with no restart
                "/reload-plugins: type /reload-plugins here (or start a new session).")
 RELOAD_AI = ("datastash note (update): datastash v{version} now runs in this session with no restart, but its new {parts} "
              "load only when the person types /reload-plugins or in a new session. If you work on your own with no "
-             "person here, restart at your next seam (between cards or tasks, never mid-work); otherwise do nothing: "
+             "person here, stop at the nearest safe point now, save your results, status and memory (status line, "
+             "notes, your datastash tabs), restart at once, and resume from what you saved; otherwise do nothing: "
              "the person was told.")
 LISTEN_SWITCH = "switch"  # _listen_start's result when the listener should start again on the newer copy
 LISTEN_RESTART = "restart"  # XLI-516: this folder's fresh agent: the listener starts again here, on it

@@ -678,6 +678,12 @@ step_U() {
     [[ "$v" == "$TARGET_VERSION" ]] && pass "U: \"/plugin marketplace update datastash\": $OLD_TAG -> $v" || { fail "U: after the marketplace update B has $v, wanted $TARGET_VERSION"; show_tail; }
     stop; hold_self_update "$H_B"; start B || return 1
   fi
+  # XLI-688: a session that ran $OLD_TAG switched to the installed target, whose skills wait for /reload-plugins; the next
+  # prompt hook gives the agent the new note once: stop at the nearest safe point, save, restart at once, resume
+  ds_py B "m.ensure_dirs() or m.write_private(m._run_version_path('e2e688'), m.json.dumps({'version': '$TARGET_VERSION', 'from': '${OLD_TAG#v}', 'reload': ['skills'], 'at': 1, 'told': False}))" >/dev/null
+  local hin="{\"session_id\": \"e2e688\", \"cwd\": \"$D_B\", \"hook_event_name\": \"UserPromptSubmit\", \"prompt\": \"hi\"}" n1 n2
+  n1="$(ds B prompt <<<"$hin" 2>/dev/null | tr -s ' \n' ' ' | grep -cF 'stop at the nearest safe point now, save your results, status and memory')"; n2="$(ds B prompt <<<"$hin" 2>/dev/null | grep -cF 'nearest safe point')"
+  [[ "$n1" == 1 && "$n2" == 0 ]] && pass "U: after the update the agent is told once to stop at the nearest safe point, save, restart at once and resume" || fail "U: the update note to the agent: told $n1 then $n2 times, wanted 1 then 0"
 }
 
 update_typed() {  # computer U2 on the old tag: the person's "/plugin marketplace update datastash" moves it to the target
