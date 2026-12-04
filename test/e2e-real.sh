@@ -111,6 +111,7 @@ UNINSTALL_Q="Do you want to delete everything for all of your agents? If you jus
 # the same words with the command in quotes: on a plain-text screen (a hook's message) the bold shows as quotes (ruling 11-30)
 UNINSTALL_QQ='Do you want to delete everything for all of your agents? If you just want to remove an agent, type "dds remove [agent name]"'
 TAB_C="e2ec$(date -u +%m%d%H%M%S)" TAB_D="e2ed$(date -u +%m%d%H%M%S)"
+TAB_S="e2ed$(date -u -d "+1 sec" +%m%d%H%M%S)"  # XLI-687 R-share: a tab of the same shape, so cleanup and the leftover sweep take it
 RUN="dsreal-$$"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ds-e2e-real.XXXXXX")"
 stop_run_listeners() {  # XLI-606: stop only THIS run's own inbox listeners (python3 .../scripts/datastash listen under this run's unique "$WORK/"), before any remove: a running listener makes its folder an agent again after "dds remove"
@@ -143,7 +144,7 @@ drop_run_notes() {  # drop_run_notes TAG: cleanup, best effort: this run's agent
 }
 drop_run_tabs() {  # XLI-577: this run's own two tabs ($TAB_C, $TAB_D, exact names) out of the Agent workbook, the person's
   # own delete (test/e2e_server.py drop-e2e-tabs run), after the D-tab/D-cmd checks ran; best effort, checked by step_T
-  local out; out="$(srv drop-e2e-tabs run "$TAB_C" "$TAB_D" 2>&1)"; TABS_DROPPED=1
+  local out; out="$(srv drop-e2e-tabs run "$TAB_C" "$TAB_D" "$TAB_S" 2>&1)"; TABS_DROPPED=1
   say "cleanup: $(printf '%s' "$out" | tail -n 1)"
 }
 cleanup() {
@@ -754,6 +755,22 @@ step_R() {  # the owner's install, remove, reinstall gate on computer A (the sha
     mkdir -p "$WORK/trash" && mv "$sf" "$WORK/trash/"
     [[ -z "$(agents_here "$H_A")" ]] || fail "R: negative control: the stand-in key file is still reported after it was moved away"
   else fail "R: negative control: could not place a stand-in per-agent key file (plugin key_path: \"${sf:-none}\")"; fi
+  # R-share (XLI-687): "$keep" makes a tab and shares it with "$LA"; A's wrong read path names the read routes; A reads the
+  # shared tab with GET /api/v1/agent/rows (200); a subagent of A's session reads it with ledger_rows_filter, no agent_id
+  STEP=R-share; local H_K="$H_A" D_K="$H_A/code/$keep" U_K="$U_A" C_K="$C_A" wk out
+  wk="$(workbook_of K)"
+  printf '{"workbook_id": "%s", "tab": "%s", "row": {"key": "share-1", "note": "hello-share"}}' "$wk" "$TAB_S" | ds K api POST /api/v1/agent/rows - >/dev/null 2>&1
+  out="$(ds K share "$TAB_S" --with "$LA" --workbook "$wk" 2>&1)"; sed 's/^/    | /' <<<"$out" | cut -c1-300 | head -n 4
+  out="$(ds A api GET "/api/v1/agent/workbooks/$wk/tabs" 2>&1)"
+  grep -q "(HTTP 404)" <<<"$out" && tail -n 1 <<<"$out" | grep -qF "Reads: GET /api/v1/agent/rows?workbook_id=ID&tab=NAME" \
+    && pass "R-share: a GET 404 under /api/v1/agent/ names the read routes after the frame" || fail "R-share: no read-routes line after a GET 404"
+  out="$(ds A api GET "/api/v1/agent/rows?workbook_id=$wk&tab=$TAB_S" 2>&1)"
+  grep -q "(HTTP 200)" <<<"$out" && grep -q "hello-share" <<<"$out" && pass "R-share: A reads $keep's shared tab with GET /api/v1/agent/rows (200)" \
+    || { fail "R-share: A's GET /api/v1/agent/rows on the shared tab"; sed 's/^/    | /' <<<"$out" | cut -c1-300 | head -n 4; }
+  idle; type_line "Start one subagent (the Agent tool) and have it call the datastash connector tool ledger_rows_filter on workbook $wk, tab $TAB_S, with no agent_id (load it with ToolSearch if deferred; no Bash), then reply with exactly: SUBREAD <note of row share-1>, or SUBREAD refused <error code>."
+  wait_until 'dialog; pane | grep -qE "SUBREAD (hello-share|refused)"' 300; idle
+  pane | grep -qE "SUBREAD hello-share" && ! pane | grep -q "agent_id_needed" \
+    && pass "R-share: a subagent's ledger_rows_filter on the shared tab, no agent_id, answers its rows" || { fail "R-share: the subagent's read"; show_tail; }
   step_T
   # R-no (XLI-511): the owner's question word for word; a typed "no" changes nothing
   STEP=R-no; local before after

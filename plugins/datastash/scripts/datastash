@@ -32,6 +32,8 @@ Subcommands (run `datastash help`); `datastash --agent NAME COMMAND ...` runs an
                             (XLI-408: a POST datastash can't take now, no connection, a timeout or a 5xx, is kept
                             on this computer and sent in order, once, when it answers: "saved, will send when the
                             server is back"; a GET is never kept and says to try again shortly)
+                            Reads: GET /api/v1/agent/rows?workbook_id=ID&tab=NAME (a tab's rows, shared tabs too);
+                            GET /api/v1/agent/tabs?workbook_id=ID (the tabs this agent reaches)
   share TAB --with AGENT[,AGENT] [--write] [--unshare] [--workbook ID]
                             share a tab this folder's agent made with other agents of the account, by name: read only, or
                             read and write with --write; --unshare takes them back (XLI-425: POST /api/v1/agent/tabs/share,
@@ -8175,6 +8177,8 @@ def setup_doctor_line(st):
 OUTBOX_EVERY = float(os.environ.get("DATASTASH_OUTBOX_SECONDS", "20"))  # the listener's background send: how often
 OUTBOX_SAVED = "saved, will send when the server is back"
 READ_UNREACHABLE = "datastash can't be reached right now ({why}), so nothing was read. Try again shortly."
+API_READ_HINT = ("Reads: GET /api/v1/agent/rows?workbook_id=ID&tab=NAME (a tab's rows, shared tabs too); "
+                 "GET /api/v1/agent/tabs?workbook_id=ID (the tabs this agent reaches).")  # XLI-687: after a GET 404
 UNREACHABLE_STATUSES = range(500, 600)
 # Paths whose POST is a sign-in step, a claim on live work or a beat: kept writes would be stale or unsafe when sent later.
 # They fail as before (plainly), never kept. result/check is a read sent as a POST.
@@ -8949,6 +8953,8 @@ def plain_call(method, path, key, body):
         why = unreachable(e)
         if why is None:
             print(framed(method, path, e.status, json.dumps({"http_status": e.status, **e.body})))
+            if method == "GET" and e.status == 404 and path.startswith(API_PREFIX):  # XLI-687: outside the frame
+                print(API_READ_HINT)
             return 1
     except (urllib.error.URLError, httpclient.HTTPException, OSError) as e:
         why = unreachable(e)
