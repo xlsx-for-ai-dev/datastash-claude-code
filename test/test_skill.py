@@ -104,7 +104,7 @@ class SkillText(unittest.TestCase):
         app = part1.split("## In app chat")[1]
         for needle in ("the person's own session, never an agent",
                        "read datastash before you answer any list, status or ask",
-                       "**show asks** is `ledger_agent_status` action `list`",
+                       "**dds show asks** is `ledger_agent_status` action `list`",  # XLI-636: the dds-first form
                        "`ledger_repeats` action `list`), answer at once",
                        "when `ledger_estimate` is on this connection",
                        "**DDS update** or **morning update**: `ledger_agent_status` action `dds_update`",
