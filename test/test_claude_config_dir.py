@@ -98,7 +98,7 @@ class Base(unittest.TestCase):
     def paths(self, ds):
         """Every Claude Code path the plugin uses, as this loaded copy resolves it."""
         return {
-            "helper": ds.claude_config_dir(),
+            "helper": ds.claude_folder(ds.HOME)[0],
             "CLAUDE_DIR": ds.CLAUDE_DIR,
             "user config": ds.CLAUDE_USER_CONFIG,
             "skills": ds.SKILLS_DIR,
@@ -241,12 +241,12 @@ class Source(unittest.TestCase):
     def test_no_home_dot_claude_join_outside_the_helpers(self):
         with open(BIN) as f:
             lines = f.read().splitlines()
-        join = re.compile(r'os\.path\.join\((?:HOME|os\.path\.expanduser\("~"\)), "\.claude')
-        allowed = {"claude_config_dir", "claude_user_config", "claude_dirs"}
+        join = re.compile(r'os\.path\.join\((?:HOME|home|os\.path\.expanduser\("~"\)), "\.claude')
+        allowed = {"claude_folder", "claude_user_config", "claude_dirs"}
         hits = []
         for i, line in enumerate(lines):
             if join.search(line):
-                owner = next((m.group(1) for m in (re.match(r"\s*def (\w+)\(", lines[k]) for k in range(i, -1, -1)) if m), None)
+                owner = next((m.group(1) for m in (re.match(r"(?:\s*|CLAUDE_FOLDER_SRC = \'\'\')def (\w+)\(", lines[k]) for k in range(i, -1, -1)) if m), None)
                 hits.append((i + 1, owner))
         self.assertTrue(hits)
         self.assertEqual([h for h in hits if h[1] not in allowed], [])
