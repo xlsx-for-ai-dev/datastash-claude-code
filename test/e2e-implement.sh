@@ -4,9 +4,11 @@
 # code is read through datastash's selftest door, secret in a file, never printed; the code limit is datastash's own:
 # when it is hit, this waits the time datastash names and tries once more, never loosening anything).
 #  1. a fresh agent: the person types `datastash sync EMAIL`, then `datastash sync CODE` -> Signed in. Nothing more to do.
+#     XLI-635: the typed sync implements DDS for this folder's agent: the confirm says "DDS: implemented for this agent."
+#     and, right after it, `datastash dds list` shows a decision on every row (none "not decided yet"), items adopted
 #  2. refused: `claude -p "datastash implement"` in the same HOME and folder -> the Not done line, no decision written
-#  3. the person types "datastash implement" -> the agent decides every item; `datastash dds list` shows a decision on
-#     every row (none "not decided yet") and the summary ("DDS implementation: NAME", Adopted:) is on screen
+#  3. the person types "datastash implement" -> nothing is left: "Nothing to implement: every DDS implementation item is
+#     already decided for NAME." on screen, no new summary, and every row's decision is exactly as it was after the sync
 # Then this run's agents leave the test account (typed "datastash remove NAME"). Options: E2E_REF (git ref to install; default the
 # working tree), E2E_CLAUDE_ENV (default /home/xpm/handover/claude-e2e.env), E2E_SELFTEST_SECRET_FILE (default
 # /home/xpm/handover/selftest-oauth.secret), E2E_ACCOUNT (default plugin-e2e), E2E_MODEL (default: Claude Code's own).
@@ -156,6 +158,20 @@ wait_until 'ds dds list 2>/dev/null | grep -q "^  - A1:"' 120 || { fail "the age
 # drop with no decision written (XLI-503 e2e triage, point 4)
 before="$(ds dds list 2>/dev/null | grep -E '^  - [ABC][0-9]+:' | grep -vc 'not decided yet;')"
 say "decided rows before: $before"
+# XLI-635: the sync already implemented DDS for this agent (the evidence step 3 used to read after typed implement)
+decisions() { printf '%s\n' "$1" | grep -E '^  - [ABC][0-9]+:' | sed -E 's/^  - ([ABC][0-9]+): ([^;]*).*/\1: \2/'; }
+flat | grep -qF "DDS: implemented for this agent." && pass "the sync's confirm says: DDS: implemented for this agent." \
+  || { fail "the sync's confirm: no \"DDS: implemented for this agent.\""; show_tail 30; }
+synced="$(ds dds list 2>/dev/null)"
+printf '%s\n' "$synced" | sed 's/^/    sync list | /'
+s_undecided="$(printf '%s\n' "$synced" | grep -c 'not decided yet;')"
+s_rows="$(printf '%s\n' "$synced" | grep -cE '^  - [ABC][0-9]+:')"
+s_adopted="$(printf '%s\n' "$synced" | grep -cE '^  - [BC][0-9]+: adopted;')"
+if ((s_rows >= 18)) && ((s_undecided == 0)); then pass "after sync, every item has a decision row ($s_rows rows, 0 not decided yet)"
+else fail "after sync: rows $s_rows, not decided yet $s_undecided"; fi
+((s_adopted >= 1)) && pass "after sync, items adopted for the folder agent ($s_adopted B/C rows adopted)" \
+  || fail "after sync: no B/C item adopted"
+s_decisions="$(decisions "$synced")"
 
 # 2. refused: a piped (headless) "datastash implement" in the same HOME and folder
 p_out="$(cd "$dir" && env -i "${BASE_ENV[@]}" E2E_CLAUDE_ENV_FILE="$CLAUDE_ENV" timeout 300 "$WORK/launch.sh" "$CLAUDE_BIN" -p "datastash implement" ${MODEL_ARGS[*]} 2>&1)"
@@ -168,16 +184,20 @@ after_p="$(ds dds list 2>/dev/null | grep -E '^  - [ABC][0-9]+:' | grep -vc 'not
 # 3. the person types it
 idle 60
 type_line "datastash implement"
-if wait_until 'flat | grep -qF "DDS implementation: $NAME"' 900 && idle 600; then pass "the summary is on screen"
-else fail "no summary on screen"; show_tail 40; fi
+if wait_until 'flat | grep -qF "Nothing to implement: every DDS implementation item is already decided for $NAME."' 900 && idle 600; then
+  pass "typed implement: nothing is left (the Nothing to implement line)"
+else fail "typed implement: no \"Nothing to implement\" line"; show_tail 40; fi
 say "screen (last 30 lines):"; show_tail 30
+flat | grep -qF "DDS implementation: $NAME" && fail "typed implement: a new summary was shown (items were still open)" \
+  || pass "typed implement: no new summary"
 list="$(ds dds list 2>/dev/null)"
 printf '%s\n' "$list" | sed 's/^/    list | /'
 undecided="$(printf '%s\n' "$list" | grep -c 'not decided yet;')"
 rows="$(printf '%s\n' "$list" | grep -cE '^  - [ABC][0-9]+:')"
 if ((rows >= 18)) && ((undecided == 0)); then pass "every item has a decision row ($rows rows, 0 not decided yet)"
 else fail "rows $rows, not decided yet $undecided"; fi
-flat | grep -qF "Adopted:" && pass "summary: Adopted group shown" || fail "summary: no Adopted group"
+if [[ -n "$s_decisions" && "$(decisions "$list")" == "$s_decisions" ]]; then pass "typed implement changed nothing ($rows decisions as after the sync)"
+else fail "typed implement changed decisions"; diff <(printf '%s\n' "$s_decisions") <(decisions "$list") | sed 's/^/    diff | /'; fi
 
 # cleanup: the test account back at rest
 idle 120
