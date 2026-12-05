@@ -143,7 +143,7 @@ PY
 }
 
 run_folder() {  # run_folder home|repo
-  local where="$1" h dir want
+  local where="$1" h dir
   h="$WORK/$where/sam"  # the HOME's own name is the computer user's ("sam", USER in the session; "person" is a
   # name datastash keeps, so a user named that gets "person-2")
   mkdir -p "$h"
@@ -151,11 +151,11 @@ run_folder() {  # run_folder home|repo
   mkdir -p "$(dirname "$(user_config "$h")")"
   printf '{"hasCompletedOnboarding": true, "theme": "dark"}\n' > "$(user_config "$h")"
   if [[ "$where" == repo ]]; then
-    dir="$h/code/web-app"; want="web-app"
+    dir="$h/code/web-app"
     mkdir -p "$dir" && git -C "$dir" init -q && git -C "$dir" -c user.name=Test -c user.email=test@example.invalid \
       commit -q --allow-empty -m init
   else
-    dir="$h"; want="sam"  # 1.0.16: the home folder's agent is the computer's user, never "agent"
+    dir="$h"
   fi
   say "== $where folder (claude started in ${dir#"$WORK/"})"
 
@@ -195,7 +195,7 @@ run_folder() {  # run_folder home|repo
     fail "$where step 4: /mcp datastash offers no Authenticate"
     grep -E "Status:|Issue:|OAuth|Error|Auth:" <<<"$menu" | sed 's/^/    | /'
     tmux send-keys -t "$T" Escape; sleep 1; tmux send-keys -t "$T" Escape; sleep 1
-    check_install_hook "$h" "$where" "$want" "$dir"
+    check_install_hook "$h" "$where" "$dir"
     stop_claude
     return
   fi
@@ -219,12 +219,23 @@ run_folder() {  # run_folder home|repo
     fi
   fi
   tmux send-keys -t "$T" Escape; sleep 1; tmux send-keys -t "$T" Escape; sleep 1; tmux send-keys -t "$T" Escape; sleep 1
-  check_install_hook "$h" "$where" "$want" "$dir"
+  check_install_hook "$h" "$where" "$dir"
   stop_claude
 }
 
-check_install_hook() {  # step 5, the plugin's half: the typed /datastash:install reaches its hook and names the agent
-  local h="$1" where="$2" want="$3" dir="$4" got
+NO_AGENT_LINE="no linked agents on this machine"
+agent_state() {  # agent_state <HOME> <folder> <plugin script>: the plugin's own "datastash status" in that folder and HOME
+  # (its public answer on which agents this computer has; no file is read here). The offline test (test_xli637.py) runs
+  # it with DATASTASH_CONFIG_DIR and DATASTASH_NO_NETWORK set; the e2e run sets neither.
+  [[ -n "$3" ]] || return 0
+  (cd "$2" && env -i PATH="$PATH" HOME="$1" $(cfg_env "$1") USER=sam CLAUDE_PROJECT_DIR="$2" \
+    ${DATASTASH_CONFIG_DIR:+DATASTASH_CONFIG_DIR="$DATASTASH_CONFIG_DIR"} \
+    ${DATASTASH_NO_NETWORK:+DATASTASH_NO_NETWORK="$DATASTASH_NO_NETWORK"} \
+    timeout 60 python3 -I "$3" status 2>&1)
+}
+
+check_install_hook() {  # step 5, the plugin's half: the typed /datastash:install reaches its hook and registers no agent
+  local h="$1" where="$2" dir="$3" state
   type_line "/datastash:install"
   # 1.0.23 (card 1): a computer that is not signed in (the fresh home here never is) answers /datastash:install with one
   # line asking for the email, and records no install. That is the intended behavior and what this step now expects.
@@ -238,16 +249,15 @@ check_install_hook() {  # step 5, the plugin's half: the typed /datastash:instal
   else
     fail "$where step 5: /datastash:install did not show \"dds sync you@email.com\" (command record: $(command_record "$h" 2>/dev/null || true))"
   fi
-  # Review 1 LOW (XLI-420): the agent name the plugin picks for this folder, as before 1.0.23 ("sam" in the home folder,
-  # "web-app" in the repo), from the installed plugin's own name picker in this HOME and folder.
+  # XLI-637: the not-signed-in install registers no agent, in the installed plugin's own words ("datastash status").
+  # The installed plugin's script (step 7 uses it too).
   local ds_script
   ds_script="$(ls -d "$(cfg_dir "$h")"/plugins/cache/*/datastash/*/scripts/datastash 2>/dev/null | head -1)"
-  got="$( [[ -n "$ds_script" ]] && cd "$dir" && env -i PATH="$PATH" HOME="$h" $(cfg_env "$h") USER=sam CLAUDE_PROJECT_DIR="$dir" \
-    python3 -I "$ds_script" auto-name 2>/dev/null | grep -m1 -E '^name: ' )"
-  if [[ "$got" == "name: $want" ]]; then
-    pass "$where step 5: the agent name picked here is \"$want\""
+  state="$(agent_state "$h" "$dir" "$ds_script")"
+  if [[ -n "$ds_script" ]] && grep -qxF -- "$NO_AGENT_LINE" <<<"$state"; then
+    pass "$where step 5: the not-signed-in install registered no agent (datastash status: \"$NO_AGENT_LINE\")"
   else
-    fail "$where step 5: wanted agent name \"$want\", the plugin picks: ${got:-nothing}"
+    fail "$where step 5: the not-signed-in install registered an agent, or status could not tell: $(tail -n 2 <<<"$state" | tr '\n' ' ')"
   fi
   tmux send-keys -t "$T" Escape; sleep 1
   # Step 6 (XLI-511, 1.0.79): the uninstall on a computer that is not signed in is answered by the plugin's own prompt
