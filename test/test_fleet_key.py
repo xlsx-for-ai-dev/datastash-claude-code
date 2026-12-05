@@ -41,10 +41,11 @@ class FleetKey(Base):
         for k in FILES:
             setattr(ds, k, os.path.join(ds.CONF, os.path.basename(getattr(ds, k))))
         # XLI-697: the made-here marker and the two staging copies, in this test's own throwaway folders
-        for k in ("FLEET_MADE_FILE", "FLEET_OUT_FILE", "FLEET_IN_FILE", "fleet_key_save"):
+        for k in ("FLEET_MADE_FILE", "FLEET_OUT_FILE", "FLEET_IN_FILE", "FLEET_IMPORTED_FILE", "fleet_key_save"):
             self.saved.setdefault(k, getattr(ds, k, None))
         self.stage = os.path.join(os.path.dirname(ds.CONF), "stage-home")
         ds.FLEET_MADE_FILE = os.path.join(ds.STATE, "fleet-made.json")
+        ds.FLEET_IMPORTED_FILE = os.path.join(ds.STATE, "fleet-imported.json")
         ds.FLEET_OUT_FILE = os.path.join(self.stage, ".datastash-outgoing", "fleet.key")
         ds.FLEET_IN_FILE = os.path.join(self.stage, ".datastash-incoming", "fleet.key")
         ds.VERIFY_WAIT = 3

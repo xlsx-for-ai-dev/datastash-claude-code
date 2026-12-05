@@ -25716,6 +25716,7 @@ FLEET_KEY_FILE = os.path.join(CONF, "fleet.key")
 # sign-in only. The made-here marker (a hash only) holds this computer from joining with its own key until
 # `datastash fleet-key hold-off`.
 FLEET_MADE_FILE = os.path.join(STATE, "fleet-made.json")
+FLEET_IMPORTED_FILE = os.path.join(STATE, "fleet-imported.json")  # {"k": hash}: the key here came in through the incoming spot
 FLEET_STAGE_DIRS = (".datastash-outgoing", ".datastash-incoming")
 FLEET_OUT_FILE = os.path.join(HOME, FLEET_STAGE_DIRS[0], "fleet.key")
 FLEET_IN_FILE = os.path.join(HOME, FLEET_STAGE_DIRS[1], "fleet.key")
@@ -25865,9 +25866,16 @@ def fleet_key_import(adopt):
     if os.path.lexists(FLEET_KEY_FILE):
         log("enroll", "fleet: incoming key kept, one is already here")
         return False
+    try:  # review MED-1: marked first, so a refused join of an imported key removes it (see fleet_join)
+        ensure_dirs()
+        write_private(FLEET_IMPORTED_FILE, json.dumps({"k": hashlib.sha256(text.encode()).hexdigest()[:16]}))
+    except OSError:
+        log("enroll", "fleet: incoming key could not be saved")
+        return False
     saved = fleet_key_save(FLEET_KEY_FILE, text)
     text = None
     if not saved:
+        _drop(FLEET_IMPORTED_FILE)
         log("enroll", "fleet: incoming key could not be saved")
         return False
     _drop(FLEET_IN_FILE)
@@ -26081,6 +26089,13 @@ def fleet_join():
         got = _post_json(FLEET_JOIN_PATH, with_previous(dict(_computer(), fleet_key=key, **(  # XLI-556: one per computer
             {"adopt": adopt} if adopt else {}))), timeout=HOOK_START_SECONDS - 0.5)
     except ApiError as e:
+        if e.status in (400, 401, 403) and read_json(FLEET_IMPORTED_FILE, {}).get("k") == kh:
+            # XLI-697 review MED-1: a key that came in through the incoming spot and was refused is removed, so a later
+            # signed-out start can never join with it (outside the old-sign-in shape)
+            _drop(FLEET_KEY_FILE)
+            _drop(FLEET_IMPORTED_FILE)
+            log("enroll", "fleet: imported key refused; removed")
+            return None
         if adopt and e.status == 403 and "adopt_not_allowed" in (e.body.get("error"), e.body.get("code")):
             # XLI-663: not a switch account (or the switch is off): the old sign-in and every key file stay as they are
             # and the fleet key is not marked refused
@@ -26106,6 +26121,7 @@ def fleet_join():
     write_private(EMAIL_LOGIN_FILE, json.dumps({"at": int(time.time())}))  # installs run on this login's REST routes
     write_private(FLEET_LOGIN_FILE, json.dumps({"fleet": fleet, "at": int(time.time())}))
     _drop(mark)
+    _drop(FLEET_IMPORTED_FILE)
     _change_signin(SIGNIN_DEVICE, "fleet key")
     login_typed_sync()
     log("enroll", f"fleet: joined {fleet}")
@@ -26212,7 +26228,7 @@ def cmd_fleet_key(args):
         print(FLEET_HOLD_OFF_LINE)
         return 0
     if list(args or []) == ["forget"]:
-        for p in (FLEET_KEY_FILE, FLEET_OUT_FILE, FLEET_IN_FILE, FLEET_MADE_FILE):
+        for p in (FLEET_KEY_FILE, FLEET_OUT_FILE, FLEET_IN_FILE, FLEET_MADE_FILE, FLEET_IMPORTED_FILE):
             _drop(p)
         print(FLEET_FORGET_LINE)
         return 0

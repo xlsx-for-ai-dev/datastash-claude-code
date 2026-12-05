@@ -703,6 +703,34 @@ class IncomingFleetKey(FleetOverOldSignIn):
         self.assertEqual(self.staged(), (other + "\n").encode())  # kept, never taken over the key here
         self.assertEqual(self.joins()[0]["fleet_key"], tfk.FLEET_KEY)
 
+    def test_an_imported_key_refused_by_the_server_is_removed_and_never_joins_later(self):
+        """Review MED-1: another account's key, imported over an old sign-in and refused (adopt_not_allowed), is
+        removed, so a later signed-out start can't join that account with it."""
+        self.old_signin()
+        self.old_agents()
+        self.put_staged()
+        self.answers[ds.FLEET_JOIN_PATH] = (403, {"error": "adopt_not_allowed"})
+        self.assertIsNone(ds.fleet_join())
+        self.assertEqual(len(self.joins()), 1)
+        self.assertFalse(os.path.lexists(ds.FLEET_IN_FILE))
+        self.assertFalse(os.path.lexists(ds.FLEET_KEY_FILE))  # removed
+        self.assertFalse(ds.computer_cred())  # the old sign-in kept
+        ds._forget_login()  # later signed out
+        self.answers[ds.FLEET_JOIN_PATH] = (200, {"access_token": tfk.ACCESS, "refresh_token": tfk.REFRESH,
+                                                  "expires_in": 900, "answer_key": tfk.LOGIN_ANSWER,
+                                                  "grant_id": tfk.GRANT, "fleet": "other"})  # would join if tried
+        self.assertIsNone(ds.fleet_join())
+        self.assertEqual(len(self.joins()), 1)  # no second join
+        self.no_key_in_log()
+
+    def test_a_key_not_imported_stays_after_adopt_not_allowed(self):
+        self.old_signin()
+        self.old_agents()
+        self.hold_key()  # put here by hand, not through the incoming spot: unchanged XLI-663 behaviour
+        self.answers[ds.FLEET_JOIN_PATH] = (403, {"error": "adopt_not_allowed"})
+        self.assertIsNone(ds.fleet_join())
+        self.assertTrue(os.path.lexists(ds.FLEET_KEY_FILE))
+
     def test_session_start_takes_the_staged_key_in_and_joins(self):
         self.old_signin()
         self.old_agents()
