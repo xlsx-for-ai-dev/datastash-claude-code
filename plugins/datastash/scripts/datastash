@@ -165,10 +165,14 @@ This computer's datastash login (XLI-278; the person approves it once in their b
                             key stops; its files here go to the datastash trash). The person's /datastash:uninstall asks
                             first, and only their typed yes deletes everything for all of their agents (XLI-511)
   fleet-key create NAME [--expires 1d] | list | revoke NAME
-                            typed by the person: a fleet key for automation (a launch template, a managing agent); a
-                            machine holding it (DATASTASH_FLEET_KEY or ~/.config/datastash/fleet.key, mode 600) signs
-                            itself in at session start. The email code stays the way to sign in by hand. A revoke signs
-                            every machine of that key out. Shown once; never printed again
+                            typed by the person: makes a fleet key and saves it on this computer (mode 600); it is never
+                            shown. A machine holding it (DATASTASH_FLEET_KEY or the config folder's fleet.key, mode 600)
+                            signs itself in at session start; the computer that made it waits for hold-off. The email
+                            code stays the way to sign in by hand. A revoke signs every machine of that key out
+  fleet-key hold-off        run by an agent at the fleet switch's own step: this computer, which made the fleet key,
+                            joins with it at its next session start. Touches no key
+  fleet-key forget          run by an agent after the fleet switch: removes this computer's fleet key, its staged copies
+                            (~/.datastash-outgoing, ~/.datastash-incoming) and the hold. Never a revoke
   fleet-setup               started by the session start on a machine that joined with a fleet key (never by hand):
                             sets this folder's agent up on that machine's own login
   key-heal                  started by the session start or the prompt hook after datastash refused this folder's agent
@@ -9783,6 +9787,9 @@ KEY_PROSE_TOOLS = frozenset(("Agent", "Task", "SendMessage", "AskUserQuestion", 
 KEY_ADVICE_TEXT = ("This file's text names a protected datastash path. Describe it in words (for example: the datastash "
                    "config folder) instead of writing the path.")
 KEY_TEXT_ADVICE_TOOLS = ("Write", "Edit")
+# XLI-697: a file tool naming the fleet key's staging folders (~/.datastash-outgoing, ~/.datastash-incoming)
+KEY_ADVICE_STAGE = ("The fleet key's staging folders are never opened, written or searched with a file tool: copy, "
+                    "stat and test them by name only.")
 
 
 def _key_text_free(args):
@@ -10185,6 +10192,16 @@ def _key_parent_search(command, cwd=None, _depth=0):
     return False
 
 
+def _fleet_stage_roots():
+    """XLI-697: the fleet key's outgoing and incoming staged copies (as written and real, lowercased), as _key_class
+    roots: the file itself is secret, and its folder (and the folders above) hold it, so a Grep there is refused too."""
+    files = set()
+    for p in (FLEET_OUT_FILE, FLEET_IN_FILE):
+        for f in (os.path.normpath(os.path.abspath(p)), os.path.realpath(p)):
+            files.add(f.lower())
+    return set(), files
+
+
 def key_path_deny(inp):
     """PreToolUse, every tool and every session: the deny for a call that could reach a datastash key file (see
     KEY_DENY), else None. Never reads a key file: it looks at paths and names only."""
@@ -10210,10 +10227,18 @@ def key_path_deny(inp):
         if name == "Glob" and isinstance(args.get("pattern"), str):
             paths.append(os.path.join(where, _key_norm(args["pattern"]).strip()))
         worst = {"secret"} | ({"holds"} if name == "Grep" else set())
+        # XLI-697 (plan review R2-M2): the fleet key's two staging folders, for the file tools only (an agent copies,
+        # stats and tests them by name in a shell; it never opens, writes or searches them with a file tool)
+        stage, stage_hit = _fleet_stage_roots(), False
         for x in [b for x in paths for b in _key_braces(_key_norm(x).strip())]:
             for f in _key_forms(x, [cwd]):
                 k = _key_glob_class(f[1], roots) if isinstance(f, tuple) else _key_class(f, roots)
                 hit = hit or k in worst
+                k = _key_glob_class(f[1], stage) if isinstance(f, tuple) else _key_class(f, stage)
+                stage_hit = stage_hit or k in worst
+        if stage_hit and not hit:
+            advice = KEY_ADVICE_STAGE  # only the staging folders were named
+        hit = hit or stage_hit
         path_hit = hit
         hit = hit or KEY_NAME_RE.search(json.dumps(args)) is not None
         written = [v for k, v in args.items() if k in ("content", "new_string", "new_source") and isinstance(v, str)]
@@ -25686,6 +25711,14 @@ FLEET_JOIN_PATH = "/api/v1/device/fleet-key/join"
 FLEET_LIST_PATH = "/api/v1/device/fleet-keys"
 FLEET_REVOKE_PATH = "/api/v1/device/fleet-key/revoke"
 FLEET_KEY_FILE = os.path.join(CONF, "fleet.key")
+# XLI-697: the typed create saves the key, never shown: here, and as the outgoing copy an agent carries by name to the
+# other logins' incoming spot (both outside the config folder); the plugin imports an incoming copy itself, over an old
+# sign-in only. The made-here marker (a hash only) holds this computer from joining with its own key until
+# `datastash fleet-key hold-off`.
+FLEET_MADE_FILE = os.path.join(STATE, "fleet-made.json")
+FLEET_STAGE_DIRS = (".datastash-outgoing", ".datastash-incoming")
+FLEET_OUT_FILE = os.path.join(HOME, FLEET_STAGE_DIRS[0], "fleet.key")
+FLEET_IN_FILE = os.path.join(HOME, FLEET_STAGE_DIRS[1], "fleet.key")
 FLEET_LOGIN_FILE = os.path.join(CONF, "login.fleet.json")  # {"fleet", "at"}: this computer's login joined with a fleet key
 FLEET_KEY_RE = r"dsfk_[A-Za-z0-9_\-]{43}"
 FLEET_NAME_RE = r"[a-z0-9][a-z0-9-]{0,39}"
@@ -25700,10 +25733,12 @@ FLEET_USAGE_LINE = ("Not done. Type **dds fleet-key create NAME** (optional **--
 FLEET_NO_LOGIN_LINE = "Not done: this computer is not signed in. Type **dds sync you@email.com** first."
 FLEET_NO_AGENT_LINE = "Not done: this computer has no datastash agent to sign with yet. Type **/datastash:install** first."
 FLEET_FAILED_LINE = "Not done: datastash could not be reached. Try again in a minute."
-FLEET_SHOWN_LINES = ("Fleet key **{name}** made{until}. This is the only time it is shown:\n\n{key}\n\n"
-                     "Put it on each machine as the environment variable DATASTASH_FLEET_KEY, or in the file "
-                     "~/.config/datastash/fleet.key (mode 600). Each machine signs itself in at its next session start. "
-                     "To stop it: **dds fleet-key revoke {name}**.")
+FLEET_SAVED_LINE = "Fleet key saved on this computer."
+FLEET_FILE_THERE_LINE = "Not done: a fleet key is already on this computer. Nothing was made."
+FLEET_SAVE_FAILED_LINE = ("Not done: the fleet key could not be saved on this computer. Type **dds fleet-key revoke "
+                          "{name}**.")
+FLEET_HOLD_OFF_LINE = "Hold lifted: this computer joins at its next session start."
+FLEET_FORGET_LINE = "Fleet key removed from this computer."
 FLEET_JOINED_LINE = "This machine joined the fleet **{fleet}** and is signed in to datastash."
 FLEET_REFUSED_LINE = ("This machine's fleet key did not sign it in (wrong, revoked or expired). Ask for a new one, or "
                       "type **dds sync you@email.com**.")
@@ -25768,6 +25803,82 @@ def fleet_key_held():
     finally:
         os.close(fd)
     return (text, None) if re.fullmatch(FLEET_KEY_RE, text) else (None, FLEET_REFUSED_LINE)
+
+
+def fleet_key_save(path, key):
+    """XLI-697: save the fleet key at path (mode 600, folder 700), atomically, never over a file already there: a temp
+    file in the same folder, then a hard link to the name (fails if the name exists). True when saved. Never logged."""
+    tmp = None
+    try:
+        d = os.path.dirname(path)
+        if os.path.normpath(d) == os.path.normpath(CONF):
+            ensure_dirs()
+        else:
+            os.makedirs(d, mode=0o700, exist_ok=True)
+            st = os.lstat(d)
+            if not stat.S_ISDIR(st.st_mode) or (hasattr(os, "getuid") and st.st_uid != os.getuid()):
+                return False
+            os.chmod(d, 0o700)
+        tmp = os.path.join(d, f".fleet.key.{os.getpid()}.{secrets.token_hex(6)}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            os.fchmod(fd, 0o600)  # whatever the umask
+            os.write(fd, (key + "\n").encode())
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.link(tmp, path)
+        return True
+    except OSError:
+        return False
+    finally:
+        if tmp is not None:
+            _drop(tmp)
+
+
+def fleet_key_import(adopt):
+    """XLI-697: called by fleet_join at session start: a fleet key staged in the incoming spot is moved into the config
+    folder by the plugin itself, only over an old sign-in with agents to adopt (adopt: fleet_join's own adopt list; the
+    fleet switch's shape, plan review R2-M1): a machine with no login, or on the computer sign-in, never takes one in, so
+    a planted key can't join it to another account. Only a regular file of this user's, not open to others, holding one
+    fleet key. Never logged with the key."""
+    if not os.path.lexists(FLEET_IN_FILE):
+        return False
+    if not adopt or not login_present() or computer_cred():
+        log("enroll", "fleet: incoming key not taken (this computer is not on an old sign-in with agents)")
+        return False
+    try:
+        fd = os.open(FLEET_IN_FILE, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        log("enroll", "fleet: incoming key not taken (not a plain file)")
+        return False
+    try:
+        st = os.fstat(fd)
+        ok = stat.S_ISREG(st.st_mode) and not (hasattr(os, "getuid") and st.st_uid != os.getuid()) \
+            and not st.st_mode & 0o077 and st.st_size <= 512
+        text = os.read(fd, 512).decode("utf-8", "replace").strip() if ok else ""
+    finally:
+        os.close(fd)
+    if not (ok and re.fullmatch(FLEET_KEY_RE, text)):
+        log("enroll", "fleet: incoming key not taken (wrong owner, mode, size or text)")
+        return False
+    if os.path.lexists(FLEET_KEY_FILE):
+        log("enroll", "fleet: incoming key kept, one is already here")
+        return False
+    saved = fleet_key_save(FLEET_KEY_FILE, text)
+    text = None
+    if not saved:
+        log("enroll", "fleet: incoming key could not be saved")
+        return False
+    _drop(FLEET_IN_FILE)
+    log("enroll", "fleet: incoming key taken in")
+    return True
+
+
+def fleet_made_here(key):
+    """XLI-697: True when this computer made this key (its made-here marker names the key's hash): it waits."""
+    rec = read_json(FLEET_MADE_FILE, {})
+    return isinstance(rec, dict) and rec.get("k") == hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
 def fleet_login():
@@ -25939,14 +26050,29 @@ def fleet_join():
     adopt list is not empty, and sends it."""
     adopt, folders = None, {}
     if login_present():
-        if computer_cred() or not fleet_key_held()[0]:
+        # XLI-697: a key staged in the incoming spot counts too; it is taken in only here, over an old sign-in with
+        # agents to adopt (never on a machine with no login or on the computer sign-in)
+        if computer_cred() or not (fleet_key_held()[0] or os.path.lexists(FLEET_IN_FILE)):
             return None
         adopt, folders = _adopt_over_old_signin()
         if not adopt:
+            if os.path.lexists(FLEET_IN_FILE):
+                log("enroll", "fleet: incoming key not taken (no agents to adopt on this sign-in)")
             return None
+        try:
+            fleet_key_import(adopt)
+        except Exception:  # noqa: BLE001  never in the session's way
+            pass
+        if not fleet_key_held()[0]:
+            return None
+    elif os.path.lexists(FLEET_IN_FILE):
+        log("enroll", "fleet: incoming key not taken (this computer is not signed in)")
     key, line = fleet_key_held()
     if not key:
         return line
+    if fleet_made_here(key):  # XLI-697: the computer that made the key waits for its own step (hold-off)
+        log("enroll", "fleet: key made on this computer; waits")
+        return None
     mark = os.path.join(STATE, "fleet-refused.json")
     kh = hashlib.sha256(key.encode()).hexdigest()[:16]
     if read_json(mark, {}).get("k") == kh:
@@ -26076,8 +26202,20 @@ def cmd_remove(_args):
     return 2
 
 
-def cmd_fleet_key(_args):
-    """`datastash fleet-key` in a terminal: only the person's own typed line in their Claude Code session does this."""
+def cmd_fleet_key(args):
+    """`datastash fleet-key` in a terminal: only the person's own typed line in their Claude Code session does create,
+    list and revoke. XLI-697: two local steps an agent may run, which touch no key text and print none: `hold-off` lifts
+    the made-here hold (this computer joins at its next session start); `forget` removes this computer's fleet key, its
+    outgoing and incoming copies and the hold marker (never a revoke)."""
+    if list(args or []) == ["hold-off"]:
+        _drop(FLEET_MADE_FILE)
+        print(FLEET_HOLD_OFF_LINE)
+        return 0
+    if list(args or []) == ["forget"]:
+        for p in (FLEET_KEY_FILE, FLEET_OUT_FILE, FLEET_IN_FILE, FLEET_MADE_FILE):
+            _drop(p)
+        print(FLEET_FORGET_LINE)
+        return 0
     print("datastash: type dds fleet-key create NAME, list or revoke NAME in your own Claude Code session; the "
           "plugin checks you typed it. Nothing was done.")
     return 2
@@ -26118,6 +26256,9 @@ def fleet_step(rec, kind, typed_ms):
             return [f"Fleet key **{name}** revoked. {n} machine{'' if n == 1 else 's'} signed out."]
         exp = data.get("expires")
         exp = exp if isinstance(exp, int) and not isinstance(exp, bool) and exp > 0 else None
+        if os.path.lexists(FLEET_KEY_FILE) or os.path.lexists(FLEET_OUT_FILE) \
+                or os.environ.get("DATASTASH_FLEET_KEY", "").strip():
+            return [FLEET_FILE_THERE_LINE]  # XLI-697: never over a key already here; nothing is sent
         signer = _fleet_signer(data)
         if signer is None:
             return [FLEET_NO_AGENT_LINE]
@@ -26138,11 +26279,27 @@ def fleet_step(rec, kind, typed_ms):
     key = got.get("fleet_key") if isinstance(got, dict) else None
     if not (isinstance(key, str) and re.fullmatch(FLEET_KEY_RE, key)):
         return [FLEET_FAILED_LINE]
-    until = got.get("expires_at")
-    until = f" (it adds machines until {until})" if isinstance(until, str) and len(until) <= 30 else " (no expiry)"
-    line = FLEET_SHOWN_LINES.format(name=name, until=until, key=key)
-    key = None
-    return [line]
+    # XLI-697: never shown. The made-here marker first (a hash only), so no session start sees the key without it;
+    # then the key here and the outgoing copy. Nothing saved: the person is told to revoke it.
+    exp_at = got.get("expires_at")
+    try:
+        ensure_dirs()
+        write_private(FLEET_MADE_FILE, json.dumps({"k": hashlib.sha256(key.encode()).hexdigest()[:16],
+                                                   "exp": exp_at if isinstance(exp_at, str) and len(exp_at) <= 30
+                                                   else None}))
+    except OSError:
+        key = got = None
+        return [FLEET_SAVE_FAILED_LINE.format(name=name)]
+    made = []
+    for path in (FLEET_KEY_FILE, FLEET_OUT_FILE):
+        if not fleet_key_save(path, key):
+            for p in made:
+                _drop(p)
+            key = got = None
+            return [FLEET_SAVE_FAILED_LINE.format(name=name)]
+        made.append(path)
+    key = got = None
+    return [FLEET_SAVED_LINE]
 
 
 def fleet_list_lines(keys):

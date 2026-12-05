@@ -12,10 +12,13 @@ No network; a throwaway HOME and config folder, enforced by test/harness.py.
 Run: python3 -I test/test_fleet_key.py"""
 import hashlib
 import hmac
+import io
 import json
 import os
+import stat
 import sys
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -37,6 +40,13 @@ class FleetKey(Base):
             self.saved.setdefault(k, getattr(ds, k))
         for k in FILES:
             setattr(ds, k, os.path.join(ds.CONF, os.path.basename(getattr(ds, k))))
+        # XLI-697: the made-here marker and the two staging copies, in this test's own throwaway folders
+        for k in ("FLEET_MADE_FILE", "FLEET_OUT_FILE", "FLEET_IN_FILE", "fleet_key_save"):
+            self.saved.setdefault(k, getattr(ds, k, None))
+        self.stage = os.path.join(os.path.dirname(ds.CONF), "stage-home")
+        ds.FLEET_MADE_FILE = os.path.join(ds.STATE, "fleet-made.json")
+        ds.FLEET_OUT_FILE = os.path.join(self.stage, ".datastash-outgoing", "fleet.key")
+        ds.FLEET_IN_FILE = os.path.join(self.stage, ".datastash-incoming", "fleet.key")
         ds.VERIFY_WAIT = 3
         ds._keychain_set = lambda token: False
         ds.setup_row_kick = lambda agent, here: None
@@ -116,24 +126,242 @@ class FleetKey(Base):
             self.assertEqual(ds.fleet_prompt_of(bad), "usage", bad)
         self.assertIsNone(ds.fleet_prompt_of("please make a fleet key"))
 
-    def test_create_sends_nothing_until_typed_then_shows_the_key_once_to_the_person(self):
+    def no_key_in_files(self, *roots, skip=()):
+        """XLI-697: no file under these folders holds the key text, except the saved key files themselves."""
+        skip = {os.path.realpath(p) for p in skip}
+        for root in roots:
+            for d, _subs, files in os.walk(root):
+                for n in files:
+                    p = os.path.join(d, n)
+                    if os.path.realpath(p) in skip:
+                        continue
+                    try:
+                        with open(p, "rb") as f:
+                            data = f.read()
+                    except OSError:
+                        continue
+                    self.assertNotIn(FLEET_KEY.encode(), data, p)
+
+    def create(self, name="my-fleet"):
+        """The checked create step itself (the typed checker's call), for the file tests."""
+        rec = {"data": {"name": name, "agent_id": OWN}, "pid": "p-1", "prompt": f"datastash fleet-key create {name}"}
+        return ds.fleet_step(rec, "fleet_create", int(__import__("time").time() * 1000))
+
+    def creates(self):
+        return [c for c in self.calls if c[1] == ds.FLEET_CREATE_PATH]
+
+    def mode(self, p):
+        return os.lstat(p).st_mode & 0o777
+
+    # XLI-697 1: the typed create saves the key and never shows it
+    def test_create_sends_nothing_until_typed_then_saves_the_key_and_never_shows_it(self):
         self.signed_in_person()
         text = "datastash fleet-key create my-fleet --expires 1d"
-        v, pid = self.prompt(text)
-        ai = v["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("Checking.", ai)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            v, pid = self.prompt(text)
+            ai = v["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("Checking.", ai)
+            self.assertEqual(self.calls, [])
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.check(pid)
+            create = self.creates()
+            self.assertEqual(len(create), 1)
+            _m, _p, tok, body = create[0]
+            self.assertEqual(tok, ACCESS)
+            self.assertEqual((body["name"], body["expires_in_seconds"]), ("my-fleet", 86400))
+            self.assertTrue(self.mac_ok(body["typed_proof"], "fleet_key_create:my-fleet:86400", pid, text))
+            stop = self.stop()
+            again = self.stop()
+        self.assertEqual(stop["systemMessage"], "datastash: " + ds.FLEET_SAVED_LINE)  # the one fixed line
+        self.assertIsNone(again)  # once
+        for x in (v, stop, out.getvalue(), err.getvalue()):
+            self.assertNotIn(FLEET_KEY, json.dumps(x))
+        # saved, never shown: the two key files only; no log, outcome, state or transcript line carries it
+        with open(ds.FLEET_KEY_FILE) as f:
+            self.assertEqual(f.read(), FLEET_KEY + "\n")
+        with open(ds.FLEET_OUT_FILE) as f:
+            self.assertEqual(f.read(), FLEET_KEY + "\n")
+        self.no_key_in_files(ds.CONF, os.path.dirname(self.transcript("s1")), skip=(ds.FLEET_KEY_FILE,))
+        tmp = __import__("tempfile").gettempdir()
+        for n in os.listdir(tmp):
+            if n.startswith("datastash-") and os.path.isfile(os.path.join(tmp, n)):
+                self.no_key_in_files_one(os.path.join(tmp, n))
+        made = ds.read_json(ds.FLEET_MADE_FILE, {})
+        self.assertEqual(made, {"k": hashlib.sha256(FLEET_KEY.encode()).hexdigest()[:16], "exp": "2026-11-28T15:00:00Z"})
+
+    def no_key_in_files_one(self, p):
+        try:
+            with open(p, "rb") as f:
+                self.assertNotIn(FLEET_KEY.encode(), f.read(), p)
+        except OSError:
+            pass
+
+    # XLI-697 2: both files regular, mode 600 whatever the umask, in 700 folders; written atomically (no temp left)
+    def test_saved_files_are_mode_600_in_700_folders_under_any_umask(self):
+        self.signed_in_person()
+        for um in (0o022, 0o077, 0o000):
+            for p in (ds.FLEET_KEY_FILE, ds.FLEET_OUT_FILE, ds.FLEET_MADE_FILE):
+                if os.path.lexists(p):
+                    os.unlink(p)
+            old = os.umask(um)
+            try:
+                self.assertEqual(self.create(), [ds.FLEET_SAVED_LINE])
+            finally:
+                os.umask(old)
+            for p in (ds.FLEET_KEY_FILE, ds.FLEET_OUT_FILE):
+                st = os.lstat(p)
+                self.assertTrue(stat.S_ISREG(st.st_mode), p)
+                self.assertEqual(st.st_mode & 0o777, 0o600, (oct(um), p))
+                self.assertEqual(st.st_nlink, 1, p)  # the temp name is gone
+                self.assertEqual(self.mode(os.path.dirname(p)), 0o700, (oct(um), p))
+                with open(p) as f:
+                    self.assertEqual(f.read(), FLEET_KEY + "\n")
+                self.assertEqual([n for n in os.listdir(os.path.dirname(p)) if n.endswith(".tmp")], [])
+        self.assertEqual(ds.fleet_key_held(), (FLEET_KEY, None))  # the unchanged reader reads it
+
+    # XLI-697 3: the made-here marker is there before either key file; a failed marker write saves nothing
+    def test_marker_comes_first_and_a_failed_marker_saves_no_key(self):
+        self.signed_in_person()
+        seen = []
+
+        def save_fails(path, key):
+            seen.append((path, os.path.exists(ds.FLEET_MADE_FILE), os.path.lexists(ds.FLEET_KEY_FILE)))
+            return False
+        ds.fleet_key_save = save_fails
+        self.assertEqual(self.create(), [ds.FLEET_SAVE_FAILED_LINE.format(name="my-fleet")])
+        self.assertEqual(seen, [(ds.FLEET_KEY_FILE, True, False)])  # marker present, no key file yet
+        self.assertTrue(os.path.exists(ds.FLEET_MADE_FILE))
+        self.assertFalse(os.path.lexists(ds.FLEET_KEY_FILE) or os.path.lexists(ds.FLEET_OUT_FILE))
+        ds.fleet_key_save = self.saved["fleet_key_save"]
+        os.unlink(ds.FLEET_MADE_FILE)
+        real = ds.write_private
+
+        def marker_fails(path, text):
+            if path == ds.FLEET_MADE_FILE:
+                raise OSError("disk full")
+            return real(path, text)
+        ds.write_private = marker_fails
+        try:
+            self.assertEqual(self.create(), [ds.FLEET_SAVE_FAILED_LINE.format(name="my-fleet")])
+        finally:
+            ds.write_private = real
+        self.assertFalse(os.path.lexists(ds.FLEET_KEY_FILE) or os.path.lexists(ds.FLEET_OUT_FILE))
+
+    # XLI-697 4: a key already here (either file, the env, a symlink or dangling symlink): refused, nothing sent
+    def test_a_key_already_here_is_never_overwritten_and_nothing_is_sent(self):
+        self.signed_in_person()
+        other = "dsfk_" + "o" * 43
+        target = os.path.join(self.stage, "elsewhere")
+        os.makedirs(self.stage, exist_ok=True)
+        cases = ("conf", "out", "env", "conf-link", "out-dangling")
+        for case in cases:
+            for p in (ds.FLEET_KEY_FILE, ds.FLEET_OUT_FILE, target):
+                if os.path.lexists(p):
+                    os.unlink(p)
+            os.environ.pop("DATASTASH_FLEET_KEY", None)
+            ds.ensure_dirs()
+            os.makedirs(os.path.dirname(ds.FLEET_OUT_FILE), mode=0o700, exist_ok=True)
+            if case == "env":
+                os.environ["DATASTASH_FLEET_KEY"] = other
+            elif case in ("conf", "out"):
+                p = ds.FLEET_KEY_FILE if case == "conf" else ds.FLEET_OUT_FILE
+                with open(p, "w") as f:
+                    f.write(other + "\n")
+                os.chmod(p, 0o600)
+            elif case == "conf-link":
+                with open(target, "w") as f:
+                    f.write("x")
+                os.symlink(target, ds.FLEET_KEY_FILE)
+            else:
+                os.symlink(target, ds.FLEET_OUT_FILE)  # dangling
+            before = {p: open(p).read() for p in (ds.FLEET_KEY_FILE, ds.FLEET_OUT_FILE, target) if os.path.exists(p)}
+            self.calls.clear()
+            self.assertEqual(self.create(), [ds.FLEET_FILE_THERE_LINE], case)
+            self.assertEqual(self.creates(), [], case)
+            self.assertEqual({p: open(p).read() for p in before}, before, case)
+            self.assertFalse(os.path.exists(target) and open(target).read() != "x", case)
+        os.environ.pop("DATASTASH_FLEET_KEY", None)
+
+    # XLI-697 5: the outgoing copy can't be saved: no key anywhere, no partial or temp file
+    def test_a_save_that_fails_leaves_no_key_anywhere(self):
+        self.signed_in_person()
+        os.makedirs(self.stage, mode=0o700)
+        os.chmod(self.stage, 0o500)  # the outgoing folder can't be made
+        try:
+            self.assertEqual(self.create(), [ds.FLEET_SAVE_FAILED_LINE.format(name="my-fleet")])
+        finally:
+            os.chmod(self.stage, 0o700)
+        self.assertFalse(os.path.lexists(ds.FLEET_KEY_FILE) or os.path.lexists(ds.FLEET_OUT_FILE))
+        self.assertEqual(os.listdir(self.stage), [])
+        self.assertEqual([n for n in os.listdir(ds.CONF) if "fleet.key" in n], [])  # no partial or temp file
+        self.no_key_in_files(ds.CONF, self.stage)
+        self.assertNotIn(FLEET_KEY, ds.FLEET_SAVE_FAILED_LINE.format(name="my-fleet"))
+
+    # XLI-697 7: the computer that made the key holds; hold-off lifts it, printing no key
+    def test_the_making_computer_holds_until_hold_off(self):
+        ds.ensure_dirs()
+        self.assertTrue(ds.fleet_key_save(ds.FLEET_KEY_FILE, FLEET_KEY))
+        ds.write_private(ds.FLEET_MADE_FILE, json.dumps({"k": hashlib.sha256(FLEET_KEY.encode()).hexdigest()[:16],
+                                                         "exp": None}))
+        self.assertIsNone(ds.fleet_join())
         self.assertEqual(self.calls, [])
-        self.check(pid)
-        create = [c for c in self.calls if c[1] == ds.FLEET_CREATE_PATH]
-        self.assertEqual(len(create), 1)
-        _m, _p, tok, body = create[0]
-        self.assertEqual(tok, ACCESS)
-        self.assertEqual((body["name"], body["expires_in_seconds"]), ("my-fleet", 86400))
-        self.assertTrue(self.mac_ok(body["typed_proof"], "fleet_key_create:my-fleet:86400", pid, text))
-        msg = self.stop()["systemMessage"]
-        self.assertIn(FLEET_KEY, msg)  # the person sees it once
-        self.assertNotIn(FLEET_KEY, json.dumps(v))  # never in the model's context
-        self.assertIsNone(self.stop())  # once
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(ds.cmd_fleet_key(["hold-off"]), 0)
+        self.assertEqual(out.getvalue().strip(), ds.FLEET_HOLD_OFF_LINE)
+        self.assertFalse(os.path.exists(ds.FLEET_MADE_FILE))
+        self.assertEqual(ds.fleet_join(), ds.FLEET_JOINED_LINE.format(fleet="my-fleet"))
+        self.no_key_in_files(ds.CONF, skip=(ds.FLEET_KEY_FILE,))
+
+    def test_a_marker_for_another_key_does_not_hold(self):
+        ds.ensure_dirs()
+        self.assertTrue(ds.fleet_key_save(ds.FLEET_KEY_FILE, FLEET_KEY))
+        ds.write_private(ds.FLEET_MADE_FILE, json.dumps({"k": "0" * 16, "exp": None}))
+        self.assertEqual(ds.fleet_join(), ds.FLEET_JOINED_LINE.format(fleet="my-fleet"))
+
+    # XLI-697 8: forget removes the key, both staged copies and the marker; prints no key
+    def test_forget_removes_all_four_files(self):
+        for p in (ds.FLEET_KEY_FILE, ds.FLEET_OUT_FILE, ds.FLEET_IN_FILE):
+            self.assertTrue(ds.fleet_key_save(p, FLEET_KEY))
+        ds.write_private(ds.FLEET_MADE_FILE, json.dumps({"k": "x", "exp": None}))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(ds.cmd_fleet_key(["forget"]), 0)
+        self.assertEqual(out.getvalue().strip(), ds.FLEET_FORGET_LINE)
+        for p in (ds.FLEET_KEY_FILE, ds.FLEET_OUT_FILE, ds.FLEET_IN_FILE, ds.FLEET_MADE_FILE):
+            self.assertFalse(os.path.lexists(p), p)
+        for args in (["create", "x"], ["list"], ["revoke", "x"], ["hold-off", "x"], []):
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(ds.cmd_fleet_key(args), 2, args)
+        self.assertEqual(self.calls, [])
+
+    # XLI-697 9: the plan's exact carry lines pass the guard; the config folder's copy and file tools on staging don't
+    def test_guard_allows_the_carry_lines_and_refuses_the_rest(self):
+        ds.FLEET_OUT_FILE = os.path.join(os.environ["HOME"], ".datastash-outgoing", "fleet.key")
+        ds.FLEET_IN_FILE = os.path.join(os.environ["HOME"], ".datastash-incoming", "fleet.key")
+
+        def call(tool, args):
+            return ds.key_path_deny({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": args,
+                                     "cwd": self.folder})
+        ok = ("ssh u@box 'test ! -e .datastash-incoming/fleet.key && mkdir -p -m 700 .datastash-incoming'",
+              "scp -p ~/.datastash-outgoing/fleet.key u@box:.datastash-incoming/fleet.key",
+              "ssh u@box 'chmod 600 .datastash-incoming/fleet.key; stat -c \"%a %U\" .datastash-incoming/fleet.key'",
+              "ssh u@box 'test ! -e .datastash-incoming/fleet.key'",
+              "datastash fleet-key hold-off", "datastash fleet-key forget")
+        for c in ok:
+            self.assertIsNone(call("Bash", {"command": c}), c)
+        self.assertIsNotNone(call("Bash", {"command": "scp -p " + os.path.join(ds.CONF, "fleet.key") + " u@box:x"}))
+        for tool, args in (("Read", {"file_path": ds.FLEET_OUT_FILE}), ("Read", {"file_path": "~/.datastash-incoming/fleet.key"}),
+                           ("Write", {"file_path": ds.FLEET_IN_FILE, "content": "x"}),
+                           ("Edit", {"file_path": ds.FLEET_OUT_FILE, "old_string": "a", "new_string": "b"}),
+                           ("Grep", {"pattern": "dsfk", "path": os.path.dirname(ds.FLEET_OUT_FILE)}),
+                           ("Glob", {"pattern": ".datastash-*/*", "path": os.environ["HOME"]})):
+            got = call(tool, args)
+            self.assertIsNotNone(got, (tool, args))
+            self.assertEqual(got["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIsNone(call("Read", {"file_path": os.path.join(self.folder, "notes.md")}))
 
     def test_create_not_typed_by_the_person_sends_nothing(self):
         self.signed_in_person()

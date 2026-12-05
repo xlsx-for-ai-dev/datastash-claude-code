@@ -595,5 +595,123 @@ class RemoveAdoptedKeys(OldAgents, tes.EmailSignIn):
         self.assertEqual([(e["slug"], e["folder"]) for e in entries], [("old-a", ds.folder_key(self.app))])
 
 
+@own_tests_only
+class IncomingFleetKey(FleetOverOldSignIn):
+    """XLI-697 (plan e6, review R2-M1): a fleet key staged in the incoming spot is taken into the config folder by the
+    plugin itself at session start (inside fleet_join), only over an old sign-in with agents to adopt, and only a regular
+    file of this user's, mode 600, holding one fleet key; then the same join adopts. A machine with no login, or on the
+    computer sign-in, never takes one in (a planted key can't join it to another account)."""
+
+    def put_staged(self, text=tfk.FLEET_KEY + "\n", mode=0o600):
+        d = os.path.dirname(ds.FLEET_IN_FILE)
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        fd = os.open(ds.FLEET_IN_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.write(fd, text.encode())
+        os.close(fd)
+        os.chmod(ds.FLEET_IN_FILE, mode)
+
+    def staged(self):
+        with open(ds.FLEET_IN_FILE, "rb") as f:
+            return f.read()
+
+    def no_key_in_log(self):
+        for n in os.listdir(ds.STATE):
+            if n.endswith(".log"):
+                with open(os.path.join(ds.STATE, n)) as f:
+                    self.assertNotIn(tfk.FLEET_KEY, f.read(), n)
+
+    def test_staged_key_is_taken_in_over_an_old_signin_and_the_join_adopts(self):
+        self.old_signin()
+        self.old_agents()
+        self.put_staged()
+        self.assertEqual(ds.fleet_join(), ds.FLEET_JOINED_LINE.format(fleet="my-fleet"))
+        self.assertFalse(os.path.lexists(ds.FLEET_IN_FILE))  # the staged copy is gone
+        st = os.lstat(ds.FLEET_KEY_FILE)
+        self.assertTrue(stat.S_ISREG(st.st_mode))
+        self.assertEqual(st.st_mode & 0o777, 0o600)
+        with open(ds.FLEET_KEY_FILE) as f:
+            self.assertEqual(f.read(), tfk.FLEET_KEY + "\n")
+        joins = self.joins()
+        self.assertEqual(len(joins), 1)
+        self.assertEqual(joins[0]["fleet_key"], tfk.FLEET_KEY)
+        self.assertEqual(adopt_of(joins[0]), self.want)
+        self.assertTrue(ds.computer_cred())
+        self.no_key_in_log()
+
+    def test_no_login_machine_never_takes_a_staged_key_and_never_joins(self):
+        self.put_staged()
+        self.assertFalse(ds.login_present())
+        before = self.staged()
+        self.assertIsNone(ds.fleet_join())
+        self.assertEqual(self.staged(), before)  # left where it is
+        self.assertFalse(os.path.lexists(ds.FLEET_KEY_FILE))
+        self.assertEqual(self.joins(), [])
+        self.assertFalse(ds.fleet_key_import(None))  # nor taken in by a direct call without agents to adopt
+        self.assertFalse(ds.fleet_key_import([{"folder": "x", "agent_key": "y"}]))  # nor with no sign-in
+        self.assertFalse(os.path.lexists(ds.FLEET_KEY_FILE))
+        self.no_key_in_log()
+
+    def test_computer_signin_or_no_agents_never_takes_a_staged_key(self):
+        self.old_signin()  # an old sign-in, but no agents to adopt
+        self.put_staged()
+        self.assertIsNone(ds.fleet_join())
+        self.assertTrue(os.path.lexists(ds.FLEET_IN_FILE))
+        self.assertFalse(os.path.lexists(ds.FLEET_KEY_FILE))
+        self.old_agents()
+        ds._save_login(tfk.REFRESH, tfk.ACCESS, 900, tfk.LOGIN_ANSWER, tfk.GRANT, computer=True)
+        self.assertTrue(ds.computer_cred())
+        self.assertIsNone(ds.fleet_join())
+        self.assertFalse(ds.fleet_key_import([{"folder": "x", "agent_key": "y"}]))
+        self.assertTrue(os.path.lexists(ds.FLEET_IN_FILE))
+        self.assertFalse(os.path.lexists(ds.FLEET_KEY_FILE))
+        self.assertEqual(self.joins(), [])
+
+    def test_a_wrong_staged_file_is_not_taken_and_nothing_joins(self):
+        import unittest.mock as um
+        self.old_signin()
+        self.old_agents()
+        bad = {"open": lambda: self.put_staged(mode=0o644),
+               "group": lambda: self.put_staged(mode=0o640),
+               "text": lambda: self.put_staged(text="not-a-key\n"),
+               "big": lambda: self.put_staged(text=tfk.FLEET_KEY + "\n" + "x" * 600),
+               "owner": lambda: self.put_staged(),
+               "link": lambda: (self.put_staged(), os.replace(ds.FLEET_IN_FILE, ds.FLEET_IN_FILE + ".real"),
+                                os.symlink(ds.FLEET_IN_FILE + ".real", ds.FLEET_IN_FILE))}
+        for case, make in bad.items():
+            for p in (ds.FLEET_IN_FILE, ds.FLEET_IN_FILE + ".real"):
+                if os.path.lexists(p):
+                    os.unlink(p)
+            make()
+            if case == "owner":
+                with um.patch.object(ds.os, "getuid", return_value=os.getuid() + 1):
+                    self.assertIsNone(ds.fleet_join(), case)
+            else:
+                self.assertIsNone(ds.fleet_join(), case)
+            self.assertTrue(os.path.lexists(ds.FLEET_IN_FILE), case)  # left in place
+            self.assertFalse(os.path.lexists(ds.FLEET_KEY_FILE), case)
+            self.assertEqual(self.joins(), [], case)
+            self.assertFalse(ds.computer_cred(), case)
+        self.no_key_in_log()
+
+    def test_a_key_already_here_keeps_both(self):
+        self.old_signin()
+        self.old_agents()
+        self.hold_key()
+        other = "dsfk_" + "z" * 43
+        self.put_staged(text=other + "\n")
+        self.assertEqual(ds.fleet_join(), ds.FLEET_JOINED_LINE.format(fleet="my-fleet"))
+        self.assertEqual(self.staged(), (other + "\n").encode())  # kept, never taken over the key here
+        self.assertEqual(self.joins()[0]["fleet_key"], tfk.FLEET_KEY)
+
+    def test_session_start_takes_the_staged_key_in_and_joins(self):
+        self.old_signin()
+        self.old_agents()
+        self.put_staged()
+        self.hook(ds.cmd_check, {"session_id": SID, "hook_event_name": "SessionStart", "cwd": self.folder})
+        self.assertEqual(len(self.joins()), 1)
+        self.assertEqual(self.joins()[0]["fleet_key"], tfk.FLEET_KEY)
+        self.assertFalse(os.path.lexists(ds.FLEET_IN_FILE))
+
+
 if __name__ == "__main__":
     unittest.main()
