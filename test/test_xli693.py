@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Offline tests for XLI-693: when an e2e CLI session does not start, the run says why in one line and keeps the
+evidence (start time, exit status, output tail) in the run dir; the check still fails (no retry, no longer wait).
+A fake CLI (a shell script) in a throwaway folder, on a tmux server of its own (TMUX_TMPDIR in that folder).
+Run: python3 -I test/test_xli693.py"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WATCH = os.path.join(HERE, "e2e_start_watch.sh")
+READY = "for shortcuts|shift\\+tab"
+
+
+@unittest.skipUnless(shutil.which("tmux"), "tmux missing")
+class StartWatch(unittest.TestCase):
+    def setUp(self):
+        self.top = os.path.realpath(tempfile.mkdtemp(prefix="x693-"))
+        self.env = dict(os.environ, TMUX_TMPDIR=self.top)
+        self.env.pop("TMUX", None)
+        self.addCleanup(self._down)
+
+    def _down(self):
+        subprocess.run(["tmux", "kill-server"], env=self.env, capture_output=True, timeout=10)
+        shutil.rmtree(self.top, ignore_errors=True)
+
+    def fake_cli(self, body):
+        p = os.path.join(self.top, "fake-claude")
+        with open(p, "w") as f:
+            f.write("#!/usr/bin/env bash\n" + body + "\n")
+        os.chmod(p, 0o700)
+        return p
+
+    def run_start(self, cli, secs):
+        rec = os.path.join(self.top, "start-4")
+        script = (f'source "{WATCH}"; start_session t693-4 "{self.top}" "{rec}" "{cli}" || echo "tmux failed"; '
+                  f'start_wait t693-4 "{rec}" {secs} "{READY}"; echo "rc=$?"')
+        t0 = time.time()
+        out = subprocess.run(["bash", "-c", script], env=self.env, capture_output=True, text=True, timeout=60).stdout
+        return out, rec, time.time() - t0
+
+    def test_cli_that_exits_at_once(self):
+        out, rec, took = self.run_start(self.fake_cli('echo "fatal: could not start" >&2; exit 3'), 20)
+        self.assertIn("CLI did not start: exit 3", out)
+        self.assertIn("rc=1", out)
+        self.assertIn("output | fatal: could not start", out)
+        self.assertLess(took, 15, "a dead CLI is reported at once, not after the full wait")
+        report = open(rec + ".report").read()
+        self.assertTrue(report.startswith("CLI did not start: exit 3\n"))
+        self.assertIn("fatal: could not start", report)
+        self.assertRegex(open(rec + ".started").read(), r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertEqual(open(rec + ".tmux").read().strip(), "0")
+
+    def test_cli_alive_without_prompt(self):
+        out, rec, took = self.run_start(self.fake_cli("echo starting; sleep 30"), 2)
+        self.assertRegex(out, r"CLI alive, no prompt after 2s \(pid \d+\)")
+        self.assertIn("rc=1", out)
+        self.assertGreaterEqual(took, 1)  # whole-second clock
+        self.assertIn("starting", open(rec + ".report").read())
+
+    def test_ready_prompt(self):
+        out, rec, _ = self.run_start(self.fake_cli('echo "? for shortcuts"; sleep 30'), 10)
+        self.assertIn("rc=0", out)
+        self.assertNotIn("CLI", out)
+        self.assertFalse(os.path.exists(rec + ".report"))
+        # once ready the session behaves as before: no dead pane kept after the CLI ends
+        opt = subprocess.run(["tmux", "show-options", "-t", "t693-4", "remain-on-exit"], env=self.env,
+                             capture_output=True, text=True, timeout=10).stdout
+        self.assertIn("off", opt)
+
+
+class Wiring(unittest.TestCase):
+    def test_e2e_uninstall_start_uses_the_watch(self):
+        src = open(os.path.join(HERE, "e2e-uninstall.sh")).read()
+        body = re.search(r"\nstart\(\) \{.*?\n\}\n", src, re.S).group(0)
+        self.assertIn("start_session ", body)
+        self.assertIn("start_wait ", body)
+        self.assertIn('fail "$id: session $N did not start"', body)  # the check still fails, same name
+        self.assertNotIn("tmux new-session", body)
+        self.assertIn('e2e_start_watch.sh"', src)
+
+
+if __name__ == "__main__":
+    unittest.main()
