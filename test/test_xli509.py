@@ -20,6 +20,7 @@ The range (owner: "it needs to work no matter what"): 1 agent on 1 computer, abo
 several; a computer freshly signed in and one already signed in; home, repo and worktree sessions.
 No network; a throwaway HOME and config folder, enforced by test/harness.py.
 Run: python3 -I test/test_xli509.py"""
+import io
 import json
 import os
 import shutil
@@ -27,6 +28,7 @@ import subprocess
 import sys
 import unittest
 import uuid
+from contextlib import redirect_stdout
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -187,12 +189,15 @@ class Pick(EmailSignIn):
 
 
 class FleetKeyNeverToModel(test_fleet_key.FleetKey):
-    """r2 H1: the fleet key is shown to the person once and never reaches the model's context or a pickup file."""
+    """r2 H1: the fleet key never reaches the model's context or a pickup file. XLI-697: nor the person's screen; it is
+    saved to the config folder's fleet.key (and the outgoing copy), and those are the only files holding it."""
 
     def every_file_has_no_key(self):
         for root in {ds.CONF, ds.STATE}:
             for d, _subs, files in os.walk(root):
                 for f in files:
+                    if os.path.realpath(os.path.join(d, f)) == os.path.realpath(ds.FLEET_KEY_FILE):
+                        continue
                     try:
                         with open(os.path.join(d, f), "rb") as fh:
                             data = fh.read()
@@ -205,16 +210,18 @@ class FleetKeyNeverToModel(test_fleet_key.FleetKey):
         for busy in (True, False):
             self.signed_in_person()
             self.calls.clear()
+            with redirect_stdout(io.StringIO()):
+                ds.cmd_fleet_key(["forget"])  # XLI-697: the second pass makes a new key (none already here)
             v, pid = self.prompt("datastash fleet-key create my-fleet --expires 1d")
             self.check(pid)
             seen = [v]
             if busy:  # a busy session: the step's line shows at the next tool call
                 out = self.hook(ds.cmd_agent_tool, {"session_id": "s1", "hook_event_name": "PostToolUse",
                                                    "tool_name": "Bash", "tool_input": {}, "cwd": self.folder})
-                self.assertIn(key, out["systemMessage"])  # the person sees it once
+                self.assertEqual(out["systemMessage"], "datastash: " + ds.FLEET_SAVED_LINE)  # XLI-697: never shown
                 seen.append(out.get("hookSpecificOutput") or {})
             else:
-                self.assertIn(key, self.stop()["systemMessage"])
+                self.assertEqual(self.stop()["systemMessage"], "datastash: " + ds.FLEET_SAVED_LINE)
             self.every_file_has_no_key()
             seen.append(self.stop() or {})
             nxt, _ = self.prompt("thanks")
@@ -223,7 +230,7 @@ class FleetKeyNeverToModel(test_fleet_key.FleetKey):
                 self.assertNotIn(key, json.dumps(x.get("hookSpecificOutput", x) if isinstance(x, dict) else x))
             self.assertFalse(os.path.exists(ds._shown_path("s1")))
             self.every_file_has_no_key()
-        line = ds.FLEET_SHOWN_LINES.format(name="box", until="", key=key)
+        line = f"Fleet key **box** made. Here it is:\n\n{key}\n"  # a key-shaped line (XLI-697: none is made any more)
         ds.remember_pick("s1", line)  # even a caller by mistake: a key-shaped line is never saved or sent
         self.assertFalse(os.path.exists(ds._shown_path("s1")))
         self.assertIsNone(ds.shown_ai(line))
