@@ -4088,6 +4088,10 @@ def cmd_check(_args):
         except Exception:
             got = _late_sign_in_note(inp)
         signin["v"] = (" ".join(x for x in (joined, got[0]) if x) or None, got[1]) if joined else got
+        try:  # XLI-671: the adopted old agents' dead key files, once datastash answers their folders as those agents
+            remove_adopted_keys()
+        except Exception:  # noqa: BLE001  never in the session's way
+            pass
         try:  # XLI-530 (review 2, ruling 3): a sign-out of an extra sign-in that did not go through, tried again
             retry_pending_signouts()
         except Exception:  # noqa: BLE001
@@ -25785,20 +25789,32 @@ ADOPTED_LINE = "{name} keeps its tabs, inbox and timers here."
 _ADOPTED_NOW = []  # the names this process's sign-in answer adopted, for its sign-in lines
 
 
-def adopt_entries():
-    """[{slug, folder, agent_key}]: one per old agent with a live key file and a linkable linked folder that exists on
-    this login (the most recent one by recent_folders(), else the first linked); none for an agent with no such folder."""
-    out, recent = [], None
+def _old_agent_dirs():
+    """[(slug, its linked folders that exist on this login and are linkable, real paths)] for every old agent here. The
+    one place XLI-663/671 list the old agents."""
+    out = []
     for a in all_agents():
         mine = [os.path.realpath(p) for p in (a.get("projects") or []) if isinstance(p, str) and p]
-        mine = [p for p in mine if linkable(p) and os.path.isdir(p)]
-        key = read_key(a["slug"]) if mine else None
+        out.append((a["slug"], [p for p in mine if linkable(p) and os.path.isdir(p)]))
+    return out
+
+
+def adopt_entries():
+    """[{slug, folder, agent_key}]: one per old agent with a live key file and a linkable linked folder that exists on
+    this login (the most recent one by recent_folders(), else the first linked); none for an agent with no such folder.
+    XLI-671 (663 review MEDIUM): one entry per folder: a later agent whose folder is already named is not sent, so the
+    answer's folder names exactly the agent whose key went."""
+    out, recent, named = [], None, set()
+    for s, mine in _old_agent_dirs():
+        key = read_key(s) if mine else None
         if not key:
             continue
         recent = recent_folders() if recent is None else recent
         fk = folder_key(next((p for p in recent if p in mine), mine[0]))
-        if fk:
-            out.append({"slug": a["slug"], "folder": fk, "agent_key": key})
+        if fk and fk not in named:
+            named.add(fk)
+            out.append({"slug": s, "folder": fk, "agent_key": key})
+        key = None
     return out
 
 
@@ -25823,10 +25839,98 @@ def _record_adopted(got, folders):
         if isinstance(aid, str) and re.fullmatch(AGENT_ID_RE, aid):
             found[s] = aid.lower()
             _ADOPTED_NOW.append(disp(r["name"]) if isinstance(r.get("name"), str) and r["name"].strip() else s)
+    skipped = got.get("skipped") if isinstance(got, dict) else None
+    for r in skipped if isinstance(skipped, list) else []:  # XLI-671 (ruling B3): a sent key of a switched-off agent
+        s = folders.get(r.get("folder")) if isinstance(r, dict) and isinstance(r.get("folder"), str) else None
+        if s and r.get("why") == "retired" and s not in found:
+            found[s] = ADOPT_RETIRED
     if found:
         ensure_dirs()
         path = os.path.join(STATE, ADOPTED_FILE)
         write_private(path, json.dumps(dict(read_json(path, {}), **found)))
+
+
+# XLI-671 (switch, part B; removed by XLI-676): on the computer sign-in, an adopted old agent's own files (AGENT_FILES
+# and its AGENT_KEYCHAIN item; nothing else) go to ~/trash/datastash-old-keys-<time>/ when ~/trash exists, else are
+# deleted. Only for a slug in adopted.json, only once every folder of it on this login answers the adopted agent_id, and
+# never while another old agent with a key file here still has one of its folders (663 review MEDIUM: two agents in one
+# repo give one folder; 1.0.117 kept the last slug for it, which may be the live one). Several slugs for one agent_id:
+# one is moved when exactly one matches; when more match, which key datastash took is unknown, so none is. Mismatch or
+# a failed lookup: kept, tried again at the next start. A key is never read, printed or logged here.
+ADOPT_RETIRED = "retired"  # adopted.json's mark for a sent key the adopt answer skipped as a switched-off agent's
+OLD_KEYS_TRASH = os.path.join(HOME, "trash")
+
+
+def _move_old_agent_files(s):
+    """Move (else delete) agent s's AGENT_FILES and its keychain item; its config last, so a stop part way is redone."""
+    dest = None
+    if os.path.isdir(OLD_KEYS_TRASH):
+        dest = os.path.join(OLD_KEYS_TRASH, f"datastash-old-keys-{time.strftime('%Y%m%d-%H%M%S')}")
+        os.makedirs(dest, mode=0o700, exist_ok=True)
+    conf = conf_path(s)
+    for p in sorted((_fill(t, s) for t in AGENT_FILES), key=lambda p: p == conf):
+        if not os.path.lexists(p):
+            continue
+        if dest is None:
+            _drop(p)
+            continue
+        sub = os.path.join(dest, os.path.basename(os.path.dirname(p)))
+        os.makedirs(sub, mode=0o700, exist_ok=True)
+        shutil.move(p, os.path.join(sub, os.path.basename(p)))
+    for a in AGENT_KEYCHAIN:
+        item = _fill(a, s)
+        v = _kc("get", item) if dest else None
+        if isinstance(v, str) and v:
+            write_private(os.path.join(dest, item + ".keychain"), v + "\n")
+        v = None
+        _kc("drop", item)
+    log("enroll", f"old key files removed for {s}")
+
+
+def remove_adopted_keys():
+    """Session start on the computer sign-in: the adopted old agents' dead key files go (see above)."""
+    path = os.path.join(STATE, ADOPTED_FILE)
+    rec = read_json(path, {}) if computer_cred() else {}
+    if not rec:
+        return
+    dirs = {s: d for s, d in _old_agent_dirs() if not person_slug(s)}
+    fks = {s: {folder_key(p) for p in d} - {None} for s, d in dirs.items()}
+    keyed = {s for s in dirs if os.path.exists(key_path(s))}
+    answers, ok, drop = {}, {}, set()
+    for s, aid in rec.items():
+        if not (isinstance(s, str) and re.fullmatch(r"[a-z0-9][a-z0-9\-]{0,63}", s)) or not isinstance(aid, str):
+            drop.add(s)  # not a record this plugin writes: never acted on
+            continue
+        if s not in dirs and not os.path.exists(key_path(s)):
+            ok[s] = aid  # nothing keyed left of it (a stop part way): its last files go
+            continue
+        if s not in dirs or any(fks[s] & fks[t] for t in keyed if t != s):
+            continue  # its folders are unknown, or a live agent's folder still maps to it: kept
+        if aid == ADOPT_RETIRED:
+            ok[s] = aid
+            continue
+        if not re.fullmatch(GRANT_ID_RE, aid) or not dirs[s]:
+            continue
+        for p in dirs[s]:
+            if p not in answers:
+                answers[p] = _folder_agent_lookup(p)[0]
+        if all(answers[p] == aid for p in dirs[s]):
+            ok[s] = aid
+    for s, aid in ok.items():
+        same = [t for t, v in rec.items() if v == aid] if aid != ADOPT_RETIRED else [s]
+        if len([t for t in same if t in ok]) > 1:
+            if not drop.issuperset(same):
+                log("enroll", f"old key files kept for {', '.join(sorted(same))}: one agent, more than one match")
+            drop.update(same)
+            continue
+        try:
+            _move_old_agent_files(s)
+        except OSError:
+            continue  # tried again at the next start
+        drop.update(same)
+    if drop:
+        cur = read_json(path, {})
+        write_private(path, json.dumps({k: v for k, v in cur.items() if k not in drop}))
 
 
 def fleet_join():

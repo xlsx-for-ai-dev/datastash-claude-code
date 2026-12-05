@@ -370,5 +370,230 @@ class Claim(tes.EmailSignIn):
             self.assertNotIn("DDS-Claim", ds.ComputerCall(self.folder, SID).headers, repr(bad))
 
 
+def kc_item(s):
+    """The agent's keychain item name (its answer key), from the plugin's own table."""
+    return ds._fill(ds.AGENT_KEYCHAIN[0], s)
+
+
+def key_name(s):
+    return os.path.basename(ds.key_path(s))
+
+
+@own_tests_only
+class RemoveAdoptedKeys(OldAgents, tes.EmailSignIn):
+    """XLI-671 (switch, part B): on the computer sign-in, an adopted old agent's files (AGENT_FILES + its keychain answer
+    key) go to the home trash folder (else deleted) once every folder of it answers the adopted agent_id and no other old
+    agent with a key file still has one of its folders (663 review MEDIUM)."""
+
+    def setUp(self):
+        super().setUp()
+        ds.computer_cred = lambda: True
+        self.saved_files.setdefault("recent_folders", ds.recent_folders)
+        ds.recent_folders = lambda now=None, days=None: []
+        for k in ("_folder_agent_lookup", "_kc"):
+            self.saved_files.setdefault(k, getattr(ds, k))
+        self.saved_files.setdefault("OLD_KEYS_TRASH", getattr(ds, "OLD_KEYS_TRASH", None))
+        ds._FOLDER_KEYS.clear()
+        self.trash = os.path.join(os.path.dirname(self.folder), "home-trash")
+        os.makedirs(self.trash, exist_ok=True)
+        ds.OLD_KEYS_TRASH = self.trash
+        self.answer, self.looked = {}, []
+
+        def lookup(here, me=None):
+            self.looked.append(here)
+            return self.answer.get(ds.folder_key(here)), True
+        ds._folder_agent_lookup = lookup
+        self.kc = {kc_item("old-a"): "dsak_" + "a" * 43, kc_item("old-b"): "dsak_" + "b" * 43}
+
+        def kc(op, account, value=None):
+            if op == "get":
+                return self.kc.get(account)
+            if op == "drop":
+                self.kc.pop(account, None)
+            return None
+        ds._kc = kc
+        self.old_agents()
+
+    def adopted(self, rec=None):
+        path = os.path.join(ds.STATE, "adopted.json")
+        if rec is not None:
+            ds.write_private(path, json.dumps(rec))
+        return ds.read_json(path, {})
+
+    def link(self, s, *folders):
+        c = ds.read_json(ds.conf_path(s), {})
+        c["projects"] = list(folders)
+        ds.write_private(ds.conf_path(s), json.dumps(c))
+
+    def here(self, s):
+        """Which of agent s's own files are still in the config folder."""
+        return [p for p in (ds._fill(t, s) for t in ds.AGENT_FILES) if os.path.lexists(p)]
+
+    def in_trash(self):
+        out = []
+        for d, _dirs, files in os.walk(self.trash):
+            out += [os.path.join(d, n) for n in files]
+        return out
+
+    def moved(self, name):
+        return sum(os.path.basename(p) == name for p in self.in_trash())
+
+    def run_removal(self):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            ds.remove_adopted_keys()
+        return out.getvalue() + err.getvalue()
+
+    def set_aside(self, path):
+        """Stand-in for an agent's removal: its file moved out of the config folder (never deleted)."""
+        away = self.trash + "-test"
+        os.makedirs(away, exist_ok=True)
+        os.rename(path, os.path.join(away, os.path.basename(path)))
+
+    def test_removal_after_agent_id_match_only(self):
+        self.adopted({"old-a": AID_A})
+        self.answer[ds.folder_key(self.app)] = AID_A
+        b_files = self.here("old-b")
+        self.run_removal()
+        self.assertEqual(self.here("old-a"), [])
+        self.assertEqual(self.moved(key_name("old-a")), 1)
+        self.assertEqual(self.moved(kc_item("old-a") + ".keychain"), 1)
+        self.assertEqual({os.path.relpath(p, self.trash).split(os.sep)[0][:len("datastash-old-keys-")]
+                          for p in self.in_trash()}, {"datastash-old-keys-"})
+        self.assertNotIn(kc_item("old-a"), self.kc)
+        self.assertIn(kc_item("old-b"), self.kc)
+        self.assertEqual(self.here("old-b"), b_files)
+        self.assertEqual(self.adopted(), {})
+        with open(ds.log_path("enroll")) as f:
+            self.assertIn("old key files removed for old-a", f.read())
+        self.looked.clear()
+        self.run_removal()  # nothing left to do: no lookup
+        self.assertEqual(self.looked, [])
+
+    def test_retry_when_mismatch(self):
+        self.adopted({"old-a": AID_A})
+        a_files = self.here("old-a")
+        for got in (AID_C, None):
+            self.answer[ds.folder_key(self.app)] = got
+            self.run_removal()
+            self.assertEqual(self.here("old-a"), a_files)
+            self.assertEqual(self.adopted(), {"old-a": AID_A})
+            self.assertEqual(self.in_trash(), [])
+        self.answer[ds.folder_key(self.app)] = AID_A
+        self.run_removal()
+        self.assertEqual(self.here("old-a"), [])
+        self.assertEqual(self.adopted(), {})
+
+    def test_no_computer_cred_nothing_done(self):
+        ds.computer_cred = lambda: False
+        self.adopted({"old-a": AID_A})
+        self.answer[ds.folder_key(self.app)] = AID_A
+        a_files = self.here("old-a")
+        self.run_removal()
+        self.assertEqual(self.here("old-a"), a_files)
+        self.assertEqual(self.looked, [])
+
+    def test_no_trash_deletes_none_left_in_config(self):
+        os.rename(self.trash, self.trash + "-gone")
+        self.adopted({"old-a": AID_A})
+        self.answer[ds.folder_key(self.app)] = AID_A
+        self.run_removal()
+        self.assertEqual(self.here("old-a"), [])
+        self.assertNotIn(kc_item("old-a"), self.kc)
+        self.assertFalse(os.path.exists(self.trash))
+        self.assertFalse(os.path.exists(os.path.join(ds.CONF, "trash")))  # never the config folder's own trash
+        for d, _dirs, files in os.walk(ds.CONF):
+            for n in files:
+                with open(os.path.join(d, n), "rb") as f:
+                    self.assertNotIn(KEY_A.encode(), f.read(), os.path.join(d, n))
+        self.assertEqual(self.adopted(), {})
+
+    def test_unadopted_slug_files_untouched(self):
+        self.adopted({"old-a": AID_A})
+        self.answer.update({ds.folder_key(self.app): AID_A, ds.folder_key(self.docs): AID_B})
+        b_files, keys = self.here("old-b"), self.key_files()
+        self.run_removal()
+        self.assertEqual(self.here("old-b"), b_files)
+        self.assertEqual({p: v for p, v in self.key_files().items() if "old-b" in p},
+                         {p: v for p, v in keys.items() if "old-b" in p})
+        self.assertIn(kc_item("old-b"), self.kc)
+
+    def test_no_key_in_output(self):
+        self.adopted({"old-a": AID_A})
+        self.answer[ds.folder_key(self.app)] = AID_A
+        said = self.run_removal()
+        with open(ds.log_path("enroll")) as f:
+            logged = f.read()
+        self.no_key_text_anywhere(said, logged)
+
+    def test_revoked_key_files_moved(self):
+        """Ruling B3: an adopt answer that skips a sent folder as 'retired' (a switched-off agent's key): that agent's
+        files go the same way, with no agent_id to match."""
+        ds._record_adopted({"adopted": [], "skipped": [{"folder": ds.folder_key(self.app), "why": "retired"},
+                                                       {"folder": ds.folder_key(self.docs), "why": "key_refused"}]},
+                           {ds.folder_key(self.app): "old-a", ds.folder_key(self.docs): "old-b"})
+        self.assertEqual(self.adopted(), {"old-a": "retired"})
+        b_files = self.here("old-b")
+        self.run_removal()
+        self.assertEqual(self.here("old-a"), [])
+        self.assertEqual(self.here("old-b"), b_files)
+        self.assertEqual(self.adopted(), {})
+
+    # 663 review MEDIUM: two old agents in one repo give one folder; 1.0.117 kept the last slug for it
+    def test_shared_folder_live_agent_keeps_key(self):
+        self.link("old-b", self.app)  # old-a and old-b both linked to app; old-a's key is the one datastash took
+        self.adopted({"old-b": AID_A})  # 1.0.117's {folder: slug} kept the last slug for the folder
+        self.answer[ds.folder_key(self.app)] = AID_A
+        a_files, b_files = self.here("old-a"), self.here("old-b")
+        self.run_removal()
+        self.assertEqual(self.here("old-a"), a_files)
+        self.assertEqual(self.here("old-b"), b_files)  # a live agent's folder still maps to it: kept
+        self.assertEqual(self.adopted(), {"old-b": AID_A})
+        self.assertEqual(self.in_trash(), [])
+        # once no other keyed agent has that folder, the adopted slug's files go, once
+        self.set_aside(ds.key_path("old-a"))
+        self.run_removal()
+        self.assertEqual(self.here("old-b"), [])
+        self.assertEqual(self.moved(key_name("old-b")), 1)
+        self.assertEqual(self.adopted(), {})
+
+    def test_multi_folder_agent_waits_for_every_folder(self):
+        self.link("old-a", self.app, self.docs)
+        self.link("old-b")
+        self.adopted({"old-a": AID_A})
+        self.answer.update({ds.folder_key(self.app): AID_A, ds.folder_key(self.docs): AID_C})
+        a_files = self.here("old-a")
+        self.run_removal()
+        self.assertEqual(self.here("old-a"), a_files)  # docs still answers another agent: its key stays
+        self.answer[ds.folder_key(self.docs)] = AID_A
+        self.run_removal()
+        self.assertEqual(self.here("old-a"), [])
+        self.assertEqual(self.moved(key_name("old-a")), 1)
+
+    def test_duplicate_slugs_for_one_agent_one_move(self):
+        self.adopted({"old-a": AID_A, "old-b": AID_A})
+        self.answer.update({ds.folder_key(self.app): AID_A, ds.folder_key(self.docs): AID_C})
+        b_files = self.here("old-b")
+        self.run_removal()
+        self.assertEqual(self.here("old-a"), [])
+        self.assertEqual(self.here("old-b"), b_files)
+        self.assertEqual(self.adopted(), {})  # one agent: one move, its entries dropped together
+
+    def test_duplicate_slugs_both_matching_none_moved(self):
+        self.adopted({"old-a": AID_A, "old-b": AID_A})
+        self.answer.update({ds.folder_key(self.app): AID_A, ds.folder_key(self.docs): AID_A})
+        a_files, b_files = self.here("old-a"), self.here("old-b")
+        self.run_removal()
+        self.assertEqual((self.here("old-a"), self.here("old-b")), (a_files, b_files))  # which key it took is unknown
+        self.assertEqual(self.in_trash(), [])
+        self.assertEqual(self.adopted(), {})  # never tried again: both stay as they are
+
+    def test_one_adopt_entry_per_folder(self):
+        """The 663 review MEDIUM at its source: two old agents on one folder: only the first is sent for it."""
+        self.link("old-b", self.app)
+        entries = ds.adopt_entries()
+        self.assertEqual([(e["slug"], e["folder"]) for e in entries], [("old-a", ds.folder_key(self.app))])
+
+
 if __name__ == "__main__":
     unittest.main()
