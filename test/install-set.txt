@@ -45,3 +45,4 @@ test_command_table.py
 test_xli556.py
 test_xli635.py  # XLI-635: the typed dds sync implements DDS for the folder agent
 test_xli663.py  # XLI-663: the switch's adopt list, the join over an old sign-in, the SPM claim header
+test_old_key_ratchet.py  # XLI-675: the old-key ratchet (no new use of old per-agent key code)
