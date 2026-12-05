@@ -38,6 +38,7 @@
 # E2E_KEEP), plus E2E_DELETE_ACCOUNT. Exit 0 PASS, 1 FAIL, 2 can't run here.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
+source "$HERE/e2e_start_watch.sh"  # start_session, start_wait (XLI-693)
 # XLI-669 fix 2: every direct call of the plugin runs through e2e_fresh.py, as a person's own terminal (no Claude Code
 # process above it, even when this e2e runs under an agent's Claude Code); it must be able to do that here
 python3 -I "$HERE/e2e_fresh.py" true || { echo "CAN'T RUN: the e2e calls can't be run without a Claude Code process above them"; exit 2; }
@@ -287,9 +288,11 @@ start() {  # start <id> [folder]: a fresh interactive session in that computer's
   eval "h=\$H_$id d=\$D_$id u=\$U_$id c=\$C_$id"
   [[ -n "${2:-}" ]] && d="$2"
   N=$((N + 1)); T="$RUN-$N"
-  tmux new-session -d -s "$T" -x 200 -y 50 -c "$d" \
+  # XLI-693: the start is recorded under $WORK/start-$N.* (time, exit status, output); a session that does not start
+  # says why in one line ("CLI did not start: exit N" or "CLI alive, no prompt after 60s"); the check still fails
+  start_session "$T" "$d" "$WORK/start-$N" \
     "env -i PATH='${XPATH:+$XPATH:}$(dirname "$CLAUDE_BIN"):/usr/local/bin:/usr/bin:/bin' HOME='$h' USER='$u' LOGNAME='$u' DATASTASH_DEVICE_NAME='$c' TERM=xterm-256color LANG=C.UTF-8 ENABLE_CLAUDEAI_MCP_SERVERS=false CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 E2E_CLAUDE_ENV_FILE='$CLAUDE_ENV' '$WORK/launch.sh' '$CLAUDE_BIN' --permission-mode default ${E2E_MODEL:+--model '$E2E_MODEL'}"
-  wait_until 'screen | grep -qE "for shortcuts|shift\+tab"' 60 || { fail "$id: session $N did not start"; show_tail; return 1; }
+  start_wait "$T" "$WORK/start-$N" 60 'for shortcuts|shift\+tab' || { fail "$id: session $N did not start"; show_tail; return 1; }
   sleep 12
 }
 stop() { type_line "/exit"; local i; for ((i = 0; i < 15; i++)); do tmux has-session -t "$T" 2>/dev/null || return 0; sleep 1; done; tmux kill-session -t "$T" 2>/dev/null; }
