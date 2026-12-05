@@ -33985,6 +33985,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.119": ("Behind the scenes: a new release test only. Nothing changes for you. Nothing to adopt.",),
     "1.0.118": ("After an older agent moves to the computer's one sign-in, its old key, which no longer works, "
                 "is cleared away at the next session start. Nothing to adopt.",),
     "1.0.117": ("An older agent of this login can keep its tabs, inbox and timers when the login moves to the "
