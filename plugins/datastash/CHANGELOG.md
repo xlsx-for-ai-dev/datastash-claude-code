@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.120**: A new fleet key is saved to a locked file on the computer that made it and is never shown; a key carried to another computer is taken in only where it moves an older sign-in, and removed if the server refuses it.
 - **1.0.119**: Long agent tabs (your DDS checklist, setup and team facts) are now read to the very last row.
 - **1.0.118**: After an older agent of this login moves to the computer's one sign-in, its old key, which no longer works, is cleared away at the next session start.
 - **1.0.117**: An older agent of this login can keep its tabs, inbox and timers when the login moves to the computer's one sign-in; nothing changes otherwise.
