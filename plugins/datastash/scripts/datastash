@@ -34214,6 +34214,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.126": ("Old key files of agents the computer sign-in took over are now cleaned up in the background, and key heal no longer makes a new agent key for an agent the computer sign-in serves. Nothing to adopt.",),
     "1.0.125": ("MausBot bots now wake for new messages through a local bridge, and the typed install turns datastash on for them; the uninstall takes back exactly that. Nothing to adopt.",),
     "1.0.124": ("The fleet join now says in one line why it did not join, runs outside the session-start time limit, and never sends an agent whose key was refused here. Setup and key heal keep running before a join. Nothing to adopt.",),
     "1.0.123": ("On a Mac, a new agent folder now uses its on-disk letter case, so one folder typed in two cases is one agent. Existing agents are unchanged. Nothing to adopt.",),
