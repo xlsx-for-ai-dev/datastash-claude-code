@@ -7,8 +7,9 @@ Proves a split moved code without changing what any name is bound to. Exit codes
   top-level if/try/with/for/while bodies, never into def/class. Sites: def, class, import, assign (incl. augmented,
   annotated, unpacking), for, with, except-as, and a top-level exec(NAME) whose NAME was last bound to a str literal
   (that string's own bindings, at the exec site). Any other top-level exec/eval: rc 4 "unresolved exec at <file>:<line>".
-- Each side loads in its own child (python3 -I -B bindcheck.py --probe MAIN; env PATH plus HOME and XDG_* in one shared
-  temp folder) as module "datastash_bindcheck" from abspath(MAIN). A raise: rc 4 "<side> does not load: <Type>: <msg>".
+- Each side loads in its own child (python3 -s -P -B bindcheck.py --probe MAIN; env only PATH, HOME and XDG_* in one
+  shared temp folder, and PYTHONHASHSEED=0; a child whose hash seed is not fixed: rc 4 "hash seed not fixed (<side>)")
+  as module "datastash_bindcheck" from abspath(MAIN). A raise: rc 4 "<side> does not load: <Type>: <msg>".
   A function or class of the module under a name not in the inventory: rc 4 "bound at run time, not in the inventory".
 - Checked names: every inventory name, plus __file__, open and each --names line (these three count as present on both
   sides). (a) per name, sites as (kind, sha256 of position-free ast.dump): one side only ("new name, not in base" unless
@@ -16,13 +17,15 @@ Proves a split moved code without changing what any name is bound to. Exit codes
   binding now <site>, was <site>", else "binding <i> of <n> changed: head <site>, base <site>". (b) every function and
   method's __globals__ is the module dict. (c) a patched module name reaches every function naming it. (d) holders of a
   name's object (defaults, kwdefaults, cells, class and module names; for scalars the AST sites where the bare name is a
-  default or a whole top-level or class-level right side) are the same. (e) final values: code fingerprints, or a
-  canonical text, both path-masked (the shared HOME, then each of the first 4 folders above MAIN where the sides differ).
+  default or a whole top-level or class-level right side) are the same. (e) final values: code fingerprints
+  (code_fp), or a canonical text, both path-masked (the shared HOME, then each of the first 4 folders above MAIN where
+  the sides differ).
 - --show N: "bindcheck: show N: <file>:<line> <kind>; ... (last)" (or one line per side when they differ).
 - End: "bindcheck: ok: <names> names, <defs> defs and classes, <P> parts" rc 0, or "bindcheck: FAIL: <k> problems" rc 1."""
 import ast
 import builtins
 import collections
+import dis
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -40,6 +43,7 @@ import reassemble as ra  # noqa: E402
 
 MOD = "datastash_bindcheck"
 ALWAYS = ("__file__", "open")
+CHILD_FLAGS = ("-s", "-P", "-B")  # -I without -E: -E would drop PYTHONHASHSEED (Amendment 1)
 ADDR = re.compile(r" at 0x[0-9a-fA-F]+")
 FUNCS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
 
@@ -173,10 +177,19 @@ class Side:
 # ---- the child: load one side and report what (b)-(e) need
 
 def code_fp(c):
-    consts = [code_fp(k) if inspect.iscode(k) else canon(k) for k in c.co_consts]
-    return "|".join(map(str, [c.co_code.hex(), consts, c.co_names, c.co_varnames, c.co_freevars, c.co_cellvars,
-                               c.co_flags, c.co_argcount, c.co_posonlyargcount, c.co_kwonlyargcount, c.co_qualname,
-                               c.co_exceptiontable.hex()]))
+    """Amendment 1 rule: instructions as (opname, argval) without PUSH_NULL and EXTENDED_ARG, jumps and exception ranges
+    as indices into that list, so the same source compiled in main or alone in a part (NULL/method bits, PUSH_NULL,
+    EXTENDED_ARG, jump deltas) gives one fingerprint; co_code, co_exceptiontable, lines, co_stacksize are not used."""
+    k = [i for i in dis.get_instructions(c) if i.opname not in ("PUSH_NULL", "EXTENDED_ARG")]
+
+    def pos(off):
+        return next((n for n, i in enumerate(k) if i.offset >= off), len(k))
+    ops = [(i.opname, ("jump", pos(i.argval)) if i.opcode in dis.hasjrel or i.opcode in dis.hasjabs
+            else code_fp(i.argval) if inspect.iscode(i.argval) else canon(i.argval)) for i in k]
+    exc = [(pos(e.start), pos(e.end), pos(e.target), e.depth, e.lasti) for e in dis.Bytecode(c).exception_entries]
+    consts = [code_fp(x) if inspect.iscode(x) else canon(x) for x in c.co_consts]
+    return "|".join(map(str, [ops, exc, consts, c.co_names, c.co_varnames, c.co_freevars, c.co_cellvars, c.co_flags,
+                               c.co_argcount, c.co_posonlyargcount, c.co_kwonlyargcount, c.co_qualname]))
 
 
 def methods(a):
@@ -286,7 +299,7 @@ def examine(mod, names, mask):
                      "scalar": not there or scalar(v),
                      "holders": [] if not there or scalar(v) else
                      [h for h in hold.get(id(v), []) if h != ("name", "<module>", n)]}
-    return {"defs": defs, "b": b, "c": c, "values": values}
+    return {"defs": defs, "b": b, "c": c, "values": values, "seed": sys.flags.hash_randomization}
 
 
 def child(main):
@@ -329,7 +342,7 @@ def masks(base, head, home):
 
 
 def probe(label, main, names, mask, env):
-    p = subprocess.run([sys.executable, "-I", "-B", os.path.abspath(__file__), "--probe", main], env=env,
+    p = subprocess.run([sys.executable, *CHILD_FLAGS, os.path.abspath(__file__), "--probe", main], env=env,
                        input=json.dumps({"names": names, "mask": mask}).encode(), capture_output=True, timeout=900)
     try:
         res = json.loads(p.stdout)
@@ -338,6 +351,8 @@ def probe(label, main, names, mask, env):
         raise CannotCheck(f"{label} probe failed (rc {p.returncode}): {' '.join(tail)}")
     if "error" in res:
         raise CannotCheck(f"{label} does not load: {res['error']}")
+    if res.get("seed") != 0:
+        raise CannotCheck(f"hash seed not fixed ({label})")
     return res
 
 
@@ -420,7 +435,7 @@ def main(argv=None):
     home = tempfile.mkdtemp(prefix="bindcheck-")
     env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": home, "XDG_CONFIG_HOME": os.path.join(home, ".config"),
            "XDG_DATA_HOME": os.path.join(home, ".local", "share"), "XDG_STATE_HOME": os.path.join(home, ".local", "state"),
-           "XDG_CACHE_HOME": os.path.join(home, ".cache")}
+           "XDG_CACHE_HOME": os.path.join(home, ".cache"), "PYTHONHASHSEED": "0"}  # new dict: no other PYTHON*
     try:
         mask = masks(sides[0].main, sides[1].main, home)
         res = [probe(label, s.main, names, m, env) for label, s, m in zip(("base", "head"), sides, mask)]

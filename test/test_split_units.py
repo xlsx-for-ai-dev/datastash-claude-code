@@ -9,6 +9,8 @@ No network; the plugin script is never read; made-up text only.
 Run: python3 -m pytest -q -p no:cacheprovider test/test_split_units.py"""
 import ast
 import contextlib
+import dis
+import inspect
 import io
 import json
 import os
@@ -311,6 +313,44 @@ class Bindcheck(T):
         self.assertTrue(bc.scalar((1, ("a", None))))
         self.assertFalse(bc.scalar([1]))
 
+    def test_code_rule(self):
+        """Amendment 1 (e) code rule: main vs part compiles are equal; one-token plants differ."""
+        def fcode(body, top=True, name="g"):
+            co = compile(("import os\n" if top else "") + body, "x", "exec")
+            return next(k for k in co.co_consts if inspect.iscode(k) and k.co_name == name)
+
+        def same(body):
+            a, b = fcode(body), fcode(body, top=False)
+            self.assertNotEqual(a.co_code, b.co_code, body)
+            self.assertEqual(bc.code_fp(a), bc.code_fp(b), body)
+            return a
+
+        same("def g():\n    return os.getcwd()\n")  # NULL/method bits only
+        tried = ("def g(x):\n    import os\n    os.getcwd()\n    try:\n        return x()\n"
+                 "    except ValueError:\n        return os.getcwd() if x else 1\n")
+        self.assertTrue(dis.Bytecode(same(tried)).exception_entries)  # PUSH_NULL before a jump and a try range
+        big = "def g(x):\n    import os\n    if x:\n" + "        os.getcwd()\n" * 31 + "    return x\n"
+        ext = [[i.argval for i in dis.get_instructions(c) if i.opname == "EXTENDED_ARG"]
+               for c in (fcode(big), fcode(big, top=False))]
+        self.assertNotEqual(ext[0], ext[1])
+        same(big)
+        base = fcode(tried)
+        for old, new in (("x()", "x(1)"), ("else 1", "else 2"), ("getcwd() if", "getcwdb() if"),
+                         ("ValueError", "KeyError"), ("try:\n", "x = 1\n    try:\n")):
+            with self.subTest(old):
+                self.assertNotEqual(bc.code_fp(base), bc.code_fp(fcode(tried.replace(old, new, 1))))
+        out_of_try = tried.replace("    os.getcwd()\n    try:\n        return x()\n", "    try:\n        os.getcwd()\n"
+                                   "        return x()\n")
+        self.assertNotEqual(bc.code_fp(base), bc.code_fp(fcode(out_of_try)))
+        for a, b in (("def g(a):\n    if not a:\n        a = 1\n    return a\n",
+                      "def g(a):\n    if a:\n        a = 1\n    return a\n"),
+                     ("def g(a):\n    return a > 0\n", "def g(a):\n    return a < 0\n"),
+                     ("def g():\n    return lambda: 1\n", "def g():\n    return lambda: 2\n"),
+                     ("def g(a):\n    if a:\n        a = 1\n        a = 2\n    return a\n",
+                      "def g(a):\n    if a:\n        a = 1\n    a = 2\n    return a\n")):
+            with self.subTest(b):
+                self.assertNotEqual(bc.code_fp(fcode(a)), bc.code_fp(fcode(b)))
+
     def test_examine(self):
         m = types.ModuleType(bc.MOD)
         exec("X = 1\nL = []\ndef f(a=L, *, k=L):\n    return X\nclass C:\n    d = L\n    def g(self):\n"
@@ -364,8 +404,10 @@ class Bindcheck(T):
 
     def test_probe_and_main(self):
         root, main, _a = self.fixture()
-        res = bc.probe("base", main, ["NOTE"], [], {"PATH": os.defpath})
-        self.assertEqual(len(res["defs"]), 9)
+        res = bc.probe("base", main, ["NOTE"], [], {"PATH": os.defpath, "PYTHONHASHSEED": "0"})
+        self.assertEqual((len(res["defs"]), res["seed"]), (9, 0))
+        with self.assertRaisesRegex(bc.CannotCheck, r"hash seed not fixed \(base\)"):
+            bc.probe("base", main, [], [], {"PATH": os.defpath})
         with mock.patch.object(bc.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, b"", b"boom\n")):
             with self.assertRaisesRegex(bc.CannotCheck, "probe failed .rc 1.: boom"):
                 bc.probe("head", main, [], [], {})
@@ -380,6 +422,9 @@ class Bindcheck(T):
         self.assertIn("bindcheck: show NOTE: main:13 assign; main:30 assign (last)", text)
         self.assertEqual(run(bc.main, ["--base", main, "--head", main + "x"])[0], 3)
         self.assertEqual(run(bc.main, ["--base", main])[0], 3)
+        with mock.patch.object(bc, "CHILD_FLAGS", ("-I", "-B")):  # -I implies -E: the env seed is ignored
+            rc, text, _d = run(bc.main, ["--base", main, "--head", main])
+        self.assertEqual((rc, text.strip()), (4, "bindcheck: cannot check: hash seed not fixed (base)"))
         with mock.patch.object(bc, "probe", side_effect=subprocess.TimeoutExpired("x", 1)):
             self.assertEqual(run(bc.main, ["--base", main, "--head", main])[0], 4)
         with mock.patch.object(bc, "probe", return_value={"defs": ["zz"]}):
