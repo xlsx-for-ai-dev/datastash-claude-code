@@ -4109,13 +4109,18 @@ def cmd_check(_args):
     signin = {}
 
     def _signin():
-        helper = False
+        helper = gated = False
         try:  # XLI-715: an old sign-in with a fleet key joins in the background helper, out of this hook's clock
-            helper = fleet_join_gate() and fleet_join_kick(inp, me_at_start)
+            gated = fleet_join_gate()
+            parked = fleet_join_parked() if gated else None
+            if parked:  # code review finding 1: nothing to try now: no helper, setup and key heal run as before
+                log("enroll", parked)
+            elif gated:
+                helper = fleet_join_kick(inp, me_at_start) and not fleet_join_idle()
         except Exception:  # noqa: BLE001  never in the session's way
             helper = False
         try:  # XLI-419: a machine holding a fleet key joins by itself first (its own login; no typing, no email)
-            joined = None if helper or fleet_join_gate() else fleet_join()
+            joined = None if gated else fleet_join()
         except Exception:  # noqa: BLE001  never in the session's way
             joined = None
         try:  # XLI-715: the background helper's line for the person, once, at the next session start
@@ -25081,7 +25086,8 @@ def fleet_join(helper=False, timeout=None):
     the person, or None when there is nothing to do. XLI-663: on a login still on an old sign-in, it joins only when the
     adopt list is not empty, and sends it. XLI-715: every exit writes one fleet line (none with no key here, outside the
     helper); an error in the join is said and never raised."""
-    _FLEET_SAID.said = not (helper or _fleet_key_here())
+    # code review finding 2: the computer sign-in (outside the helper) has nothing to join, so it writes no fleet line
+    _FLEET_SAID.said = not (helper or _fleet_key_here()) or (not helper and computer_cred())
     try:
         return _fleet_join(HOOK_START_SECONDS - 0.5 if timeout is None else timeout)
     except Exception as e:  # noqa: BLE001  never in the session's way, and said
@@ -25104,6 +25110,8 @@ def _fleet_join(timeout):
             return None
         adopt, folders = _adopt_over_old_signin()
         if not adopt:
+            ensure_dirs()  # code review finding 1: later starts run setup and key heal meanwhile
+            write_private(os.path.join(STATE, FLEET_IDLE_FILE), json.dumps({"at": int(time.time())}))
             if os.path.lexists(FLEET_IN_FILE):
                 _fleet_log("fleet: incoming key not taken (no agents to adopt on this sign-in)")
             else:
@@ -25171,6 +25179,7 @@ def _fleet_join(timeout):
     write_private(FLEET_LOGIN_FILE, json.dumps({"fleet": fleet, "at": int(time.time())}))
     _drop(mark)
     _drop(FLEET_IMPORTED_FILE)
+    _drop(os.path.join(STATE, FLEET_IDLE_FILE))
     _change_signin(SIGNIN_DEVICE, "fleet key")
     login_typed_sync()
     log("enroll", f"fleet: joined {fleet}")
@@ -25247,6 +25256,29 @@ def fleet_join_gate():
     (not the computer sign-in) and a fleet key or incoming key is here. File reads only (never login_present())."""
     return read_json(LOGIN_FILE, {}).get("store") in ("keychain", "file") and not computer_cred() \
         and _fleet_key_here()
+
+
+FLEET_IDLE_FILE = "fleet-join-idle.json"  # STATE {at}: the helper found no agents to adopt (code review finding 1)
+
+
+def fleet_join_parked():
+    """XLI-715 (code review finding 1): the hook's line when no join can be tried now (key made here, refused before,
+    a key file not usable), else None. File reads only. A parked join starts no helper and keeps setup and key heal."""
+    key, _line = fleet_key_held()
+    if not key:
+        return None if os.path.lexists(FLEET_IN_FILE) else "fleet: not joined (key file not usable)"
+    if fleet_made_here(key):
+        return "fleet: key made on this computer; waits"
+    kh = hashlib.sha256(key.encode()).hexdigest()[:16]
+    if read_json(os.path.join(STATE, "fleet-refused.json"), {}).get("k") == kh:
+        return "fleet: not joined (refused before)"
+    return None
+
+
+def fleet_join_idle():
+    """True when the helper found no agents to adopt within AUTO_SETUP_RETRY: setup and key heal run meanwhile."""
+    at = read_json(os.path.join(STATE, FLEET_IDLE_FILE), {}).get("at")
+    return _num_ok(at) and 0 <= time.time() - at <= AUTO_SETUP_RETRY
 
 
 def fleet_join_kick(inp, me):
