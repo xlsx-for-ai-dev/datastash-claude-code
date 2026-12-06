@@ -352,11 +352,11 @@ class Bridge(BridgeBase):
     # -- XLI-653 review MEDIUM: an old bridge never outlives a plugin update
     def stale_after(self, polls_before):
         """The installed plugin moves to a newer version once the fake inbox has been polled polls_before times."""
-        self.addCleanup(setattr, ds, "installed_versions", getattr(ds, "installed_versions", None))
+        self.addCleanup(setattr, ds, "_installed_versions", ds._installed_versions)
         self.addCleanup(setattr, ds, "installed_from_marketplace", ds.installed_from_marketplace)
         ds.installed_from_marketplace = lambda root=None: True
         seen = {"n": 0}
-        ds.installed_versions = lambda root=None: ([ds.PLUGIN_VERSION] if seen["n"] < polls_before else ["999.0.0"])
+        ds._installed_versions = lambda plugins: ({ds.PLUGIN_VERSION} if seen["n"] < polls_before else {"999.0.0"})
         return seen
 
     def test_a_bridge_from_an_older_plugin_copy_exits_on_its_next_check_and_makes_no_mausbot_call(self):

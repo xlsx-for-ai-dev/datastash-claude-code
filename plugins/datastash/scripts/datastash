@@ -1897,7 +1897,8 @@ def mausbot_bridge_kick(here):
 
 
 def _is_bridge(pid):
-    """True when pid runs this plugin's script with the mausbot-bridge subcommand."""
+    """True when pid runs a datastash plugin script (any copy, even one since deleted) with the mausbot-bridge
+    subcommand."""
     try:
         with open(f"/proc/{pid}/cmdline", "rb") as f:
             argv = [a.decode("utf-8", "replace") for a in f.read().split(b"\0") if a]
@@ -1910,8 +1911,10 @@ def _is_bridge(pid):
         argv = out.split()
     if BRIDGE_CMD not in argv[:-1]:
         return False
-    me = os.path.realpath(__file__)
-    return any(os.path.realpath(a) == me or _plugin_script(a) for a in argv if "datastash" in a)
+    # review MEDIUM: never by the script's path (an old bridge's plugin copy may be gone); the caller checks pid and start
+    # against the bridge's held lock, so a script named datastash before the subcommand is enough here
+    head = argv[:argv.index(BRIDGE_CMD)]
+    return any(os.path.basename(a) == "datastash" for a in head)
 
 
 def stop_mausbot_bridges(slugs=None):
@@ -1962,8 +1965,30 @@ def _bot_process_live(fk):
     return False
 
 
+def _bridge_stale():
+    """XLI-653 review: why this bridge's code is no longer the plugin's (it then ends, releasing its lock, and the bot's
+    next session start runs a bridge from the installed copy), or None. Its script file gone; its copy's plugin.json no
+    longer this code's version; or, for a marketplace copy, its version no longer among those Claude Code installed."""
+    try:
+        if not os.path.isfile(os.path.abspath(__file__)):
+            return "its plugin copy is gone"
+        if PLUGIN_VERSION is None or plugin_version(PLUGIN_ROOT) != PLUGIN_VERSION:
+            return "its plugin copy changed"
+        root = os.path.realpath(PLUGIN_ROOT)
+        if installed_from_marketplace(root):  # <plugins>/cache/<market>/datastash/<version>
+            found = _installed_versions(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(root)))))
+            if found and PLUGIN_VERSION not in found:
+                return "the plugin was updated"
+    except Exception:  # noqa: BLE001  unreadable: treated as changed, so stale code never wakes a bot
+        return "its plugin copy could not be read"
+    return None
+
+
 def _bridge_stop_why(folder):
     """Why the bridge ends now, or None."""
+    stale = _bridge_stale()
+    if stale:
+        return stale
     if not computer_cred():
         return "no computer sign-in here any more"
     if box_gone():
@@ -2140,8 +2165,8 @@ def _bridge_hold(agent, folder, fk):
         if _bot_process_live(fk):
             return False  # checked again right before the call
         bot = mausbot_bot(folder)
-        if bot is None:
-            return False
+        if bot is None or _bridge_stale():
+            return False  # the loop says why and ends: no wake from stale code
         tried = now
         if mausbot_wake(s, bot):
             announce_ids(agent, ids, now)  # told: the bot's own turn reads its inbox
