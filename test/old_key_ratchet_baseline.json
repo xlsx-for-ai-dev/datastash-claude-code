@@ -15,6 +15,6 @@
  "D8b": {"_link_owner": 3, "_links_into_main": 1},
  "D10a": {"STANDBY_GRACE_SECONDS": 1, "_drop_standby_locks": 1, "_standby": 1, "_take_standby_lock": 1, "drop_spares": 2, "standby_path": 1},
  "D11b": {"AGENT_ANSWER_RE": 3, "read_agent_answer": 7},
- "switch": {"ADOPTED_FILE": 2, "ADOPTED_LINE": 1, "ADOPT_RETIRED": 3, "CLAIM_FILE": 1, "CLAIM_HEADER": 2, "CLAIM_NAME_RE": 1, "OLD_KEYS_TRASH": 2, "_ADOPTED_NOW": 3, "_CLAIMS": 2, "_adopt_over_old_signin": 2, "_claim_answered": 1, "_claim_head": 2, "_move_old_agent_files": 1, "_old_agent_dirs": 2, "_record_adopted": 2, "adopt_entries": 1, "remove_adopted_keys": 1},
- "keyed": {"all_agents": 58, "read_key": 74}
+ "switch": {"ADOPTED_FILE": 0, "ADOPTED_LINE": 0, "ADOPT_RETIRED": 0, "CLAIM_FILE": 0, "CLAIM_HEADER": 0, "CLAIM_NAME_RE": 0, "OLD_KEYS_TRASH": 0, "_ADOPTED_NOW": 0, "_CLAIMS": 0, "_adopt_over_old_signin": 0, "_claim_answered": 0, "_claim_head": 0, "_move_old_agent_files": 0, "_old_agent_dirs": 0, "_record_adopted": 0, "adopt_entries": 0, "remove_adopted_keys": 0},
+ "keyed": {"all_agents": 57, "read_key": 73}
 }
