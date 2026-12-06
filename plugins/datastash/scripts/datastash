@@ -34435,6 +34435,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.128": ("An agent the computer sign-in took over while a listener ran no longer gets a new agent key, and two MausBot installs at once keep the record of what the install turned on. Nothing to adopt.",),
     "1.0.127": ("A session now runs one inbox listener per agent; extra listeners left by earlier starts stop at the next start. Nothing to adopt.",),
     "1.0.126": ("Old key files of agents the computer sign-in took over are now cleaned up in the background, and key heal no longer makes a new agent key for an agent the computer sign-in serves. Nothing to adopt.",),
     "1.0.125": ("MausBot bots now wake for new messages through a local bridge, and the typed install turns datastash on for them; the uninstall takes back exactly that. Nothing to adopt.",),
