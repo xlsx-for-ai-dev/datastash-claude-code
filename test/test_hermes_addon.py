@@ -431,5 +431,63 @@ def test_session_cap_drops_least_recently_used():
     assert set(mod._state) == {"a", "c", "d"}
 
 
+# ---- code review 2 ----
+
+def test_failed_set_up_is_told_in_fixed_words():
+    "a set-up that was refused or did not answer is told with its reason and never said to have worked"
+    cases = [
+        (lambda: wrap({"code": "payment_required", "message": "FREE-TEXT-FROM-SERVER", "saved_line": "Nothing was saved."}),
+         "refused (code payment_required)"),
+        (lambda: json.dumps({"error": "MCP server 'datastash': 401 Unauthorized"}), "signed out"),
+        (lambda: wrap({"code": "not_allowed", "message": "Sign in first. Nothing was saved."}), "signed out"),
+        (lambda: json.dumps({"error": "connection refused"}), "no answer"),
+        (None, "no answer"),  # the 5 s limit ran out
+    ]
+    for setup_reply, reason in cases:
+        gate = threading.Event()
+
+        def reply(t, a, setup_reply=setup_reply):
+            if t == CHECKIN:
+                return wrap(cold_answer())
+            if setup_reply is None:
+                gate.wait(5)
+                return wrap({"saved_line": "Saved."})
+            return setup_reply()
+
+        mod, ctx = setup(reply)
+        mod.CALL_TIMEOUT_S = 0.3
+        first = context_of(person(ctx, msg="first"))
+        assert mod.SET_UP_LINE in first
+        after(ctx, msg="first", reply="one")
+        gate.set()
+        line = context_of(person(ctx, msg="second"))
+        assert mod.SET_UP_LINE not in line and mod.SET_UP_DONE_LINE not in line, line
+        assert mod.SET_UP_FAILED_LINE + " Reason: " + reason + "." in line, (reason, line)
+        assert "FREE-TEXT-FROM-SERVER" not in line and "Sign in first" not in line
+        assert line.rstrip().endswith(mod.HANDOFF_TELL_LINE)
+        for l in every_context_line() + [line]:
+            assert flagged(l) == []
+
+
+def test_set_up_worked_line_only_after_success():
+    "the set-up-worked line shows only after a successful set-up answer"
+    seen = {"cold": True}
+
+    def reply(t, a):
+        if t != CHECKIN:
+            seen["cold"] = False
+            return wrap({"saved_line": "Saved.", "setup": {"line": "set up"}})
+        return wrap(cold_answer() if seen["cold"] else answer(chat_key="c-cold"))
+
+    mod, ctx = setup(reply)
+    first = context_of(person(ctx, msg="first"))
+    assert mod.SET_UP_DONE_LINE not in first
+    after(ctx, msg="first", reply="one")
+    second = context_of(person(ctx, msg="second"))
+    assert mod.SET_UP_DONE_LINE in second and mod.SET_UP_FAILED_LINE not in second
+    after(ctx, msg="second", reply="two")
+    assert mod.SET_UP_DONE_LINE not in context_of(person(ctx, msg="third"))  # told once
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main(["-q", __file__]))
