@@ -33077,6 +33077,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.121": ("Clean sessions is gone: your main session runs its own commands and edits again. Nothing to adopt.",),
     "1.0.120": ("A new fleet key is now saved to a locked file on this computer and is never shown. Nothing to adopt.",),
     "1.0.119": ("Long tabs are now read to the very last row (DDS checklist, setup and team facts). Nothing to adopt.",),
     "1.0.118": ("After an older agent moves to the computer's one sign-in, its old key, which no longer works, "
