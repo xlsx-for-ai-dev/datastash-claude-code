@@ -14,7 +14,7 @@ Now, on a computer signed in by the emailed code or a fleet key:
   record), the old agent's local files go to the trash (never deleted), its kept status goes out as the new agent's,
   the listener starts again on it, and doctor and a one-time notice say so with one typed command.
 - Never in a private, off or main folder, never for a private agent, never off this computer's login, at most one
-  fresh agent per folder ever (until the person installs there), and the clean-up never unlinks it. No notice or doctor line asks the person to say a sentence.
+  fresh agent per folder ever (until the person installs there). No notice or doctor line asks the person to say a sentence.
 No network; a throwaway HOME and config folder, enforced by test/harness.py.
 Run: python3 -I test/test_refused_key_heals.py"""
 import io
@@ -177,26 +177,6 @@ class Replace(Heal):
         self.assertIn(f'now works as "{NAME}-2", because "{NAME}" can\'t be reached from this sign-in', lines[0][1])
         self.assertIn(f"type **dds remove {NAME}**", lines[0][1])
         self.assertNotIn(RECITE, lines[0][1])
-
-    def test_the_xli515_clean_up_never_unlinks_the_replacement(self):
-        """Review M3: a parent folder's agent covers the folder; the replacement's made record says it replaces the old
-        one, so the next session start's clean-up keeps it and "now works as NAME-2" stays true."""
-        self.signed_in()
-        self.heal_pickup = False
-        self.refused_key((404, {"code": "agent_not_found"}), PICKUP_OK)
-        self.assertEqual(self.heal(), "replaced")
-        self.assertEqual(ds.read_json(ds._made_path(self.folder), {}).get("replaces"), NAME)
-        self.saved.setdefault("_parent_without", ds._parent_without)
-        parent = {"name": "shop", "slug": "shop", "projects": [os.path.dirname(self.folder)]}
-        ds._parent_without = lambda a, here, agents=None: parent  # a parent folder's agent covers this folder
-        self.assertIsNone(ds.unlink_made_stray(self.folder))
-        self.assertEqual(ds.agent_for(self.folder)["slug"], NAME + "-2")
-        self.assertTrue(os.path.exists(ds._made_path(self.folder)))
-        # without the mark the same record would be unlinked: the mark is what keeps it
-        rec = ds.read_json(ds._made_path(self.folder), {})
-        rec.pop("replaces")
-        ds.write_private(ds._made_path(self.folder), json.dumps(rec))
-        self.assertEqual(ds.unlink_made_stray(self.folder), parent)
 
     def test_once_per_folder_a_refused_replacement_gets_no_third_agent(self):
         """Review M4: the replacement's own key is refused later with a clear no: no "-3"; one plain line."""
@@ -563,8 +543,7 @@ class NoSentence(Heal):
         self.assertIn("runs only from the plugin's own session start", err.getvalue())
         ds.key_heal_kick(self.start_inp())
         argv = [a for a, _c in self.spawned if "key-heal" in a][-1]
-        with redirect_stderr(io.StringIO()):
-            self.assertEqual(ds.cmd_fleet_setup(argv[argv.index("key-heal") + 1:]), 2)
+        self.assertIsNone(ds.take_setup_run(argv[argv.index("--run") + 1]))  # a heal run is never a setup run
         self.assertEqual(self.calls, [])
 
 

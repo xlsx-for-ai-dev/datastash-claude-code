@@ -7,7 +7,7 @@
 - The emailed code over an old sign-in posts exactly {device_code, previous_refresh_token}: no adopt list.
 - A claim file in the folder adds nothing: folder calls carry only DDS-Folder (and DDS-Session).
 - Session start on the computer sign-in with a leftover adopted.json and a keyed agent: no helper, nothing moved.
-- Session start on an old sign-in with a fleet key: no helper; the setup and key-heal kicks still run.
+- Session start on an old sign-in with a fleet key: no helper; the key-heal kick still runs (XLI-585: no setup kick).
 No network; a throwaway HOME and config folder, enforced by test/harness.py.
 Run: python3 -I test/test_nothing_calls_switch.py"""
 import ast
@@ -65,7 +65,7 @@ class SwitchNamesGone(unittest.TestCase):
 class SwitchOff(tfk.FleetKey):
     def setUp(self):
         super().setUp()
-        for k in ("LOGIN_PREVIOUS_FILE", "recent_folders", "login_setup_kick", "key_heal_kick"):
+        for k in ("LOGIN_PREVIOUS_FILE", "recent_folders", "key_heal_kick"):
             self.saved.setdefault(k, getattr(ds, k))
         ds.LOGIN_PREVIOUS_FILE = os.path.join(ds.CONF, os.path.basename(ds.LOGIN_PREVIOUS_FILE))
         ds.computer_cred = self.saved["computer_cred"]  # the real one: the sign-in's own record says which it is
@@ -150,16 +150,15 @@ class SwitchOff(tfk.FleetKey):
         self.assertEqual(self.helpers(), [])
         self.assertEqual(self.key_files(), files)
 
-    def test_old_signin_start_with_a_fleet_key_starts_no_helper_and_kicks_setup_and_heal(self):
+    def test_old_signin_start_with_a_fleet_key_starts_no_helper_and_kicks_heal(self):
         self.old_signin()
         self.old_agents()
         self.hold_key()
         kicks = []
-        ds.login_setup_kick = lambda inp: kicks.append("setup")
         ds.key_heal_kick = lambda inp: kicks.append("heal")
         self.start(self.app)
         self.assertEqual(self.helpers(), [])
-        self.assertEqual(sorted(kicks), ["heal", "setup"])
+        self.assertEqual(kicks, ["heal"])  # XLI-585: the setup kick is gone
         self.assertEqual([c for c in self.calls if c[1] == ds.FLEET_JOIN_PATH], [])
 
 

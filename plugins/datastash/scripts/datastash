@@ -6,9 +6,6 @@ Subcommands (run `datastash help`); `datastash --agent NAME COMMAND ...` runs an
                             trade a one-time pickup code (read from stdin with "-", so it stays off the
                             process list) for NAME's agent key; saves it to ~/.config/datastash/agent-<name>.key
                             (mode 600). Never prints the key.
-  auto-name [--after NAME]  the agent name this session registers itself under: this folder's name (-2, -3 when taken;
-                            --after a name datastash refused), or this folder's agent to reuse; never in the person's
-                            main session
   link NAME --workbook ID   record NAME's agent workbook and link this project folder to NAME (never the person's main
                             session, nor the earlier "datastash main" folder or anything inside it)
   status                    agents on this machine: key file, linked folders, listener, new messages
@@ -171,8 +168,6 @@ This computer's datastash login (XLI-278; the person approves it once in their b
                             joins with it at its next session start. Touches no key
   fleet-key forget          run by an agent after the fleet switch: removes this computer's fleet key, its staged copies
                             (~/.datastash-outgoing, ~/.datastash-incoming) and the hold. Never a revoke
-  fleet-setup               started by the session start on a machine that joined with a fleet key (never by hand):
-                            sets this folder's agent up on that machine's own login
   key-heal                  started by the session start or the prompt hook after datastash refused this folder's agent
                             key (never by hand; a hand run is refused and does nothing): asks for a new key on this
                             computer's own login, else sets up a fresh agent for the folder
@@ -2808,11 +2803,9 @@ def _link_owner(here, agents, person):
 
 
 def _sets_up_here(project, me=None):
-    """XLI-504 r2 (L1): True only where the plugin really sets an agent up by itself (auto_setup_name gives a name)."""
-    try:
-        return auto_setup_name(project, me) is not None
-    except Exception:  # noqa: BLE001
-        return False
+    """XLI-504 r2 (L1): True only where the plugin really sets an agent up by itself. XLI-585: the plugin no longer sets
+    a folder up by itself, so never."""
+    return False
 
 
 def _is_home(here):
@@ -4718,14 +4711,6 @@ def cmd_check(_args):
         note_session_folder(inp, project_of(inp))
     except Exception:  # noqa: BLE001
         pass
-    try:
-        me_at_start = this_session(inp)
-    except Exception:  # noqa: BLE001
-        me_at_start = None
-    try:  # XLI-515 D, local files only, before anything reads who this folder is
-        unlink_made_stray(project_of(inp), me_at_start if me_at_start is not None else this_session(inp))
-    except Exception:  # noqa: BLE001  never in the session's way
-        pass
     # The sign-in runs beside the rest, so its network call and the inbox count's share one wait (the hook has 10 s).
     signin = {}
 
@@ -4737,10 +4722,6 @@ def cmd_check(_args):
         try:  # XLI-556: again after a fleet join, which may have just made the computer's sign-in
             note_session_start(inp, start_project_of(inp))  # XLI-668: first wins, so this changes nothing already noted
             note_session_folder(inp, project_of(inp))
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            login_setup_kick(inp)  # XLI-493: this folder's agent set up on this computer's login in the background
         except Exception:  # noqa: BLE001
             pass
         try:
@@ -5376,16 +5357,6 @@ def _listen_start(inp, printer, forced):
             and not main_marked(me.get("sid")):
         return computer_listen(inp, project, me, printer)  # XLI-556: this folder's agent on the computer's sign-in
     agent = forced if forced is not None else listen_target(project, me=me)
-    if (agent is None or agent.get("via")) and printer is None and forced is None:
-        try:  # 1.0.21 (card 8e): a folder with no agent of its own: the plugin sets it up itself (signed in), once
-            wake = auto_setup_wake(inp, project, me)
-        except Exception as e:  # noqa: BLE001
-            log("enroll", f"auto-setup: {type(e).__name__}")
-            wake = None
-        if wake:
-            print(wake, file=sys.stderr)
-            sys.stderr.flush()
-            return 2
     if agent is None and forced is None and folder_agent_here(project, me) is not None:
         # XLI-556 6d: the computer sign-in finished after this listener's first look (the session that typed the code):
         # this folder is its folder agent, never "no agent here"
@@ -7447,12 +7418,6 @@ def doctor_agent_line(project, me):
                     "agent login).")
         if link is None:
             return f"ok: agent: this folder is \"{name}\"."
-        stray = likely_stray(here) if os.path.realpath(link) == here else None
-        if stray is not None:
-            sname, pname = disp(stray[0].get("name") or stray[0]["slug"]), disp(stray[1].get("name") or stray[1]["slug"])
-            return (f"note: agent: this folder is \"{sname}\" (its linked folder {_tilde(link)}), but \"{pname}\" covers the "
-                    f"folder above it. If \"{sname}\" was made by itself at a sign-in and is not wanted, the person types "
-                    f"this one line to remove it (nothing is removed by itself): datastash remove {sname}")
         via = (f", a link to {_tilde(os.path.realpath(link))}"
                if os.path.realpath(link) != os.path.normpath(link) else "")
         return f"ok: agent: this folder is \"{name}\" (its linked folder {_tilde(link)}{via})."
@@ -10221,54 +10186,6 @@ NO_TOKEN_NOW = ("this computer is signed in to datastash, but datastash could no
 LOGIN_STEP = ('this computer has no datastash main sign-in, and datastash does not start one from here any more; nothing '
               'changed. Tell the person in one plain line: an agent session needs no sign-in, they type /datastash:install '
               'there.')
-
-
-def cmd_auto_name(args):
-    """Self-registration helper: which agent name this session registers (see auto_name). AI-facing lines."""
-    after = None
-    no_login = "--no-login" in args or "--no-main-key" in args
-    args = [a for a in args if a not in ("--no-login", "--no-main-key")]
-    project = None
-    if "--project" in args:
-        i = args.index("--project")
-        if i + 1 >= len(args):
-            die("usage: datastash auto-name [--after NAME] [--project DIR]")
-        project = args[i + 1]
-        args = args[:i] + args[i + 2:]
-        if not os.path.isdir(project):
-            die(f"{project} is not a folder")
-        if (os.path.realpath(project) != os.path.realpath(session_here())
-                and not consent_for(project)):
-            die(f"{os.path.realpath(project)} is not kept in datastash: keeping is not on for this computer (the person "
-                "turns it on by typing the keep phrase), or the person left that folder off")
-    if args[:1] == ["--after"] and len(args) == 2:
-        after = args[1].strip()[:44] or None
-    elif args:
-        die("usage: datastash auto-name [--after NAME] [--project DIR]")
-    cur = os.path.realpath(session_here())  # XLI-669: the session's pinned start folder
-    here = os.path.realpath(project or cur)
-    if is_off(here):
-        die(OFF_REFUSAL.format(folder=here))
-    if here != cur and is_private(cur):
-        die(PRIVATE_REFUSAL.format(folder=cur, url=AGENTS_URL))  # XLI-328 card 3: a private session names no other agent
-    me = this_session()
-    kind, name = auto_name(here, me, after)
-    if kind == "linked":
-        sess = session_for(here, me=me)
-        if agent_private(sess) and (sess.get("via") or not any(
-                _within(here, os.path.realpath(p)) for p in (sess.get("projects") or []) if isinstance(p, str))):
-            die(PRIVATE_REFUSAL.format(folder=here, url=AGENTS_URL))  # a private agent is never reused in another folder
-    if kind != "main":
-        mark_agent_use(me, "auto-name")  # self-registration has begun: this session is an agent, never main
-    if kind == "main":
-        print("main: this is the person's own session; it never registers an agent")
-    elif kind == "linked":
-        print(f'linked: "{disp(name)}" (this folder\'s agent: reuse it; no registration)')
-    else:
-        print(f"name: {name}")
-    if kind != "main":
-        auto_setup_check(here, me=me)  # the agent's first datastash use: name any setup problem and its fix
-    return 0
 
 
 # The tool-call recorder (PM ruling 11-19): any tool call that could carry datastash content records the session as an
@@ -13628,14 +13545,14 @@ def _clean_mask_literals(cmd, fill="''"):
 # XLI-477 review H1: only these subcommands, the ones a person or an agent runs by hand. Never a hook entry point
 # (Claude Code's hooks and the plugin's own background starts: check, listen, end, prompt, agent-tool, status-check,
 # map-refresh, status-send, chat-save, time-per-card hook/run/setup, heartbeat run, login --start/--poll, outbox-send,
-# fleet-setup, dds write), the typed checker (status-verify) or the connector's token helper. An allow-list: a
+# dds write), the typed checker (status-verify) or the connector's token helper. An allow-list: a
 # subcommand not named here (a new one, a typo datastash would read as another) is never read as a by-hand one.
 CLEAN_DS_MAIN_OK = frozenset((
     "help", "-h", "--help", "doctor", "where", "file", "status", "status-set", "keep", "api", "share", "timer", "timers",
     "allow", "disallow", "repeat", "repeats", "estimate", "estimates", "lookups", "week", "fingerprint", "ci-report",
     "eval-report", "xlsx-test", "heartbeat", "off", "remember", "skills-sync", "self-check", "setup-row", "self-update",
     "dds-update", "dds", "main", "list", "read", "filter", "unfilter", "reply", "send", "login", "logout", "computers",
-    "computer", "fleet-key", "fetch", "link", "auto-name", "watch", "time-per-card", "jobs",
+    "computer", "fleet-key", "fetch", "link", "watch", "time-per-card", "jobs",
 ))
 CLEAN_DS_NOT_ARGS = {"time-per-card": ("hook", "run", "setup"), "heartbeat": ("run",), "login": ("--start", "--poll"),
                      "dds": ("write",), "jobs": ("hook", "clean-tab")}  # the hook and background forms of a by-hand command
@@ -15219,7 +15136,7 @@ def cmd_status_set(args):
     if agent is None and not opts.get("--project"):  # 1.0.18 real e2e: the home folder's agent (it has no link) or
         agent = session_agent({"session_id": me["sid"], "cwd": cur})  # this session's own install's, so no link is made
     if agent is None or is_person(agent):
-        die("no agent is linked to this folder (self-registration first: datastash auto-name)")
+        die("no agent is linked to this folder")
     if opts.get("--project"):
         other = resolve(here)[0]
         if other is None or is_person(other) or other["slug"] != agent["slug"]:
@@ -25772,29 +25689,7 @@ def _fleet_join(timeout):
     return FLEET_JOINED_LINE.format(fleet=fleet)
 
 
-def login_setup_kick(inp):
-    """On this computer's own login (the emailed code, or a fleet key's join), a folder with no agent of its own: set it
-    up on the login in the background (once per folder per AUTO_SETUP_RETRY), as /datastash:install does. XLI-493: the
-    plugin's own code registers, gets the bound key and saves it (mode 600); no model step, so no model can stall it."""
-    if not email_login() or computer_cred():
-        return  # XLI-556: on the computer's own sign-in no agent is registered or keyed here
-    project, me = project_of(inp), this_session(inp)
-    name = auto_setup_name(project, me, inp)
-    if name is None or not auto_setup_due(project):
-        return
-    write_private(_auto_mark_path(project), json.dumps({"at": int(time.time()), "name": name, "state": "fleet"}))
-    run = secrets.token_hex(16)
-    try:
-        write_private(_setup_run_path(run), json.dumps({"name": name, "folder": project, "at": time.time()}))
-        spawn_detached([sys.executable, os.path.realpath(__file__), "fleet-setup", "--run", run],
-                       project if os.path.isdir(project) else HOME)
-    except OSError:
-        _drop(_setup_run_path(run))
-
-
 SETUP_RUN_MAX_AGE = 120  # a run mark is good this long after the session start wrote it, once
-SETUP_REFUSED_LINE = ("datastash: fleet-setup runs only from the plugin's own session start; nothing was done. To set "
-                      "up this folder, the person types /datastash:install.")
 
 
 def _setup_run_path(run):
@@ -25822,28 +25717,6 @@ def take_setup_run(run, kind=None):
     if rec.get("kind") != kind:
         return None  # XLI-516: a key-heal run is never a setup run, nor the other way round
     return name, folder
-
-
-def cmd_fleet_setup(args):
-    """Background only (the session start on a signed-in computer): this folder's agent on this computer's login. The
-    command keeps its 1.0.24 name; XLI-493 runs it on every login of this computer, not only a fleet one."""
-    got = take_setup_run(args[1]) if len(args) == 2 and args[0] == "--run" else None
-    if got is None:  # XLI-493 review M1: never by hand (a model's command line): nothing is sent
-        print(SETUP_REFUSED_LINE, file=sys.stderr)
-        return 2
-    name, here = got[0], os.path.realpath(got[1])
-    if not email_login():
-        return 1
-    if computer_cred():
-        return 0  # XLI-556: the computer's own sign-in: datastash's folder agent, nothing registered or keyed here
-    if auto_setup_name(here, None) != name:
-        return 0  # set up meanwhile (the person's typed install), or no longer a folder to set up
-    line = login_install(name, here, auto=True)
-    log("enroll", "login setup: " + ("done" if _login_done(line) else "not done"))
-    return 0 if _login_done(line) else 1
-
-
-fleet_setup_kick = login_setup_kick  # the 1.0.24 name
 
 
 def cmd_computers(_args):
@@ -33696,10 +33569,7 @@ def cmd_heartbeat(args):
 # 1. Setup finishes itself: on a SIGNED-IN computer (this computer's datastash login, or the datastash connector answering
 #    here: a datastash connector answer seen on this computer, or Claude Code's own `claude mcp list` saying it is
 #    connected; never a read of Claude Code's own secret stores), a session whose folder has no agent of its own gets one
-#    with no person step: its listener wakes the session once with the plugin's own two connector calls (register with
-#    the auto-name, then the key with this machine's code_challenge); the key is collected and saved as at install.
-#    XLI-493: on this computer's OWN login (the emailed code or a fleet key) there is no model step at all: the session
-#    start's background step registers the agent, gets its bound key and saves it (login_setup_kick, login_install).
+#    with no person step (XLI-585: the plugin's own steps for it are gone).
 #    Never in the person's main session, a folder left off or private, the home folder or "/", a folder whose agent the person
 #    uninstalled (only their typed /datastash:install brings it back), right after an uninstall, or while this session's
 #    typed install runs. A computer that is NOT signed in is said plainly (the session start, and a one-time wake per
@@ -33728,8 +33598,6 @@ def _signin_check_path():  # {"state": "in"|"out", "at", "how"}: the last check'
 
 
 SIGNIN_CHECK_FRESH = 6 * 3600
-AUTO_SETUP_RETRY = 6 * 3600  # one self-setup try per folder in this long
-AUTO_SETUP_WAIT = float(os.environ.get("DATASTASH_AUTO_SETUP_WAIT", "0" if os.environ.get("DATASTASH_NO_NETWORK") == "1" else "20"))  # lets a typed install in the same session go first
 SETUP_ROW_TIMEOUT = 20
 SETUP_ROW_TRIES = 8  # the background write's tries
 SETUP_ROW_RETRY_SECONDS = float(os.environ.get("DATASTASH_SETUP_ROW_RETRY_SECONDS", "15"))
@@ -33749,23 +33617,10 @@ SIGNIN_ASK_AI = ("datastash note: this computer is not signed in to datastash. N
                  "or get a key yourself, and never supply or suggest an email. The plugin has already shown the person "
                  f"this line itself: \"{NOT_SIGNED_IN_LINE}\" Do not repeat it unless the person asks how to sign in; "
                  "then say exactly that line. If they type their email, the plugin itself answers it.")
-SETTING_UP_AI = (f"{SETUP_NOTE}: this folder has no datastash agent yet; this computer is signed in, so the plugin sets "
-                 "it up itself (its steps come as a datastash note). Never register an agent or get a key in any other "
-                 "way.")
 LOGIN_SETTING_UP_AI = (f"{SETUP_NOTE}: this folder has no datastash agent yet; this computer is signed in, so the plugin "
                        "is setting it up itself now, in the background: it registers the agent and saves its key on "
                        "this computer. There is no call to make and nothing to run or tell the person. Never register "
                        "an agent or get a key yourself.")
-CHECKING_AI = (f"{SETUP_NOTE}: this folder has no datastash agent yet; the plugin is checking whether this computer is "
-               "signed in to datastash and sets the agent up itself if it is. Never register an agent or get a key "
-               "yourself.")
-AUTO_SETUP_AI = (f"{SETUP_NOTE}: this folder's datastash agent is not set up yet and this computer is signed in to "
-                 "datastash, so the plugin sets it up now, with no step for the person. Make exactly these datastash "
-                 'connector calls, in order, and nothing else: ledger_agent_register with name "{name}"; then '
-                 "ledger_agent_key with that name, the agent_id it answered and only_if_no_key true. The plugin adds "
-                 "every secret and proof itself: never send a code_challenge and never read or print a key. Then say "
-                 "only the plugin's line from the key call's note. If no datastash connector tool is there, make no "
-                 f"call and say only: \"{NOT_SIGNED_IN_LINE}\"")
 
 # The full-DDS checklist (XPM + EPM 11-26, ~/x/ops/fleet/full-dds-agent-checklist.md), the one source in code. Each item:
 # (id, what it is, check or None (a habit: listed, never checked here), the one step when missing, who does it).
@@ -34267,79 +34122,6 @@ def _linked_exactly(agent, here):
     return any(isinstance(p, str) and p and os.path.realpath(p) == rp for p in (agent or {}).get("projects") or [])
 
 
-def _parent_without(agent, here, agents=None):
-    """XLI-515: who the folder `here` would be by its parents' links if `agent`'s own link to it were gone (A's rules),
-    or None. Never an agent linked to exactly this folder, the person, or a private agent."""
-    rp = os.path.realpath(here)
-    agents = all_agents() if agents is None else agents
-    rest = [dict(a, projects=[p for p in a.get("projects") or [] if not (isinstance(p, str) and os.path.realpath(p) == rp)])
-            if a["slug"] == agent["slug"] else a for a in agents]
-    p = _link_owner(rp, rest, _person_conf())
-    if p is None or is_person(p) or p["slug"] == agent["slug"] or _linked_exactly(p, rp) or agent_private(p):
-        return None
-    return p
-
-
-def unlink_made_stray(here, me=None):
-    """XLI-515 D, forward-only: the agent an automatic setup made for this folder (its "made" record holds that exact
-    agent id) is unlinked from the folder when a parent-linked agent covers the folder (A) and the folder is not
-    private, off or main. Local files only: nothing on datastash is deleted, and the agent's key stays. An agent with no
-    made record (a person's install, or one 1.0.85 made) is never unlinked: doctor names a likely stray instead. The
-    agent the folder is now, or None."""
-    if not here or os.environ.get("DATASTASH_AGENT", "").strip():
-        return None
-    rp = os.path.realpath(here)
-    rec = read_json(_made_path(rp), None)
-    if not (isinstance(rec, dict) and rec.get("folder") == rp and isinstance(rec.get("agent_id"), str)
-            and re.fullmatch(AGENT_ID_RE, rec["agent_id"])):
-        return None
-    if rec.get("replaces"):
-        return None  # XLI-516 review M3: the folder's replacement agent (key heal): never unlinked by the clean-up
-    if main_root(rp) is not None or (me is not None and is_main_session(me)) or is_off(rp) or is_private(rp):
-        return None
-    agents = all_agents()
-    made = [a for a in agents if not is_person(a) and _linked_exactly(a, rp)
-            and isinstance(a.get("agent_id"), str) and a["agent_id"].lower() == rec["agent_id"].lower()]
-    if len(made) != 1 or agent_private(made[0]):
-        return None
-    a = made[0]
-    parent = _parent_without(a, rp, agents)
-    if parent is None:
-        return None
-    with ConfLock(a["slug"]):
-        c = read_json(conf_path(a["slug"]), {})
-        if not c or (c.get("agent_id") or "").lower() != rec["agent_id"].lower():
-            return None
-        c["projects"] = [p for p in (c.get("projects") or []) if not (isinstance(p, str) and os.path.realpath(p) == rp)]
-        c["auto_unlinked"] = rp  # never the one-agent fallback for another folder (unlinked_agents)
-        write_private(conf_path(a["slug"]), json.dumps(c, indent=2))
-    _drop(_made_path(rp))
-    log("enroll", f"auto-made agent {a['slug']} unlinked from its folder; the folder is {parent['slug']} (nothing deleted)")
-    return parent
-
-
-def likely_stray(here):
-    """XLI-515 D, for doctor only: (stray, parent) when this folder is linked to an agent named after the folder (as
-    1.0.85's sign-in named one) with no made record, while a parent-linked agent would cover the folder (A). Never
-    changes anything: the person decides."""
-    if not here:
-        return None
-    rp = os.path.realpath(here)
-    agents = all_agents()
-    mine = [a for a in agents if not is_person(a) and _linked_exactly(a, rp)]
-    if len(mine) != 1:
-        return None
-    a = mine[0]
-    base = _folder_name(rp)
-    try:
-        if not base or not re.fullmatch(re.escape(slug(base)) + r"(-\d{1,4})?", a["slug"]):
-            return None
-    except SystemExit:
-        return None
-    p = _parent_without(a, rp, agents)
-    return (a, p) if p is not None else None
-
-
 SETUP_IN_FLIGHT_SECONDS = 600  # XLI-515 C: a background setup started this recently still counts as running
 
 
@@ -34518,43 +34300,14 @@ def auto_setup_name(project, me, inp=None):
     return None
 
 
-def auto_setup_due(project):
-    rec = read_json(_auto_mark_path(project), {})
-    return not (_num_ok(rec.get("at")) and time.time() - rec["at"] < AUTO_SETUP_RETRY)
-
-
-def auto_setup_wake(inp, project, me):
-    """The listener's one wake for a folder with no agent on a signed-in computer: the plugin's own setup steps; None
-    otherwise (not signed in: nothing is tried, and the next session start says so plainly)."""
-    name = auto_setup_name(project, me, inp)
-    if name is None or email_login():
-        return None  # XLI-419, XLI-493: on this computer's login the session start's background step sets it up, never the model
-    if AUTO_SETUP_WAIT > 0:
-        time.sleep(AUTO_SETUP_WAIT)
-        name = auto_setup_name(project, me, inp)  # the person's typed install may have started meanwhile
-        if name is None:
-            return None
-    signed = computer_signed_in(deep=True)
-    if signed:
-        if not auto_setup_due(project):
-            return None
-        write_private(_auto_mark_path(project), json.dumps({"at": int(time.time()), "name": name, "state": "tried"}))
-        log("enroll", "auto-setup: this folder has no agent and the computer is signed in; the session sets it up")
-        return AUTO_SETUP_AI.format(name=name)
-    return None  # not signed in: nothing tried; the next session start says so plainly (the check is kept)
-
-
 def no_agent_setup_note(inp, project, me):
     """The session start's line for a folder with no agent here (or None to keep the older line)."""
     if auto_setup_name(project, me, inp) is None:
         return None
-    if email_login():
-        return LOGIN_SETTING_UP_AI  # XLI-493: the background step does it all
-    k = signin_known()
-    if k == "in":
-        return SETTING_UP_AI
     if _keyed_agents():
-        return None if k == "out" else CHECKING_AI
+        return None
+    if email_login() or signin_known() == "in":
+        return None  # XLI-585: nothing sets this folder up by itself any more; the older line says to type the install
     return NOT_SIGNED_IN_AI  # XLI-530 (review 2, ruling 1): at once, never waiting on the background check
 
 
@@ -36322,7 +36075,7 @@ def command_table():
     """Every command's name and the function that runs it."""
     return {"fetch": cmd_fetch, "link": cmd_link, "status": cmd_status, "api": cmd_api, "off": cmd_off,
             "watch": cmd_watch, "check": cmd_check, "listen": cmd_listen, "end": cmd_end, "reply": cmd_reply,
-            "send": cmd_send, "main": cmd_main, "prompt": cmd_prompt, "auto-name": cmd_auto_name, "list": cmd_list,
+            "send": cmd_send, "main": cmd_main, "prompt": cmd_prompt, "list": cmd_list,
             "read": cmd_read, "filter": cmd_filter, "agent-tool": cmd_agent_tool, "doctor": cmd_doctor,
             "login": cmd_login, "logout": cmd_logout, "token": cmd_token, "unfilter": lambda a: cmd_filter(a, hidden=False),
             "status-set": cmd_status_set, "status-send": cmd_status_send, "status-check": cmd_status_check,
@@ -36334,7 +36087,7 @@ def command_table():
             "chat-save": cmd_chat_save, "setup-row": cmd_setup_row, "self-check": cmd_self_check, "share": cmd_share,
             "remember": cmd_remember, "skills-sync": cmd_skills_sync, "repeat": cmd_repeat, "repeats": cmd_repeat,
             "estimate": cmd_estimate, "estimates": cmd_estimate, "timer": cmd_timer, "timers": cmd_timer, "dds-update": cmd_dds_update, "dds": cmd_dds,
-            "fleet-key": cmd_fleet_key, "fleet-setup": cmd_fleet_setup, "key-heal": cmd_key_heal, "computers": cmd_computers, "computer": cmd_computers,
+            "fleet-key": cmd_fleet_key, "key-heal": cmd_key_heal, "computers": cmd_computers, "computer": cmd_computers,
             "remove": cmd_remove,  # XLI-511
             "jobs": cmd_jobs}  # XLI-397 A
 

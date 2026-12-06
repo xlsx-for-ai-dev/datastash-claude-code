@@ -9,7 +9,7 @@ approval poll, register and hello with private: true|false and refuses a private
   helper can't tell the folder, the PreToolUse hook denies the datastash connector there. Status-set and status-send,
   hello's causes, the heartbeat, the map's tab share (local map kept) and the lookup feed setup stay on this computer;
   the map, `where` and lookup counting keep working. The person's list shows "X: private".
-- auto-name and link refuse to put a private folder's agent into another folder, or another agent into it.
+- link refuses to put a private folder's agent into another folder, or another agent into it.
 No network, no key; a throwaway HOME and config folder, enforced by test/harness.py.
 Run: python3 -I test/test_private.py"""
 import io
@@ -348,37 +348,13 @@ class LinkRefusals(PrivateBase):
         self.assertIn("private", err)
         self.assertFalse(os.path.exists(ds.conf_path("web-app-2")))
 
-    def test_link_and_auto_name_from_a_private_folder_refuse_another_folder(self):
+    def test_link_from_a_private_folder_refuses_another_folder(self):
         self.make_private()
         other = self.other_folder("elsewhere")
         ds.record_consent([other], [])
         rc, out, err = self.run_cmd(ds.cmd_link, ["helper", "--workbook", WB, "--project", other])
         self.assertNotEqual(rc, 0)
         self.assertIn("private", err)
-        rc, out, err = self.run_cmd(ds.cmd_auto_name, ["--project", other])
-        self.assertNotEqual(rc, 0)
-        self.assertIn("private", err)
-
-    def test_auto_name_refuses_a_private_agent_reused_in_another_folder(self):
-        self.make_private()
-        other = self.other_folder("elsewhere")
-        orig = ds.session_for
-        try:
-            # this folder's session resolves to the private agent from elsewhere (the fallback "via" link)
-            ds.session_for = lambda here, me=None: dict(self.agent(), via=True)
-            os.environ["CLAUDE_PROJECT_DIR"] = other
-            rc, out, err = self.run_cmd(ds.cmd_auto_name, [])
-        finally:
-            ds.session_for = orig
-        self.assertNotEqual(rc, 0)
-        self.assertIn("private", err)
-
-    def test_auto_name_in_the_private_folder_reuses_its_agent(self):
-        self.make_private()
-        ds.signed_in = lambda: True
-        rc, out, err = self.run_cmd(ds.cmd_auto_name, ["--no-login"])
-        self.assertEqual(rc, 0, err)
-        self.assertIn('linked: "web-app"', out)
 
 
 if __name__ == "__main__":
