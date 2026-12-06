@@ -349,6 +349,79 @@ class Bridge(BridgeBase):
         self.assertEqual(inbox.calls, [])
         self.assertEqual(srv.posts(), [])
 
+    # -- XLI-653 review MEDIUM: an old bridge never outlives a plugin update
+    def stale_after(self, polls_before):
+        """The installed plugin moves to a newer version once the fake inbox has been polled polls_before times."""
+        self.addCleanup(setattr, ds, "installed_versions", getattr(ds, "installed_versions", None))
+        self.addCleanup(setattr, ds, "installed_from_marketplace", ds.installed_from_marketplace)
+        ds.installed_from_marketplace = lambda root=None: True
+        seen = {"n": 0}
+        ds.installed_versions = lambda root=None: ([ds.PLUGIN_VERSION] if seen["n"] < polls_before else ["999.0.0"])
+        return seen
+
+    def test_a_bridge_from_an_older_plugin_copy_exits_on_its_next_check_and_makes_no_mausbot_call(self):
+        srv = self.mausbot()
+        os.environ["OPENMAUSBOT_URL"] = srv.url
+        seen = self.stale_after(1)
+        inbox = Inbox([[msg(401)]], polls=6, on_poll=lambda n: seen.__setitem__("n", n))
+        rc, _out, _err = self.run_bridge(inbox)
+        self.assertEqual(rc, 0, "the old bridge did not end by itself")
+        self.assertEqual(srv.posts(), [], "stale code sent a wake")
+        self.assertEqual(len(inbox.calls), 1)  # no poll after the update was seen
+        self.assertFalse(ds._lock_held(ds.bridge_lock_path(self.s)))  # the next session start can start a new one
+        self.assertFalse(ds._lock_held(ds.lock_path(self.s)))
+        spawned = []
+        ds.spawn_detached = lambda argv, cwd, env=None: spawned.append(argv)
+        self.addCleanup(setattr, ds, "folder_agent_here", ds.folder_agent_here)
+        ds.folder_agent_here = lambda here: self.agent
+        self.assertTrue(ds.mausbot_bridge_kick(self.folder))
+        self.assertEqual(len(spawned), 1)
+
+    def test_a_bridge_updated_before_its_first_poll_never_polls(self):
+        srv = self.mausbot()
+        os.environ["OPENMAUSBOT_URL"] = srv.url
+        self.stale_after(0)
+        inbox = Inbox([[msg(402)]], polls=6)
+        rc, _out, _err = self.run_bridge(inbox)
+        self.assertEqual(rc, 0)
+        self.assertEqual(inbox.calls, [])
+        self.assertEqual(srv.posts(), [])
+
+    def test_a_bridge_whose_script_file_is_gone_exits(self):
+        srv = self.mausbot()
+        os.environ["OPENMAUSBOT_URL"] = srv.url
+        gone = os.path.join(harness.tmpdir(self, prefix="old-copy-"), "scripts", "datastash")  # never written
+        self.addCleanup(setattr, ds, "__file__", ds.__file__)
+
+        def on_poll(n):
+            if n == 1:
+                ds.__file__ = gone  # the old plugin copy is deleted while the bridge runs
+        inbox = Inbox([[msg(403)]], polls=6, on_poll=on_poll)
+        rc, _out, _err = self.run_bridge(inbox)
+        self.assertEqual(rc, 0, "the bridge of a deleted copy kept running")
+        self.assertEqual(srv.posts(), [])
+        self.assertEqual(len(inbox.calls), 1)
+        self.assertFalse(ds._lock_held(ds.bridge_lock_path(self.s)))
+
+    def test_a_bridge_whose_own_copy_changed_on_disk_exits(self):
+        srv = self.mausbot()
+        os.environ["OPENMAUSBOT_URL"] = srv.url
+        self.addCleanup(setattr, ds, "PLUGIN_VERSION", ds.PLUGIN_VERSION)
+        ds.PLUGIN_VERSION = "0.0.1"  # the code running is older than the copy's plugin.json now on disk
+        inbox = Inbox([[msg(404)]], polls=6)
+        rc, _out, _err = self.run_bridge(inbox)
+        self.assertEqual(rc, 0)
+        self.assertEqual(inbox.calls, [])
+        self.assertEqual(srv.posts(), [])
+
+    def test_a_bridge_on_the_installed_version_keeps_running(self):
+        srv = self.mausbot()
+        os.environ["OPENMAUSBOT_URL"] = srv.url
+        self.stale_after(10 ** 6)
+        rc, _out, _err = self.run_bridge(Inbox([[msg(405)]], polls=4))
+        self.assertEqual(rc, "stopped")
+        self.assertEqual(len(srv.posts()), 1)
+
     def live_process_record(self):
         """A live Claude Code process (this test's own, its real start time) that started in the bot's folder."""
         proc = [os.getpid(), ds._proc_start(os.getpid())]
@@ -535,6 +608,29 @@ class OneBridge(BridgeBase):
         ds.all_agents = lambda: []
         self.assertEqual(ds._un_stop_listeners(), "ok")
         self.assertTrue(self.gone_within(p), "uninstall left a bridge running")
+
+    def test_a_bridge_from_a_deleted_plugin_copy_is_still_known_as_a_bridge(self):
+        """remove and uninstall stop a bridge whatever copy it runs from: matched on argv, pid and start (the lock)."""
+        gone = os.path.join(harness.tmpdir(self, prefix="old-copy-"), "datastash", "1.0.1", "scripts", "datastash")
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", gone, "mausbot-bridge", self.folder],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.procs.append(p)
+        time.sleep(0.2)
+        self.assertTrue(ds._is_bridge(p.pid), "a bridge whose copy is gone could not be stopped")
+        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", gone, "listen"],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.procs.append(other)
+        time.sleep(0.2)
+        self.assertFalse(ds._is_bridge(other.pid))
+        ds.write_private(ds.bridge_lock_path(self.s), json.dumps({"pid": p.pid, "start": ds._proc_start(p.pid),
+                                                                    "bot": "Shop bot", "slug": self.s}))
+        fd = os.open(ds.bridge_lock_path(self.s), os.O_RDWR)  # held as the running bridge holds it
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            self.assertEqual(ds.stop_mausbot_bridges({self.s}), [p.pid])
+        finally:
+            os.close(fd)
+        self.assertTrue(self.gone_within(p))
 
     def test_the_bridge_is_never_taken_for_a_listener(self):
         p = self.start_bridge()
