@@ -226,7 +226,58 @@ class FleetJoinSaysWhy(t663.FleetOverOldSignIn):
         rec = ds.read_json(ds.LOGIN_FILE, {})
         rec["computer"] = True
         ds.write_private(ds.LOGIN_FILE, json.dumps(rec))
-        self.one_line("fleet: not joined (computer sign-in already)")
+        self.one_line("fleet: not joined (computer sign-in already)", fn=lambda: ds.fleet_join(helper=True))
+
+    # --- code review findings 1 and 2
+    def kicks(self):
+        return [a for a, _c in self.spawned if "fleet-setup" in a or "key-heal" in a]
+
+    def test_a_parked_join_starts_no_helper_and_keeps_the_kicks(self):
+        """made here, refused before, a key file not usable: no helper, and setup + key heal run as before"""
+        kh = hashlib.sha256(tfk.FLEET_KEY.encode()).hexdigest()[:16]
+        for case in ("made here", "refused before", "not usable"):
+            with self.subTest(case=case):
+                if not ds.login_present():
+                    self.mac()
+                for p in (ds.FLEET_MADE_FILE, os.path.join(ds.STATE, "fleet-refused.json")):
+                    ds._drop(p)
+                os.chmod(ds.FLEET_KEY_FILE, 0o600)
+                if case == "made here":
+                    ds.write_private(ds.FLEET_MADE_FILE, json.dumps({"k": kh}))
+                elif case == "refused before":
+                    ds.write_private(os.path.join(ds.STATE, "fleet-refused.json"), json.dumps({"k": kh}))
+                else:
+                    os.chmod(ds.FLEET_KEY_FILE, 0o644)
+                self.spawned.clear()
+                for p in os.listdir(ds.STATE):
+                    if p.startswith("auto-") or "heal" in p:
+                        ds._drop(os.path.join(ds.STATE, p))
+                self.start(cwd=self.folder)  # a folder with no agent yet
+                self.assertEqual(self.runs(), [])
+                self.assertTrue(self.kicks(), case)
+                self.assertEqual(self.joins(), [])
+
+    def test_an_empty_adopt_list_lets_later_starts_run_the_kicks(self):
+        self.old_signin()
+        self.hold_key()
+        self.start(cwd=self.folder)
+        self.assertEqual(len(self.runs()), 1)
+        self.assertEqual(self.kicks(), [])
+        self.assertEqual(self.helper(), 0)
+        self.assertIn("adopt list empty", self.log_lines()[-1])
+        self.spawned.clear()
+        self.start(cwd=self.folder, sid=SID[:-1] + "e")
+        self.assertTrue(self.kicks())
+
+    def test_a_joined_machine_start_writes_no_fleet_line(self):
+        self.mac()
+        self.start()
+        self.assertEqual(self.helper(), 0)
+        self.assertTrue(ds.computer_cred())
+        before = len(self.log_lines())
+        self.start()
+        self.start(cwd=self.folder)
+        self.assertEqual(self.new_lines(before), [])
 
     def test_exit_no_usable_key(self):
         self.mac()
