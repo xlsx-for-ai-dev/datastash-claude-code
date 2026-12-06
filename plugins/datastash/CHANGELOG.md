@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.122**: Only the release checks changed: the install check now confirms a not-signed-in install registers no agent. Nothing changes for you.
 - **1.0.121**: Clean sessions is gone: your main session runs its own commands and edits again, the old phrases and watchers do nothing, and its saved choice is cleared away. Every other setting stays as it was.
 - **1.0.120**: A new fleet key is saved to a locked file on the computer that made it and is never shown; a key carried to another computer is taken in only where it moves an older sign-in, and removed if the server refuses it.
 - **1.0.119**: Long agent tabs (your DDS checklist, setup and team facts) are now read to the very last row.
