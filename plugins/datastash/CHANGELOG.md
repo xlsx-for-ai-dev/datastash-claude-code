@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.125**: MausBot bots now wake for new messages and hand-offs through a small local bridge, even after MausBot has closed an idle bot, and the typed install turns datastash on for every MausBot bot. The uninstall takes back exactly what the install turned on. Nothing changes if you do not use MausBot.
 - **1.0.124**: The fleet join now writes one line saying why whenever it does not join, runs in the background outside the session-start time limit, and never sends an agent whose key was refused on this computer. Setup and key heal keep running on computers that have not joined.
 - **1.0.123**: On a Mac, a new agent folder is now named in the letter case it has on disk, so typing its path in another case gives the same agent. Existing agents keep exactly the name they have.
 - **1.0.122**: Only the release checks changed: the install check now confirms a not-signed-in install registers no agent. Nothing changes for you.
