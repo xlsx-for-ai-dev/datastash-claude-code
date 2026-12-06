@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.124**: The fleet join now writes one line saying why whenever it does not join, runs in the background outside the session-start time limit, and never sends an agent whose key was refused on this computer. Setup and key heal keep running on computers that have not joined.
 - **1.0.123**: On a Mac, a new agent folder is now named in the letter case it has on disk, so typing its path in another case gives the same agent. Existing agents keep exactly the name they have.
 - **1.0.122**: Only the release checks changed: the install check now confirms a not-signed-in install registers no agent. Nothing changes for you.
 - **1.0.121**: Clean sessions is gone: your main session runs its own commands and edits again, the old phrases and watchers do nothing, and its saved choice is cleared away. Every other setting stays as it was.
