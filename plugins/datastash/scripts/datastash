@@ -172,6 +172,8 @@ This computer's datastash login (XLI-278; the person approves it once in their b
                             (~/.datastash-outgoing, ~/.datastash-incoming) and the hold. Never a revoke
   fleet-setup               started by the session start on a machine that joined with a fleet key (never by hand):
                             sets this folder's agent up on that machine's own login
+  fleet-join                started by the session start on a computer still on an old sign-in with a fleet key (never
+                            by hand): joins in the background and writes one fleet line in the enroll log
   key-heal                  started by the session start or the prompt hook after datastash refused this folder's agent
                             key (never by hand; a hand run is refused and does nothing): asks for a new key on this
                             computer's own login, else sets up a fresh agent for the folder
@@ -4077,6 +4079,11 @@ def cmd_check(_args):
         pass
     if off_here(inp):
         # XLI-328: a folder the person left off: no sign-in, no count, no enroll; nothing is sent from here
+        try:  # XLI-715: an old sign-in with a fleet key says why it did not join here (never on the computer sign-in)
+            if fleet_join_gate():
+                log("enroll", "fleet: not joined (folder off)")
+        except Exception:  # noqa: BLE001
+            pass
         out = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": OFF_CHECK_LINE}}
         if upd:
             out["systemMessage"] = upd
@@ -4090,29 +4097,49 @@ def cmd_check(_args):
         note_session_folder(inp, project_of(inp))
     except Exception:  # noqa: BLE001
         pass
+    try:
+        me_at_start = this_session(inp)
+    except Exception:  # noqa: BLE001
+        me_at_start = None
     try:  # XLI-515 D, local files only, before anything reads who this folder is
-        unlink_made_stray(project_of(inp), this_session(inp))
+        unlink_made_stray(project_of(inp), me_at_start if me_at_start is not None else this_session(inp))
     except Exception:  # noqa: BLE001  never in the session's way
         pass
     # The sign-in runs beside the rest, so its network call and the inbox count's share one wait (the hook has 10 s).
     signin = {}
 
     def _signin():
+        helper = gated = False
+        try:  # XLI-715: an old sign-in with a fleet key joins in the background helper, out of this hook's clock
+            gated = fleet_join_gate()
+            parked = fleet_join_parked() if gated else None
+            if parked:  # code review finding 1: nothing to try now: no helper, setup and key heal run as before
+                log("enroll", parked)
+            elif gated:
+                helper = fleet_join_kick(inp, me_at_start) and not fleet_join_idle()
+        except Exception:  # noqa: BLE001  never in the session's way
+            helper = False
         try:  # XLI-419: a machine holding a fleet key joins by itself first (its own login; no typing, no email)
-            joined = fleet_join()
+            joined = None if gated else fleet_join()
         except Exception:  # noqa: BLE001  never in the session's way
             joined = None
+        try:  # XLI-715: the background helper's line for the person, once, at the next session start
+            joined = " ".join(x for x in (fleet_line_take(), joined) if x) or None
+        except Exception:  # noqa: BLE001
+            pass
         try:  # XLI-556: again after a fleet join, which may have just made the computer's sign-in
             note_session_start(inp, start_project_of(inp))  # XLI-668: first wins, so this changes nothing already noted
             note_session_folder(inp, project_of(inp))
         except Exception:  # noqa: BLE001
             pass
-        try:
-            login_setup_kick(inp)  # XLI-493: this computer's login: this folder's agent is set up on it in the background
+        try:  # XLI-715 (review B): not while the fleet-join helper runs; the next start runs them on the sign-in then
+            if not helper:
+                login_setup_kick(inp)  # XLI-493: this folder's agent set up on this computer's login in the background
         except Exception:  # noqa: BLE001
             pass
         try:
-            key_heal_kick(inp)  # XLI-516: a refused key: asked for again in the background, once per session start
+            if not helper:
+                key_heal_kick(inp)  # XLI-516: a refused key: asked for again in the background, once per session start
         except Exception:  # noqa: BLE001
             pass
         try:  # XLI-419: a computer signed out at datastash says so (why and when) and how to bring it back
@@ -24868,12 +24895,20 @@ _ADOPTED_NOW = []  # the names this process's sign-in answer adopted, for its si
 
 def _old_agent_dirs():
     """[(slug, its linked folders that exist on this login and are linkable, real paths)] for every old agent here. The
-    one place XLI-663/671 list the old agents."""
+    one place XLI-663/671 list the old agents. XLI-715: why an agent gives no folder is counted in _ADOPT_WHY."""
     out = []
+    _ADOPT_WHY.clear()
     for a in all_agents():
         mine = [os.path.realpath(p) for p in (a.get("projects") or []) if isinstance(p, str) and p]
-        out.append((a["slug"], [p for p in mine if linkable(p) and os.path.isdir(p)]))
+        there = [p for p in mine if os.path.isdir(p)]
+        out.append((a["slug"], [p for p in there if linkable(p)]))
+        if not out[-1][1]:
+            why = "no folder" if not mine else "folder missing" if not there else "not linkable"
+            _ADOPT_WHY[why] = _ADOPT_WHY.get(why, 0) + 1
     return out
+
+
+_ADOPT_WHY = {}  # XLI-715: the last adopt list's counts of agents not sent, by reason (never a name, key or path)
 
 
 def adopt_entries():
@@ -24883,8 +24918,12 @@ def adopt_entries():
     answer's folder names exactly the agent whose key went."""
     out, recent, named = [], None, set()
     for s, mine in _old_agent_dirs():
-        key = read_key(s) if mine else None
+        refused = bool(mine) and _key_refused_here(s)  # XLI-715: a key refused here is never sent
+        key = read_key(s) if mine and not refused else None
         if not key:
+            if mine:
+                why = "key refused here" if refused else "no key file"
+                _ADOPT_WHY[why] = _ADOPT_WHY.get(why, 0) + 1
             continue
         recent = recent_folders() if recent is None else recent
         fk = folder_key(next((p for p in recent if p in mine), mine[0]))
@@ -24893,6 +24932,18 @@ def adopt_entries():
             out.append({"slug": s, "folder": fk, "agent_key": key})
         key = None
     return out
+
+
+def _key_refused_here(s):
+    """XLI-715: True when datastash refused this old agent's key here (its state's key_refused, as status shows)."""
+    a = read_json(conf_path(s), None)
+    return isinstance(a, dict) and bool(a.get("workbook_id")) and bool(load_state(dict(a, slug=s)).get("key_refused"))
+
+
+def _adopt_empty_why():
+    """XLI-715: why the adopt list is empty, in counts only, from the adopt list's own pass (_ADOPT_WHY)."""
+    return ", ".join(f"{_ADOPT_WHY.get(k, 0)} {k}" for k in ("no folder", "folder missing", "not linkable",
+                                                              "no key file", "key refused here"))
 
 
 def _adopt_over_old_signin():
@@ -25010,67 +25061,120 @@ def remove_adopted_keys():
         write_private(path, json.dumps({k: v for k, v in cur.items() if k not in drop}))
 
 
-def fleet_join():
+_FLEET_SAID = threading.local()  # XLI-715: this join's one line (per join call, per thread)
+
+
+def _fleet_say(reason):
+    """XLI-715: the one `fleet: not joined (reason)` line of this join, once. Counts and fixed words only: never a key,
+    token, hash, path or agent name. Quiet on a machine with no fleet key and no incoming key (see fleet_join)."""
+    if getattr(_FLEET_SAID, "said", True):
+        return
+    _FLEET_SAID.said = True
+    log("enroll", f"fleet: not joined ({reason})")
+
+
+def _fleet_log(line):
+    """A fleet line of its own (today's words), which is this join's one line."""
+    _FLEET_SAID.said = True
+    log("enroll", line)
+
+
+def _fleet_key_here():
+    """XLI-715: a fleet key or an incoming key is here (presence only: nothing is read, no subprocess)."""
+    return bool(os.environ.get("DATASTASH_FLEET_KEY", "").strip()) or os.path.lexists(FLEET_KEY_FILE) \
+        or os.path.lexists(FLEET_IN_FILE)
+
+
+def fleet_join(helper=False, timeout=None):
     """Session start on a machine with no login and a fleet key: join (this machine's own login, no typing). The line for
     the person, or None when there is nothing to do. XLI-663: on a login still on an old sign-in, it joins only when the
-    adopt list is not empty, and sends it."""
+    adopt list is not empty, and sends it. XLI-715: every exit writes one fleet line (none with no key here, outside the
+    helper); an error in the join is said and never raised."""
+    # code review finding 2: the computer sign-in (outside the helper) has nothing to join, so it writes no fleet line
+    _FLEET_SAID.said = not (helper or _fleet_key_here()) or (not helper and computer_cred())
+    try:
+        return _fleet_join(HOOK_START_SECONDS - 0.5 if timeout is None else timeout)
+    except Exception as e:  # noqa: BLE001  never in the session's way, and said
+        _fleet_say(f"error {type(e).__name__}")
+        return None
+    finally:
+        _FLEET_SAID.said = True
+
+
+def _fleet_join(timeout):
     adopt, folders = None, {}
     if login_present():
         # XLI-697: a key staged in the incoming spot counts too; it is taken in only here, over an old sign-in with
         # agents to adopt (never on a machine with no login or on the computer sign-in)
-        if computer_cred() or not (fleet_key_held()[0] or os.path.lexists(FLEET_IN_FILE)):
+        if computer_cred():
+            _fleet_say("computer sign-in already")
+            return None
+        if not (fleet_key_held()[0] or os.path.lexists(FLEET_IN_FILE)):
+            _fleet_say("no fleet key here")
             return None
         adopt, folders = _adopt_over_old_signin()
         if not adopt:
+            ensure_dirs()  # code review finding 1: later starts run setup and key heal meanwhile
+            write_private(os.path.join(STATE, FLEET_IDLE_FILE), json.dumps({"at": int(time.time())}))
             if os.path.lexists(FLEET_IN_FILE):
-                log("enroll", "fleet: incoming key not taken (no agents to adopt on this sign-in)")
+                _fleet_log("fleet: incoming key not taken (no agents to adopt on this sign-in)")
+            else:
+                _fleet_say(f"adopt list empty: {_adopt_empty_why()}")
             return None
+        _drop(os.path.join(STATE, FLEET_IDLE_FILE))  # agents to adopt again: the next starts hand over to the helper
         try:
             fleet_key_import(adopt)
         except Exception:  # noqa: BLE001  never in the session's way
             pass
         if not fleet_key_held()[0]:
+            _fleet_say("no fleet key here")
             return None
     elif os.path.lexists(FLEET_IN_FILE):
         log("enroll", "fleet: incoming key not taken (this computer is not signed in)")
     key, line = fleet_key_held()
     if not key:
+        _fleet_say("key file not usable" if line else "no fleet key here")
         return line
     if fleet_made_here(key):  # XLI-697: the computer that made the key waits for its own step (hold-off)
-        log("enroll", "fleet: key made on this computer; waits")
+        _fleet_log("fleet: key made on this computer; waits")
         return None
     mark = os.path.join(STATE, "fleet-refused.json")
     kh = hashlib.sha256(key.encode()).hexdigest()[:16]
     if read_json(mark, {}).get("k") == kh:
+        _fleet_say("refused before")
         return None  # this key was refused before: said once, not tried at every start
     try:
         got = _post_json(FLEET_JOIN_PATH, with_previous(dict(_computer(), fleet_key=key, **(  # XLI-556: one per computer
-            {"adopt": adopt} if adopt else {}))), timeout=HOOK_START_SECONDS - 0.5)
+            {"adopt": adopt} if adopt else {}))), timeout=timeout)
     except ApiError as e:
         if e.status in (400, 401, 403) and read_json(FLEET_IMPORTED_FILE, {}).get("k") == kh:
             # XLI-697 review MED-1: a key that came in through the incoming spot and was refused is removed, so a later
             # signed-out start can never join with it (outside the old-sign-in shape)
             _drop(FLEET_KEY_FILE)
             _drop(FLEET_IMPORTED_FILE)
-            log("enroll", "fleet: imported key refused; removed")
+            _fleet_log("fleet: imported key refused; removed")
             return None
         if adopt and e.status == 403 and "adopt_not_allowed" in (e.body.get("error"), e.body.get("code")):
             # XLI-663: not a switch account (or the switch is off): the old sign-in and every key file stay as they are
             # and the fleet key is not marked refused
-            log("enroll", "fleet: join over the old sign-in refused (adopt_not_allowed); old sign-in kept")
+            _fleet_log("fleet: join over the old sign-in refused (adopt_not_allowed); old sign-in kept")
             return None
         if e.status in (400, 401, 403):
             ensure_dirs()
             write_private(mark, json.dumps({"k": kh, "at": int(time.time())}))
+            _fleet_say(f"refused {e.status}")
             return FLEET_REFUSED_LINE
+        _fleet_say(f"no answer: http {e.status}")
         return None
-    except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
+    except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError) as e:
+        _fleet_say(f"no answer: {type(e).__name__}")
         return None
     finally:
         key = adopt = None
     rt, at = got.get("refresh_token"), got.get("access_token")
     fleet = got.get("fleet") if isinstance(got.get("fleet"), str) and re.fullmatch(FLEET_NAME_RE, got["fleet"]) else "fleet"
     if not (isinstance(rt, str) and re.fullmatch(REFRESH_RE, rt) and isinstance(at, str) and re.fullmatch(ACCESS_RE, at)):
+        _fleet_say("bad answer")
         return None
     with _login_lock():
         _save_login(rt, at, got.get("expires_in"), got.get("answer_key"), got.get("grant_id"), computer=True)
@@ -25080,6 +25184,7 @@ def fleet_join():
     write_private(FLEET_LOGIN_FILE, json.dumps({"fleet": fleet, "at": int(time.time())}))
     _drop(mark)
     _drop(FLEET_IMPORTED_FILE)
+    _drop(os.path.join(STATE, FLEET_IDLE_FILE))
     _change_signin(SIGNIN_DEVICE, "fleet key")
     login_typed_sync()
     log("enroll", f"fleet: joined {fleet}")
@@ -25136,6 +25241,182 @@ def take_setup_run(run, kind=None):
     if rec.get("kind") != kind:
         return None  # XLI-516: a key-heal run is never a setup run, nor the other way round
     return name, folder
+
+
+# XLI-715: on a login still on an old sign-in with a fleet key, the session start never joins inside its own clock (the
+# hook ends about 4.5 s in, killing a slow step with no line): it checks a cheap gate (file reads only: no keychain, no
+# subprocess, no git) and starts this detached helper with a one-time run mark of its own kind ("fleet-join"). The
+# helper takes a lock, joins with its own budget, writes its line, and keeps the person's line for the next start.
+FLEET_JOIN_KIND = "fleet-join"
+FLEET_HELPER_POST_SECONDS = 20
+FLEET_LINE_FILE = "fleet-line.json"  # STATE: the helper's line for the person (mode 600), shown once at the next start
+FLEET_JOIN_REFUSED_LINE = "datastash: fleet-join runs only from the plugin's own session start; nothing was done."
+
+
+def fleet_join_gate():
+    """XLI-715: True when this session start hands the fleet join to the background helper: an old sign-in is recorded
+    (not the computer sign-in) and a fleet key or incoming key is here. File reads only (never login_present())."""
+    return read_json(LOGIN_FILE, {}).get("store") in ("keychain", "file") and not computer_cred() \
+        and _fleet_key_here()
+
+
+FLEET_IDLE_FILE = "fleet-join-idle.json"  # STATE {at}: the helper found no agents to adopt (code review finding 1)
+
+
+def fleet_join_parked():
+    """XLI-715 (code review finding 1): the hook's line when no join can be tried now (key made here, refused before,
+    a key file not usable), else None. File reads only. A parked join starts no helper and keeps setup and key heal."""
+    key, _line = fleet_key_held()
+    if not key:
+        return None if os.path.lexists(FLEET_IN_FILE) else "fleet: not joined (key file not usable)"
+    if fleet_made_here(key):
+        return "fleet: key made on this computer; waits"
+    kh = hashlib.sha256(key.encode()).hexdigest()[:16]
+    if read_json(os.path.join(STATE, "fleet-refused.json"), {}).get("k") == kh:
+        return "fleet: not joined (refused before)"
+    return None
+
+
+def fleet_join_idle():
+    """True while the helper's last pass found no agents to adopt (the mark goes once a pass finds some, or on a join):
+    setup and key heal run meanwhile."""
+    return os.path.lexists(os.path.join(STATE, FLEET_IDLE_FILE))
+
+
+def _fleet_run_path(run):
+    """XLI-715: the fleet-join helper's own one-time run mark (STATE, mode 600); never a setup or key-heal run's."""
+    return os.path.join(STATE, f"fleet-join-run-{run}.json")
+
+
+def _fleet_take_run(run):
+    """XLI-715: the session start's fleet-join run mark, taken once (it goes first): the mark, or None (no mark, an old
+    one, another user's or one open to others, or a bad shape). By hand there is no mark, so nothing is sent."""
+    if not isinstance(run, str) or not re.fullmatch(r"[0-9a-f]{32}", run):
+        return None
+    p = _fleet_run_path(run)
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return None
+    rec = _read_private_json(p) if stat_ok(st) else None
+    _drop(p)
+    if not isinstance(rec, dict) or rec.get("kind") != FLEET_JOIN_KIND or not _num_ok(rec.get("at")) \
+            or not 0 <= time.time() - rec["at"] <= SETUP_RUN_MAX_AGE:
+        return None
+    return rec if isinstance(rec.get("folder"), str) and os.path.isabs(rec["folder"]) else None
+
+
+def fleet_join_kick(inp, me):
+    """XLI-715: starts the detached fleet-join helper (only its run id on argv). True when started."""
+    project = project_of(inp)
+    folder = os.path.realpath(project) if isinstance(project, str) and project else HOME
+    proc = me.get("proc") if isinstance(me, dict) else None
+    run = secrets.token_hex(16)
+    try:
+        ensure_dirs()
+        write_private(_fleet_run_path(run), json.dumps({
+            "kind": FLEET_JOIN_KIND, "folder": folder, "at": time.time(),
+            "sid": me.get("sid") if isinstance(me, dict) else None, "proc": list(proc) if proc else None}))
+        spawn_detached([sys.executable, os.path.realpath(__file__), "fleet-join", "--run", run],
+                       folder if os.path.isdir(folder) else HOME)
+    except OSError:
+        _drop(_fleet_run_path(run))
+        log("enroll", "fleet: not joined (helper could not start)")
+        return False
+    log("enroll", "fleet: join started")
+    return True
+
+
+def _fleet_join_lock():
+    """XLI-715 (plan review F): the helper's lock, held for the join: an open fd (flock), True (the O_EXCL file), or
+    None when another join holds it. With no fcntl, a lock file older than its run's longest life is stale."""
+    path = os.path.join(STATE, "fleet-join.lock")
+    ensure_dirs()
+    if fcntl is not None:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            return None
+        return fd
+    for _ in range(2):
+        try:
+            os.close(os.open(path + ".x", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            return True
+        except FileExistsError:
+            try:
+                if time.time() - os.lstat(path + ".x").st_mtime <= SETUP_RUN_MAX_AGE + FLEET_HELPER_POST_SECONDS:
+                    return None
+            except OSError:
+                pass
+            _drop(path + ".x")
+    return None
+
+
+def _fleet_join_unlock(held):
+    if held is True:
+        _drop(os.path.join(STATE, "fleet-join.lock.x"))
+    elif isinstance(held, int):
+        os.close(held)
+
+
+def _fleet_after_join(rec):
+    """XLI-715: for the session that started the helper, its per-process folder record (from the run mark;
+    this_session() is never called here, as the helper has no Claude Code above it). The adopted old agents' dead key
+    files go at the next session start (its own remove_adopted_keys step)."""
+    sid, proc, folder = rec.get("sid"), rec.get("proc"), rec.get("folder")
+    if isinstance(sid, str) and re.fullmatch(SID_RE, sid) and isinstance(proc, list) and len(proc) == 2 \
+            and isinstance(proc[0], int) and not isinstance(proc[0], bool) and isinstance(proc[1], (int, str)) \
+            and isinstance(folder, str) and os.path.isabs(folder) and folder != HOME:
+        try:
+            write_private(_proc_map_path(proc), json.dumps({"sid": sid, "folder": os.path.realpath(folder),
+                                                           "at": int(time.time())}))
+        except (OSError, GoneError):
+            pass
+
+
+def _fleet_line_ok(line):
+    if line in (FLEET_REFUSED_LINE, FLEET_FILE_OPEN_LINE):
+        return True
+    m = re.fullmatch(re.escape(FLEET_JOINED_LINE).replace(re.escape("{fleet}"), f"({FLEET_NAME_RE})"), line or "")
+    return m is not None
+
+
+def fleet_line_take():
+    """XLI-715: the background helper's line for the person, once (then the file goes), or None."""
+    path = os.path.join(STATE, FLEET_LINE_FILE)
+    if not os.path.lexists(path):
+        return None
+    rec = _read_private_json(path)
+    _drop(path)
+    line = rec.get("line") if isinstance(rec, dict) else None
+    return line if isinstance(line, str) and _fleet_line_ok(line) else None
+
+
+def cmd_fleet_join(args):
+    """Background only (XLI-715: the session start on an old sign-in with a fleet key): the fleet join, with its own
+    budget, under one lock; never by hand (no run mark: nothing is sent)."""
+    rec = _fleet_take_run(args[1]) if len(args) == 2 and args[0] == "--run" else None
+    if rec is None:
+        print(FLEET_JOIN_REFUSED_LINE, file=sys.stderr)
+        return 2
+    held = _fleet_join_lock()
+    if held is None:
+        log("enroll", "fleet: not joined (another join running)")
+        return 0
+    try:
+        if computer_cred():
+            log("enroll", "fleet: not joined (computer sign-in already)")
+            return 0
+        line = fleet_join(helper=True, timeout=FLEET_HELPER_POST_SECONDS)
+        if line and _fleet_line_ok(line):
+            write_private(os.path.join(STATE, FLEET_LINE_FILE), json.dumps({"line": line, "at": int(time.time())}))
+        if computer_cred():
+            _fleet_after_join(rec)
+        return 0
+    finally:
+        _fleet_join_unlock(held)
 
 
 def cmd_fleet_setup(args):
@@ -35626,7 +35907,7 @@ def command_table():
             "chat-save": cmd_chat_save, "setup-row": cmd_setup_row, "self-check": cmd_self_check, "share": cmd_share,
             "remember": cmd_remember, "skills-sync": cmd_skills_sync, "repeat": cmd_repeat, "repeats": cmd_repeat,
             "estimate": cmd_estimate, "estimates": cmd_estimate, "timer": cmd_timer, "timers": cmd_timer, "dds-update": cmd_dds_update, "dds": cmd_dds,
-            "fleet-key": cmd_fleet_key, "fleet-setup": cmd_fleet_setup, "key-heal": cmd_key_heal, "computers": cmd_computers, "computer": cmd_computers,
+            "fleet-key": cmd_fleet_key, "fleet-setup": cmd_fleet_setup, "fleet-join": cmd_fleet_join, "key-heal": cmd_key_heal, "computers": cmd_computers, "computer": cmd_computers,
             "remove": cmd_remove,  # XLI-511
             "jobs": cmd_jobs}  # XLI-397 A
 
