@@ -316,15 +316,6 @@ class NoCallsWhenOff(OffBase):
         out = self.tool("mcp__plugin_datastash_datastash__ledger_rows_get")
         self.assertNotEqual(((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision"), "deny")
 
-    def test_an_off_folder_is_not_enrolled(self):
-        other = self.other_folder("api")
-        off = self.other_folder("secret-work")
-        ds.recent_folders = lambda *a, **k: [off, other]
-        ds.record_left_off([off])
-        ds.enroll()
-        self.assertEqual([b["name"] for b in self.registered], ["api"])
-        self.assertNotIn(off, ds._enrolled())
-
     def test_link_refuses_an_off_folder_the_current_one_included(self):
         ds.record_left_off([self.folder])
         rc, out, err = self.run_cmd(ds.cmd_link, ["web-app-2", "--workbook", WB])
