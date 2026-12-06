@@ -7,8 +7,8 @@ Now, on the computer sign-in, before any ask:
   _listen_heal) first ask datastash whom the agent's folder answers as (signin_serves). This agent: no ask, quiet, one
   log line. No answer from datastash: no ask either.
 - an agent the sign-in does not serve (another id, or not found) still heals, as before.
-- end to end (3 adopted agents with old records and revoked key files): nothing is minted on any path and the old key
-  files go in the background helper, even with slow lookups.
+- end to end (3 adopted agents with old records and revoked key files): nothing is minted on any path, even with slow
+  lookups; the old key files stay (XLI-676: no old-keys helper any more).
 No network; a throwaway HOME and config folder, enforced by test/harness.py.
 Run: python3 -I test/test_no_key_for_adopted.py"""
 import io
@@ -52,7 +52,7 @@ class Base(test_xli493.NewFolderKey):
 
     def setUp(self):
         super().setUp()
-        for k in ("NOTICES_FILE", "listener_running", "_sleep", "_folder_agent_lookup", "OLD_KEYS_TRASH"):
+        for k in ("NOTICES_FILE", "listener_running", "_sleep", "_folder_agent_lookup"):
             self.saved.setdefault(k, getattr(ds, k))
         ds.NOTICES_FILE = os.path.join(ds.STATE, "notices.json")
         ds.listener_running = lambda s: (False, {})
@@ -220,8 +220,8 @@ class CachedNo(Base):
 @own_tests_only
 class MacCase(Base):
     """12-06 Mac, end to end: the computer sign-in after the adopt, 3 adopted agents (old records, revoked key files,
-    key refused). A session start in one of their folders, the key heal on every path, then the old-keys helper with
-    slow lookups (2 s each): 0 key-route calls, 0 register calls, and every old key file gone from the config folder."""
+    key refused). A session start in one of their folders and the key heal on every path, with slow lookups (2 s each):
+    0 key-route calls, 0 register calls, no old-keys helper (XLI-676) and every old key file left as it was."""
 
     SLOW = 2.0
     maxDiff = None
@@ -231,7 +231,6 @@ class MacCase(Base):
         root = os.path.dirname(self.folder)
         self.trash = os.path.join(root, "home-trash")
         os.makedirs(self.trash)
-        ds.OLD_KEYS_TRASH = self.trash
         ds._FOLDER_KEYS.clear()
         ids = {NAME: OWN, "spm-2": "0d0d0d0d-4e4e-4f5f-b060-717171717171",
                "test3": "0c0c0c0c-3d3d-4e4e-af5f-606060606060"}
@@ -276,7 +275,7 @@ class MacCase(Base):
             self.assertEqual(ds.cmd_check([]), 0)
         hook_secs = time.time() - t0
         left_after_hook = self.files_left()
-        old_keys = [a for a, _cwd in self.spawned if "old-keys" in a]
+        old_keys = [a for a, _cwd in self.spawned if "old-keys" in a]  # XLI-676: the helper is gone
         # the key heal on every path: a key-heal helper the hook started (none on the computer sign-in), and for each
         # adopted agent the listener that started before the adopt (its own rekey, then the heal) and the heal itself
         with redirect_stderr(io.StringIO()):
@@ -286,18 +285,12 @@ class MacCase(Base):
             self.listener(s, self.folders[s])
             ds.key_heal(self.rec(s), self.folders[s])
         minted = (len(self.key_calls()), len(self.registers()))
-        if old_keys:
-            argv = old_keys[-1]
-            with redirect_stderr(io.StringIO()):
-                ds.cmd_old_keys(argv[argv.index("old-keys") + 1:])
         got = {"key route calls": minted[0], "register calls": minted[1], "old-keys helper started": bool(old_keys),
                "files left after the hook": len(left_after_hook), "files left after the helper": len(self.files_left())}
-        want = {"key route calls": 0, "register calls": 0, "old-keys helper started": True,
-                "files left after the hook": 3, "files left after the helper": 0}
+        want = {"key route calls": 0, "register calls": 0, "old-keys helper started": False,
+                "files left after the hook": 3, "files left after the helper": 3}
         self.assertEqual(got, want)
         self.assertLess(hook_secs, ds.HOOK_START_SECONDS + 2)
-        with open(ds.log_path("enroll")) as f:
-            self.assertIn("old key files removed (3)", f.read())
 
 
 if __name__ == "__main__":
