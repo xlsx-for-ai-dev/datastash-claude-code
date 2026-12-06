@@ -2274,7 +2274,7 @@ def _mausbot_setup():
     rec = read_json(mausbot_record_path(), {})
     rec = rec if isinstance(rec, dict) else {}
     files = rec.get("files") if isinstance(rec.get("files"), dict) else {}
-    done, left, seen = [], [], {}
+    done, left, seen, new = [], [], {}, {}
     for b in bots:
         folder = b["folder"]
         if folder not in seen:
@@ -2286,7 +2286,7 @@ def _mausbot_setup():
             got, absent = seen[folder]
             path = os.path.join(folder, ".claude", "settings.json")
             if got == "ours" and path not in files:  # a second install never replaces the first one's record
-                files[path] = {"plugins_absent": absent}
+                files[path] = new[path] = {"plugins_absent": absent}
         got = seen[folder][0]
         if got in ("ours", "had"):
             done.append(b["name"])
@@ -2296,7 +2296,31 @@ def _mausbot_setup():
     switch = _mausbot_switch(base, True) if done else None
     ours = ours or switch == "on"
     ensure_dirs()
-    write_private(mausbot_record_path(), json.dumps({"files": files, "switch_ours": ours}))
+    # XLI-724: two typed installs at once. Under a short lock (never around the network call or the settings writes),
+    # re-read the record and merge: the switch stays ours when either install turned it on, and a second install's new
+    # entries are added only for paths the other one has not recorded. No lock where locking fails: written as before.
+    lock = None
+    if fcntl is not None:
+        try:
+            lock = os.open(os.path.join(STATE, "mausbot-setup.lock"),
+                           os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        except OSError as e:
+            log("status", f"mausbot setup: record written without its lock ({type(e).__name__})")
+            if lock is not None:
+                os.close(lock)
+                lock = None
+    try:
+        now = read_json(mausbot_record_path(), {})
+        now = now if isinstance(now, dict) else {}
+        files = dict(now["files"]) if isinstance(now.get("files"), dict) else {}
+        for path, info in new.items():
+            files.setdefault(path, info)
+        ours = ours or now.get("switch_ours") is True
+        write_private(mausbot_record_path(), json.dumps({"files": files, "switch_ours": ours}))
+    finally:
+        if lock is not None:
+            os.close(lock)
     lines = []
     if done:
         if switch == "on" or (switch == "already" and ours):
