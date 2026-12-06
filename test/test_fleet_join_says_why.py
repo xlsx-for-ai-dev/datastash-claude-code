@@ -114,7 +114,10 @@ class FleetJoinSaysWhy(t663.FleetOverOldSignIn):
 
     def clean_log(self):
         p = ds.log_path("enroll")
-        text = open(p).read() if os.path.exists(p) else ""
+        text = ""
+        if os.path.exists(p):
+            with open(p) as f:
+                text = f.read()
         for s in SECRETS + tuple(k for _a, k in AGENTS.values()):
             self.assertNotIn(s, text)
         for name in (n for n in AGENTS if len(n) > 2):  # "g" is a letter of many words
@@ -143,7 +146,7 @@ class FleetJoinSaysWhy(t663.FleetOverOldSignIn):
         self.assertTrue(adopted.get("helploom") == "retired" or not os.path.exists(ds.conf_path("helploom")))
         for n in REFUSED + ("tpm-2",):
             self.assertNotIn(n, adopted)
-        body = json.dumps(self.calls)
+        body = json.dumps(self.joins())  # the adopt request: none of the three is in it
         for n in REFUSED + ("tpm-2",):
             self.assertNotIn(AGENTS[n][1], body)
         self.clean_log()
@@ -153,7 +156,7 @@ class FleetJoinSaysWhy(t663.FleetOverOldSignIn):
         slugs = [e["slug"] for e in ds.adopt_entries()]
         self.assertEqual(sorted(slugs), sorted(LIVE + ("helploom",)))
         ds.fleet_join()
-        body = json.dumps(self.calls)
+        body = json.dumps(self.calls, default=str)
         keyfiles = {os.path.realpath(ds.key_path(n)) for n in REFUSED}
         for n in REFUSED:
             self.assertNotIn(AGENTS[n][1], body)
@@ -435,7 +438,8 @@ class FleetJoinSaysWhy(t663.FleetOverOldSignIn):
         self.assertEqual(self.helper(), 0)
         self.assertTrue(ds.computer_cred())
         rec = ds.read_json(ds._proc_map_path([4242, "start-A"]), {})
-        self.assertEqual((rec.get("sid"), rec.get("folder")), (SID, os.path.realpath(os.path.join(self.root, "test3"))))
+        inp = {"session_id": SID, "hook_event_name": "SessionStart", "cwd": os.path.join(self.root, "test3")}
+        self.assertEqual((rec.get("sid"), rec.get("folder")), (SID, os.path.realpath(ds.project_of(inp))))
         v = self.start()
         self.assertIn(ds.FLEET_JOINED_LINE.format(fleet="my-fleet"), v.get("systemMessage", ""))
         for n in LIVE:

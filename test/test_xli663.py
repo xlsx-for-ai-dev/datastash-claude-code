@@ -736,6 +736,9 @@ class IncomingFleetKey(FleetOverOldSignIn):
         self.old_agents()
         self.put_staged()
         self.hook(ds.cmd_check, {"session_id": SID, "hook_event_name": "SessionStart", "cwd": self.folder})
+        # XLI-715: over an old sign-in the start hands the join to its background helper (its run mark)
+        run = [a for a, _cwd in self.spawned if "fleet-join" in a][0]
+        self.assertEqual(ds.cmd_fleet_join(["--run", run[run.index("--run") + 1]]), 0)
         self.assertEqual(len(self.joins()), 1)
         self.assertEqual(self.joins()[0]["fleet_key"], tfk.FLEET_KEY)
         self.assertFalse(os.path.lexists(ds.FLEET_IN_FILE))
