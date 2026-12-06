@@ -573,10 +573,15 @@ step_F() {  # a fresh install on the same HOME after the uninstall, on the share
   say "===== F: a fresh install on computer X's HOME after the uninstall (the shared test account \"$ACCOUNT\")"
   [[ -n "${H_X:-}" && -z "$(installed "$H_X" version)" ]] || { fail "F: computer X is not in its after-uninstall state"; return 1; }
   local E=(env -i PATH="$(dirname "$CLAUDE_BIN"):/usr/local/bin:/usr/bin:/bin" HOME="$H_X")
-  "${E[@]}" "$CLAUDE_BIN" plugin marketplace add "$TARGET_CATALOG" >/dev/null 2>&1
-  if "${E[@]}" "$CLAUDE_BIN" plugin install datastash@datastash --scope user >/dev/null 2>&1 && [[ "$(installed "$H_X" version)" == "$TARGET_VERSION" ]]; then
+  # XLI-748: each command's output and exit code are kept, so a failed install says why
+  local out rc v
+  out="$("${E[@]}" "$CLAUDE_BIN" plugin marketplace add "$TARGET_CATALOG" 2>&1)" && rc=0 || rc=$?
+  (( rc == 0 )) || say "F: marketplace add exit $rc: $(tail -n 3 <<<"$out" | tr '\n' ' ')"
+  out="$("${E[@]}" "$CLAUDE_BIN" plugin install datastash@datastash --scope user 2>&1)" && rc=0 || rc=$?
+  v="$(installed "$H_X" version)"
+  if (( rc == 0 )) && [[ "$v" == "$TARGET_VERSION" ]]; then
     pass "F: the plugin installs again on the same HOME ($TARGET_VERSION)"
-  else fail "F: the plugin did not install again on the same HOME ($(installed "$H_X" version))"; return 1; fi
+  else fail "F: the plugin did not install again on the same HOME (install exit $rc, installed: ${v:-none}): $(tail -n 5 <<<"$out" | tr '\n' ' ' | cut -c1-300)"; return 1; fi
   [[ "$FROM" == local ]] && hold_self_update "$H_X"
   start X || return 1
   signin_typed X "F install+email" || { stop; return 1; }

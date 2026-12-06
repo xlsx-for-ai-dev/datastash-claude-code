@@ -115,7 +115,10 @@ def _offline_http(*a, **k):
 
 
 class Base(unittest.TestCase):
+    STARTER_JOIN_SECONDS = 25  # XLI-748: over the tests' 20 s stalls; a starter still alive then fails its test
+
     def setUp(self):
+        self._starters = []
         ds.ensure_dirs()
         for n in os.listdir(ds.STATE):
             os.replace(os.path.join(ds.STATE, n), os.path.join(TMP, "old-" + n + str(time.time())))
@@ -150,14 +153,23 @@ class Base(unittest.TestCase):
         os.environ.update(env)
         session_in(ds, folder, sid, case=self)
 
-    @staticmethod
-    def thread_starter():
-        threading.Thread(target=lambda: ds._start_code(hook=True, timeout=20), daemon=True).start()
+    def thread_starter(self):
+        t = threading.Thread(target=lambda: ds._start_code(hook=True, timeout=20), daemon=True,
+                             name="sign-in starter")
+        self._starters.append(t)
+        t.start()
         return True
 
     def tearDown(self):
+        # XLI-748: every starter this test began ends first, so none writes into the next test's STATE once it is back
+        end = time.time() + self.STARTER_JOIN_SECONDS
+        for t in getattr(self, "_starters", []):
+            t.join(max(0, end - time.time()))
+        alive = [t.name for t in getattr(self, "_starters", []) if t.is_alive()]
         for k, v in self.saved.items():
             setattr(ds, k, v)
+        if alive:
+            raise AssertionError(f"sign-in starter still running {self.STARTER_JOIN_SECONDS}s after its test: {alive}")
 
 
 class OnComputerHere:
