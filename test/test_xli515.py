@@ -11,9 +11,8 @@ Now:
 - B: a "You are NAME" line in the folder's CLAUDE.md is only ever a NEW agent's suggested name (-2 on a clash, here or
   on the account); it never links an existing agent.
 - C: no "no agent" notice while a setup of the folder runs; doctor says the same; no 0.9.x wording.
-- D: the background setup writes a "made" record (the agent id) only after it succeeded. Clean-up unlinks an agent only
-  with that exact record, a parent agent covering the folder, and a folder that is not private, off or main. The
-  start-time mark is no proof. 1.0.85's strays (no record) are only named by doctor, with the one line to remove them.
+- D: the background setup writes a "made" record (the agent id) only after it succeeded. XLI-585 (D1): the background
+  setup, the clean-up and doctor's stray line are gone; the record's own cases stay.
 No network; a throwaway HOME (a fake /home/shop layout) and config folder, enforced by test/harness.py.
 Run: python3 -I test/test_xli515.py"""
 import io
@@ -52,17 +51,9 @@ class Base515(Base504):
         c = ds.read_json(ds.conf_path(name), {})
         ds.write_private(ds.conf_path(name), json.dumps(dict(c, projects=[os.path.realpath(self.home)])))
 
-    def stray(self):
-        """What 1.0.85 made at the email sign-in in ~/x: "x", with its key, linked to ~/x."""
-        return self.add("x", STRAY, KEY2, PROOF2, here=self.sub)
-
     def claude_md(self, folder, text):
         with open(os.path.join(folder, "CLAUDE.md"), "w") as f:
             f.write(text)
-
-    def made(self, aid=STRAY, folder=None):
-        rp = os.path.realpath(folder or self.sub)
-        ds.write_private(ds._made_path(rp), json.dumps({"folder": rp, "agent_id": aid, "at": int(time.time())}))
 
     def start_mark(self, name="x", state="fleet", folder=None):
         ds.write_private(ds._auto_mark_path(folder or self.sub),
@@ -79,8 +70,6 @@ class Prevention(Base515):
         self.home_agent()
         self.signed_in()
         inp = self.start_inp(folder=self.sub)
-        ds.login_setup_kick(inp)
-        self.assertEqual(self.bg(), [])  # no background setup for ~/x
         self.assertIsNone(ds.auto_setup_name(self.sub, ds.this_session(inp), inp))
         kind, name = ds.auto_name(self.sub, None)
         self.assertEqual((kind, name), ("linked", "shop"))  # before: ("name", "x")
@@ -238,8 +227,7 @@ class NameHint(Base515):
 class Notes(Base515):
     def test_no_no_agent_notice_while_a_setup_runs(self):
         self.signed_in()
-        inp = self.start_inp(folder=self.folder)
-        ds.login_setup_kick(inp)  # the background setup starts (its start mark)
+        self.start_mark("web-app", folder=self.folder)  # a background setup started a moment ago (its start mark)
         self.assertTrue(ds.setup_in_flight(self.folder))
         self.saved.setdefault("_sets_up_here", ds._sets_up_here)
         ds._sets_up_here = lambda project, me=None: False
@@ -266,17 +254,12 @@ class Notes(Base515):
         self.assertNotIn("older (0.9.x) login", src)
         self.assertNotIn("listen: older login", src)
 
-    def test_the_stop_hook_tells_nothing_while_the_plugin_sets_up_or_a_setup_runs(self):
+    def test_the_stop_hook_tells_nothing_while_a_setup_runs(self):
         self.signed_in()
         raised = []
         self.saved.setdefault("raise_notice", ds.raise_notice)
         ds.raise_notice = lambda cause, text: raised.append(cause)
         inp = {"session_id": "s-l", "cwd": self.folder, "hook_event_name": "Stop"}
-        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            ds._listen_start(inp, None, None)
-        self.assertNotIn("oldlogin", raised)  # the plugin sets this folder up by itself
-        self.saved.setdefault("_sets_up_here", ds._sets_up_here)
-        ds._sets_up_here = lambda project, me=None: False
         self.start_mark("web-app", folder=self.folder)
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             ds._listen_start(inp, None, None)
@@ -284,72 +267,16 @@ class Notes(Base515):
         ds._drop(ds._auto_mark_path(self.folder))
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             ds._listen_start(inp, None, None)
-        self.assertIn("oldlogin", raised)  # neither: told once, as before
+        self.assertIn("oldlogin", raised)  # XLI-585: no setup comes by itself any more: told once
 
 
 class Cleanup(Base515):
-    def auto_setup(self, folder):
-        """The real background setup of `folder` (session start, then the fleet-setup run)."""
+    def auto_install(self, folder):
+        """A setup on the login that writes the made record (login_install with auto=True)."""
         self.answers[ds.AGENT_REGISTER_PATH] = (200, {"agent_id": STRAY, "name": "x", "registered": True,
                                                       "notes_tabs": [{"workbook_id": WB}]})
         self.answers[ds.PICKUP_PATH] = (200, {"agent_id": STRAY, "name": "x", "key": KEY2})
-        ds.login_setup_kick(self.start_inp(folder=folder))
-        return self.run_bg()
-
-    def test_the_made_record_is_written_only_after_success(self):
-        ds.desktop_login = lambda: True  # no parent rule: the setup makes "x"
-        self.signed_in()
-        self.answers[ds.AGENT_KEY_PATH] = (409, {"error": "agent_has_key"})
-        self.assertEqual(self.auto_setup(self.sub), 1)  # failed
-        self.assertTrue(os.path.exists(ds._auto_mark_path(self.sub)))  # the start mark is there
-        self.assertFalse(os.path.exists(ds._made_path(self.sub)))  # no made record
-        self.answers[ds.AGENT_KEY_PATH] = (200, {"pickup_code": "pickup-code-123456"})
-        ds._drop(ds._auto_mark_path(self.sub))
-        self.spawned.clear()
-        self.assertEqual(self.auto_setup(self.sub), 0)
-        rec = ds.read_json(ds._made_path(self.sub), {})
-        self.assertEqual((rec["folder"], rec["agent_id"]), (self.rsub, STRAY))
-
-    def test_a_made_agent_is_unlinked_once_a_parent_covers_the_folder(self):
-        ds.desktop_login = lambda: True
-        self.signed_in()
-        self.assertEqual(self.auto_setup(self.sub), 0)
-        self.assertEqual(ds.agent_for(self.sub)["slug"], "x")
-        self.assertIsNone(ds.unlink_made_stray(self.sub))  # no parent covers it on a desktop: kept
-        ds.desktop_login = lambda: False
-        self.home_agent()  # now the agent login's home agent covers ~/x
-        self.calls.clear()
-        self.assertEqual(ds.unlink_made_stray(self.sub)["slug"], "shop")
-        self.assertEqual(ds.agent_for(self.sub)["slug"], "shop")
-        c = ds.read_json(ds.conf_path("x"), {})
-        self.assertEqual(c.get("projects"), [])
-        self.assertEqual(ds.read_key("x"), KEY2)  # its key and files stay
-        self.assertEqual(self.calls, [])  # nothing sent, nothing deleted on datastash
-        self.assertNotIn("x", [a["slug"] for a in ds.unlinked_agents()])  # never another folder's fallback
-        self.assertFalse(os.path.exists(ds._made_path(self.sub)))
-
-    def test_the_session_start_runs_the_clean_up(self):
-        self.home_agent()
-        self.stray()
-        self.made()
-        inp = dict(self.start_inp(folder=self.sub))
-        self.saved.setdefault("hook_input", ds.hook_input)
-        ds.hook_input = lambda: inp
-        try:
-            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                ds.cmd_check([])
-        except SystemExit:
-            pass
-        self.assertEqual(ds.agent_for(self.sub)["slug"], "shop")
-
-    def test_a_person_installed_agent_is_kept_even_with_a_start_mark_of_its_name(self):
-        """The automatic setup failed (or lost the race) after its start mark; the person installed "x" here."""
-        self.home_agent()
-        self.stray()
-        self.start_mark("x")
-        self.start_mark("x", state="tried")
-        self.assertIsNone(ds.unlink_made_stray(self.sub))
-        self.assertEqual(ds.agent_for(self.sub)["slug"], "x")
+        return ds.login_install("x", folder, auto=True)
 
     def test_losing_the_race_to_the_typed_install_writes_no_made_record(self):
         ds.desktop_login = lambda: True
@@ -364,51 +291,10 @@ class Cleanup(Base515):
     def test_the_typed_install_after_an_automatic_one_takes_the_record_away(self):
         ds.desktop_login = lambda: True
         self.signed_in()
-        self.assertEqual(self.auto_setup(self.sub), 0)
+        self.assertEqual(self.auto_install(self.sub), ds.DONE_LINE)
         self.assertTrue(os.path.exists(ds._made_path(self.sub)))
         ds.login_install("x", self.sub)  # the person's own install here
         self.assertFalse(os.path.exists(ds._made_path(self.sub)))
-
-    def test_a_record_for_another_agent_id_proves_nothing(self):
-        self.home_agent()
-        self.stray()
-        self.made(aid=SPARE)
-        self.assertIsNone(ds.unlink_made_stray(self.sub))
-        self.assertEqual(ds.agent_for(self.sub)["slug"], "x")
-
-    def test_never_without_a_parent_or_in_a_private_off_or_main_folder(self):
-        self.stray()
-        self.made()
-        self.assertIsNone(ds.unlink_made_stray(self.sub))  # no parent agent
-        self.home_agent()
-        self.private(STRAY)
-        self.assertIsNone(ds.unlink_made_stray(self.sub))
-        ds._drop(ds.PRIVATE_PATH)
-        self.saved.setdefault("is_off", ds.is_off)
-        ds.is_off = lambda folder: True
-        self.assertIsNone(ds.unlink_made_stray(self.sub))
-        ds.is_off = self.saved["is_off"]
-        self.saved.setdefault("main_root", ds.main_root)
-        ds.main_root = lambda here: here
-        self.assertIsNone(ds.unlink_made_stray(self.sub))
-        ds.main_root = self.saved["main_root"]
-        self.assertEqual(ds.read_json(ds.conf_path("x"), {})["projects"], [self.rsub])
-
-    def test_a_1_0_85_stray_is_named_by_doctor_and_never_unlinked(self):
-        self.home_agent()
-        self.stray()
-        line = ds.doctor_agent_line(self.sub, None)
-        self.assertIn('this folder is "x"', line)
-        self.assertIn('"shop" covers the folder above it', line)
-        self.assertIn("datastash remove x", line)
-        self.assertIsNone(ds.unlink_made_stray(self.sub))
-        self.assertEqual(ds.agent_for(self.sub)["slug"], "x")
-        self.assertEqual(self.calls, [])
-
-    def test_doctor_names_no_stray_for_an_agent_of_its_own_name(self):
-        self.home_agent()
-        self.add("web", STRAY, KEY2, PROOF2, here=self.sub)
-        self.assertNotIn("datastash remove", ds.doctor_agent_line(self.sub, None))
 
 
 if __name__ == "__main__":

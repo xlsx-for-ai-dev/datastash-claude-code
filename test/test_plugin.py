@@ -1041,7 +1041,6 @@ class MainBase(Base):
         return me, out
 
 
-
 class MainAnySession(OnComputerHere, MainBase):
     ON_COMPUTER = (  # XLI-584: on the computer sign-in fixture
         "test_an_agent_session_can_never_enter_main",
@@ -1448,12 +1447,6 @@ class CleanSessionOnly(MainBase):
         def connector_plain_name(sid):
             self.tool_hook(sid, "mcp__datastash__ledger_inbox_read")
         steps.append(("connector-plain", connector_plain_name))
-
-        def auto_name(sid):  # self-registration begins
-            os.environ["CLAUDE_PROJECT_DIR"] = plain
-            with redirect_stdout(io.StringIO()):
-                ds.cmd_auto_name([])
-        steps.append(("auto-name", auto_name))
         for i, (label, step) in enumerate(steps):
             sid, proc = f"sess-{label}", (7300 + i, f"t-{label}")
             self.be(sid, proc)
@@ -1662,35 +1655,6 @@ class CleanSessionOnly(MainBase):
         self.tool_hook(sid, ds.MAIN_CODE_TOOL, {"action": "main"}, event="Other", response=self.main_answer())
         self.assertTrue(self.recorded(sid, proc))
 
-    def test_the_first_agent_on_a_machine_needs_no_login(self):
-        """XLI-390 P1 (was XLI-278): signed in or not, the first agent's auto-name is the name; no login step."""
-        # P2 add (the order-dependent test): every agent file another test left here goes aside first (a leftover agent
-        # of that name made this "reports-2" when the file order put it first), not just this class's own "builder".
-        for n in os.listdir(TMP):
-            if re.fullmatch(r"agent-.+\.(json|key|proof)", n):
-                os.replace(os.path.join(TMP, n), os.path.join(TMP, f"old-{n}-{time.time()}"))
-        proj = os.path.join(harness.tmpdir(self, dir=TMP), "reports")
-        os.makedirs(proj)
-        os.environ["CLAUDE_PROJECT_DIR"] = proj
-        self.be("sess-F1", (7801, "tF1"))
-        ds.signed_in = lambda: False
-        with redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(ds.cmd_auto_name([]), 0)
-        self.assertEqual(out.getvalue().splitlines()[0], "name: reports")
-        self.assertNotIn("datastash login", out.getvalue())
-        self.assertTrue(self.recorded("sess-F1", (7801, "tF1")))  # an agent session from its first step
-        with redirect_stdout(io.StringIO()) as out:
-            ds.cmd_auto_name(["--no-login"])
-        self.assertEqual(out.getvalue().splitlines()[0], "name: reports")
-        ds.signed_in = lambda: True
-        with redirect_stdout(io.StringIO()) as out:
-            ds.cmd_auto_name([])
-        self.assertEqual(out.getvalue().strip(), "name: reports")
-        # The agent session never acts as the person, signed in or not.
-        for call in (lambda: ds.cmd_list([]), lambda: ds.cmd_read(["person"])):
-            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                call()
-
     def test_the_skill_and_readme_have_no_main_page_or_main_code(self):
         with open(os.path.join(HERE, "..", "plugins", "datastash", "skills", "datastash-agent", "SKILL.md")) as f:
             skill = f.read()
@@ -1722,20 +1686,19 @@ class SelfRegistration(MainBase):
     use, named after its folder (-2, -3 when taken); main never registers; an existing link is reused."""
 
     def name_in(self, folder, after=None, me=None):
+        """XLI-585: auto_name's answer for this session in folder (the auto-name command is gone)."""
         os.environ["CLAUDE_PROJECT_DIR"] = folder
         self.session_in(folder)  # XLI-669: a session started in that folder
-        with redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(ds.cmd_auto_name(["--after", after] if after else []), 0)
-        return out.getvalue().strip().splitlines()[0]  # the answer; setup-check lines follow it (SetupDoctor)
+        return ds.auto_name(os.path.realpath(folder), ds.this_session(), after)
 
     def test_first_use_is_named_from_the_folder(self):
         self.be("sess-R", (1201, "tR"))
         proj = os.path.join(harness.tmpdir(self, dir=TMP), "Q4 launch-plan")
         os.makedirs(proj)
-        self.assertEqual(self.name_in(proj), "name: q4-launch-plan")  # 1.0.11: plain, lowercase, "-" for the space
+        self.assertEqual(self.name_in(proj), ("name", "q4-launch-plan"))  # 1.0.11: plain, lowercase, "-" for the space
         odd = os.path.join(harness.tmpdir(self, dir=TMP), 'we"ird$name`')
         os.makedirs(odd)
-        self.assertEqual(self.name_in(odd), "name: we-ird-name")
+        self.assertEqual(self.name_in(odd), ("name", "we-ird-name"))
         # The session-start note says it is not an agent yet (one line, no command for the person).
         self.session_in(proj)  # XLI-669: the session started in that folder
         ds.hook_input = lambda: {"session_id": "sess-R", "cwd": proj}
@@ -1767,21 +1730,21 @@ class SelfRegistration(MainBase):
         ds.write_private(ds.conf_path("app"), json.dumps({"name": "app", "workbook_id": "wb", "projects": [other]}))
         ds.write_private(ds.conf_path("app-2"), json.dumps({"name": "app-2", "workbook_id": "wb", "projects": ["/elsewhere"]}))
         try:
-            self.assertEqual(self.name_in(mine), "name: app-3")
+            self.assertEqual(self.name_in(mine), ("name", "app-3"))
             # datastash refused a name as taken (another connection has it): the next suffix.
-            self.assertEqual(self.name_in(mine, after="app-3"), "name: app-4")
+            self.assertEqual(self.name_in(mine, after="app-3"), ("name", "app-4"))
             # Reserved names are never used. XLI-419: nor as a word ("person-2" is refused by datastash too), so a
             # folder named "person" takes the computer's user name.
             person_dir = os.path.join(harness.tmpdir(self, dir=TMP), "person")
             os.makedirs(person_dir)
-            self.assertEqual(self.name_in(person_dir), "name: " + ds.user_name())
+            self.assertEqual(self.name_in(person_dir), ("name", ds.user_name()))
         finally:
             for s in ("app", "app-2"):
                 os.replace(ds.conf_path(s), os.path.join(TMP, f"old-{s}-{time.time()}"))
 
     def test_main_never_registers(self):
         self.make_main()
-        self.assertEqual(self.name_in(self.folder), "main: this is the person's own session; it never registers an agent")
+        self.assertEqual(self.name_in(self.folder), ("main", None))
         for cmd in (lambda: ds.cmd_link(["New", "--workbook", "wb-n"]), lambda: ds.cmd_fetch(["New", "dspk_code123"])):
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 cmd()
@@ -1790,20 +1753,20 @@ class SelfRegistration(MainBase):
         os.makedirs(MAIN, exist_ok=True)
         main_dir = ds.make_main_dir()
         self.be("sess-T", (1401, "tT"))
-        self.assertTrue(self.name_in(main_dir).startswith("main:"))
+        self.assertEqual(self.name_in(main_dir), ("main", None))
 
     def test_an_existing_link_is_reused(self):
         self.be("sess-U", (1501, "tU"))
-        self.assertEqual(self.name_in(self.folder), 'linked: "Builder" (this folder\'s agent: reuse it; no registration)')
+        self.assertEqual(self.name_in(self.folder), ("linked", "Builder"))
         sub = os.path.join(self.folder, "src")
         os.makedirs(sub, exist_ok=True)
-        self.assertTrue(self.name_in(sub).startswith('linked: "Builder"'))
+        self.assertEqual(self.name_in(sub), ("linked", "Builder"))
         # A folder whose own agent conf already names it: that name, no suffix.
         proj = os.path.join(harness.tmpdir(self, dir=TMP), "reports")
         os.makedirs(proj)
         ds.write_private(ds.conf_path("reports"), json.dumps({"name": "reports", "workbook_id": "wb", "projects": [os.path.realpath(proj)]}))
         try:
-            self.assertEqual(self.name_in(proj), 'linked: "reports" (this folder\'s agent: reuse it; no registration)')
+            self.assertEqual(self.name_in(proj), ("linked", "reports"))
         finally:
             os.replace(ds.conf_path("reports"), os.path.join(TMP, f"old-reports-{time.time()}"))
 
@@ -1884,7 +1847,6 @@ class PickupBinding(MainBase):
         self.assertEqual(self.tool_hook("sess-W7", ds.MAIN_CODE_TOOL, {"action": "main", "code_challenge": "C" * 43}, event="PreToolUse"), {"action": "main"})
         self.assertIsNone(ds.read_verifier("main"))
         self.assertIsNone(ds.read_verifier("watch"))
-
 
 
 class SetupDoctor(Base):
@@ -2148,13 +2110,9 @@ class SetupDoctor(Base):
         ds.http = lambda *a, **k: (_ for _ in ()).throw(ds.ApiError(404, {}))
         self.assertEqual(self.found(deep=True), {})  # any HTTP answer is reach
 
-    def test_auto_name_and_api_say_it(self):
+    def test_the_first_use_check_and_status_say_it(self):
         ds._claude_chain = lambda: [[4242, "start-A"]]
         self.others.add(self.settings)
-        with redirect_stdout(io.StringIO()) as out:
-            ds.cmd_auto_name([])
-        self.assertIn("belongs to another user", out.getvalue())
-        self.assertIn(ds.FIX_ASK, out.getvalue())
         me = ds.this_session()
         err = io.StringIO()
         ds.auto_setup_check(self.proj, me=me, stream=err, once=True)
@@ -3645,9 +3603,8 @@ class Xli374(OnComputerHere, Base):
 
     def setUp(self):
         super().setUp()
-        for k in ("send_beat", "BEAT_SECONDS", "_is_listener", "cmd_fetch", "login_token", "auto_setup_wake"):
+        for k in ("send_beat", "BEAT_SECONDS", "_is_listener", "cmd_fetch", "login_token"):
             self.saved[k] = getattr(ds, k)
-        ds.auto_setup_wake = lambda inp, project, me: None  # 1.0.21 card 8e's self-setup: test/test_setup.py
         self.net = Net()
         ds.http = self.net
         ds.send_beat = lambda agent, key, project: None
@@ -4200,7 +4157,6 @@ class Xli374(OnComputerHere, Base):
                                  {"workbook_id": "wb1", "state": "running", "project": "proj-374"})])
 
 
-
 class Server:
     """A fake datastash for XLI-375: register, approval, key (only_if_no_key), pickup, hello; every request recorded."""
 
@@ -4270,9 +4226,8 @@ class Xli375(Base):
 
     def setUp(self):
         super().setUp()
-        for k in ("login_token", "send_beat", "APPROVAL_POLL_SECONDS", "time", "auto_setup_wake"):
+        for k in ("login_token", "send_beat", "APPROVAL_POLL_SECONDS", "time"):
             self.saved[k] = getattr(ds, k)
-        ds.auto_setup_wake = lambda inp, project, me: None  # 1.0.21 card 8e's self-setup: test/test_setup.py
         ds.send_beat = lambda agent, key, project: None
         ds.login_token = lambda force=False: "dsat_" + "t" * 30
         ds.resolve = self.saved["resolve"]

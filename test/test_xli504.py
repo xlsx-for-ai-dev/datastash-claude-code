@@ -124,8 +124,6 @@ class HomeFolder(Base504):
         self.signed_in()
         inp = self.start_inp(folder=self.home)
         self.assertIsNone(ds.auto_setup_name(self.home, ds.this_session(inp), inp))
-        ds.login_setup_kick(inp)
-        self.assertEqual(self.bg(), [])
         self.assertIn("never sets up an agent in by itself", ds.doctor_agent_line(self.home, None))
         self.assertNotIn("Link", ds.doctor_agent_line(self.home, None))
 
@@ -216,9 +214,10 @@ class Notices(Base504):
         self.assertIn("nor sets up an agent in this folder by itself", home[0])
         self.assertNotIn("Link this folder", home[0])
         self.assertIn("never sets up an agent in by itself", ds.doctor_agent_line(self.home, None))
-        mine = ds._no_agent_notices(self.folder, me)  # a folder of its own: the plugin really sets it up
-        self.assertIn("sets this folder's agent up by itself on a signed-in computer", mine[0])
-        self.assertIn("the plugin sets it up by itself", ds.doctor_agent_line(self.folder, None))
+        mine = ds._no_agent_notices(self.folder, me)  # XLI-585: a folder of its own is not set up by itself any more
+        self.assertNotIn("sets this folder's agent up", mine[0])
+        self.assertIn("nor sets up an agent in this folder by itself", mine[0])
+        self.assertNotIn("sets it up by itself", ds.doctor_agent_line(self.folder, None))
 
     def test_doctor_says_no_agent_here_for_a_folder_that_is_never_set_up(self):
         tmp = os.path.join(self.home, "scratch")
@@ -280,13 +279,6 @@ class NoSecondAgent(Base504):
         self.add("shop", OWN, None or KEY, PROOF)
         os.replace(ds.key_path("shop"), ds.key_path("shop") + ".gone")
         self.assertEqual(ds.auto_name(self.home, None), ("name", "shop-2"))  # no login of its own: as before
-
-    def test_a_new_folder_still_gets_its_own_agent(self):
-        self.signed_in()
-        ds.login_setup_kick(self.start_inp())
-        self.assertEqual(self.run_bg(), 0)
-        self.assertEqual(ds.agent_for(self.folder)["name"], "web-app")
-        self.assertNotIn("agent_id", [c for c in self.calls if c[1] == ds.AGENT_REGISTER_PATH][0][3])
 
 
 class Spares(Base504):

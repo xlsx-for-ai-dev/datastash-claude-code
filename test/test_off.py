@@ -325,12 +325,8 @@ class NoCallsWhenOff(OffBase):
         self.assertEqual([b["name"] for b in self.registered], ["api"])
         self.assertNotIn(off, ds._enrolled())
 
-    def test_auto_name_and_link_refuse_an_off_folder_the_current_one_included(self):
+    def test_link_refuses_an_off_folder_the_current_one_included(self):
         ds.record_left_off([self.folder])
-        rc, out, err = self.run_cmd(ds.cmd_auto_name, [])
-        self.assertNotEqual(rc, 0)
-        self.assertIn("off", err + out)
-        self.assertNotIn("name:", out)
         rc, out, err = self.run_cmd(ds.cmd_link, ["web-app-2", "--workbook", WB])
         self.assertNotEqual(rc, 0)
         self.assertIn("off", err)

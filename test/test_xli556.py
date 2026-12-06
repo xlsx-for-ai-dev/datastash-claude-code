@@ -544,11 +544,10 @@ class Computer(tes.EmailSignIn):
             seen.append(1)
             return len(seen) > 1 and real()  # the first look: the sign-in was not saved yet
         took = []
-        for k in ("computer_cred", "computer_listen", "auto_setup_wake"):
+        for k in ("computer_cred", "computer_listen"):
             self.addCleanup(setattr, ds, k, getattr(ds, k))
         ds.computer_cred = cred
         ds.computer_listen = lambda inp, project, me, printer=None: took.append(project) or 0
-        ds.auto_setup_wake = lambda inp, project, me: None  # the computer's login: nothing set up by the model
         err = io.StringIO()
         sys_err, sys.stderr = sys.stderr, err
         try:

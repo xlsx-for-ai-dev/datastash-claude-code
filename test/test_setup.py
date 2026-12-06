@@ -1,8 +1,6 @@
 """Offline tests for plugin 1.0.21 (card 8e, XLI-424): setup finishes itself, the Setup tab row, "who are you", and the
 full-DDS checklist at install and update.
-- Signed in (a datastash connector answer seen here): a folder with no agent of its own gets the plugin's own two
-  connector calls as one wake; the key is collected as at install; never twice, never after the person uninstalled that
-  folder, never while their typed install runs, never in the home folder.
+- XLI-585 (D1): the plugin's own setup wake is gone; a signed-in computer gets no setup promise.
 - Not signed in: said plainly (session start and one wake a day), nothing tried, no /mcp text anywhere.
 - The Setup row: the hand-made tab's columns, keyed by agent; made when missing; identity kept where the row has it;
   written again (last checked moves).
@@ -17,11 +15,10 @@ import sys
 import time
 import unittest
 import urllib.parse
-from contextlib import redirect_stderr
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from test_install import ANSWER, KEY, MINT, OWN, WB, Base, ds  # noqa: E402
+from test_install import KEY, OWN, WB, Base, ds  # noqa: E402
 import harness  # noqa: E402
 
 TAB_ID = "5d7f2e88-82d2-42e5-a2f4-35645c9c73e8"
@@ -30,9 +27,8 @@ TAB_ID = "5d7f2e88-82d2-42e5-a2f4-35645c9c73e8"
 class SetupBase(Base):
     def setUp(self):
         super().setUp()
-        self.keep8e = {k: getattr(ds, k) for k in ("mcp_tool", "AUTO_SETUP_WAIT", "_last_names_path", "_tmux_name",
+        self.keep8e = {k: getattr(ds, k) for k in ("mcp_tool", "_last_names_path", "_tmux_name",
                                                    "marketplace_autoupdate", "_installed_version")}
-        ds.AUTO_SETUP_WAIT = 0
         names = os.path.join(ds.CONF + "-names", "last.json")
         ds._last_names_path = lambda: names
         ds._tmux_name = lambda: None
@@ -82,47 +78,8 @@ class SetupBase(Base):
         return {"session_id": sid, "cwd": folder or self.folder, "hook_event_name": "SessionStart",
                 "transcript_path": self.transcript(sid)}
 
-    def wake(self, sid="s1", folder=None):
-        i = self.inp(sid, folder)
-        return ds.auto_setup_wake(i, folder or self.folder, ds.this_session(i))
-
-    def collect(self):
-        """The model's two calls from the wake, and the plugin's collect."""
-        self.tool("PostToolUse", "ledger_agent_register", {"name": "web-app"},
-                  {"agent_id": OWN, "notes_tabs": [{"workbook_id": WB}]})
-        bound = self.tool("PreToolUse", "ledger_agent_key", {"name": "web-app", "only_if_no_key": True})
-        self.assertIn("code_challenge", bound["hookSpecificOutput"]["updatedInput"])
-        self.answers[ds.COLLECT_PATH] = (200, {"agent_id": OWN, "name": "web-app", "workbook_id": WB, "key": KEY,
-                                               "answer_key": ANSWER})
-        return self.tool("PostToolUse", "ledger_agent_key", {"name": "web-app"},
-                         {"collect": "ready", "mint_id": MINT, "name": "web-app"})
-
 
 class SelfSetup(SetupBase):
-    def test_a_signed_in_computer_sets_the_folder_up_with_no_person_step(self):
-        self.signed_in()
-        ai = self.wake()
-        self.assertEqual(ai, ds.AUTO_SETUP_AI.format(name="web-app"))
-        self.assertIn('ledger_agent_register with name "web-app"', ai)
-        self.assertNotIn("/mcp", ai)
-        out = self.collect()
-        self.assertEqual(out["systemMessage"], ds.MINT_LINE.format(name="web-app"))
-        self.assertEqual(ds.read_key("web-app"), KEY)
-        self.assertEqual(ds.agent_for(self.folder)["name"], "web-app")
-        self.assertIn("full-DDS checklist", out["hookSpecificOutput"]["additionalContext"])  # at install
-        self.assertTrue(any("setup-row" in argv for argv, _cwd in self.spawned))  # and its Setup row
-        self.assertNotIn(KEY, json.dumps(out))
-        self.assertIsNone(self.wake())  # set up: never again
-
-    def test_the_listener_wakes_the_session_once_with_the_steps(self):
-        self.signed_in()
-        err = io.StringIO()
-        ds.hook_input = lambda: self.inp()
-        with redirect_stderr(err):
-            self.assertEqual(ds._listen_start(self.inp(), None, None), 2)
-        self.assertIn('ledger_agent_register with name "web-app"', err.getvalue())
-        self.assertIsNone(self.wake())  # one try per folder in AUTO_SETUP_RETRY
-
     def test_a_connector_answer_marks_the_computer_signed_in_and_a_refusal_unmarks_it(self):
         self.assertIsNone(ds.signin_known())
         self.tool("PostToolUse", "ledger_agents_list", {}, {"agents": []})
@@ -132,33 +89,16 @@ class SelfSetup(SetupBase):
         self.hook(ds.cmd_agent_tool, inp)
         self.assertEqual(ds.signin_known(), "out")
 
-    def test_never_after_the_person_uninstalled_that_folder(self):
-        self.signed_in()
-        os.makedirs(os.path.dirname(ds._last_names_path()), exist_ok=True)
-        with open(ds._last_names_path(), "w") as f:
-            json.dump({"names": [{"name": "web-app", "folders": [os.path.realpath(self.folder)], "sids": []}]}, f)
-        self.assertIsNone(self.wake())
-
-    def test_never_while_the_typed_install_runs_nor_in_the_home_folder_nor_a_folder_left_off(self):
-        self.signed_in()
-        ds.save_cmd("s1", {"kind": "install", "name": "web-app", "at": time.time()})
-        self.assertIsNone(self.wake())
-        self.assertIsNone(self.wake(sid="s2", folder=ds.HOME))
-        ds.record_left_off([os.path.realpath(self.folder)])
-        self.assertIsNone(self.wake(sid="s3"))
-
     def test_session_start_line_when_signed_in(self):
         self.signed_in()
         i = self.inp()
-        self.assertEqual(ds.no_agent_setup_note(i, self.folder, ds.this_session(i)), ds.SETTING_UP_AI)
+        self.assertIsNone(ds.no_agent_setup_note(i, self.folder, ds.this_session(i)))  # XLI-585: no setup promise
 
 
 class NotSignedIn(SetupBase):
     def test_nothing_is_tried_and_the_check_is_kept_for_the_session_start(self):
-        self.assertIsNone(self.wake())  # no wake: the session start says it
         self.assertFalse([c for c in self.calls])  # nothing sent anywhere
         self.assertIsNone(ds.agent_for(self.folder))
-        self.assertEqual(ds.signin_known(), "out")
         i = self.inp(sid="s2")
         self.assertEqual(ds.no_agent_setup_note(i, self.folder, ds.this_session(i)), ds.NOT_SIGNED_IN_AI)
         self.assertIn(ds.NOT_SIGNED_IN_LINE, ds.NOT_SIGNED_IN_AI)
@@ -174,8 +114,7 @@ class NotSignedIn(SetupBase):
         i = self.inp()
         note = ds.no_agent_setup_note(i, self.folder, ds.this_session(i))
         self.assertEqual(note, ds.NOT_SIGNED_IN_AI)
-        for t in (ds.NOT_SIGNED_IN_AI, ds.NOT_SIGNED_IN_LINE, ds.SETTING_UP_AI, ds.CHECKING_AI, ds.AUTO_SETUP_AI,
-                  ds.checklist_text(None, self.folder)):
+        for t in (ds.NOT_SIGNED_IN_AI, ds.NOT_SIGNED_IN_LINE, ds.checklist_text(None, self.folder)):
             self.assertNotIn("/mcp", t)
             self.assertNotIn("Authenticate", t)
 
@@ -351,7 +290,6 @@ class TempAndSystem(SetupBase):
             self.refused(d)
         fresh = harness.tmpdir(self, prefix="probe-")  # a fresh temp folder (outside the home folder)
         self.refused(fresh)
-        self.assertIsNone(self.wake(folder=fresh))
         self.refused(os.path.join(fresh, "clone"))
 
     def test_system_roots_are_refused(self):
@@ -379,7 +317,7 @@ class TempAndSystem(SetupBase):
         os.makedirs(proj, exist_ok=True)
         self.addCleanup(harness.remove_tree, proj)
         self.assertFalse(ds.temp_or_system(proj))
-        self.assertEqual(self.wake(folder=proj), ds.AUTO_SETUP_AI.format(name="web-app"))
+        self.assertEqual(ds.auto_setup_name(proj, None), "web-app")
         self.assertIsNone(ds.auto_setup_name(ds.HOME, None))  # the home folder itself: never
 
     def test_real_homes_keep_their_subfolders(self):

@@ -33,7 +33,7 @@ What it adds:
   unless it makes one private; a private tab is read only by agents it shares it with (`datastash share TAB --with
   AGENT [--write]`, `--unshare` to take it back).
 - **`datastash` command** (in `scripts/`, put on the session's PATH by the session-start hook): `login`, `logout`,
-  `auto-name`, `fetch`, `link`, `status`, `api`, `where`, `file`, `off`, `watch`, `doctor`; for the person's own session ("datastash
+  `fetch`, `link`, `status`, `api`, `where`, `file`, `off`, `watch`, `doctor`; for the person's own session ("datastash
   main"): `main`, `list`, `read`, `reply`, `send`, `filter`, `unfilter`, `watch --person`. It is not in a top-level
   `bin/` folder, because Claude chat and Cowork refuse a plugin that has one.
 - **Hooks**: an inbox count at session start, a background inbox listener that wakes the session when messages
@@ -832,8 +832,8 @@ list, asks first and idle agents last, from any session: "status", "status of al
   still works there with the agent's key. Status writes stay on this computer (not in the copy other agents read),
   hello sends no causes, no heartbeat, the project map is kept locally only (no tab share), and "do N" for a feed
   answers "Not set up: a datastash feed would share it with your other agents." The map, `datastash where`, lookup
-  counting, nudges and check-backs keep working. The updated list shows "<name>: private". `datastash link` and
-  `datastash auto-name` refuse to put a private folder's agent into another folder, or another agent into it.
+  counting, nudges and check-backs keep working. The updated list shows "<name>: private". `datastash link`
+  refuses to put a private folder's agent into another folder, or another agent into it.
   datastash itself refuses a private agent's sharing calls (`agent_private`).
 - **What OFF and private stop.** OFF and private stop a careless agent: one that would otherwise share by
   mistake. They do not stop a hostile program running as the same user on this computer, which can read the same
@@ -919,7 +919,7 @@ Run `datastash doctor`. It checks that the plugin's hooks fire (they write a hea
 files (`settings.json` in Claude Code's config folder (~/.claude, or CLAUDE_CONFIG_DIR) and the project's `.claude/settings*.json`) belong to this user and are readable and
 writable, that the plugin is turned on, that the key files are private (mode 600), that https://getdatastash.com
 answers, that the datastash connector is signed in, and whether the listener runs for this session. It also names the datastash version this session runs, the one installed, and the newest published one (1.0.27); when this computer is behind it says so, with the one fix line (`claude plugin marketplace update datastash && claude plugin update datastash@datastash`, then restart Claude Code). Each problem comes with its exact fix. The cheap checks also
-run on their own at an agent's first datastash use (`auto-name`, `status`, the session's first `api` call); on a
+run on their own at an agent's first datastash use (`status`, the session's first `api` call); on a
 healthy machine they print nothing.
 
 When something is wrong, the AI names the problem and asks: "Datastash can fix this for you or give you instructions

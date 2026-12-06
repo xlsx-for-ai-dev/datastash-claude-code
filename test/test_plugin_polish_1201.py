@@ -261,8 +261,7 @@ class MadeRecord(Base515):
         self.answers[ds.AGENT_REGISTER_PATH] = (200, {"agent_id": STRAY, "name": "x", "registered": True,
                                                       "notes_tabs": [{"workbook_id": ds_wb()}]})
         self.answers[ds.PICKUP_PATH] = (200, {"agent_id": STRAY, "name": "x", "key": "ldgr_ag_" + "k" * 40})
-        ds.login_setup_kick(self.start_inp(folder=folder))
-        return self.run_bg()
+        return 0 if ds.login_install("x", folder, auto=True) == ds.DONE_LINE else 1  # XLI-585: the setup on the login
 
     def test_a_retyped_install_clears_the_record_without_a_new_registration(self):
         ds.desktop_login = lambda: True

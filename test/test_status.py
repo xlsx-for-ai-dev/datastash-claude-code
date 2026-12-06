@@ -987,7 +987,7 @@ class PersonOnly(Base):
 
 
 class LinkGate(Base):
-    """Addendum 6 N3: `link --project DIR` gets the same named-yes gate as `auto-name --project`."""
+    """Addendum 6 N3: `link --project DIR` gets the named-yes gate (keeping on, and the folder not left off)."""
     def test_link_another_folder_needs_keeping_on_and_not_left_off(self):
         """Review 1 LOW 3: the keep phrase covers all agents on this computer, so it is the yes for its folders; a
         folder the person left off, or keeping off, refuses (no pointer to a removed skill section)."""
@@ -1006,7 +1006,7 @@ class LinkGate(Base):
         c["all"] = {"keep": False, "at": 1}
         ds.write_private(ds.CONSENT_PATH, json.dumps(c))
         third = os.path.realpath(harness.tmpdir(self, prefix="third-", dir=TMP))
-        rc, _, err = self.run_cmd(ds.cmd_auto_name, ["--project", third])
+        rc, _, err = self.run_cmd(ds.cmd_link, ["web-app", "--workbook", WB, "--project", third])
         self.assertNotEqual(rc, 0)
         self.assertIn("keeping is not on for this computer", err)
 
