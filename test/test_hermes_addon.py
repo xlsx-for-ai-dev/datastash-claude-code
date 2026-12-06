@@ -45,7 +45,11 @@ def load_addon():
     name = f"dds_hermes_addon_{uuid.uuid4().hex}"
     spec = importlib.util.spec_from_file_location(name, ADDON)
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    was, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # no __pycache__ inside hermes/
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = was
     return mod
 
 

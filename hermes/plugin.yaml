@@ -1,0 +1,7 @@
+name: datastash
+version: "0.1.0"
+description: "datastash check-in for Hermes: one call at the start of each prompt you send, carrying your previous turn. Uses Hermes' own datastash connection; writes no file; never runs between prompts."
+provides_hooks:
+  - pre_llm_call
+  - post_llm_call
+  - post_tool_call
