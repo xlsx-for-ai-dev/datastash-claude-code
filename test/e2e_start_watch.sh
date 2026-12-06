@@ -16,7 +16,8 @@ start_session() {  # start_session <target> <dir> <rec> <command>: a 200x50 sess
 
 start_wait() {  # start_wait <target> <rec> <seconds> <ready ERE>: 0 when the prompt shows (recording then turned off);
   # else prints "CLI did not start: exit N" / "CLI alive, no prompt after Ns" (+ output tail), writes <rec>.report, 1
-  local t="$1" rec="$2" secs="$3" re="$4" end line dead
+  # ("exit N" may be "killed by signal S", or "exit unknown (tmux gave no status)" when tmux never gives one)
+  local t="$1" rec="$2" secs="$3" re="$4" end line dead code sig i
   end=$(( $(date +%s) + secs ))
   while (( $(date +%s) < end )); do
     if tmux capture-pane -t "$t" -p -J 2>/dev/null | grep -qE "$re"; then
@@ -28,7 +29,15 @@ start_wait() {  # start_wait <target> <rec> <seconds> <ready ERE>: 0 when the pr
   done
   dead="$(tmux display-message -p -t "$t" '#{pane_dead} #{pane_dead_status} #{pane_pid}' 2>/dev/null)"
   if [[ -z "$dead" ]]; then line="CLI did not start: no tmux session (tmux new-session exit $(cat "$rec.tmux" 2>/dev/null || echo '?'))"
-  elif [[ "$dead" == 1\ * ]]; then line="CLI did not start: exit $(cut -d' ' -f2 <<<"$dead")"
+  elif [[ "$dead" == 1\ * ]]; then
+    # XLI-748: tmux marks the pane dead before it reaps the CLI; read the status/signal again (2s at most) until set
+    for (( i = 0; i < 20; i++ )); do
+      IFS=: read -r code sig <<<"$(tmux display-message -p -t "$t" '#{pane_dead_status}:#{pane_dead_signal}' 2>/dev/null)"
+      [[ -n "$code$sig" ]] && break; sleep 0.1
+    done
+    if [[ -n "$sig" ]]; then line="CLI did not start: killed by signal $sig"
+    elif [[ -n "$code" ]]; then line="CLI did not start: exit $code"
+    else line="CLI did not start: exit unknown (tmux gave no status)"; fi
   else line="CLI alive, no prompt after ${secs}s (pid $(cut -d' ' -f3 <<<"$dead"))"; fi
   {
     printf '%s\nstarted: %s\ntmux new-session exit: %s\noutput tail:\n' "$line" "$(cat "$rec.started" 2>/dev/null || echo never)" \
