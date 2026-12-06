@@ -10069,6 +10069,138 @@ TOKEN_FILE_NAMES = ("login.access.json", "login.refresh", "login.answer")  # whe
 # XLI-310 item 2: the answer key's keychain account and the typed checker's command (plain forms only, like the rest)
 TOKEN_DENY_WORDS = (ANSWER_KEY_ACCOUNT, "status-verify", "agent-answer-")  # XLI-390: agents' answer keys too
 TOKEN_HELPER_RE = re.compile(r"(?:datastash|(?<![\w.-])dds)[\"']?\s+[\"']?token(?![\w.-])")  # the helper's script, then its subcommand
+# The third deny word (the agents' answer-key prefix: keychain account <word><slug>, and the <word><slug>.keychain file a
+# spare's key is moved into) also starts ordinary names, like x-live's probe case names and their test files. The plain
+# substring match runs first, exactly as for the other words: anything it lets through passes, anything it refuses stays
+# refused, except a call where this word was its only match, every place the word appears is a probe case name (the
+# word followed by a name, as an argument, pattern, message or path), and nothing in it could name a real answer key
+# (see _answer_prefix_probe_only and _answer_prefix_names_key). The other deny words and the token file names are
+# untouched.
+AGENT_ANSWER_WORD = TOKEN_DENY_WORDS[2]
+# a keychain or secret store, by its tool, library or item words (searched in the text as typed, with quotes and escapes
+# taken out, and with quotes, escapes, spaces and joins taken out, so a name split into pieces still counts)
+AGENT_ANSWER_STORE_RE = re.compile(r"security|secret-?tool|secret_tool|keyring|keychain|secretstorage|libsecret"
+                                   r"|freedesktop\.secret|kwallet|secitem|dbus|cmdkey|generic-password"
+                                   r"|internet-password|dump-keychain")
+# a secret store's subcommand or attribute word, under any tool name (a renamed copy, a link, a path, a wildcard or a
+# find -exec running the tool): these words beside the third deny word always refuse, in any of the three texts
+AGENT_ANSWER_STORE_WORD_RE = re.compile(r"lookup|search|clear|store|account|service|label|attribute|password|secret"
+                                        r"|wallet|busctl|freedesktop|find-generic|find-internet"
+                                        r"|get-password|get_password|getpassword")
+AGENT_ANSWER_ATTR_RE = re.compile(r"(?<![\w-])(?:lookup|search|clear|store)(?![\w-])[^;|&]*"
+                                  r"(?<![\w-])(?:service|account|label)(?![\w-])", re.I)  # secret-tool's form, any name
+# where the word may stand as a probe case name: at the start of an argument, a quoted text, a path part or an option's
+# value, followed by a name (the word ends a prefix, so a probe name follows it at once, or after one - or _)
+AGENT_ANSWER_PROBE_RE = re.compile(r"(?:^|(?<=[\s'\"/=:]))" + re.escape(AGENT_ANSWER_WORD) + r"[-_]?[A-Za-z0-9]")
+# a command that builds or runs a program from text, where a tool's name could be hidden from the checks above
+AGENT_ANSWER_RUN_RE = re.compile(
+    r"\$\(|`|\$'|<<|\\[0-7xu]"
+    r"|(?<![\w-])-(?:exec|execdir|ok|okdir)(?![\w-])"  # find runs the tool it found, by a name the text never holds
+    r"|(?<![\w.-])(?:eval|exec|source|xargs|base64|base32|xxd|uudecode|openssl|rev|printf|gzip|gunzip|zcat|bzcat"
+    r"|xzcat|[gmn]?awk|osascript|swift|lua|tclsh|rscript|parallel|expect|busybox|script|watch)(?![\w.-])"
+    r"|(?<![\w.-])env(?![\w.-])[^;|&]*?\s(?:-[a-z]*S|--split-string)"
+    r"|(?:^|[;&|(])\s*\.\s+\S"  # the dot command
+    r"|(?<![\w.-])(?:python[0-9.]*|pypy[0-9.]*)(?![\w.-])[^;|&]*?\s-[a-z]*c(?![\w-])"
+    r"|(?<![\w.-])(?:node|nodejs|bun|deno)(?![\w.-])[^;|&]*?\s(?:-[a-z]*[ep](?![\w-])|--eval|--print|eval(?![\w-]))"
+    r"|(?<![\w.-])(?:perl|ruby)(?![\w.-])[^;|&]*?\s-[a-z]*e(?![\w-])"
+    r"|(?<![\w.-])php(?![\w.-])[^;|&]*?\s-[a-z]*r(?![\w-])"
+    r"|(?<![\w.-])(?:ba|z|da|k|c|tc|fi|mk)?sh(?![\w.-])[^;|&]*?\s-[a-z]*[cs](?![\w-])"
+    r"|\|\s*(?:(?:sudo|env|command|nohup|exec)\s+)*(?:python[0-9.]*|pypy[0-9.]*|node|nodejs|bun|deno|perl|ruby|php"
+    r"|(?:ba|z|da|k|c|tc|fi|mk)?sh)(?![\w.-])", re.I)
+AGENT_ANSWER_SAFE_VARS = ("HOME", "PWD", "TMPDIR")  # the only expansions allowed beside the word, and only if not set
+
+
+def _answer_prefix_store_forms(text):
+    """True when text names a keychain or secret store (a tool, library or item word, or a store's subcommand or
+    attribute word, under any tool name), the datastash folder or the datastash/dds command, in any of three texts: as
+    typed, with quotes and escapes taken out (spaces kept), and with quotes, escapes, spaces and joins taken out."""
+    low = text.lower()
+    dequoted = re.sub(r"['\"\\]", "", low)
+    squashed = re.sub(r"\$\(|['\"\\`\s+,()]", "", low)
+    texts = (low, dequoted, squashed)
+    if any(AGENT_ANSWER_STORE_RE.search(t) or AGENT_ANSWER_STORE_WORD_RE.search(t) for t in texts):
+        return True
+    if AGENT_ANSWER_ATTR_RE.search(text) or AGENT_ANSWER_ATTR_RE.search(dequoted):
+        return True
+    return any(_touches_datastash_text(t) for t in texts) or "/trash/agents" in squashed
+
+
+def _answer_prefix_names_key(text, shell=True):
+    """True when a tool call's text holding the third deny word could name a real answer key, so it stays refused
+    (shell False: one path a file tool opens or a Glob pattern; only the first three checks, a path runs nothing):
+    - a keychain or secret-store read or write (any tool, library or item word for one, or secret-tool's attribute form);
+    - the datastash folder (where the keys and the spares' .keychain files are), or the datastash/dds command;
+    - a name with the word that a wildcard, brace, variable or substitution could complete (to <word><slug>.keychain);
+    - an unquoted wildcard or brace anywhere, or a variable other than HOME, PWD or TMPDIR (or one of those set in the
+      command): a tool's name could be completed there;
+    - a command that builds or runs a program from text (substitution, eval, a here-doc, an escape, a decoder, an
+      inline -c/-e program or a pipe into an interpreter), where a tool's name could be hidden.
+    The store and datastash checks read three texts: as typed, with quotes and escapes taken out (spaces kept), and with
+    quotes, escapes, spaces and joins taken out; a store's subcommand or attribute word in any of them refuses, whatever
+    tool name runs it. Anything else is the word as the start of an ordinary name (a probe case name such as
+    <word>effect or <word>typed.test.ts as an argument, a grep pattern, a commit message, a test file path). Only
+    called for a call the plain substring match already refused (_answer_prefix_probe_only), so it can only keep a
+    refusal or lift one, never add one."""
+    if AGENT_ANSWER_WORD not in text:
+        return False
+    if _answer_prefix_store_forms(text):
+        return True
+    for m in re.finditer(re.escape(AGENT_ANSWER_WORD), text):
+        token = re.match(r"[^\s;|&()<>]*", text[m.end():]).group(0)
+        if re.search(r"[*?\[\]{}$`]", token):
+            return True
+    if not shell:
+        return False
+    unquoted = re.sub(r"'[^']*'|\"(?:\\.|[^\"\\])*\"", " ", text)
+    if re.search(r"[*?\[]|\{[^}\s]*(?:,|\.\.)[^}\s]*\}", unquoted):
+        return True
+    for m in re.finditer(r"\$\{?([A-Za-z_]\w*|[0-9@*#?!$-])", text):
+        name = m.group(1)
+        if name not in AGENT_ANSWER_SAFE_VARS or re.search(
+                rf"(?<![\w$]){name}\s*\+?=|(?<![\w-])(?:for|read|select|declare|export|local|typeset|let|readonly"
+                rf"|getopts|mapfile|readarray|unset)(?![\w-])[^;|&]*(?<![\w$]){name}(?!\w)", text):
+            return True
+    return AGENT_ANSWER_RUN_RE.search(text) is not None
+
+
+def _answer_prefix_places(text):
+    """Every index where the third deny word starts in text (overlapping places included)."""
+    found, i = [], text.find(AGENT_ANSWER_WORD)
+    while i >= 0:
+        found.append(i)
+        i = text.find(AGENT_ANSWER_WORD, i + 1)
+    return found
+
+
+def _answer_prefix_probe_shaped(text):
+    """True when the word is in text and every place it starts is a probe case name (AGENT_ANSWER_PROBE_RE)."""
+    places = _answer_prefix_places(text)
+    return bool(places) and all(AGENT_ANSWER_PROBE_RE.match(text, i) for i in places)
+
+
+def _answer_prefix_probe_only(name, text):
+    """True when a call the plain substring match refused may pass after all: the third deny word was its only match
+    (no other deny word, no token file name), every place the word appears is a probe case name, and nothing in the
+    call could name a real answer key (_answer_prefix_names_key). A file tool's text is its paths as JSON: the word
+    must appear in the paths themselves as often as in that text, and each path holding it is checked on its own."""
+    if any(n in text for n in TOKEN_FILE_NAMES + TOKEN_DENY_WORDS if n != AGENT_ANSWER_WORD):
+        return False
+    if not _answer_prefix_probe_shaped(text):
+        return False
+    if name == "Bash":
+        return not _answer_prefix_names_key(text)
+    try:
+        paths = json.loads(text)
+    except ValueError:
+        return False
+    if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+        return False
+    if sum(len(_answer_prefix_places(p)) for p in paths) != len(_answer_prefix_places(text)):
+        return False  # the word made by the JSON text's own escapes, not by a path
+    if _answer_prefix_store_forms(text):
+        return False
+    return all(_answer_prefix_probe_shaped(p) and not re.search(r"[*?\[\]{}$`]", p)  # no wildcard anywhere in it
+               and not _answer_prefix_names_key(p, shell=False) for p in paths if AGENT_ANSWER_WORD in p)
 
 
 FILE_TOOL_PATH_KEYS = ("file_path", "path", "notebook_path", "glob")
@@ -10100,8 +10232,10 @@ def token_tool_deny(inp):
         text, hit = _file_tool_paths(name, args), False  # XLI-435 #15: what the tool opens, never the text it writes
     else:
         return None
-    hit = hit or any(n in text for n in TOKEN_FILE_NAMES + TOKEN_DENY_WORDS)
-    if not hit:
+    helper = hit
+    hit = hit or any(n in text for n in TOKEN_FILE_NAMES + TOKEN_DENY_WORDS)  # the plain substring match, as always
+    # lifted only where the third deny word alone matched, and only as probe case names (_answer_prefix_probe_only)
+    if not hit or (not helper and _answer_prefix_probe_only(name, text)):
         return None
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                    "permissionDecisionReason": TOKEN_DENY}}
