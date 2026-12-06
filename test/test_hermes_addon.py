@@ -356,5 +356,80 @@ def test_manifest():
     assert "requires_env" not in text
 
 
+# ---- code review 1 ----
+
+def cold_answer(chat_saving="on"):
+    """The server's answer for a name this connection has not set up (x-live src/agents/app-turn.ts coldCheckin)."""
+    return {"agent": {"agent_id": None, "name": "Hermes", "set_up": False},
+            "set_up_line": "This agent is not set up in datastash yet. Nothing was changed: ...",
+            "workbook": {"workbook_id": "w-1", "chosen": "default"},
+            "inbox": {"unread": [], "more": False}, "your_status": [], "your_asks": [], "other_agents": [],
+            "chat_key": "c-cold", "chat_saving": chat_saving, "next_turn": 1}
+
+
+def test_cold_start_sets_the_agent_up_once_in_code():
+    "a new Hermes agent is set up once by the add-on itself, carrying the first turn"
+    seen = {"cold": True}
+
+    def reply(t, a):
+        if t == "mcp__datastash__ledger_agent_status":
+            seen["cold"] = False
+            return wrap({"saved_line": "Saved.", "setup": {"line": "set up"}})
+        return wrap(cold_answer() if seen["cold"] else answer(chat_key="c-cold"))
+
+    mod, ctx = setup(reply)
+    line = context_of(person(ctx, msg="first"))
+    assert mod.SET_UP_LINE in line and "checkin" not in line.replace(mod.ONE_CALL_LINE, "")
+    assert line.rstrip().endswith(mod.HANDOFF_TELL_LINE)
+    assert [t for t, _ in ctx.calls] == [CHECKIN]
+    tool(ctx, "terminal", {"command": "ls"})
+    after(ctx, msg="first", reply="one")
+    assert [t for t, _ in ctx.calls] == [CHECKIN, "mcp__datastash__ledger_agent_status"]
+    setup_args = ctx.calls[1][1]
+    assert setup_args["action"] == "checkout" and setup_args["agent"] == "Hermes"
+    assert setup_args["workbook_id"] == "w-1"
+    assert setup_args["exchange"] == {"user_message": "first", "ai_reply": "one", "chat_key": "c-cold", "turn": 1}
+    assert set(setup_args) <= {"action", "agent", "workbook_id", "doing", "exchange"}
+    # later turns: warm check-ins only, never a second set-up; the first turn was saved by the set-up, so the next
+    # start call sends no previous; the turn after that carries its previous as usual
+    person(ctx, msg="second")
+    assert ctx.calls[-1][0] == CHECKIN and "previous" not in ctx.calls[-1][1]
+    assert ctx.calls[-1][1]["chat_key"] == "c-cold"
+    after(ctx, msg="second", reply="two")
+    person(ctx, msg="third")
+    assert ctx.calls[-1][1]["previous"]["exchange"] == {"user_message": "second", "ai_reply": "two"}
+    after(ctx, msg="third", reply="three")
+    assert [t for t, _ in ctx.calls].count("mcp__datastash__ledger_agent_status") == 1
+    # chat saving off: the set-up sends no exchange
+    seen["cold"] = True
+    mod, ctx = setup(lambda t, a: wrap({"saved_line": "Saved."}) if t != CHECKIN else wrap(cold_answer("off")))
+    person(ctx)
+    after(ctx)
+    assert "exchange" not in ctx.calls[-1][1]
+    # set up once per run: a cold answer after a set-up made no second set-up call
+    person(ctx, msg="again")
+    after(ctx, msg="again")
+    assert [t for t, _ in ctx.calls].count("mcp__datastash__ledger_agent_status") == 1
+
+
+def test_not_allowed_is_signed_out():
+    "a not_allowed refusal (Sign in first.) gives the sign-in line"
+    mod, ctx = setup(lambda t, a: wrap({"code": "not_allowed", "message": "Sign in first."}))
+    assert context_of(person(ctx)).startswith(mod.SIGNED_OUT_LINE)
+
+
+def test_session_cap_drops_least_recently_used():
+    "past the session cap the least recently used session is dropped, not the oldest one"
+    mod, ctx = setup(lambda t, a: wrap(answer(chat_key="c-" + a.get("chat_key", "new").split("-")[-1])))
+    mod.MAX_SESSIONS = 3
+    for sid in ("a", "b", "c"):
+        person(ctx, sid=sid, msg=sid)
+        after(ctx, sid=sid, msg=sid)
+    person(ctx, sid="a", msg="a2")  # a is used again: b is now the least recently used
+    after(ctx, sid="a", msg="a2")
+    person(ctx, sid="d", msg="d")
+    assert set(mod._state) == {"a", "c", "d"}
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main(["-q", __file__]))
