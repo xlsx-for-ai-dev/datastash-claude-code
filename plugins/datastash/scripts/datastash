@@ -33116,6 +33116,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.123": ("On a Mac, a new agent folder now uses its on-disk letter case, so one folder typed in two cases is one agent. Existing agents are unchanged. Nothing to adopt.",),
     "1.0.122": ("Only the release checks changed in this version. Nothing to adopt.",),
     "1.0.121": ("Your main session runs its own commands and edits again: the old setting that stopped them is gone. Nothing to adopt.",),
     "1.0.120": ("A new fleet key is now saved to a locked file on this computer and is never shown. Nothing to adopt.",),
