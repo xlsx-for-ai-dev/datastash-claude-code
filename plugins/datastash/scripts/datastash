@@ -24895,12 +24895,20 @@ _ADOPTED_NOW = []  # the names this process's sign-in answer adopted, for its si
 
 def _old_agent_dirs():
     """[(slug, its linked folders that exist on this login and are linkable, real paths)] for every old agent here. The
-    one place XLI-663/671 list the old agents."""
+    one place XLI-663/671 list the old agents. XLI-715: why an agent gives no folder is counted in _ADOPT_WHY."""
     out = []
+    _ADOPT_WHY.clear()
     for a in all_agents():
         mine = [os.path.realpath(p) for p in (a.get("projects") or []) if isinstance(p, str) and p]
-        out.append((a["slug"], [p for p in mine if linkable(p) and os.path.isdir(p)]))
+        there = [p for p in mine if os.path.isdir(p)]
+        out.append((a["slug"], [p for p in there if linkable(p)]))
+        if not out[-1][1]:
+            why = "no folder" if not mine else "folder missing" if not there else "not linkable"
+            _ADOPT_WHY[why] = _ADOPT_WHY.get(why, 0) + 1
     return out
+
+
+_ADOPT_WHY = {}  # XLI-715: the last adopt list's counts of agents not sent, by reason (never a name, key or path)
 
 
 def adopt_entries():
@@ -24910,8 +24918,12 @@ def adopt_entries():
     answer's folder names exactly the agent whose key went."""
     out, recent, named = [], None, set()
     for s, mine in _old_agent_dirs():
-        key = read_key(s) if mine and not _key_refused_here(s) else None  # XLI-715: a key refused here is never sent
+        refused = bool(mine) and _key_refused_here(s)  # XLI-715: a key refused here is never sent
+        key = read_key(s) if mine and not refused else None
         if not key:
+            if mine:
+                why = "key refused here" if refused else "no key file"
+                _ADOPT_WHY[why] = _ADOPT_WHY.get(why, 0) + 1
             continue
         recent = recent_folders() if recent is None else recent
         fk = folder_key(next((p for p in recent if p in mine), mine[0]))
@@ -24929,17 +24941,9 @@ def _key_refused_here(s):
 
 
 def _adopt_empty_why():
-    """XLI-715: why the adopt list is empty, in counts only (never a name, key or path)."""
-    n = {"no folder": 0, "folder missing": 0, "not linkable": 0, "no key file": 0, "key refused here": 0}
-    for a in all_agents():
-        mine = [os.path.realpath(p) for p in (a.get("projects") or []) if isinstance(p, str) and p]
-        there = [p for p in mine if os.path.isdir(p)]
-        why = ("no folder" if not mine else "folder missing" if not there else "not linkable"
-               if not any(linkable(p) for p in there) else "key refused here" if _key_refused_here(a["slug"])
-               else "no key file" if read_key(a["slug"]) is None else None)
-        if why:
-            n[why] += 1
-    return ", ".join(f"{v} {k}" for k, v in n.items())
+    """XLI-715: why the adopt list is empty, in counts only, from the adopt list's own pass (_ADOPT_WHY)."""
+    return ", ".join(f"{_ADOPT_WHY.get(k, 0)} {k}" for k in ("no folder", "folder missing", "not linkable",
+                                                              "no key file", "key refused here"))
 
 
 def _adopt_over_old_signin():
@@ -25117,6 +25121,7 @@ def _fleet_join(timeout):
             else:
                 _fleet_say(f"adopt list empty: {_adopt_empty_why()}")
             return None
+        _drop(os.path.join(STATE, FLEET_IDLE_FILE))  # agents to adopt again: the next starts hand over to the helper
         try:
             fleet_key_import(adopt)
         except Exception:  # noqa: BLE001  never in the session's way
@@ -25215,10 +25220,9 @@ def _setup_run_path(run):
     return os.path.join(STATE, f"setup-run-{run}.json")
 
 
-def take_setup_run(run, kind=None, rec_out=None):
+def take_setup_run(run, kind=None):
     """XLI-493 review M1: the session start's one-time run mark (mode 600 in the plugin's guarded folder, which no tool
-    call can name): (name, folder), taken once (the mark goes first), or None (no mark, an old one, or a bad shape).
-    rec_out (a dict) gets the whole mark (XLI-715: the fleet-join helper's session fields)."""
+    call can name): (name, folder), taken once (the mark goes first), or None (no mark, an old one, or a bad shape)."""
     if not isinstance(run, str) or not re.fullmatch(r"[0-9a-f]{32}", run):
         return None
     p = _setup_run_path(run)
@@ -25236,8 +25240,6 @@ def take_setup_run(run, kind=None, rec_out=None):
         return None
     if rec.get("kind") != kind:
         return None  # XLI-516: a key-heal run is never a setup run, nor the other way round
-    if isinstance(rec_out, dict):
-        rec_out.update(rec)
     return name, folder
 
 
@@ -25276,9 +25278,32 @@ def fleet_join_parked():
 
 
 def fleet_join_idle():
-    """True when the helper found no agents to adopt within AUTO_SETUP_RETRY: setup and key heal run meanwhile."""
-    at = read_json(os.path.join(STATE, FLEET_IDLE_FILE), {}).get("at")
-    return _num_ok(at) and 0 <= time.time() - at <= AUTO_SETUP_RETRY
+    """True while the helper's last pass found no agents to adopt (the mark goes once a pass finds some, or on a join):
+    setup and key heal run meanwhile."""
+    return os.path.lexists(os.path.join(STATE, FLEET_IDLE_FILE))
+
+
+def _fleet_run_path(run):
+    """XLI-715: the fleet-join helper's own one-time run mark (STATE, mode 600); never a setup or key-heal run's."""
+    return os.path.join(STATE, f"fleet-join-run-{run}.json")
+
+
+def _fleet_take_run(run):
+    """XLI-715: the session start's fleet-join run mark, taken once (it goes first): the mark, or None (no mark, an old
+    one, another user's or one open to others, or a bad shape). By hand there is no mark, so nothing is sent."""
+    if not isinstance(run, str) or not re.fullmatch(r"[0-9a-f]{32}", run):
+        return None
+    p = _fleet_run_path(run)
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return None
+    rec = _read_private_json(p) if stat_ok(st) else None
+    _drop(p)
+    if not isinstance(rec, dict) or rec.get("kind") != FLEET_JOIN_KIND or not _num_ok(rec.get("at")) \
+            or not 0 <= time.time() - rec["at"] <= SETUP_RUN_MAX_AGE:
+        return None
+    return rec if isinstance(rec.get("folder"), str) and os.path.isabs(rec["folder"]) else None
 
 
 def fleet_join_kick(inp, me):
@@ -25289,13 +25314,13 @@ def fleet_join_kick(inp, me):
     run = secrets.token_hex(16)
     try:
         ensure_dirs()
-        write_private(_setup_run_path(run), json.dumps({
-            "kind": FLEET_JOIN_KIND, "name": "fleet", "folder": folder, "at": time.time(),
+        write_private(_fleet_run_path(run), json.dumps({
+            "kind": FLEET_JOIN_KIND, "folder": folder, "at": time.time(),
             "sid": me.get("sid") if isinstance(me, dict) else None, "proc": list(proc) if proc else None}))
         spawn_detached([sys.executable, os.path.realpath(__file__), "fleet-join", "--run", run],
                        folder if os.path.isdir(folder) else HOME)
     except OSError:
-        _drop(_setup_run_path(run))
+        _drop(_fleet_run_path(run))
         log("enroll", "fleet: not joined (helper could not start)")
         return False
     log("enroll", "fleet: join started")
@@ -25337,13 +25362,9 @@ def _fleet_join_unlock(held):
 
 
 def _fleet_after_join(rec):
-    """XLI-715: the steps the in-hook join runs after a join, for the session that started the helper: the adopted old
-    agents' dead key files, and its per-process folder record (from the run mark; this_session() is never called here,
-    as the helper has no Claude Code above it)."""
-    try:
-        remove_adopted_keys()
-    except Exception:  # noqa: BLE001
-        pass
+    """XLI-715: for the session that started the helper, its per-process folder record (from the run mark;
+    this_session() is never called here, as the helper has no Claude Code above it). The adopted old agents' dead key
+    files go at the next session start (its own remove_adopted_keys step)."""
     sid, proc, folder = rec.get("sid"), rec.get("proc"), rec.get("folder")
     if isinstance(sid, str) and re.fullmatch(SID_RE, sid) and isinstance(proc, list) and len(proc) == 2 \
             and isinstance(proc[0], int) and not isinstance(proc[0], bool) and isinstance(proc[1], (int, str)) \
@@ -25376,9 +25397,8 @@ def fleet_line_take():
 def cmd_fleet_join(args):
     """Background only (XLI-715: the session start on an old sign-in with a fleet key): the fleet join, with its own
     budget, under one lock; never by hand (no run mark: nothing is sent)."""
-    rec = {}
-    got = take_setup_run(args[1], kind=FLEET_JOIN_KIND, rec_out=rec) if len(args) == 2 and args[0] == "--run" else None
-    if got is None:
+    rec = _fleet_take_run(args[1]) if len(args) == 2 and args[0] == "--run" else None
+    if rec is None:
         print(FLEET_JOIN_REFUSED_LINE, file=sys.stderr)
         return 2
     held = _fleet_join_lock()

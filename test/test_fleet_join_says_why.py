@@ -7,7 +7,7 @@
   mark of its own kind; the helper takes a lock, joins with its own budget and writes the line. A start that started
   the helper skips the setup and key-heal kicks. The person's line is shown once at the next session start.
 - An agent whose key datastash refused here (state key_refused) is never sent to adopt.
-- The Mac's state: g, spm-2 and test3 are adopted; helploom is sent and skipped as retired; dds-test, robertsenoff and
+- The Mac's state: g, spm-2 and test3 are adopted; helploom is sent and skipped as retired; dds-test, owner-handle and
   tpm-2 are in no request.
 No network; a throwaway HOME and config folder, enforced by test/harness.py.
 Run: python3 -I test/test_fleet_join_says_why.py"""
@@ -33,12 +33,12 @@ AGENTS = {  # name: (agent id, key)
     "spm-2": ("1a1a1a1a-1b1b-4c2c-8d3d-4e4e4e4e4e02", "ldgr_ag_" + "b" * 40),
     "test3": ("1a1a1a1a-1b1b-4c2c-8d3d-4e4e4e4e4e03", "ldgr_ag_" + "c" * 40),
     "dds-test": ("1a1a1a1a-1b1b-4c2c-8d3d-4e4e4e4e4e04", "ldgr_ag_" + "d" * 40),
-    "robertsenoff": ("1a1a1a1a-1b1b-4c2c-8d3d-4e4e4e4e4e05", "ldgr_ag_" + "e" * 40),
+    "owner-handle": ("1a1a1a1a-1b1b-4c2c-8d3d-4e4e4e4e4e05", "ldgr_ag_" + "e" * 40),
     "helploom": ("1a1a1a1a-1b1b-4c2c-8d3d-4e4e4e4e4e06", "ldgr_ag_" + "f" * 40),
     "tpm-2": ("1a1a1a1a-1b1b-4c2c-8d3d-4e4e4e4e4e07", "ldgr_ag_" + "h" * 40),
 }
 LIVE = ("g", "spm-2", "test3")
-REFUSED = ("dds-test", "robertsenoff")
+REFUSED = ("dds-test", "owner-handle")
 SECRETS = (tfk.FLEET_KEY, tfk.REFRESH, tfk.ACCESS, tfk.LOGIN_ANSWER, hashlib.sha256(tfk.FLEET_KEY.encode()).hexdigest()[:16])
 
 
@@ -64,7 +64,7 @@ class FleetJoinSaysWhy(t663.FleetOverOldSignIn):
             folder = os.path.join(self.root, name)
             os.makedirs(folder, exist_ok=True)
             ds.save_agent(name, aid, key, WB, folder)
-            if name == "robertsenoff":  # no folder at all
+            if name == "owner-handle":  # no folder at all
                 c = ds.read_json(ds.conf_path(name), {})
                 c["projects"] = []
                 ds.write_private(ds.conf_path(name), json.dumps(c))
