@@ -9,6 +9,8 @@ programs (python3 -I) on the made-up fixture of test/split_fixture.py, in temp f
 - bindcheck.py loads base and head and compares every name's bindings (a), globals (b), patch reach (c), holders (d)
   and final values (e): a planted copy, a one-byte change, a planted rebinding and a changed binding order are caught;
   the exec-defined claude_folder is in the inventory; what it cannot check fails closed (rc 4).
+- (e) ignores how the same source compiles in main vs alone in a part (PUSH_NULL, EXTENDED_ARG, NULL/method bits, jump
+  deltas) but still catches a one-token change; both children hash with one fixed seed (plan Amendment 1, review 3 M1).
 Exit codes: 0 ok, 1 a check failed, 3 refused, 4 cannot check. Expected values come from ops/plans/xli-750-plan.md.
 Red on the base (no tools): every test but test_fixture_sanity fails its first tool assert, outside any subTest.
 No network; the plugin script is never read (the agreement tests write its layout in a temp folder and read it only
@@ -558,6 +560,54 @@ class Bindcheck(Base):
             self.assertRc(p, 1)
             self.assertIn("bindcheck: (e) HERE: value differs", out(p))
             self.assertIn("bindcheck: (a) HERE: binding 1 of 1 changed: head main:12 assign, base main:12 assign", out(p))
+
+    def no_e_line(self, p):
+        self.assertEqual([l for l in lines_of(p) if l.startswith("bindcheck: (e)")], [], out(p))
+
+    def test_compile_context_ignored(self):
+        """Amendment 1, (e) code rule: the same source compiled in main and alone in a part (NULL/method bits,
+        PUSH_NULL, EXTENDED_ARG, jump deltas) is not a change; a one-token change still is."""
+        def sides(**kw):
+            tmp = self.tmp()
+            base, _a = make(os.path.join(tmp, "base"), **kw)
+            make(os.path.join(tmp, "head"), **kw)
+            head, _p = moved(os.path.join(tmp, "head"))
+            return base, head
+
+        base, head = sides(methods=True)
+        p = self.ok(base, head)
+        self.assertIn("1 parts", out(p))
+        self.no_e_line(p)
+        self.assertEqual(fx.area(base), (25, 61))
+        # Review 3 M1: big's `if x:` jump spans 31 dropped PUSH_NULLs; its EXTENDED_ARG is 2 in main, 1 in the part.
+        p = self.ok(*sides(longjump=True))
+        self.no_e_line(p)
+        cases = [
+            ("cwd: getcwd -> getcwdb", 32, b"    return os.getcwd()", b"    return os.getcwdb()", "cwd", 31, 55),
+            ("cwd_local: > -> <", 36, b"    return os.getcwd() if n > 0 else None",
+             b"    return os.getcwd() if n < 0 else None", "cwd_local", 34, 58),
+        ]
+        for label, n, old, new, name, at_h, at_b in cases:
+            with self.subTest(label):
+                base, head = sides(methods=True)
+                set_line(self.part(head), n, old, new)
+                p = self.bind(base, head)
+                self.assertRc(p, 1)
+                self.assertIn(f"bindcheck: (e) {name}: code differs", out(p))
+                self.assertIn(f"bindcheck: (a) {name}: binding 1 of 1 changed: head part a:{at_h} def, base main:{at_b} def",
+                              out(p))
+                self.assertIn("bindcheck: FAIL: 2 problems", out(p))
+
+    def test_hash_seed_fixed(self):
+        """Amendment 1, child loads: a set's order is the same in both children (hash seed fixed), 5 runs."""
+        base, head = self.pair()
+        order = b'ORDER = list({"alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta"})'
+        append(base, order)
+        append(head, order)
+        self.assertEqual((_split_nl(rd(base))[62], _split_nl(rd(head))[33]), (order + b"\n", order + b"\n"))
+        for _run in range(5):
+            p = self.ok(base, head)
+            self.assertNotIn("(e) ORDER", out(p))
 
 
 if __name__ == "__main__":
