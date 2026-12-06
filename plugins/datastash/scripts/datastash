@@ -128,6 +128,7 @@ Subcommands (run `datastash help`); `datastash --agent NAME COMMAND ...` runs an
                             (setup items A1 to A4 are never declined) and datastash's status, which nobody sets
   outbox-send AGENT         send the writes kept on this computer for AGENT while datastash was away (started by itself)
   waits-send AGENT          send AGENT's measured waits to its Waits tabs soon after they close (started by itself)
+  mausbot-bridge FOLDER     wake FOLDER's MausBot bot on a new message after MausBot closed it (started by itself)
   status-verify ID          the typed-answer checker: started by the plugin after the person's own typed answer, never
                             by an agent (a tool call that runs it is refused)
   COMMAND --help            any command's usage; help writes and sends nothing (words after -- are never read as help)
@@ -1807,6 +1808,344 @@ def computer_listen(inp, project, me, printer=None):
     finally:
         stop.set()
         os.close(lock)
+
+
+# ------------------------------------------------------------------ XLI-653: MausBot wakes outlast the idle close
+# MausBot (openmausbot 0.1.194) closes a bot's idle Claude Code process, and the listener inside it dies with it. A small
+# local bridge per bot (`datastash mausbot-bridge FOLDER`, started by the bot's session start, detached) waits beside it.
+# Only while the bot's process is closed (the listener lock free AND no live Claude Code process started in the folder)
+# it long-polls the folder agent's inbox as that folder agent (DDS-Folder only: no session, no beat, never the folder's
+# first call), and a real new message or hand-off starts the bot's turn through MausBot's own local API: one HTTP call,
+# loopback only, carrying only MAUSBOT_WAKE_TEXT and the bot's ids from bots.json. Pinned from the 0.1.194 package:
+# POST /api/bots/<id>/messages {text, threadId} (what its own MCP send uses); GET /api/health answers app "openmausbot";
+# a call from this computer has owner trust (MausBot's self-hosted default), so no key is read or sent. The server's
+# address: OPENMAUSBOT_URL (loopback http only, else nothing is called), else OMB_PORT, else its default ports.
+MAUSBOT_WAKE_TEXT = "You have new datastash mail. Read your inbox."
+MAUSBOT_PORTS = (8799, 18799, 28799)  # MausBot's own default ports (its MCP server's discovery list)
+MAUSBOT_TIMEOUT = 4  # seconds per call to MausBot's local API
+MAUSBOT_ID_RE = r"[A-Za-z0-9_-]{1,128}"
+BRIDGE_CMD = "mausbot-bridge"
+BRIDGE_MARK = "mausbot-bridge"  # the listener lock's session field while the bridge holds it: never a real session id
+BRIDGE_IDLE_SECONDS = 10  # how often the bridge looks again while the bot's own process runs
+
+
+def mausbot_data_dir():
+    d = os.environ.get("OMB_DATA_DIR")
+    return os.path.realpath(d) if d and os.path.isabs(d) else os.path.join(HOME, ".openmausbot")
+
+
+def mausbot_bot(folder):
+    """The MausBot bot whose working folder is `folder` (same real path): {id, name, threadId}, or None (no MausBot, no
+    such bot, the Chief bot, anything unreadable). Read only: $OMB_DATA_DIR/bots.json, else ~/.openmausbot/bots.json; a bot
+    with no cwd works in <data>/workspaces/<id> (MausBot's default)."""
+    try:
+        if not isinstance(folder, str) or not folder:
+            return None
+        want, data = os.path.realpath(folder), mausbot_data_dir()
+        with open(os.path.join(data, "bots.json"), encoding="utf-8") as f:
+            bots = json.load(f)
+        for b in bots if isinstance(bots, list) else []:
+            if not isinstance(b, dict) or b.get("chief") is True:
+                continue
+            bid = b.get("id")
+            if not (isinstance(bid, str) and re.fullmatch(MAUSBOT_ID_RE, bid)):
+                continue
+            cwd = b.get("cwd") if isinstance(b.get("cwd"), str) and os.path.isabs(b["cwd"]) else \
+                os.path.join(data, "workspaces", bid)
+            if os.path.realpath(cwd) != want:
+                continue
+            tid = b.get("threadId")
+            return {"id": bid, "name": re.sub(r"[\x00-\x1f\x7f]", "", str(b.get("name") or ""))[:100],
+                    "threadId": tid if isinstance(tid, str) and re.fullmatch(MAUSBOT_ID_RE, tid) else None}
+    except Exception:  # noqa: BLE001  anything unreadable: no bot
+        return None
+    return None
+
+
+def bridge_lock_path(s):
+    return os.path.join(STATE, f"agent-{s}.mausbot-bridge.lock")
+
+
+def _take_bridge_lock(s, bot):
+    """The one bridge per agent: an flock held for the bridge's whole life. Its record: pid, start, bot name, slug."""
+    ensure_dirs()
+    fd = os.open(bridge_lock_path(s), os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    os.ftruncate(fd, 0)
+    os.write(fd, json.dumps({"pid": os.getpid(), "start": _proc_start(os.getpid()), "bot": bot["name"],
+                             "slug": s}).encode())
+    return fd
+
+
+def mausbot_bridge_kick(here):
+    """SessionStart of a MausBot bot's folder agent: start its bridge (detached), unless one runs. True when started."""
+    try:
+        if not here or fcntl is None or folder_agent_here(here) is None or mausbot_bot(here) is None:
+            return False
+        if _lock_held(bridge_lock_path(computer_agent(here)["slug"])):
+            return False
+        env = {k: v for k, v in os.environ.items() if k != "OPENMAUSBOT_TOKEN"}
+        folder = os.path.realpath(here)
+        spawn_detached([sys.executable, os.path.realpath(__file__), BRIDGE_CMD, folder], folder, env=env)
+        return True
+    except Exception:  # noqa: BLE001  never in the session start's way
+        return False
+
+
+def _is_bridge(pid):
+    """True when pid runs this plugin's script with the mausbot-bridge subcommand."""
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            argv = [a.decode("utf-8", "replace") for a in f.read().split(b"\0") if a]
+    except OSError:
+        try:
+            out = subprocess.run(["ps", "-o", "args=", "-p", str(pid)], capture_output=True, text=True,
+                                 timeout=3).stdout
+        except (OSError, subprocess.SubprocessError):
+            return False
+        argv = out.split()
+    if BRIDGE_CMD not in argv[:-1]:
+        return False
+    me = os.path.realpath(__file__)
+    return any(os.path.realpath(a) == me or _plugin_script(a) for a in argv if "datastash" in a)
+
+
+def stop_mausbot_bridges(slugs=None):
+    """Stop the bridges of these agents (None: every bridge on this computer), found by their lock files: SIGTERM after
+    checking the lock is held and the pid, start and argv are the bridge's. The pids stopped."""
+    try:
+        names = sorted(os.listdir(STATE))
+    except OSError:
+        return []
+    stopped = []
+    for n in names:
+        m = re.fullmatch(r"agent-(.+)\.mausbot-bridge\.lock", n)
+        if not m or (slugs is not None and m.group(1) not in slugs):
+            continue
+        p = os.path.join(STATE, n)
+        info = read_json(p, {})
+        pid = info.get("pid")
+        if (isinstance(pid, int) and not isinstance(pid, bool) and pid > 1 and pid != os.getpid() and _lock_held(p)
+                and info.get("start") is not None and _proc_start(pid) == info.get("start") and _is_bridge(pid)):
+            try:
+                os.kill(pid, signal.SIGTERM)
+                stopped.append(pid)
+            except OSError:
+                pass
+    return stopped
+
+
+def _bot_process_live(fk):
+    """True when a live Claude Code process started in folder key fk (its process-start record; same pid and start)."""
+    try:
+        names = os.listdir(STATE)
+    except OSError:
+        return False
+    for n in names:
+        m = re.fullmatch(re.escape(PROCESS_STARTS) + r"(\d+)-(.+)\.json", n)
+        if not m:
+            continue
+        pid = int(m.group(1))
+        if pid <= 1 or not _alive(pid):
+            continue
+        start = _proc_start(pid)
+        if start is None or re.sub(r"[^A-Za-z0-9]", "_", str(start))[:40] != m.group(2):
+            continue  # a dead process's pid taken by another
+        rec = read_json(os.path.join(STATE, n), None)
+        folder = rec.get("folder") if isinstance(rec, dict) else None
+        if isinstance(folder, str) and os.path.isabs(folder) and folder_key(folder) == fk:
+            return True
+    return False
+
+
+def _bridge_stop_why(folder):
+    """Why the bridge ends now, or None."""
+    if not computer_cred():
+        return "no computer sign-in here any more"
+    if box_gone():
+        return "datastash was removed from this computer"
+    if is_off(folder) or main_root(folder) is not None:
+        return "the folder is off"
+    if mausbot_bot(folder) is None:
+        return "the bot is gone from MausBot"
+    return None
+
+
+def _state_workbook(s):
+    """The workbook id the agent's state file carries (the listener's own), or None: never worked out here."""
+    sig = read_json(state_path(s), {}).get("sig")
+    wid = sig[:-1] if isinstance(sig, str) and sig.endswith("|") else None
+    return wid if wid and re.fullmatch(GRANT_ID_RE, wid) else None
+
+
+class _MausNoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # never followed: nothing goes anywhere else
+        raise ValueError("redirect")
+
+
+_maus_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _MausNoRedirect())
+
+
+def mausbot_bases():
+    """The loopback base URLs to try, built here from an int port (never a configured string): [] when MausBot is set
+    to an address that is not loopback http."""
+    url = (os.environ.get("OPENMAUSBOT_URL") or "").strip()
+    if url:
+        try:
+            p = urllib.parse.urlsplit(url)
+            host, port = (p.hostname or "").lower(), p.port
+        except ValueError:
+            return []
+        if p.scheme != "http" or p.username or p.password or host not in ("127.0.0.1", "::1", "localhost") \
+                or not isinstance(port, int) or not 1 <= port <= 65535:
+            return []
+        return [f"http://[::1]:{port}" if host == "::1" else f"http://127.0.0.1:{port}"]
+    try:
+        port = int(os.environ.get("OMB_PORT") or 0)
+    except ValueError:
+        port = 0
+    ports = [port] if 1 <= port <= 65535 else list(MAUSBOT_PORTS)
+    return [f"http://127.0.0.1:{p}" for p in ports]
+
+
+def _maus_call(method, url, body=None):
+    """One call to MausBot's local API: (status, parsed JSON or None). Raises on no answer."""
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method,
+                                 headers={"Accept": "application/json", "Content-Type": "application/json"})
+    try:
+        with _maus_opener.open(req, timeout=MAUSBOT_TIMEOUT) as r:
+            status, text = r.status, r.read(65536)
+    except urllib.error.HTTPError as e:
+        status, text = e.code, b""
+        e.close()
+    try:
+        return status, json.loads(text) if text else None
+    except ValueError:
+        return status, None
+
+
+def mausbot_wake(s, bot):
+    """Start the bot's turn through MausBot's local API with the fixed line only. True on a 2xx answer."""
+    for base in mausbot_bases():
+        try:
+            st, got = _maus_call("GET", base + "/api/health")
+            if st != 200 or not isinstance(got, dict) or got.get("app") != "openmausbot":
+                continue
+            body = {"text": MAUSBOT_WAKE_TEXT}
+            if bot.get("threadId"):
+                body["threadId"] = bot["threadId"]
+            st, _got = _maus_call("POST", f"{base}/api/bots/{urllib.parse.quote(bot['id'], safe='')}/messages", body)
+            log(s, f"mausbot bridge: wake answered {int(st)}")
+            return 200 <= st < 300
+        except Exception as e:  # noqa: BLE001  logged by its type only
+            log(s, f"mausbot bridge: no answer ({type(e).__name__})")
+    return False
+
+
+def _own_sender(agent, who):
+    """True for an item the bot's own agent sent (sender_of's "agent:name", the folder's name or its label)."""
+    kind, _, name = (who or "").partition(":")
+    own = agent["name"].lower()
+    return kind == "agent" and (name == own or name.startswith(own + LABEL_JOIN.lower()))
+
+
+def cmd_mausbot_bridge(args):
+    """`datastash mausbot-bridge FOLDER` (started by the bot's session start, never by hand): wakes FOLDER's MausBot bot
+    on a real new message or hand-off while MausBot has closed its Claude Code process."""
+    folder = os.path.realpath(args[0]) if args and isinstance(args[0], str) and os.path.isabs(args[0]) else None
+    if folder is None or not os.path.isdir(folder) or fcntl is None:
+        return 0
+    bot = mausbot_bot(folder)
+    if bot is None or not computer_cred():
+        return 0
+    fk = folder_key(folder)
+    agent = computer_agent(folder)
+    s = agent["slug"]
+    own = _take_bridge_lock(s, bot)
+    if own is None:
+        return 0  # this bot's bridge runs already
+    try:
+        log(s, "mausbot bridge: start")
+        return _bridge_loop(agent, folder, fk)
+    finally:
+        os.close(own)
+
+
+def _bridge_loop(agent, folder, fk):
+    s = agent["slug"]
+    while True:
+        why = _bridge_stop_why(folder)
+        if why:
+            log(s, f"mausbot bridge: {why}; stops")
+            return 0
+        wid = _state_workbook(s)
+        if wid is None or _bot_process_live(fk):
+            _sleep(BRIDGE_IDLE_SECONDS, None)
+            continue
+        lock = _take_listener_lock(s, BRIDGE_MARK)
+        if lock is None:  # the bot's own listener runs
+            _sleep(BRIDGE_IDLE_SECONDS, None)
+            continue
+        try:
+            done = _bridge_hold(dict(agent, workbook_id=wid), folder, fk)
+        finally:
+            os.close(lock)
+        if done:
+            return 0
+        _sleep(BRIDGE_IDLE_SECONDS, None)
+
+
+def _bridge_hold(agent, folder, fk):
+    """Polls while holding the listener lock, until the bot's process shows (False) or the bridge must end (True)."""
+    s = agent["slug"]
+    backoff, tried = BACKOFF_START, 0.0
+    while True:
+        if _bridge_stop_why(folder):
+            return False  # the loop says why and ends
+        if _bot_process_live(fk) or _state_workbook(s) != agent["workbook_id"]:
+            return False  # the bot's own process runs again: it gets the lock at once
+        cur = load_state(agent).get("cursor")
+        try:
+            items, nxt, more = fetch_page(agent, FolderCall(fk), cur, COMPUTER_LISTEN_WAIT,
+                                          timeout=COMPUTER_LISTEN_WAIT + 20, beat=None)
+        except ApiError as e:
+            if e.status in (404, 410):
+                log(s, f"mausbot bridge: HTTP {e.status}; stops")
+                return True
+            log(s, f"mausbot bridge: HTTP {e.status}; waits {int(backoff)}s")
+            _sleep(backoff, None)
+            backoff = min(backoff * 2, BACKOFF_MAX)
+            continue
+        except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError) as e:
+            log(s, f"mausbot bridge: no answer ({type(e).__name__})")
+            _sleep(backoff, None)
+            backoff = min(backoff * 2, BACKOFF_MAX)
+            continue
+        backoff = BACKOFF_START
+        apply_page(agent, cur, items, nxt, more)
+        if more:
+            continue
+        st = load_state(agent)
+        ids = [i for i in st["new"] if i not in set(st["announced"]) and not _own_sender(agent, st["from"].get(i))]
+        if not ids or ab_off_until(s) is not None or is_off(folder):
+            continue
+        now = time.time()
+        if now - (st.get("last_wake") or 0) < WAKE_MIN_SECONDS or now - tried < WAKE_MIN_SECONDS:
+            continue
+        if _bot_process_live(fk):
+            return False  # checked again right before the call
+        bot = mausbot_bot(folder)
+        if bot is None:
+            return False
+        tried = now
+        if mausbot_wake(s, bot):
+            announce_ids(agent, ids, now)  # told: the bot's own turn reads its inbox
+            log(s, f"mausbot bridge: woke the bot for {len(ids)} new")
 
 
 # ------------------------------------------------------------------ http
@@ -4295,6 +4634,7 @@ def cmd_check(_args):
         if fa is not None:  # XLI-576: the folder agent's own Setup row, in the background
             setup_row_kick(computer_agent(project), project)
             dds_auto_kick(fa, project)  # XLI-635: its DDS implemented at its first session, in the background
+            mausbot_bridge_kick(project)  # XLI-653: a MausBot bot's wakes outlast MausBot closing its idle process
         return 0
     s = agent["slug"]
     if not is_person(agent):
@@ -14347,10 +14687,11 @@ def _snap_path(s):
     return os.path.join(STATE, f"status-snap-{s}.json")
 
 
-def spawn_detached(argv, cwd):
-    """Start argv on its own (new session, no terminal); the caller goes on at once."""
+def spawn_detached(argv, cwd, env=None):
+    """Start argv on its own (new session, no terminal); the caller goes on at once. env: the child's whole environment
+    (None: this process's)."""
     subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     start_new_session=True, close_fds=True)
+                     start_new_session=True, close_fds=True, env=env)
 
 
 def save_own_status(agent, here, data):
@@ -26044,6 +26385,7 @@ def _un_stop_listeners():
     for a in all_agents():
         if isinstance(a.get("slug"), str) and not is_person(a):
             _stop_listener(a["slug"])
+    stop_mausbot_bridges()  # XLI-653: every MausBot bridge, from its lock file
     return "ok"
 
 
@@ -26261,7 +26603,8 @@ def _agent_remove(rec, typed_ms):
 
 FOLDER_AGENT_LOCAL = ("{st}/agent-{s}.json", "{st}/status-sent-{s}.json", "{st}/status-written-{s}",
                       "{st}/status-out-{s}.json", "{st}/status-snap-{s}.json", "{st}/status-reminded-{s}",
-                      "{st}/dds-tab-{s}.json", "{st}/dds-{s}.json", "{st}/dds-seen-{s}.json")
+                      "{st}/dds-tab-{s}.json", "{st}/dds-{s}.json", "{st}/dds-seen-{s}.json",
+                      "{st}/agent-{s}.mausbot-bridge.lock")  # XLI-653: the bot's bridge entry (pid, start, bot, slug)
 
 
 def forget_folder_agents_here(*names):
@@ -26283,6 +26626,7 @@ def forget_folder_agents_here(*names):
         base = _fold(os.path.basename(fk or ""))
         if base and any(w == base or w.startswith(base + _fold(LABEL_JOIN)) for w in want):
             folders.add(fk)
+    stop_mausbot_bridges({computer_agent(fk)["slug"] for fk in folders})  # XLI-653: a removed bot is never woken
     for fk in sorted(folders):
         s = computer_agent(fk)["slug"]
         dest = os.path.join(spare_trash_dir(), f"{s}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}")
@@ -35904,7 +36248,7 @@ def command_table():
             "where": cmd_where, "file": cmd_file, "map-refresh": cmd_map_refresh,
             "fingerprint": cmd_fingerprint, "self-update": cmd_self_update, "version": cmd_version, "ci-report": cmd_ci_report, "eval-report": cmd_eval_report, "xlsx-test": cmd_xlsx_test,
             "time-per-card": cmd_time_per_card, "heartbeat": cmd_heartbeat, "outbox-send": cmd_outbox_send,
-            "waits-send": cmd_waits_send,
+            "waits-send": cmd_waits_send, "mausbot-bridge": cmd_mausbot_bridge,  # XLI-653
             "chat-save": cmd_chat_save, "setup-row": cmd_setup_row, "self-check": cmd_self_check, "share": cmd_share,
             "remember": cmd_remember, "skills-sync": cmd_skills_sync, "repeat": cmd_repeat, "repeats": cmd_repeat,
             "estimate": cmd_estimate, "estimates": cmd_estimate, "timer": cmd_timer, "timers": cmd_timer, "dds-update": cmd_dds_update, "dds": cmd_dds,
