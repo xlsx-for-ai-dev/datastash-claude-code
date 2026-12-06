@@ -2494,6 +2494,44 @@ class SignInHint(Base):
             os.environ.pop("CLAUDE_ENV_FILE", None)
 
 
+class StarterThreads(unittest.TestCase):
+    """XLI-748: a sign-in starter thread a test starts (Base.thread_starter) ends before that test puts the shared
+    folders back; one still alive after Base.STARTER_JOIN_SECONDS fails its test (never a write into the next test's
+    STATE). The probes are local SignInHint subclasses (never collected), run on their own TestResult."""
+
+    def run_probe(self, hold, join_seconds=None):
+        seen, before = [], set(threading.enumerate())
+
+        class Probe(SignInHint):
+            def test_probe(self):
+                self.mine = ds.STATE
+
+                def slow_start(**k):
+                    time.sleep(hold)
+                    seen.append(ds.STATE)
+                self.saved.setdefault("_start_code", ds._start_code)
+                ds._start_code = slow_start
+                self.assertTrue(ds._spawn_starter())
+        if join_seconds is not None:
+            Probe.STARTER_JOIN_SECONDS = join_seconds
+        probe, result = Probe("test_probe"), unittest.TestResult()
+        probe.run(result)
+        for t in set(threading.enumerate()) - before:
+            t.join(5)
+        return probe, result, seen
+
+    def test_a_starter_thread_ends_before_its_test_puts_the_folders_back(self):
+        probe, result, seen = self.run_probe(0.5)
+        self.assertEqual(result.errors + result.failures, [])
+        self.assertEqual(seen, [probe.mine], "the starter wrote after its test put the shared STATE back")
+
+    def test_a_starter_thread_still_alive_fails_its_test(self):
+        probe, result, _ = self.run_probe(2, join_seconds=0.3)
+        bad = [text for _, text in result.errors + result.failures]
+        self.assertTrue(bad, "a starter still running after the join time passed silently")
+        self.assertIn("starter", "\n".join(bad).lower())
+
+
 class Login(Base):
     """XLI-278: datastash login (device flow), the keychain or a mode-600 file, datastash token --header, logout."""
 

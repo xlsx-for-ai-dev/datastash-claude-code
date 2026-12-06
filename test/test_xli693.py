@@ -73,6 +73,41 @@ class StartWatch(unittest.TestCase):
                              capture_output=True, text=True, timeout=10).stdout
         self.assertIn("off", opt)
 
+    def blank_status_tmux(self, times):
+        """XLI-748: a fake tmux first on PATH: the first `times` display-messages that ask for #{pane_dead_status} get
+        it blanked wherever it sits in the format (as tmux gives it between the pane's death and the CLI's reaping)."""
+        b = os.path.join(self.top, "bin")
+        os.makedirs(b)
+        with open(os.path.join(b, "tmux"), "w") as f:
+            f.write(f"""#!/usr/bin/env bash
+a=("$@")
+if [[ "$1" == display-message && "$*" == *'#{{pane_dead_status}}'* ]]; then
+  n=$(cat "{self.top}/blanked" 2>/dev/null || echo 0)
+  if (( n < {times} )); then
+    echo $((n + 1)) > "{self.top}/blanked"
+    for i in "${{!a[@]}}"; do a[$i]="${{a[$i]//'#{{pane_dead_status}}'/}}"; done
+  fi
+fi
+exec "{shutil.which('tmux')}" "${{a[@]}}"
+""")
+        os.chmod(os.path.join(b, "tmux"), 0o700)
+        self.env["PATH"] = b + os.pathsep + self.env["PATH"]
+
+    def test_exit_status_read_after_tmux_reaps_the_cli(self):
+        self.blank_status_tmux(3)
+        out, rec, took = self.run_start(self.fake_cli('echo "fatal: could not start" >&2; exit 3'), 20)
+        self.assertIn("CLI did not start: exit 3\n", out)
+        self.assertIn("rc=1", out)
+        self.assertLess(took, 15)
+        self.assertTrue(open(rec + ".report").read().startswith("CLI did not start: exit 3\n"))
+
+    def test_no_exit_status_from_tmux_is_said(self):
+        self.blank_status_tmux(10 ** 6)
+        out, rec, took = self.run_start(self.fake_cli("exit 3"), 20)
+        self.assertIn("CLI did not start: exit unknown (tmux gave no status)\n", out)
+        self.assertIn("rc=1", out)
+        self.assertLess(took, 15)
+
 
 class Wiring(unittest.TestCase):
     def test_e2e_uninstall_start_uses_the_watch(self):
@@ -83,6 +118,39 @@ class Wiring(unittest.TestCase):
         self.assertIn('fail "$id: session $N did not start"', body)  # the check still fails, same name
         self.assertNotIn("tmux new-session", body)
         self.assertIn('e2e_start_watch.sh"', src)
+
+    def step_F(self, cli):
+        """XLI-748: step F of e2e-uninstall.sh on stubs and a fake claude (no network, no account): its output."""
+        src = open(os.path.join(HERE, "e2e-uninstall.sh")).read()
+        body = re.search(r"\nstep_F\(\) \{.*?\n\}\n", src, re.S).group(0)
+        top = tempfile.mkdtemp(prefix="x748-")
+        self.addCleanup(shutil.rmtree, top, True)
+        fake = os.path.join(top, "claude")
+        with open(fake, "w") as f:
+            f.write("#!/usr/bin/env bash\n" + cli + "\n")
+        os.chmod(fake, 0o700)
+        stubs = (f'set -uo pipefail; say() {{ echo "$*"; }}; pass() {{ say "PASS $*"; }}; fail() {{ say "FAIL $*"; }}; '
+                 f'installed() {{ :; }}; start() {{ return 1; }}; hold_self_update() {{ :; }}; '
+                 f'H_X="{top}/home"; TARGET_VERSION=9.9.9; TARGET_CATALOG="{top}/catalog"; FROM=local; ACCOUNT=e2e; '
+                 f'CLAUDE_BIN="{fake}"; WORK="{top}"; FOLDER=f\n')
+        return subprocess.run(["bash", "-c", stubs + body + "step_F; echo rc=$?"], capture_output=True, text=True,
+                              timeout=60).stdout
+
+    def test_step_F_says_why_the_install_failed(self):
+        out = self.step_F('[[ "$2" == marketplace ]] && exit 0\n'
+                          'echo "error: could not fetch the plugin source" >&2; exit 1')
+        line = next((x for x in out.splitlines() if x.startswith("FAIL F:")), "")
+        self.assertIn("exit 1", line, out)
+        self.assertIn("could not fetch the plugin source", line, out)
+
+    def test_step_F_says_why_the_marketplace_add_failed(self):
+        out = self.step_F('[[ "$2" == marketplace ]] && { echo "marketplace add failed" >&2; exit 2; }\n'
+                          'echo "error: could not fetch the plugin source" >&2; exit 1')
+        lines = out.splitlines()
+        why = [i for i, x in enumerate(lines) if "marketplace add failed" in x]
+        self.assertTrue(why, "the marketplace add's reason is not said:\n" + out)
+        self.assertIn("exit 2", lines[why[0]], out)
+        self.assertTrue(any(x.startswith("FAIL F:") for x in lines[why[0]:]), out)
 
 
 if __name__ == "__main__":
