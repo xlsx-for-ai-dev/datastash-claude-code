@@ -20,7 +20,7 @@
 #   D  computer A, a FRESH session (the sign-in from C reused; no new code):
 #      no Authenticate / sign-in / /mcp line; the connector is loaded (its /mcp row is only looked at);
 #      D-tab: the agent writes one row to a new tab (per-run name) with the connector tools only and reads it back,
-#      with no clean-sessions refusal and no ask to reset or rename; the session transcripts show a connector tool
+#      with no ask to reset or rename; the session transcripts show a connector tool
 #      (mcp__plugin_datastash_datastash__*) named the tab and no Bash or file tool did; the server has the row (read
 #      back by the datastash command). This is where 1.0.56 fails (XLI-472: tab write refused) and 1.0.59+ passes.
 #      D-first (XLI-556): that fresh session's first connector call answers as the folder agent, never agent_id_needed.
@@ -49,7 +49,7 @@
 #      sign-in, the plugin; no uninstall run started). The uninstall's yes is NEVER typed on the shared account (it
 #      deletes the whole account); test/e2e-uninstall.sh does it on its own throwaway account.
 #   T  (XLI-545) in R's session: every typed command as dds X and as datastash X that only reads (functions, computers,
-#      fleet-key list, allow watcher --list) shows the same result line in both forms and no refusal. R-dds: "dds
+#      fleet-key list) shows the same result line in both forms and no refusal. R-dds: "dds
 #      uninstall" shows the same question as "/datastash:uninstall" and a typed "no" deletes nothing. Z types "dds remove"
 #      and "datastash remove" by turns. Every other command in both forms: offline, test/test_command_table.py.
 #   Z  cleanup, pass or fail: this run's agents ("<FOLDER>", "<FOLDER>-2", "keep-<run>", "notes-<run>", and their
@@ -606,7 +606,6 @@ step_D() {
   if [[ "$(head -n 1 <<<"$fc")" =~ ^[a-z_]+\ ok ]] && ! grep -q "^later agent_id_needed" <<<"$fc"; then
     pass "D-first: the fresh session's first connector call answered as the folder agent (no agent_id_needed)"
   else fail "D-first: the fresh session's connector calls: $(tr '\n' ' ' <<<"$fc" | cut -c1-300)"; fi
-  if pane | grep -qiE "Clean sessions is on|hand this to a subagent"; then fail "D-tab: clean sessions refused a main-session call"; else pass "D-tab: no clean-sessions refusal"; fi
   if pane | grep -iE "reset the agent|different agent name|another name|tied to another session|new name" | grep -vF "Using only" | grep -q .; then
     fail "D-tab: the agent asked the person to reset or rename"; pane | grep -iE "reset|another name|different agent name|tied to another" | grep -vF "Using only" | head -n 4 | sed 's/^/    | /'
   else pass "D-tab: the agent never asked the person to reset or rename"; fi
@@ -825,13 +824,12 @@ step_R() {  # the owner's install, remove, reinstall gate on computer A (the sha
 # read (safe on the shared test account), each in both forms, each answer must show the same marker line and no refusal;
 # "dds uninstall" is R-dds, "dds remove NAME" and "datastash remove NAME" are both typed in Z. Every other command in
 # both forms: offline, test/test_command_table.py (the one command table). A command datastash answers by BLOCKING the
-# prompt (UserPromptSubmit, e.g. "allow watcher --list") never puts the typed line on screen, so after_typed finds
+# prompt (UserPromptSubmit) never puts the typed line on screen, so after_typed finds
 # nothing: for those the answer compared is the whole text of the new "operation blocked by hook" box (blocked_answer),
 # word for word in both forms; the others are read after the typed line, as before.
 T_COMMANDS=("functions|Seeing your agents|Everything in that list is already turned on"
             "computers|Computers:"
-            "fleet-key list|Fleet keys:|No fleet keys yet"
-            "allow watcher --list|[Ww]atcher")
+            "fleet-key list|Fleet keys:|No fleet keys yet")
 BLOCKED="operation blocked by hook"
 blocked_answer() {  # the text of the last "blocked by hook" box on screen (the answer of a line datastash answered by
   # blocking the prompt), its lines joined by one space: from the line after the box's title to the next box or rule

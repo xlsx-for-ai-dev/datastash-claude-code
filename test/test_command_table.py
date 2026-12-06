@@ -59,8 +59,8 @@ class EveryCommandInBothForms(unittest.TestCase):
     def test_the_commands_list_is_all_in_the_table(self):
         """The typed lines of the 12-01 commands list (hook-matched ones) are all rows."""
         kinds = {k for _d, _l, k in ds.TYPED_COMMANDS}
-        for k in ("install", "uninstall", "sync", "sync_email", "sync_code", "remove", "main", "watcher_allow",
-                  "watcher_disallow", "fleet_create", "fleet_list", "fleet_revoke", "computers", "computer_remove",
+        for k in ("install", "uninstall", "sync", "sync_email", "sync_code", "remove", "main",
+                  "fleet_create", "fleet_list", "fleet_revoke", "computers", "computer_remove",
                   "cli_off", "tpc_off", "logout", "functions", "self_update_on", "self_update_off", "keep", "here_off",
                   "leave", "back_on", "add_ds", "dds_stats", "dds_update", "dds_deliver", ds.IMPLEMENT_KIND,
                   "dds_ab_off", "dds_ab_on", "estimates_on", "estimates_off", "estimate_cards", "estimate_recalc"):
@@ -142,7 +142,7 @@ class TeachesTheDdsForm(unittest.TestCase):
             src = f.read()
         self.assertEqual(TEACHES_DATASTASH.findall(src), [])
         for line in (ds.SYNC_TYPE_LINE, ds.FUNCTIONS_AGAIN_LINE, ds.MAIN_READY, ds.UNINSTALL_QUESTION, ds.REMOVE_USAGE_LINE,
-                     ds.FLEET_USAGE_LINE, ds.COMPUTER_USAGE_LINE, ds.WATCHER_BAD, ds.TPC_ON_LINE, ds.AB_OFF_DONE,
+                     ds.FLEET_USAGE_LINE, ds.COMPUTER_USAGE_LINE, ds.TPC_ON_LINE, ds.AB_OFF_DONE,
                      ds.SYNC_NOT_TYPED_LINE, ds.IMPLEMENT_NOT_TYPED_LINE, ds.HEAL_AGAIN_STEPS):
             with self.subTest(line=line[:40]):
                 self.assertNotRegex(line, r"\*\*datastash |'datastash |\"datastash ")

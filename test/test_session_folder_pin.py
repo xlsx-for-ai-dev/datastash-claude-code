@@ -496,8 +496,7 @@ class Lookups(Pin):
         with open(ds.__file__, encoding="utf-8") as f:
             tree = ast.parse(f.read())
         allowed = {"session_here", "_named_folder", "note_session_start", "on_session", "helper_computer_headers",
-                   "off_here", "private_here", "private_helper_header", "_ds_inside", "clean_own_skill",
-                   "clean_refusal_record"}
+                   "off_here", "private_here", "private_helper_header", "_ds_inside"}
         reads = sorted({n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
                         for c in ast.walk(n) if isinstance(c, ast.Constant) and c.value == "CLAUDE_PROJECT_DIR"})
         self.assertEqual([r for r in reads if r not in allowed], [])

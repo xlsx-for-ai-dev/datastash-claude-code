@@ -8,7 +8,6 @@
   (after `timer` or the subcommand). A prompt holding help, -h or --help sets the timer; a late help flag fails.
 - Bad arguments die with the usage line and send nothing.
 - With datastash unreachable, a set is kept in the outbox (with its retry key) and sent later.
-- A clean session lets `datastash timer ...` run in the main session (the agent's own timers, like api POST timers).
 No network, no key; under test/harness.py.
 Run: python3 -I test/test_timer.py"""
 import io
@@ -301,13 +300,6 @@ class HelpAndRefusals(MovedOnComputer, TimerBase):
         self.assertNotEqual(code, 0)
         self.assertIn("no agent workbook is linked", err)
         self.assertEqual(self.calls, [])
-
-    def test_clean_sessions_allow_it(self):
-        for cmd in ("datastash timer set 06:00 --repeat daily -- 'read the inbox'", "datastash timer list",
-                    f"datastash timer delete {TID}", "datastash --agent builder timer list"):
-            self.assertTrue(ds.clean_coord_ok(cmd), cmd)
-        for cmd in ("datastash timer", "datastash timer set 06:00 -- $(id)", "printf '%s' 'x' | datastash timer list"):
-            self.assertFalse(ds.clean_coord_ok(cmd), cmd)
 
 
 if __name__ == "__main__":

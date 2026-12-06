@@ -142,11 +142,6 @@ PY
   say "== $c"
   local req="ls $h/.config/datastash/state/email-code-*.json >/dev/null 2>&1" login="[[ -e $h/.config/datastash/login.email.json ]]"
   if [[ "$c" == busy ]]; then
-    # the long command runs in this session's own turn (with clean sessions on, the session would hand it to a subagent,
-    # which the model may start in the background): the person's typed "turn off clean sessions" first
-    type_line "turn off clean sessions"
-    wait_until 'pane | grep -qF "Clean sessions is off"' 120 >/dev/null || { fail "$c: clean sessions not turned off"; show_tail; return; }
-    wait_until '! pane | grep -qE "esc to interrupt"' 60 >/dev/null; sleep 2
     busy 1 || { fail "$c: the long command did not start"; show_tail; return; }
   fi
   type_line "datastash sync $EMAIL"

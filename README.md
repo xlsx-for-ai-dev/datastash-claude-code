@@ -163,24 +163,6 @@ save them from a file in batches with the connector's `ledger_rows_upsert` (up t
 For one session only, without installing, from a clone of this repository:
 `claude --plugin-dir ./datastash-claude-code/plugins/datastash`.
 
-## Clean sessions (off)
-
-Clean sessions is off unless you turn it on: type **turn on clean sessions**. It is not ready for general use yet.
-
-- Off (the default): nothing is refused and no agent is told to use subagents.
-- On: the main session does not run shell commands or edit files; a subagent does. Subagents are never refused, and
-  neither are the `datastash` commands you or an agent run by hand (help, doctor, where, status-set and the like; never
-  the plugin's hook entry points), short read-only lookups or a watcher you allowed (**datastash allow watcher PATH**).
-- **no code in sessions** also keeps code out of the main session.
-- To turn it off: type **turn off clean sessions**.
-- Only your own typed line turns it on or off: datastash checks that Claude Code marked the line as typed by you (a
-  line typed while a tool call runs counts too), then confirms the change with its own line. A line sent any other way
-  (`claude -p`, an agent) changes nothing. A choice saved before 1.0.57 counts as off; datastash says so once.
-- The first refusal in a session shows you one line saying clean sessions stopped it and how to turn it off.
-- Each refusal is logged on this computer only, in the plugin's state folder (`clean-refusals.jsonl`): the time, the
-  folder name, main or subagent, the tool, the kind of action, the program name (or "other" when the first word does
-  not read as a plain program name) and which choice was on. Never the command text, a path or file contents. `datastash doctor` shows the last 24 hours.
-
 ## Project map (plugin 0.7.0)
 
 Agents spend many commands searching code. For each folder linked to an agent that is a git project, the listener keeps
@@ -637,7 +619,7 @@ Who the main session is:
 - Only the person turns a session into main: the prompt hook records the person's typed phrase for that session, and
   the switch needs this computer's datastash login, which only the person approves in their browser. datastash gives
   no main or watch code to any connector call.
-- Only a clean session becomes main: one that never touched datastash as an agent. The first agent action in a session
+- Only a fresh session becomes main: one that never touched datastash as an agent. The first agent action in a session
   (an agent identity at session start or in its listener, `DATASTASH_AGENT`, an agent key or inbox use, an agent
   fetched, linked or named, or any tool call that could carry datastash content, seen by a hook on every tool call:
   an MCP server named datastash in any case or whose configured URL is on getdatastash.com, a shell command that runs
@@ -645,7 +627,7 @@ Who the main session is:
   anything the hook can't tell, such as a connector it finds in no MCP config) records that session id
   and its Claude Code process as an agent, and main is refused for it from then on, by that record: replaying the typed
   phrase through the plugin's own `prompt` command changes nothing. A session started from such a session is refused
-  too. Inbox text is the only way datastash text reaches an AI, and it never reaches a clean session. Running
+  too. Inbox text is the only way datastash text reaches an AI, and it never reaches a fresh session. Running
   `datastash login` is not an agent action. So type "datastash main" first thing in a new session, in a folder no agent
   works in.
 - Every live main session wakes: each has its own listener and cursor.
@@ -710,8 +692,8 @@ signing the computer in (`datastash login`), and "datastash main". Detailed how-
 ## What is stored where
 
 All in `~/.config/datastash/` (folder mode 700, files mode 600). The model never reads this folder (plugin 1.0.4,
-XLI-399): the PreToolUse hook refuses, in every session (the main session and every subagent, clean sessions on or
-off), any tool call (Read, Write, Edit, Grep, Glob, Bash, Monitor, another MCP server's tools, an unknown tool) that
+XLI-399): the PreToolUse hook refuses, in every session (the main session and every subagent), any tool
+call (Read, Write, Edit, Grep, Glob, Bash, Monitor, another MCP server's tools, an unknown tool) that
 names the folder or anything in it, the main folder's `.datastash-main`, or a keychain read of the `datastash` items,
 whatever form the path takes: absolute, relative to the session's folder or a `cd`, `~`, `$HOME` or
 `$XDG_CONFIG_HOME`, a glob or brace, a symlink, any letter case, or a path split into quoted pieces. In the file tools
@@ -1041,7 +1023,7 @@ An agent can send datastash a capability request, an error report or anything el
 - `python3 -I test/test_release.py`: fails when the plugin's files change and `plugin.json`'s version does not (Claude
   Code pins a plugin to its set version); `test/plugin-release.json` records each version's fingerprint.
   Main in any session: main in an agent-linked folder for that session only, another session in that folder staying
-  the agent, an agent session refused, session id spoofing, and self-registration names. Clean sessions only: the
+  the agent, an agent session refused, session id spoofing, and self-registration names. Fresh sessions only: the
   review's attack replayed (an agent session fakes the typed phrase with the `prompt` command, with its own or a forged
   session id, with a main key on the machine), each first agent action recording the session, and `datastash login` never recording it.
 - `python3 -I test/test_status.py`: the agent status offline, under the same enforced harness (`test/harness.py`: a
@@ -1094,16 +1076,13 @@ An agent can send datastash a capability request, an error report or anything el
   reads, the folder named alone, folders above it searched in the file tools (a Grep or Glob there or with no path)
   but not in Bash or Monitor (repo work after a `cd` from a home-folder session: git add/commit, `grep -rn`,
   `find -exec`, `xargs`, `tar`), chained `cd`s, the plugin's script loaded to call its key readers, a file written
-  with a script that reads the folder, in the main session and a subagent with clean sessions off and on, never showing
+  with a script that reads the folder, in the main session and a subagent, never showing
   a key; ordinary project work, the listener logs, the datastash command and connector, and the plugin's own key reads
   still work. 1.0.9: the same refusal for the engine login's folder (`~/.xlsx-for-ai`, all of it) in every path form; a
   bare `*` in the home folder is not a read of it unless dotglob is on.
-- `python3 -I test/test_clean.py`: clean sessions (plugin 0.8.0; enforced in 1.0.3, XLI-396): the two choices and their
-  phrases, the session-start rules, and the refusal: deny by default (Monitor, PowerShell, an unknown tool and an MCP
-  write refused; the allowed tools and the datastash connector's reads still run; a glob or brace refused), the main
-  session's Edit, Write, MultiEdit and NotebookEdit and its writing Bash (redirects, pipes, chains, substitutions, background runs, anything off the list) refused with the one
-  line, read-only lookups and the `datastash` reads let through (bypass tricks such as `ls x#;touch F` tried in a real bash, never running), datastash writes and abbreviated long options refused, no code in sessions refusing the lookups that show
-  code, subagents never refused, and "turn off clean sessions" ending it all.
+- `python3 -I test/test_no_clean_sessions.py`: XLI-701, the old main-session setting removed: an old saved choice
+  refuses nothing, its typed phrases change nothing, its local state is dropped once with every other setting kept,
+  and the typed settings' checker and the status line's own allow are unchanged.
 - `python3 -I test/test_ci_report.py`: `datastash ci-report` (plugin 0.9.11): a canary in a failure's message, text,
   stdout and stderr never sent or printed, only allow-listed fields; a DOCTYPE, billion laughs and an outside entity
   refused; rows folded; flaky in either order (also across legs that ran different tests), at once (counted once), in a

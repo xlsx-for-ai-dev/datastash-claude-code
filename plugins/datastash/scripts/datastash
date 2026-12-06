@@ -43,9 +43,6 @@ Subcommands (run `datastash help`); `datastash --agent NAME COMMAND ...` runs an
                             XLI-433: wake this folder's agent later with PROMPT (an inbox alert), with no connector:
                             WHEN is 06:00, 2026-12-02T06:00, a time with its zone, or 90m / 2h / 1d; --tz defaults to
                             DATASTASH_TZ, else this computer's zone. `timer --help` says more and writes nothing
-  allow watcher --list      the person's allowed watchers (XLI-437): each runs only in the background in their main
-                            session while clean sessions is on; only the person's own typed "datastash allow watcher
-                            PATH [ARGS]" adds one and "datastash disallow watcher PATH" removes one
   repeat[s] [list|add|show|answer|part|remove] ...
                             XLI-413: the person's repeat questions, ONE list for the whole account, shared by every
                             agent: `repeats` lists them (--for AGENT: only that agent's parts), `repeat add QUESTION
@@ -270,7 +267,7 @@ MAIN_KEY_RE = r"ldgr_pm_[A-Za-z0-9_\-]+"
 PERSON_FILTER_PATH = "/api/v1/person/filter"
 PERSON_WORKBOOKS_PATH = "/api/v1/person/agent-workbooks"
 MAIN_PICKUP_RE = r"dsmk_[A-Za-z0-9_\-]{6,200}"
-# The one connector call a clean session makes on its way to main (the plugin's own connector, exactly this input).
+# The one connector call a fresh session makes on its way to main (the plugin's own connector, exactly this input).
 MAIN_CODE_TOOL = "mcp__plugin_datastash_datastash__ledger_person_watch"
 MAIN_CODE_INPUT = {"action": "main"}
 MAIN_CODE_KEYS = {"main_pickup_code", "expires_at", "note"}
@@ -2033,7 +2030,7 @@ def is_main_session(me):
 
 def mark_agent_use(me, why):
     """Record that this session touched datastash as an agent: it can never become the person's main session (PM ruling
-    11-19: only a clean session becomes main). The first agent action records it: an agent identity (the session-start
+    11-19: only a fresh session becomes main). The first agent action records it: an agent identity (the session-start
     check or listener for an agent), an agent key used, an inbox read, an agent fetched, linked or named, or a call to the
     datastash connector (PreToolUse hook). Kept for the session's process and its id; never removed while it lives."""
     if me is None or is_main_session(me):
@@ -4031,8 +4028,8 @@ def cmd_check(_args):
         upd = updated_line()
     except Exception:  # noqa: BLE001
         upd = None
-    try:  # XLI-477: once per computer, a pre-1.0.57 clean sessions choice that is now off
-        upd = " ".join(x for x in (upd, clean_legacy_line()) if x) or None
+    try:  # XLI-701: the removed setting's old local state goes, quietly (no line to the person)
+        drop_retired_state()
     except Exception:  # noqa: BLE001
         pass
     try:  # XLI-500: once, which project folder's settings file changed when its extra datastash copy was removed
@@ -4181,9 +4178,9 @@ def cmd_check(_args):
         fb = only_agent()  # XLI-374: the one agent with no folder of its own
         if fb is not None:
             agent = dict(fb, via="only-agent")
-    try:  # XLI-386: the clean sessions rules, only for the person's choices that are on; never in their main session
+    try:  # the timers rule, never in the person's main session
         if not (agent is not None and is_person(agent)) and main_root(project) is None and not is_main_session(me):
-            rules = " ".join(r for r in (clean_session_text(), timers_rule()) if r)
+            rules = " ".join(r for r in (timers_rule(),) if r)
             tail = " " + rules if rules else ""
     except Exception:
         tail = ""
@@ -7933,11 +7930,6 @@ def cmd_doctor(_args):
         rules = []
     for b in rules:
         print("problem: " + b["text"])
-    try:  # XLI-477: clean sessions refusals in the last 24 hours (nothing when none)
-        for i, line in enumerate(clean_doctor_lines()):
-            print(("note: " if i == 0 else "") + line)
-    except Exception:  # noqa: BLE001
-        pass
     try:  # XLI-508: the setup state in codes (kept here; it goes with this agent's own status)
         print(setup_doctor_line(setup_state_kick(project, me=me, findings=[f for f in found if isinstance(f, dict)])))
     except Exception:  # noqa: BLE001
@@ -7977,9 +7969,9 @@ SETUP_CODES = {
     "S46": "connector needs-auth mark while signed in", "S47": "hand-added duplicate connector",
     "S48": "deferred tools read as not connected", "S49": "connector only in the next session", "S50": "connector-only features",
     "S51": "desktop Code tab typed check", "S52": "picker rewrites the install command", "S53": "Claude app connector place",
-    "S54": "clean sessions on by default", "S55": "clean sessions vs the harness watcher", "S56": "clean sessions hides typed prompts",
+    "S54": "retired setting", "S55": "retired setting", "S56": "retired setting",  # XLI-701: codes stay reserved
     "S57": "agent nudges shown to the person", "S58": "status reminder buried the sign-in lines", "S59": "key-folder guard refusals",
-    "S60": "CLI hygiene", "S61": "watcher allow lost after pinning", "S62": "onboarding missing", "S63": "email install skipped onboarding",
+    "S60": "CLI hygiene", "S61": "retired setting", "S62": "onboarding missing", "S63": "email install skipped onboarding",
     "S64": "uninstall gave no result", "S65": "no agent here after Done", "S66": "setup-change notice repeats",
     "S67": "doctor disagreed with the session", "S68": "moved agent not woken by its earlier inbox",
     "S69": "release gate tested the old sign-in", "S70": "subagent stuck loading tools",
@@ -8146,7 +8138,7 @@ def setup_state(project, me=None, inp=None, agent=None, deep=False, findings=Non
     except Exception:  # noqa: BLE001
         pass
     prev = read_json(_setup_path(s), {}) if s else read_json(_setup_path(), {})
-    shape = {"signin": _setup_word(mode), "update": _setup_word(update), "clean": "on" if clean_on() else "off",
+    shape = {"signin": _setup_word(mode), "update": _setup_word(update),
              "copies": copies if isinstance(copies, int) else -1}
     return {"v": SETUP_STATE_V, "stage": stage, "codes": sorted(codes), "plugin": PLUGIN_VERSION or "unknown",
             "cc": _cc_version(inp, prev if isinstance(prev, dict) else None) or "unknown", "os": _os_word(),
@@ -8180,7 +8172,7 @@ def setup_for_status(s):
             "codes": codes, "plugin": _setup_word(st.get("plugin")), "cc": _setup_word(st.get("cc")),
             "os": _setup_word(st.get("os")),
             "shape": {k: (shape.get(k) if k == "copies" and isinstance(shape.get(k), int) and not isinstance(shape.get(k), bool)
-                          else _setup_word(shape.get(k))) for k in ("signin", "update", "clean", "copies")},
+                          else _setup_word(shape.get(k))) for k in ("signin", "update", "copies")},
             "at": st.get("at") if _num_ok(st.get("at")) else 0}
 
 
@@ -9434,7 +9426,7 @@ def cmd_auto_name(args):
 # WebFetch to getdatastash.com. Default-deny: when it can't tell (unreadable input, an MCP server it can't find in any
 # config, such as a claude.ai connector), it records the session as an agent.
 DATASTASH_HOST = "getdatastash.com"
-# The person's own switch-on steps, run in a clean session before it is main: only these exact one-command forms.
+# The person's own switch-on steps, run in a fresh session before it is main: only these exact one-command forms.
 _DS_CMD = r"(?:python3\s+)?(?:\"\$\{CLAUDE_PLUGIN_ROOT\}/(?:bin|scripts)/datastash\"|['\"]?[^\s'\";&|`$()<>{}]*datastash['\"]?)"
 MAIN_STEP_RE = re.compile(r"\s*(?:printf\s+'%s\\n'\s+'dsmk_[A-Za-z0-9_\-]{6,200}'\s*\|\s*" + _DS_CMD + r"\s+main\s+--key\s+-"
                           r"|" + _DS_CMD + r"\s+main(?:\s+--on|\s+--workbook\s+[0-9a-fA-F\-]{36})?"
@@ -9534,7 +9526,7 @@ def is_main_code_input(ti):
 
 
 def is_main_code_call(inp):
-    """True for the one connector call a clean session makes on its way to main: the plugin's own connector's
+    """True for the one connector call a fresh session makes on its way to main: the plugin's own connector's
     ledger_person_watch with exactly {"action": "main"}, in a session where the person typed "datastash main" and that
     never acted as an agent; after the call (PostToolUse), only when its answer carries nothing but the code."""
     if inp.get("tool_name") != MAIN_CODE_TOOL or not is_main_code_input(inp.get("tool_input")):
@@ -10311,20 +10303,6 @@ def cmd_agent_tool(_args):
         print(json.dumps(tdeny), flush=True)
         return _agent_tool(inp)
     try:
-        cdeny = clean_block(inp)  # XLI-396: clean sessions enforces subagents (the main session's writes are refused)
-    except Exception:  # noqa: BLE001  review 2: can't tell in the main session's PreToolUse: refused (fails closed),
-        # XLI-477: only while clean sessions is on
-        cdeny = CLEAN_DENY if (isinstance(inp, dict) and inp.get("hook_event_name") == "PreToolUse"
-                               and not inp.get("agent_id") and inp.get("tool_name") not in CLEAN_ALLOWED_TOOLS
-                               and clean_on()) else None
-    if cdeny is not None and isinstance(inp, dict) and inp.get("agent_id"):
-        clean_refusal_record(inp, cdeny, bug=True)  # XLI-477: a subagent is never refused; a bug if it ever comes here
-        cdeny = None
-    if cdeny is not None:
-        cdeny = clean_refusal_record(inp, cdeny)  # XLI-477: the refusal log, and the person's line once per session
-        print(json.dumps(cdeny), flush=True)
-        return 0  # the call never runs, so it carries nothing to record
-    try:
         cmd_out = command_tool(inp)  # XLI-390 P1: install and uninstall calls, collect, install notes
     except (Exception, SystemExit):  # fail closed: a note call goes out only with the plugin's own input
         is_note = str(inp.get("tool_name") or "").endswith("__ledger_agents_note")
@@ -10648,11 +10626,8 @@ def typed_step_phrase(prompt):
         if any(r.fullmatch(p) for r in (INSTALL_RE, UNINSTALL_RE, SYNC_EMAIL_RE, SYNC_CODE_RE, FLEET_PROMPT_RE,
                                          COMPUTERS_PROMPT_RE, REMOVE_PROMPT_RE)):
             return True
-        if (is_main_phrase(p) or clean_phrase(p) or standing_phrase(p) or timers_phrase(p) or self_update_phrase(p)
+        if (is_main_phrase(p) or standing_phrase(p) or timers_phrase(p) or self_update_phrase(p)
                 or keep_phrase(p) or ab_kind(p) or est_onoff_kind(p) or est_recalc_kind(p) or cli_step_phrase(p)):
-            return True
-        w = _WATCHER_PHRASE.fullmatch(p)
-        if w and w.group(2).strip() != "--list":
             return True
         if onboard_phrase(p) in ("sync", "chats", "chats_off", "dds_deliver", IMPLEMENT_KIND):
             return True
@@ -10822,8 +10797,7 @@ def _prompt_hook(_args):
     if not is_main_phrase(prompt):
         try:
             ctx = (who_prompt_context(inp)  # 1.0.21 (card 8e): "who are you", from the Setup tab, shown by the plugin
-                   or clean_prompt_context(inp) or standing_prompt_context(inp)  # XLI-386: the clean sessions phrases first
-                   or watcher_prompt_context(inp)  # XLI-437: "datastash allow watcher PATH" and its list and removal
+                   or standing_prompt_context(inp)
                    or timers_prompt_context(inp)  # 1.0.18: "turn off timers" / "turn on timers"
                    or ab_prompt_context(inp)  # XLI-501: "datastash dds off for a day" / "datastash dds on"
                    or self_update_prompt_context(inp) or onboard_prompt_context(inp)
@@ -12130,7 +12104,23 @@ def keep_state():
     return None
 
 
-KEPT_KEYS = ("all", "server", "clean", "clean_choices", "sync")  # the per-person keys every consent write keeps (XLI-386, XLI-477)
+KEPT_KEYS = ("all", "server", "sync")  # the per-person keys every consent write keeps
+# XLI-701 (owner 12-05): the removed main-session setting's two consent keys and its three local files, dropped once
+# at a session start with no line to the person. Every other key stays as it was.
+RETIRED_CONSENT_KEYS = ("clean", "clean_choices")
+RETIRED_FILES = (os.path.join(CONF, "clean-watchers.json"), os.path.join(STATE, "clean-refusals.jsonl"),
+                 os.path.join(STATE, "clean-legacy-told"))
+
+
+def drop_retired_state():
+    """XLI-701: drop the removed setting's local state (RETIRED_CONSENT_KEYS, RETIRED_FILES). The consent file is
+    written only when it holds one of those keys; nothing is said."""
+    c = read_json(CONSENT_PATH, None)
+    if isinstance(c, dict) and any(k in c for k in RETIRED_CONSENT_KEYS):
+        write_private(CONSENT_PATH, json.dumps({k: v for k, v in c.items() if k not in RETIRED_CONSENT_KEYS}))
+    for p in RETIRED_FILES:
+        if os.path.lexists(p):
+            _drop(p)
 
 
 def record_keep_all(keep, how):
@@ -12563,202 +12553,15 @@ def install_update_lines():
     return out
 
 
-# --- XLI-386: Clean sessions, two of the person's own choices for all their agents on this computer (owner 11-22: "it's
-# a personal thing"; each is chosen by itself). Kept in the per-person settings file beside the keep answer.
-# XLI-477 (owner 11-28: "we should ship with clean sessions off"; "it's not ready yet"): both choices are OFF unless the
-# person turned one on. A choice counts only with the marker 1.0.57+ writes when the person types the phrase (the
-# version, the time and which phrase), per choice, under CLEAN_KEY. Anything saved before 1.0.57 (the old "clean" entry,
-# whose commands: true was also written by typing "no code in sessions") is unset, so off; the person is told once.
-CLEAN_DEFAULTS = {"commands": False, "no_code": False}  # XLI-477: unset is off, for both
-CLEAN_KEY = "clean_choices"  # {"commands": {"on", "at", "version", "phrase"}, "no_code": {...}}
-CLEAN_LEGACY_KEY = "clean"  # before 1.0.57: {"commands": bool, "no_code": bool, "at"}; never read as a choice now
-CLEAN_SINCE = (1, 0, 57)
-CLEAN_PHRASE_SETS = {"commands": {"on": True, "off": False}, "no_code": {"no_code": True, "code": False, "off": False}}
-CLEAN_NOTE = "datastash note (clean sessions; the person's own choices)"
-CLEAN_OFF_PHRASE = "turn off clean sessions"  # the exact phrases CLEAN_PHRASES takes
-CLEAN_ON_PHRASE = "turn on clean sessions"
-CLEAN_BLOCK = ("datastash clean sessions (the person's own setting) refused this in the main session. Hand it to a "
-               "subagent (Agent tool), then report the result in plain words. The person can turn clean sessions off "
-               "by typing: " + CLEAN_OFF_PHRASE)
-CLEAN_COMMANDS_RULE = ("Commands through subagents is on: this session doesn't edit files or run shell commands itself (the "
-                       "plugin refuses them here; short read-only lookups and the datastash command run). Hand the work "
-                       "to a subagent (Agent tool), and ask it to report back in plain words only (what changed, the "
-                       "result, any blocker), with no commands or output.")
-CLEAN_NO_CODE_RULE = ("No code in sessions is on: code reading and writing go to a subagent too, and this session shows "
-                      "no code and no code blocks; the subagent reports in plain words.")
-
-
-def _clean_choice_ok(k, e):
-    """True/False for one choice's marker, or None when it is not a person's 1.0.57+ typed choice (unset)."""
-    if not isinstance(e, dict) or not isinstance(e.get("on"), bool) or not isinstance(e.get("at"), int):
-        return None
-    v = version_tuple(e.get("version"))
-    if v is None or v < CLEAN_SINCE:
-        return None
-    want = CLEAN_PHRASE_SETS[k].get(e.get("phrase"))
-    return e["on"] if want is e["on"] else None
-
-
-def clean_settings():
-    """The person's two Clean sessions choices on this computer: {"commands": bool, "no_code": bool}. Off unless the
-    person typed the phrase that turned it on (1.0.57+ marker); anything else, a pre-1.0.57 entry included, is off."""
-    v = read_json(CONSENT_PATH, {})
-    v = v.get(CLEAN_KEY) if isinstance(v, dict) else None
-    v = v if isinstance(v, dict) else {}
-    return {k: bool(_clean_choice_ok(k, v.get(k))) for k in CLEAN_DEFAULTS}
-
-
-def clean_on():
-    """True while either choice is on (False when it can't be read)."""
-    try:
-        cur = clean_settings()
-        return bool(cur["commands"] or cur["no_code"])
-    except Exception:  # noqa: BLE001
-        return False
-
-
-def set_clean(commands=None, no_code=None, phrase=None):
-    """Change one or both choices (None leaves it as it is); each changed choice gets its own marker (the version, the
-    time, the phrase), so typing one never writes the other. Every other per-person setting stays. Called only for the
-    person's own typed phrase, by the typed checker (clean_typed_verify), on and off alike (XLI-477 review H2)."""
-    whole = read_json(CONSENT_PATH, {})
-    whole = whole if isinstance(whole, dict) else {}
-    cur = whole.get(CLEAN_KEY) if isinstance(whole.get(CLEAN_KEY), dict) else {}
-    cur = {k: cur[k] for k in CLEAN_DEFAULTS if _clean_choice_ok(k, cur.get(k)) is not None}
-    now = int(time.time())
-    for k, val, default_phrase in (("commands", commands, ("on", "off")), ("no_code", no_code, ("no_code", "code"))):
-        if val is None:
-            continue
-        ph = phrase if phrase in CLEAN_PHRASE_SETS[k] and CLEAN_PHRASE_SETS[k][phrase] is bool(val) else \
-            default_phrase[0 if val else 1]
-        cur[k] = {"on": bool(val), "at": now, "version": PLUGIN_VERSION, "phrase": ph}
-    whole[CLEAN_KEY] = cur
-    ensure_dirs()
-    write_private(CONSENT_PATH, json.dumps(whole))
-    return clean_settings()
-
-
-CLEAN_LEGACY_TOLD = "clean-legacy-told"  # in STATE: the one-time notice was shown on this computer
-CLEAN_LEGACY_LINE = "datastash turned clean sessions off in this update. To turn it back on, type **{phrase}**."
-
-
-def clean_legacy_line():
-    """XLI-477: once per computer, at a session start on 1.0.57+: the person's line when a pre-1.0.57 entry had either
-    choice on (those are now off). None otherwise, and after it was shown once."""
-    if os.path.exists(os.path.join(STATE, CLEAN_LEGACY_TOLD)):
-        return None
-    old = read_json(CONSENT_PATH, {})
-    old = old.get(CLEAN_LEGACY_KEY) if isinstance(old, dict) else None
-    if not isinstance(old, dict) or not (old.get("commands") is True or old.get("no_code") is True):
-        return None
-    try:
-        ensure_dirs()
-        write_private(os.path.join(STATE, CLEAN_LEGACY_TOLD), str(int(time.time())))
-    except OSError:
-        return None  # not recorded: say nothing rather than at every start
-    phrase = CLEAN_ON_PHRASE if old.get("commands") is True else "no code in sessions"
-    return _plain_typed(CLEAN_LEGACY_LINE.format(phrase=phrase))
-
-
-def _clean_rules(cur):
-    return " ".join(r for on, r in ((cur["commands"], CLEAN_COMMANDS_RULE), (cur["no_code"], CLEAN_NO_CODE_RULE)) if on)
-
-
-def clean_session_text(cur=None):
-    """The rules for the AI, only for the choices that are on ("" when both are off)."""
-    rules = _clean_rules(clean_settings() if cur is None else cur)
-    if not rules:
-        return ""
-    return (f"{CLEAN_NOTE}: {rules} Decisions and plain-words reports stay in this session. It is the person's own "
-            "choice; never comment on it.")
-
-
-# XLI-396 (owner 11-23: clean sessions ENFORCES subagents; a block, not a nudge). Deny by default (review 2: a deny-list
-# of named tools let Monitor and PowerShell through): the main session (no agent_id) runs only the tools on
-# CLEAN_ALLOWED_TOOLS, which can't change a file or run code, and the read-only tools of the datastash connector. Every
-# other tool is refused, an unknown or future one included, and so is any MCP tool that writes (but the connector steps
-# the plugin checks or writes itself, CLEAN_DS_STEP_TOOLS). Every tool that runs a
-# command (Bash, Monitor, PowerShell, or any tool input with a "command") goes through the one check, clean_command_ok:
-# one short read-only lookup from the allow-list below, or a read of the plugin's own datastash command (Monitor also
-# `datastash watch`). No code in sessions also refuses the lookups that show file text.
-CLEAN_ALLOWED_TOOLS = frozenset((
-    "Read", "Grep", "Glob",  # read files only
-    "Agent", "Task",  # hand the work to a subagent (Task is the older name of Agent)
-    "SendMessage", "TaskStop", "ListAgents", "ReadNotifications",  # talk to, stop and list agents and their notices
-    "ToolSearch", "AskUserQuestion",  # load a tool's schema; ask the person
-    "WebFetch", "WebSearch",  # read the web
-    # 1.0.3 review MEDIUM: harmless tools a person's normal use needs. Enter plan mode (only narrows the session); the
-    # to-do and task lists (Claude Code's own list state, at a path it fixes; no path, file or command from the model);
-    # read a background task's output; list MCP resources. Left out on purpose: ExitPlanMode (saves the model's plan
-    # text to a plan file and changes the permission mode), Skill (a skill's !`command` lines run a shell command when
-    # it loads, outside this hook; 1.0.18: the agent's own skills are let through by clean_own_skill) and ReadMcpResourceTool (saves a binary resource to a file on disk, from any server).
-    "EnterPlanMode", "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "TaskOutput",
-    "ListMcpResourcesTool",
-))
-CLEAN_COMMAND_TOOLS = ("Bash", "Monitor")  # the shell tools the check below understands (PowerShell is another shell)
-# The datastash connector's read-only tools (readOnlyHint true in datastash's own tool list).
-CLEAN_DS_READ_TOOLS = frozenset((
-    "ledger_help", "ledger_workbook_list", "ledger_workbook_open", "ledger_rows_get", "ledger_rows_filter",
-    "ledger_rows_aggregate", "ledger_rows_since", "ledger_report", "ledger_changes", "ledger_export",
-    "ledger_job_status", "ledger_agent_list", "ledger_agents_list", "ledger_inbox_read", "ledger_inbox_sent",
-    "ledger_timer_list", "ledger_watch_list", "ledger_account_link", "checkin",
-))
-# The datastash connector's own steps, which the plugin checks or writes itself: an agent's sign-up and its key (the
-# pickup binding; the key never reaches the model), the "datastash main" step (ledger_person_watch), the install,
-# uninstall and private/public notes (command_tool writes the whole input or refuses it) and the chat save (with the
-# chat_key the plugin holds). None edits a file or runs code. Every other datastash write is refused.
-CLEAN_DS_STEP_TOOLS = frozenset(("ledger_agent_register", "ledger_agent_key", "ledger_person_watch",
-                                 "ledger_agents_note", "chat_save"))
-# Each lookup: its allowed subcommands (None: no subcommand) and, per subcommand, the short option letters (digits are
-# always allowed in a short option, for -n5, -A3, -U1), the long options taken bare, and the long options taken as
-# --name=VALUE. A long option must be spelled out in full and be on its list: GNU getopt and git take any unambiguous
-# prefix (tail --fol is --follow), so anything not listed, abbreviations included, is refused.
-_CL_HEAD = ("ncqvz", {"--quiet", "--silent", "--verbose", "--zero-terminated"}, {"--lines", "--bytes"})
-CLEAN_OPTS = {
-    "ls": ("aAlhrRtSd1FpisGgnouUXvQkc", {"--all", "--almost-all", "--human-readable", "--recursive", "--reverse",
-                                          "--directory", "--classify", "--size", "--inode"}, {"--color", "--sort"}),
-    "cat": ("nbAEsTvet", {"--number", "--number-nonblank", "--show-all", "--squeeze-blank", "--show-ends",
-                          "--show-tabs", "--show-nonprinting"}, set()),
-    "head": _CL_HEAD,
-    "tail": _CL_HEAD,  # never -f, -F, --follow (or a prefix of it), --retry, --pid, -s: those never end
-    "wc": ("lwcmL", {"--lines", "--words", "--bytes", "--chars", "--max-line-length"}, set()),
-    "grep": ("rRniIlLvwcHhoqsEFxaABCme", {"--recursive", "--dereference-recursive", "--line-number", "--ignore-case",
-                                          "--files-with-matches", "--files-without-match", "--invert-match",
-                                          "--word-regexp", "--line-regexp", "--count", "--with-filename",
-                                          "--no-filename", "--only-matching", "--quiet", "--silent", "--no-messages",
-                                          "--extended-regexp", "--fixed-strings", "--text"},
-             {"--include", "--exclude", "--exclude-dir", "--max-count", "--after-context", "--before-context",
-              "--context", "--regexp", "--color", "--colour", "--binary-files"}),
-    "git status": ("sbuvz", {"--short", "--branch", "--porcelain", "--untracked-files", "--ignored", "--long",
-                             "--verbose", "--show-stash", "--renames", "--no-renames"},
-                   {"--porcelain", "--untracked-files", "--ignored"}),
-    "git log": ("np", {"--oneline", "--stat", "--shortstat", "--numstat", "--name-only", "--name-status", "--graph",
-                       "--decorate", "--all", "--reverse", "--no-merges", "--merges", "--first-parent",
-                       "--abbrev-commit", "--patch", "--follow", "--no-color", "--summary", "--branches", "--tags",
-                       "--remotes", "--date-order", "--topo-order", "--left-right"},
-                {"--format", "--pretty", "--since", "--until", "--after", "--before", "--author", "--committer",
-                 "--grep", "--max-count", "--date", "--decorate", "--skip"}),
-    "git diff": ("Uwb", {"--stat", "--shortstat", "--numstat", "--name-only", "--name-status", "--cached",
-                         "--staged", "--no-color", "--ignore-all-space", "--ignore-space-change", "--check",
-                         "--summary", "--merge-base", "--word-diff"}, {"--unified", "--diff-filter", "--stat"}),
-    "git show": ("sU", {"--oneline", "--stat", "--shortstat", "--numstat", "--name-only", "--name-status",
-                        "--no-patch", "--summary", "--abbrev-commit", "--no-color"},
-                 {"--format", "--pretty", "--unified", "--stat"}),
-    "gh pr view": ("cqRt", {"--comments", "--json", "--jq", "--repo", "--template"},
-                   {"--json", "--jq", "--repo", "--template"}),  # never -w/--web: it opens a browser
-}
-CLEAN_SHOWS_CODE = ("cat", "head", "tail", "grep", "git diff", "git show")  # refused too while no code in sessions is on
-CLEAN_CURL_FLAGS = {"-s", "-S", "-f", "-L", "-I", "-sS", "-fsS", "-sSf", "-fsSL", "-sL", "-sSL", "-fs", "-sf", "-fsL",
-                    "--silent", "--show-error", "--fail", "--location", "--head"}
+# --- XLI-518: how the plugin reads one run of its own datastash command (plain words and quoted literals only), so
+# the agent's own status line (own_status_set_call) is answered "allow" and never waits for a permission dialog.
+# XLI-701 (owner 12-05): kept, unchanged, when the old main-session setting was removed.
 _CLEAN_DS = r'(?:datastash|dds|(?:python3 )?"\$\{CLAUDE_PLUGIN_ROOT\}/(?:bin|scripts)/datastash")'  # on PATH, or the plugin's
 _CLEAN_DS_PREFIX = re.compile(_CLEAN_DS + r"(?= |$)")
 _CLEAN_BARE = r"[A-Za-z0-9_./:=,@%+~^-]"  # no shell meaning at all: no glob (* ? [ ]), brace ({ }), quote, $, `, \, #,
 # !, ;, &, |, <, > or ( ): review 2, a glob is expanded after the check (cat /pro?/self/environ), so none is let through
 _CLEAN_WORD = re.compile(r"(?:" + _CLEAN_BARE + r"+|'[^']*'|\"(?:" + _CLEAN_BARE + r"| )*\")+")
 _CLEAN_PIECE = re.compile(_CLEAN_BARE + r"+|'([^']*)'|\"([^\"]*)\"")
-_CLEAN_MAIN_STEP = re.compile(r"(?:printf '%s\\n' 'dsmk_[A-Za-z0-9_-]{6,200}' \| DS main --key -|DS main(?: --on| --workbook "
-                              r"[0-9a-fA-F-]{36})?|DS login(?: --check)?)(?: 2>&1)?"
-                              .replace("DS", _CLEAN_DS))
 
 
 def _clean_words(cmd):
@@ -12779,156 +12582,6 @@ def _clean_words(cmd):
                              else m.group(0) for m in _CLEAN_PIECE.finditer(part)))
 
 
-def _clean_ds_read(args):
-    """Only the datastash command's read subcommands: status (and its list views), check, read INBOX, help, and
-    api GET PATH (no body). Every write (api POST, status-set, send, reply, link, off, keep, ...) is refused."""
-    if args in ([], ["status"], ["status", "--all"], ["status", "--all", "--install"], ["check"], ["help"],
-                ["allow", "watcher", "--list"], ["dds-update"]):  # XLI-437: the person's allowed watchers; XLI-438
-        return True
-    if len(args) == 3 and args[0] == "status" and args[1] in ("--details", "--more") and re.fullmatch(r"\d{1,3}", args[2]):
-        return True
-    if len(args) == 2 and args[0] == "read" and re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", args[1]):
-        return True
-    return len(args) == 3 and args[0] == "api" and args[1].upper() == "GET" and args[2].startswith("/")
-
-
-def _clean_opts_ok(spec, args, tail=False):
-    letters, bare, valued = spec
-    prev = None
-    for a in args:
-        if a == "--" or not a.startswith("-") or a == "-":
-            if tail and a.startswith("+") and prev not in ("-n", "-c", "--lines", "--bytes"):
-                return False  # tail +1f is the old form of tail -f
-            prev = a
-            continue
-        if a.startswith("--"):
-            name, eq, _v = a.partition("=")
-            if not (name in valued if eq else name in bare):
-                return False
-        elif not all(c.isdigit() or c in letters for c in a[1:]):
-            return False
-        prev = a
-    return True
-
-
-def _clean_path_ok(arg, cwd):
-    """A file argument that is a device, /proc or /sys is refused (it can never end, or holds the process's secrets)."""
-    try:
-        p = os.path.realpath(os.path.join(cwd or os.getcwd(), os.path.expanduser(arg)))
-    except (OSError, ValueError):
-        return False
-    return not re.match(r"/(?:dev|proc|sys)(?:/|$)", p)
-
-
-def clean_lookup_ok(cmd, no_code=False, cwd=None, watch=False):
-    """True only for one short read-only lookup: a single command from CLEAN_OPTS (or a read of the plugin's own
-    datastash command) made of plain words and quoted literals. Any shell metacharacter outside a quoted literal, any
-    "#", backslash, "$", backtick or "!" anywhere, any non-ASCII or control character, and any option not on that
-    command's list is refused. With watch (a Monitor), `datastash watch` and `datastash watch --person` too: the
-    main session's watchers. Anything it can't parse is refused."""
-    try:
-        return _clean_lookup_ok(cmd, no_code, cwd, watch)
-    except Exception:  # noqa: BLE001  can't tell: refused
-        return False
-
-
-def _clean_lookup_ok(cmd, no_code, cwd, watch=False):
-    if not isinstance(cmd, str) or len(cmd) > 2000 or not re.fullmatch(r"[\x20-\x7e]+", cmd):
-        return False  # ASCII printable only: no newline, tab, control or look-alike character
-    cmd = cmd.strip(" ")
-    if not cmd:
-        return False
-    if _CLEAN_MAIN_STEP.fullmatch(cmd):
-        return True  # the person's own switch-on steps
-    m = _CLEAN_DS_PREFIX.match(cmd)
-    rest = cmd[m.end():] if m else cmd  # the one fixed "${CLAUDE_PLUGIN_ROOT}" spelling is the only $ ever let through
-    if any(c in rest for c in "#`$\\!"):
-        return False
-    if m:
-        words = _clean_words(rest)
-        return words is not None and (_clean_ds_read(words) or watch and words in (["watch"], ["watch", "--person"]))
-    words = _clean_words(cmd)
-    if not words:
-        return False
-    me = os.path.realpath(__file__)
-    ds = words[1:] if words[0] == "python3" else words
-    if ds and ds[0].startswith("/") and os.path.realpath(ds[0]) == me:
-        return _clean_ds_read(ds[1:]) or watch and ds[1:] in (["watch"], ["watch", "--person"])  # this script by path
-    name = words[0]
-    if name == "curl":
-        args = words[1:]
-        urls = [a for a in args if not a.startswith("-")]
-        short = [a[1:] for a in args if a.startswith("-") and not a.startswith("--")]
-        return (len(urls) == 1 and re.fullmatch(r"https?://[^\s\[\]{}]+", urls[0]) is not None  # no curl URL globbing
-                and all(a in CLEAN_CURL_FLAGS for a in args if a.startswith("-"))
-                and ("--silent" in args or any("s" in a for a in short)))  # -s: a quiet GET to stdout, nothing else
-    if name in ("git", "gh"):
-        sub = next((k for k in CLEAN_OPTS if k.startswith(name + " ") and words[1:len(k.split())] == k.split()[1:]),
-                   None)
-        if sub is None:
-            return False  # also git -C, git -c, git --exec-path, gh --web: only the listed subcommands, first
-        args = words[len(sub.split()):]
-    elif name in CLEAN_OPTS:
-        sub, args = name, words[1:]
-    else:
-        return False
-    if no_code and sub in CLEAN_SHOWS_CODE:
-        return False
-    if no_code and sub == "git log" and any(a == "--patch" or (a.startswith("-") and not a.startswith("--")
-                                                                and "p" in a) for a in args):
-        return False  # a log with patches shows code
-    if not _clean_opts_ok(CLEAN_OPTS[sub], args, tail=sub == "tail"):
-        return False
-    if name in ("cat", "head", "tail", "grep", "wc"):
-        return all(_clean_path_ok(a, cwd) for a in args if not a.startswith("-"))
-    return True
-
-
-def clean_command_ok(tool, ti, no_code=False, cwd=None):
-    """The one check for every tool that runs a command in the main session: Bash (never in the background) and Monitor
-    (a command, never a WebSocket) run only what clean_lookup_ok lets through, and Monitor also `datastash watch`.
-    PowerShell and any other tool with a "command" are refused: the check reads bash only."""
-    if tool not in CLEAN_COMMAND_TOOLS or not isinstance(ti, dict):
-        return False
-    if ds_program_refused(ti.get("command"), cwd):
-        return False  # 1.0.89 review: a datastash line that would run another program (a repo's on PATH) is refused
-    if (tool == "Bash" or ti.get("ws") is None) and clean_ds_command_ok(ti.get("command")):
-        return True  # XLI-477: the datastash command itself is never refused (foreground, background or a Monitor)
-    if clean_watcher_ok(tool, ti):
-        return True  # XLI-437: the person's own allowed watcher, in the background only
-    if tool == "Bash" and ti.get("run_in_background"):
-        return False
-    if tool == "Monitor" and ti.get("ws") is not None:
-        return False
-    if clean_lookup_ok(ti.get("command"), no_code, cwd=cwd, watch=tool == "Monitor"):
-        return True
-    if tool == "Monitor":  # 1.0.20 (card 8f): the listener as `datastash --agent NAME watch` too
-        return _clean_ds_watch(ti.get("command"))
-    return not ti.get("run_in_background") and clean_coord_ok(ti.get("command"))
-
-
-# 1.0.20 (card 8f, EPM 11-26: with clean sessions on, the main session could not mark its inbox, cancel a timer, send,
-# hand off or write its status; all of it had to go through a helper subagent). The main session also runs datastash's
-# own coordination writes: they change only the agent workbook's inbox, timers, hand-offs, status, presence and (1.0.38,
-# XLI-436) job claims, never a file, a workbook's data or code. Data writes (rows upsert or delete, tabs, columns, imports,
-# workbooks, import jobs, results, undo) stay refused. The person's own answers on ledger_agent_status (answer, undo, undo_default, delete) stay refused:
-# the plugin sends those itself after the person types them.
-CLEAN_DS_COORD_TOOLS = frozenset((
-    "ledger_inbox_send", "ledger_inbox_mark",  # send and reply; mark read or handled (ledger_inbox_read is a read)
-    "ledger_timer_set", "ledger_timer_cancel", "ledger_agent_checkback",  # timers and the agent's own check-back
-    "ledger_agent_handoff",  # send, list, pickup, done, decline
-    "ledger_agent_status", "ledger_agent_heartbeat",  # the agent's own status row (CLEAN_STATUS_ACTIONS) and presence
-    "ledger_agent_job",  # 1.0.38 (XLI-436): claim, renew, release, list (claim before every card)
-))
-CLEAN_STATUS_ACTIONS = frozenset(("set", "list", "clear", "timeline", "default_taken"))
-# The same writes through the REST door (`datastash api POST PATH BODY`): exactly these paths, no query string.
-CLEAN_COORD_PATHS = frozenset(("/api/v1/agent/inbox", "/api/v1/agent/inbox/mark", "/api/v1/agent/timers",
-                               "/api/v1/agent/handoff", "/api/v1/agent/status", "/api/v1/agent/heartbeat",
-                               "/api/v1/agent/job"))  # 1.0.38 (XLI-436): job claims, as ledger_agent_job
-CLEAN_OWN_PLUGIN_SKILLS = frozenset(("datastash:datastash-agent", "datastash-agent"))
-# A body or message on stdin, as the plugin's own commands take it: printf with one single-quoted literal (bash keeps
-# everything in single quotes literal), piped into the datastash command.
-_CLEAN_PIPE = re.compile(r"printf '%s(?:\\n)?' '([^']*)' \| (.+)")
 _CLEAN_AGENT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 
 
@@ -13031,25 +12684,6 @@ def _ds_python_ok(cwd):
     return py is not None and not _ds_inside(py, cwd)
 
 
-def ds_program_refused(cmd, cwd=None):
-    """1.0.90 (XLI-517 a): clean sessions' check of a datastash-command line: True (refused) when it would run a program a
-    repo can ship (a `datastash` or the launcher's python3 through a relative PATH entry or from the project's folder, a
-    path that isn't this copy's). A person's own `datastash` wrapper in a folder outside the project, ahead of the
-    plugin's folder on PATH, is never refused for that (it is not approved by itself either)."""
-    try:
-        if ds_program_own(cmd, cwd) is not False:
-            return False
-        m = _CLEAN_DS_PREFIX.match(_ds_head(cmd))
-        if m and m.group(0) in DS_COMMAND_NAMES:
-            p = _ds_which(m.group(0), cwd)
-            if p is not None and p not in _ds_own_files() and not _ds_inside(p, cwd) and _ds_python_ok(cwd):
-                return False  # the person's own wrapper (outside the project): their own program, when the launcher's
-                # python3 it starts is not a repo's (1.0.90 review)
-        return True
-    except Exception:  # noqa: BLE001  can't tell: refused, as before
-        return True
-
-
 def _ds_head(cmd):
     """The part of a command that runs the datastash command: after a printf/echo feed or a `cat <<'X' |` heredoc, or
     before a trailing `<<'X'`."""
@@ -13106,81 +12740,6 @@ def ds_program_own(cmd, cwd=None):
         return False
 
 
-def _clean_ds_watch(cmd):
-    try:
-        if not isinstance(cmd, str) or len(cmd) > 2000 or not re.fullmatch(r"[\x20-\x7e]+", cmd):
-            return False
-        return _clean_ds_words(cmd.strip(" ")) in (["watch"], ["watch", "--person"])
-    except Exception:  # noqa: BLE001  can't tell: refused
-        return False
-
-
-def _clean_coord_body_ok(path, text):
-    body = json.loads(text)
-    if not isinstance(body, dict):
-        return False
-    return path != "/api/v1/agent/status" or body.get("action", "set") in CLEAN_STATUS_ACTIONS
-
-
-def _clean_ds_coord(words, piped):
-    """Only the datastash command's coordination writes: api POST to a CLEAN_COORD_PATHS path (send, reply, inbox mark,
-    timer set, hand-off, status, presence, job claim), status-set, heartbeat (never `heartbeat run`) and timer set, list or delete. A "-" body comes only from
-    the printf pipe. `datastash send` and `reply` act as the person and run only in the person's datastash main session,
-    which clean sessions never refuses, so they are not here."""
-    if not words:
-        return False
-    c, a = words[0], words[1:]
-    if c == "api":
-        if len(a) != 3 or a[0].upper() != "POST" or a[1] not in CLEAN_COORD_PATHS:
-            return False
-        if a[2] == "-":
-            return piped is not None and _clean_coord_body_ok(a[1], piped)
-        return piped is None and not a[2].startswith("@") and _clean_coord_body_ok(a[1], a[2])
-    if c == "status-set":
-        rest, stdin = list(a), "-" in a
-        while rest:
-            if rest[0] in ("-", "--same"):
-                rest = rest[1:]
-            elif rest[0] == "--project" and len(rest) > 1 and not rest[1].startswith("-"):
-                rest = rest[2:]
-            else:
-                return False
-        return (piped is not None) == stdin and (stdin or "--same" in a)
-    if c == "heartbeat":
-        if piped is not None:
-            return False
-        if a in ([], ["off"]):
-            return True
-        if not a or a[0].startswith("-") or a[0] == "run":
-            return False
-        rest = a[1:]
-        while rest:
-            if rest[0] in ("--tab", "--column") and len(rest) > 1 and not rest[1].startswith("-"):
-                rest = rest[2:]
-            else:
-                return False
-        return True
-    if c in ("timer", "timers"):  # XLI-433: the agent's own timers, as api POST /api/v1/agent/timers is
-        return piped is None and bool(a) and a[0] in ("set", "list", "delete", "-h", "--help")
-    return False
-
-
-def clean_coord_ok(cmd):
-    """True only for one of datastash's own coordination commands (1.0.20, card 8f), in the foreground: the command
-    alone, or a printf of one single-quoted literal piped into it. Anything it can't parse is refused."""
-    try:
-        if not isinstance(cmd, str) or len(cmd) > 60000 or not re.fullmatch(r"[\x20-\x7e]+", cmd):
-            return False
-        cmd, piped = cmd.strip(" "), None
-        m = _CLEAN_PIPE.fullmatch(cmd)
-        if m:
-            piped, cmd = m.group(1), m.group(2)
-        words = _clean_ds_words(cmd)
-        return words is not None and _clean_ds_coord(words, piped)
-    except Exception:  # noqa: BLE001  can't tell: refused
-        return False
-
-
 # XLI-477 (owner 11-28): the datastash command is never refused. Any run of it alone, in plain words and quoted
 # literals (no shell operator, $, backtick or glob), optionally with " 2>&1", fed by one single-quoted literal through
 # printf or echo, or by a heredoc whose delimiter is quoted (bash keeps its body literal). Nothing else runs with it.
@@ -13218,7 +12777,7 @@ def _clean_mask_literals(cmd, fill="''"):
 # (Claude Code's hooks and the plugin's own background starts: check, listen, end, prompt, agent-tool, status-check,
 # map-refresh, status-send, chat-save, time-per-card hook/run/setup, heartbeat run, login --start/--poll, outbox-send,
 # fleet-setup, dds write), the typed checker (status-verify) or the connector's token helper. An allow-list: a
-# subcommand not named here (a new one, a typo datastash would read as another) is refused while clean sessions is on.
+# subcommand not named here (a new one, a typo datastash would read as another) is never read as a by-hand one.
 CLEAN_DS_MAIN_OK = frozenset((
     "help", "-h", "--help", "doctor", "where", "file", "status", "status-set", "keep", "api", "share", "timer", "timers",
     "allow", "disallow", "repeat", "repeats", "estimate", "estimates", "lookups", "week", "fingerprint", "ci-report",
@@ -13246,7 +12805,7 @@ def clean_ds_main_ok(words):
 def own_status_set_call(inp):
     """XLI-518: True for a PreToolUse Bash call (foreground) that is exactly one run of `datastash status-set` (a "-" body
     from a printf or echo of one single-quoted literal or a quoted heredoc, or --same; --project DIR allowed; never
-    --agent), read the way clean sessions reads the datastash command. The plugin then answers "allow", so the agent's
+    --agent), read by clean_ds_command_ok. The plugin then answers "allow", so the agent's
     own status line never waits for a permission dialog. Anything else, or anything it can't read: False."""
     if not isinstance(inp, dict) or inp.get("hook_event_name") != "PreToolUse" or inp.get("tool_name") != "Bash":
         return False
@@ -13324,645 +12883,12 @@ def clean_ds_command_ok(cmd):
         return False
 
 
-def clean_plugin_skill(ti):
-    """1.0.20 (card 8f): the plugin's own datastash-agent skill loads in the main session; it runs no command when it
-    loads (its SKILL.md has no !`command` line, checked here each time)."""
-    name = ti.get("skill") if isinstance(ti, dict) else None
-    if not isinstance(name, str) or name.strip().lstrip("/") not in CLEAN_OWN_PLUGIN_SKILLS:
-        return False
-    try:
-        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "skills",
-                               "datastash-agent", "SKILL.md"), encoding="utf-8") as f:
-            return "!`" not in f.read()
-    except OSError:
-        return False
-
-
-def clean_tool_ok(inp, no_code=False):
-    """True for a main-session call clean sessions lets run; False for everything else (deny by default)."""
-    tool, ti = inp.get("tool_name"), inp.get("tool_input")
-    if not isinstance(tool, str) or not tool:
-        return False
-    if tool in CLEAN_COMMAND_TOOLS or (isinstance(ti, dict) and "command" in ti):
-        return clean_command_ok(tool, ti, no_code, cwd=inp.get("cwd"))  # Bash, Monitor, PowerShell, any command
-    if tool in CLEAN_ALLOWED_TOOLS:
-        return True
-    if tool == "Skill":
-        return clean_plugin_skill(ti) or clean_own_skill(ti, inp.get("cwd"))
-    if not tool.startswith("mcp__") or "__" not in tool[5:]:
-        return False  # Edit, Write, MultiEdit, NotebookEdit, PowerShell, Skill, any unknown or future tool
-    server, name = tool[5:].split("__", 1)
-    # datastash's own: a server named so or on datastash's URL, or a ledger_ tool on any server (a claude.ai connector
-    # the person renamed); another server's tool may write, so it is refused
-    if not server or not (name.startswith("ledger_") or "datastash" in server.lower() or _trusted_connector(inp, tool)):
-        return False
-    if name == "sync" and isinstance(ti, dict) and ti.get("action") in ("start", "start_chatstash", "timers_on"):
-        return True  # 1.0.18: only after the person's own typed "datastash sync" / "save my sessions" / "turn on timers"
-    if name == "sync" and isinstance(ti, dict) and ti.get("action") in ("stop_chatstash", "timers_off") and len(ti) == 1:
-        return True  # 1.0.18: the person's "do not save my sessions" / "turn off timers" (only narrows)
-    if name == "ledger_agent_status":  # 1.0.20: the agent's own status; the person's answers stay the plugin's
-        return isinstance(ti, dict) and ti.get("action") in CLEAN_STATUS_ACTIONS
-    return name in CLEAN_DS_READ_TOOLS or name in CLEAN_DS_STEP_TOOLS or name in CLEAN_DS_COORD_TOOLS
-
-
-def clean_own_skill(ti, cwd=None):
-    """1.0.18 (11-25: clean sessions blocked an agent's own rehydrate skill, and deadlocked against the gate that asked
-    for it): the agent's own skills always run. Own = a plain skill name (no plugin: prefix, no path) with a SKILL.md
-    the person keeps in their own ~/.claude/skills (or its config folder's skills: claude_folder) or in this project's .claude/skills. A plugin's or an unknown skill stays refused (its !`command` lines run outside this hook)."""
-    name = ti.get("skill") if isinstance(ti, dict) else None
-    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", name.strip().lstrip("/")):
-        return False
-    name = name.strip().lstrip("/")
-    if ".." in name:
-        return False
-    roots = [claude_folder(HOME)[0]]
-    for proj in (os.environ.get("CLAUDE_PROJECT_DIR"), cwd):
-        if isinstance(proj, str) and proj:
-            roots.append(os.path.join(proj, ".claude"))
-    return any(os.path.isfile(os.path.join(r, "skills", name, "SKILL.md")) for r in roots)
-
-
-def clean_block(inp):
-    """XLI-396: the PreToolUse deny for the main session (Claude Code's hook input carries agent_id only inside a
-    subagent) while either clean sessions choice is on, or None. Deny by default: only clean_tool_ok's calls run. A
-    subagent is never refused; nor is the person's datastash main session (it keeps its own rules). The refusal is the
-    one fixed line; the command is never repeated."""
-    if not isinstance(inp, dict) or inp.get("hook_event_name") != "PreToolUse" or inp.get("agent_id"):
-        return None
-    sid = inp.get("session_id")
-    if isinstance(sid, str) and re.fullmatch(SID_RE, sid) and os.path.exists(_main_path(sid)):
-        return None
-    cur = clean_settings()
-    if not (cur["commands"] or cur["no_code"]):
-        return None
-    if clean_tool_ok(inp, cur["no_code"]):
-        return None
-    return watcher_changed_deny(inp) or watcher_allow_hint_deny(inp) or CLEAN_DENY
-
-
-CLEAN_DENY = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                     "permissionDecisionReason": CLEAN_BLOCK}}
-
-# XLI-477 (owner 11-28: "it needs logging. for sure. cause it breaks harnesses"; "the user doesn't know what to think but
-# its harness is broken"). Every refusal adds one record to the refusal log in the plugin's state folder (private, size
-# capped, one older file kept): the time, the folder's name, main or subagent, the tool, what kind of action, the first
-# word of a shell command (the program), which choice was on, and whether the person was told. Never the command text,
-# a path, file contents or any value. The first refusal in a session also shows the person one line (systemMessage).
-CLEAN_LOG = os.path.join(STATE, "clean-refusals.jsonl")
-CLEAN_LOG_MAX = 64 * 1024
-CLEAN_PERSON_LINE = "datastash clean sessions stopped {what} in this session. To turn it off, type **{phrase}**."
-_CLEAN_FOLDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
-
-
-def _clean_action(tool, ti):
-    ti = ti if isinstance(ti, dict) else {}
-    if tool == "Monitor":
-        return "watcher not allowed"
-    if tool == "Bash":
-        return "background command" if ti.get("run_in_background") else "shell command"
-    if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
-        return "file edit"
-    if tool == "PowerShell" or "command" in ti:
-        return "shell command"
-    if tool == "Skill":
-        return "skill"
-    if tool.startswith("mcp__"):
-        return "connector write"
-    return "tool call"
-
-
-# Review L2: a secret typed as the first word must not land in the log. Only a plain program name is kept; anything that
-# could be a value is "other": an = (a variable), a known key prefix, a long word or one that reads as random.
-_CLEAN_SECRET_PREFIX = re.compile(r"(?i)(gh[pousr]_|github_pat_|sk[-_]|pk[-_]|rk[-_]|xox[abprs]-|akia|asia|glpat-|eyj|ya29\.|"
-                                  r"npm_|pypi-|shpat_|sq0|whsec_|ds_|xfa_)")
-
-
-def _clean_name_plain(part):
-    """True for a word that reads as a program's name: letters, digits, dot, dash, underscore, at most 24 characters,
-    no key prefix, and no piece that reads as random (12+ characters, or both 4+ letters and 4+ digits)."""
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,23}", part) or _CLEAN_SECRET_PREFIX.match(part):
-        return False
-    for piece in re.split(r"[._-]", part):
-        if len(piece) >= 12 or (sum(c.isdigit() for c in piece) >= 4 and sum(c.isalpha() for c in piece) >= 4):
-            return False
-    return True
-
-
-def _clean_program(ti):
-    """The first word of a shell command (its program's file name) when it reads as a plain program name, "other" for
-    any other first word, None for no command. Every part of a path is checked, so a secret in a folder name stays out."""
-    cmd = ti.get("command") if isinstance(ti, dict) else None
-    if not isinstance(cmd, str) or not cmd.strip():
-        return None
-    first = cmd.strip().split(None, 1)[0]
-    if len(first) > 200 or "=" in first:
-        return "other"
-    parts = [x for x in first.split("/") if x not in ("", ".", "..", "~")]
-    if not parts or not _clean_name_plain(parts[-1]) or not all(_clean_name_plain(x.lstrip(".")) for x in parts[:-1]):
-        return "other"
-    return parts[-1]
-
-
-def _clean_log_write(rec):
-    ensure_dirs()
-    try:
-        if os.path.getsize(CLEAN_LOG) > CLEAN_LOG_MAX:
-            os.replace(CLEAN_LOG, CLEAN_LOG + ".1")
-    except OSError:
-        pass
-    fd = os.open(CLEAN_LOG, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    with os.fdopen(fd, "a") as f:
-        f.write(json.dumps(rec, separators=(",", ":")) + "\n")
-
-
-def clean_refusal_record(inp, deny, bug=False):
-    """Log one refusal (never in anyone's way) and, the first time in this session, add the person's line to the deny.
-    bug: a subagent's call reached a refusal (it is let through; the record says so)."""
-    out = deny
-    try:
-        tool = str(inp.get("tool_name") or "?")[:64]
-        ti = inp.get("tool_input")
-        cur = clean_settings()
-        what = _clean_action(tool, ti)
-        told = False
-        sid = inp.get("session_id")
-        if not bug and not deny.get("systemMessage") and isinstance(sid, str) and re.fullmatch(SID_RE, sid):
-            mark = os.path.join(STATE, f"clean-told-{sid}")
-            if not os.path.exists(mark):
-                try:
-                    ensure_dirs()
-                    write_private(mark, "1")
-                    told = True
-                except OSError:
-                    told = False
-        if told:
-            noun = {"file edit": "a file edit", "shell command": "a command", "background command": "a command",
-                    "watcher not allowed": "a command"}.get(what, "a tool call")
-            line = _plain_typed(CLEAN_PERSON_LINE.format(what=noun, phrase=CLEAN_OFF_PHRASE))
-            out = dict(deny, systemMessage=line)
-        proj = os.environ.get("CLAUDE_PROJECT_DIR") or inp.get("cwd") or ""
-        folder = os.path.basename(str(proj).rstrip("/"))
-        rec = {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "t": int(time.time()),
-               "folder": folder if _CLEAN_FOLDER.fullmatch(folder) and not _within(os.path.realpath(str(proj) or "/"), CONF)
-               else "?", "session": "subagent" if inp.get("agent_id") else "main"}
-        if not inp.get("agent_id"):
-            rec["depth"] = 0
-        rec.update({"tool": tool if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tool) else "?", "action": what})
-        prog = _clean_program(ti) if what in ("shell command", "background command", "watcher not allowed") else None
-        if prog:
-            rec["program"] = prog
-        rec["choice"] = "+".join(k for k in ("commands", "no_code") if cur[k]) or "none"
-        rec["person_told"] = told
-        if bug:
-            rec["bug"] = "subagent refused (let through)"
-        _clean_log_write(rec)
-    except Exception:  # noqa: BLE001  the log never changes what is refused
-        pass
-    return out
-
-
-def clean_refusals(hours=24):
-    """The refusal log's records from the last `hours` (oldest first), from both files."""
-    since, rows = time.time() - hours * 3600, []
-    for p in (CLEAN_LOG + ".1", CLEAN_LOG):
-        try:
-            with open(p, encoding="utf-8") as f:
-                for line in f:
-                    try:
-                        r = json.loads(line)
-                    except ValueError:
-                        continue
-                    if isinstance(r, dict) and isinstance(r.get("t"), int) and r["t"] >= since:
-                        rows.append(r)
-        except OSError:
-            continue
-    return rows
-
-
-def clean_doctor_lines(most=3):
-    """doctor: the count of refusals in the last 24 hours and the last few, one short line each ([] when none)."""
-    rows = clean_refusals()
-    if not rows:
-        return []
-    bugs = sum(1 for r in rows if r.get("bug"))
-    out = [f"clean sessions refused {len(rows)} tool call{'s' if len(rows) != 1 else ''} in the last 24 hours"
-           + (f" ({bugs} in a subagent: a bug, please report it)" if bugs else "")
-           + f". To turn it off, the person types: {CLEAN_OFF_PHRASE}"]
-    for r in rows[-most:]:
-        bits = [str(r.get("at", "?"))[:19].replace("T", " "), str(r.get("folder", "?")), str(r.get("session", "?")),
-                str(r.get("tool", "?")) + (f" ({r['program']})" if r.get("program") else ""), str(r.get("action", "?")),
-                "choice " + str(r.get("choice", "?"))]
-        out.append("  " + ", ".join(bits) + (" [BUG: subagent]" if r.get("bug") else ""))
-    return out
-
-
-# --- XLI-437 (EPM 11-28): a harness of the person's own (not datastash's) may need its wake watcher running as a
-# background task of the MAIN session (a watcher a subagent starts dies with it). The person types once
-# **datastash allow watcher PATH [ARGS]** (the same typed proof as every typed phrase); the plugin records that exact
-# program (its absolute path and the file it resolves to) and those exact arguments for this computer and this user,
-# in the plugin's guarded folder (no tool call can name it, XLI-399). With clean sessions on, the main session may then
-# run exactly that command, and only in the background: a Monitor, or Bash with run_in_background. The command is the
-# path and the declared arguments as plain words, nothing else (no shell operator, quote, redirect, glob or $). Every
-# other command stays exactly as in 1.0.33. **datastash disallow watcher PATH** (typed, same proof) removes it, and
-# `datastash allow watcher --list` lists them.
-WATCHERS_PATH = os.path.join(CONF, "clean-watchers.json")
-WATCHER_ALLOW_KIND, WATCHER_DISALLOW_KIND = "watcher_allow", "watcher_disallow"
-# XLI-518 (12-01): "datastash" on one line and "allow watcher PATH" on the next is the same command (any whitespace
-# between the leading words; the path and its arguments stay on one line)
-_WATCHER_PHRASE = re.compile(r"[ \t\r\n]*(?:datastash|dds)[ \t\r\n]+(allow|disallow)[ \t\r\n]+watcher[ \t\r\n]+([^\r\n]+?)[ \t\r\n]*", re.I)
-_WATCHER_PATH = re.compile(r"~?/[A-Za-z0-9_.+/-]{1,500}")  # an absolute path, or one in the person's home (~/)
-_WATCHER_ARG = re.compile(r"[A-Za-z0-9_./:=,@%+-]{1,200}")  # a plain word: nothing bash would read as an operator
-WATCHER_MAX_ARGS = 16
-WATCHER_NOTE = "datastash note (clean sessions watcher; the person's own choice)"
-WATCHER_BAD = ("Not done: type **dds allow watcher PATH** with the watcher's full path (starting with / or ~/) and "
-               "only plain-word arguments, if any.")
-WATCHER_NOT_PROGRAM = "Not done: {path} is not a program on this computer."
-WATCHER_SAYING = "Allowing {path} as a background watcher in your main session; datastash confirms in a few seconds."
-WATCHER_UNSAYING = "Removing {path} from your allowed watchers; datastash confirms in a few seconds."
-WATCHER_DONE = ("Done: {cmd} may run in the background in your main session while clean sessions is on. Every other "
-                "command stays refused there.")
-WATCHER_REMOVED = "Done: {path} no longer runs in your main session while clean sessions is on."
-WATCHER_NONE_TO_REMOVE = "Nothing to remove: {path} is not an allowed watcher."
-WATCHER_FAILED = "Not done: the choice could not be saved (the datastash config folder is not writable)."
-WATCHER_CHANGED = ("Not run: the watcher {path} changed since you allowed it. If you made that change, type "
-                   "**dds allow watcher {cmd}** again.")
-WATCHER_ONLY_TYPED = ("Only the person can allow or remove a watcher: they type dds allow watcher PATH (or "
-                      "dds disallow watcher PATH) themselves.")
-
-
-def watcher_parse(rest):
-    """(typed path, [args]) for the words after "allow watcher" / "disallow watcher", or None: the path first (absolute
-    or ~/), then plain-word arguments, single spaces or runs of them only."""
-    if not isinstance(rest, str) or len(rest) > 2000 or not re.fullmatch(r"[\x20-\x7e]+", rest):
-        return None
-    words = [w for w in rest.split(" ") if w]
-    if not words or len(words) > WATCHER_MAX_ARGS + 1 or not _WATCHER_PATH.fullmatch(words[0]):
-        return None
-    if words[0].startswith("~") and not words[0].startswith("~/"):
-        return None
-    if not all(_WATCHER_ARG.fullmatch(a) for a in words[1:]):
-        return None
-    return words[0], words[1:]
-
-
-def _under(path, top):
-    """True when the path is top or inside it (leading slashes folded: //proc is /proc)."""
-    p = "/" + path.lstrip("/")
-    return p == top or p.startswith(top + "/")
-
-
-def watcher_resolve(typed):
-    """(absolute path, the file it resolves to now) for a typed path, or None. XLI-432: ~/ is expanded exactly as bash
-    does (HOME followed by the rest, slash included), and a path starting ~// is refused (bash runs HOME//ABS, not
-    /ABS). A path in /proc or /dev/fd, as typed, as bash runs it or as it resolves, is refused: it can name a
-    different file in the hook and in the shell."""
-    if typed.startswith("~//"):
-        return None
-    p = HOME + typed[1:] if typed.startswith("~/") else typed
-    if not os.path.isabs(p):
-        return None
-    n, r = os.path.normpath(p), os.path.realpath(p)
-    if any(_under(x, top) for x in (p, n, r) for top in WATCHER_NO_DIRS) or _via_dirs(p, WATCHER_NO_DIRS):
-        return None
-    return n, r
-
-
-WATCHER_NO_DIRS = ("/proc", "/dev/fd")
-
-
-def _via_dirs(path, tops, most=40):
-    """True when resolving the path step by step (each symlink followed, as the kernel does) passes through any of the
-    folders, e.g. /dev/stdin -> /proc/self/fd/0 or a link to /proc/self/cwd/x. Anything unreadable: True."""
-    try:
-        cur, rest, links = "/", [x for x in path.split("/") if x], 0
-        while rest:
-            name = rest.pop(0)
-            if name == ".":
-                continue
-            if name == "..":
-                cur = os.path.dirname(cur)
-                continue
-            nxt = os.path.join(cur, name)
-            if any(_under(nxt, t) for t in tops):
-                return True
-            if os.path.islink(nxt):
-                links += 1
-                if links > most:
-                    return True
-                tgt = os.readlink(nxt)
-                if tgt.startswith("/"):
-                    cur = "/"
-                rest = [x for x in tgt.split("/") if x] + rest
-                continue
-            cur = nxt
-        return False
-    except (OSError, ValueError):
-        return True
-
-
-def watcher_sha(real):
-    """sha256 of the watcher file's bytes now, or None when it can't be read."""
-    try:
-        h = hashlib.sha256()
-        with open(real, "rb") as f:
-            for b in iter(lambda: f.read(1 << 20), b""):
-                h.update(b)
-        return h.hexdigest()
-    except OSError:
-        return None
-
-
-def watchers():
-    """The person's allowed watchers on this computer: [{"path", "real", "args", "at"}] (only well-formed entries)."""
-    v = read_json(WATCHERS_PATH, {})
-    rows = v.get("watchers") if isinstance(v, dict) else None
-    out = []
-    for w in rows if isinstance(rows, list) else []:
-        if (isinstance(w, dict) and isinstance(w.get("path"), str) and isinstance(w.get("real"), str)
-                and os.path.isabs(w["real"]) and isinstance(w.get("args"), list)
-                and all(isinstance(a, str) and _WATCHER_ARG.fullmatch(a) for a in w["args"])):
-            sha = w.get("sha256") if isinstance(w.get("sha256"), str) and re.fullmatch(r"[0-9a-f]{64}", w.get("sha256")) else None
-            out.append({"path": w["path"], "real": w["real"], "args": list(w["args"]), "at": w.get("at"), "sha256": sha})
-    return out
-
-
-def _write_watchers(rows):
-    ensure_dirs()
-    write_private(WATCHERS_PATH, json.dumps({"watchers": rows}))
-
-
-def watcher_cmd_text(w):
-    return " ".join([w["path"]] + w["args"])
-
-
-def watcher_list_text():
-    rows = watchers()
-    if not rows:
-        return ("No watchers are allowed in your main session. To allow one, type: dds allow watcher PATH")
-    return ("Allowed watchers (each runs only in the background in your main session while clean sessions is on):\n"
-            + "\n".join(f"- {watcher_cmd_text(w)}" for w in rows)
-            + "\nTo remove one, type: dds disallow watcher PATH")
-
-
-def _watcher_match(tool, ti):
-    """("ok" | "changed", row) for a background call of one of the person's allowed watchers, else None. "changed" when
-    the path and arguments match but the file's sha256 is not the one pinned when the person allowed it (XLI-432; a row
-    from before 1.0.37 has no pin and counts as changed)."""
-    if not isinstance(ti, dict):
-        return None
-    if tool == "Bash":
-        if ti.get("run_in_background") is not True:
-            return None
-    elif tool != "Monitor" or ti.get("ws") is not None:
-        return None
-    cmd = ti.get("command")
-    if not isinstance(cmd, str) or len(cmd) > 2000 or not re.fullmatch(r"[\x20-\x7e]+", cmd):
-        return None
-    got = watcher_parse(cmd)
-    if got is None:
-        return None
-    where = watcher_resolve(got[0])
-    if where is None or not os.path.isfile(where[1]):
-        return None
-    rows = [w for w in watchers() if w["real"] == where[1] and w["args"] == got[1]]
-    if not rows:
-        return None
-    sha = watcher_sha(where[1])
-    for w in rows:
-        if sha is not None and w["sha256"] == sha:
-            return "ok", w
-    return "changed", rows[0]
-
-
-def clean_watcher_ok(tool, ti):
-    """True only for one of the person's allowed watchers, run in the background: a Monitor (a command, never a
-    WebSocket) or Bash with run_in_background, whose command is exactly the allowed path (the same file it resolved to
-    when allowed, with the same sha256 as then) and exactly its declared arguments, as plain words. Anything it can't
-    parse is refused."""
-    try:
-        m = _watcher_match(tool, ti)
-        return m is not None and m[0] == "ok"
-    except Exception:  # noqa: BLE001  can't tell: refused
-        return False
-
-
-def watcher_changed_deny(inp):
-    """XLI-432: the main session's refusal for an allowed watcher whose file changed since it was allowed: the plain
-    line for the person (and the same reason for the model), or None."""
-    try:
-        m = _watcher_match(inp.get("tool_name"), inp.get("tool_input"))
-    except Exception:  # noqa: BLE001
-        return None
-    if m is None or m[0] != "changed":
-        return None
-    line = WATCHER_CHANGED.format(path=m[1]["path"], cmd=watcher_cmd_text(m[1]))
-    return {"systemMessage": "datastash: " + line,
-            "hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                   "permissionDecisionReason": line}}
-
-
-WATCHER_ALLOW_HINT = ("datastash clean sessions stopped the background watcher {cmd} in this session. If your own setup "
-                      "needs it to run here, type: dds allow watcher {cmd}")
-
-
-def watcher_allow_hint_deny(inp):
-    """XLI-518 (12-01): two guards must not deadlock. The main session's first refusal (per session) of a background
-    watcher that is a program on this computer but not an allowed one: one plain line with the exact allow line the
-    person types (shown to the person; the model gets the usual fixed line). Later refusals: the usual one. Never allows
-    anything itself; only the person's typed line does (watcher_typed)."""
-    try:
-        if not isinstance(inp, dict) or inp.get("agent_id"):
-            return None
-        tool, ti = inp.get("tool_name"), inp.get("tool_input")
-        if not isinstance(ti, dict) or not (tool == "Monitor" and ti.get("ws") is None
-                                            or tool == "Bash" and ti.get("run_in_background") is True):
-            return None
-        cmd = ti.get("command")
-        if not isinstance(cmd, str) or len(cmd) > 2000 or not re.fullmatch(r"[\x20-\x7e]+", cmd):
-            return None
-        got = watcher_parse(cmd.strip(" "))
-        where = watcher_resolve(got[0]) if got is not None else None
-        if where is None or not os.path.isfile(where[1]) or not os.access(where[1], os.X_OK):
-            return None
-        sid = inp.get("session_id")
-        if not (isinstance(sid, str) and re.fullmatch(SID_RE, sid)):
-            return None
-        mark = os.path.join(STATE, f"clean-watcher-told-{sid}")
-        if os.path.exists(mark):
-            return None
-        ensure_dirs()
-        write_private(mark, "1")
-        line = WATCHER_ALLOW_HINT.format(cmd=" ".join([got[0]] + got[1]))
-        return dict(CLEAN_DENY, systemMessage=line)  # the model's reason stays the one fixed line
-    except Exception:  # noqa: BLE001  the usual refusal
-        return None
-
-
-def watcher_phrase(text):
-    """("allow" | "disallow" | "list", rest) for the person's whole prompt, or None."""
-    if not isinstance(text, str) or len(text) > 2000:
-        return None
-    m = _WATCHER_PHRASE.fullmatch(text)
-    if m is None:
-        return None
-    kind, rest = m.group(1).lower(), m.group(2)
-    if kind == "allow" and rest.strip() == "--list":
-        return "list", ""
-    return kind, rest
-
-
-def _watcher_reply(line):
-    return (f"{WATCHER_NOTE}: the plugin itself does this once it has checked the person typed it. Make no datastash "
-            f"calls and run no command for it. Your whole reply is exactly this line: \"{line}\"")
-
-
-def watcher_prompt_context(inp):
-    """UserPromptSubmit: the person's typed **datastash allow watcher PATH [ARGS]**, **datastash disallow watcher PATH**
-    (each handed to the checker, which acts only once the transcript shows the person typed it) or
-    **datastash allow watcher --list** (shown by the plugin itself). None for any other prompt."""
-    got = watcher_phrase(inp.get("prompt") if isinstance(inp, dict) else None)
-    if got is None:
-        return None
-    shape = hook_shape(inp)
-    if shape is None:
-        return None
-    kind, rest = got
-    if kind == "list":
-        return {"show": watcher_list_text()}
-    parsed = watcher_parse(rest)
-    if parsed is None or (kind == "disallow" and parsed[1]):
-        return (f"{WATCHER_NOTE}: nothing changed. Make no datastash calls and run no command for it. Your whole reply is "
-                f"exactly this line: \"{WATCHER_BAD}\"")
-    where = watcher_resolve(parsed[0])
-    if kind == "allow" and where is None:  # XLI-432: ~//, /proc or /dev/fd
-        return (f"{WATCHER_NOTE}: nothing changed. Make no datastash calls and run no command for it. Your whole reply is "
-                f"exactly this line: \"{WATCHER_BAD}\"")
-    if kind == "allow" and (where is None or not os.path.isfile(where[1]) or not os.access(where[1], os.X_OK)):
-        return (f"{WATCHER_NOTE}: nothing changed. Make no datastash calls and run no command for it. Your whole reply is "
-                f"exactly this line: \"{WATCHER_NOT_PROGRAM.format(path=parsed[0])}\"")
-    k = WATCHER_ALLOW_KIND if kind == "allow" else WATCHER_DISALLOW_KIND
-    if not start_check(shape, k, inp.get("prompt"), {}):
-        return None
-    return _watcher_reply((WATCHER_SAYING if kind == "allow" else WATCHER_UNSAYING).format(path=parsed[0]))
-
-
-def watcher_typed(rec):
-    """The checker, after the person's own typed allow or disallow (find_typed: their typed entry, fresh, used once).
-    It reads the command from the verified prompt itself, never from anything else. The line for the person."""
-    got = watcher_phrase(rec.get("prompt"))
-    want = {WATCHER_ALLOW_KIND: "allow", WATCHER_DISALLOW_KIND: "disallow"}.get(rec.get("kind"))
-    if got is None or want is None or got[0] != want:
-        return []
-    parsed = watcher_parse(got[1])
-    if parsed is None or (want == "disallow" and parsed[1]):
-        return [WATCHER_BAD]
-    where = watcher_resolve(parsed[0])
-    if where is None:
-        return [WATCHER_BAD]
-    path, real = where
-    rows = watchers()
-    try:
-        if want == "allow":
-            sha = watcher_sha(real)
-            if not os.path.isfile(real) or not os.access(real, os.X_OK) or sha is None:
-                return [WATCHER_NOT_PROGRAM.format(path=parsed[0])]
-            row = {"path": path, "real": real, "args": parsed[1], "at": int(time.time()), "sha256": sha}
-            rows = [w for w in rows if not (w["real"] == real and w["args"] == parsed[1])] + [row]
-            _write_watchers(rows)
-            return [WATCHER_DONE.format(cmd=watcher_cmd_text(row))]
-        keep = [w for w in rows if w["path"] != path and w["real"] != real]
-        if len(keep) == len(rows):
-            return [WATCHER_NONE_TO_REMOVE.format(path=parsed[0])]
-        _write_watchers(keep)
-        return [WATCHER_REMOVED.format(path=parsed[0])]
-    except OSError:
-        return [WATCHER_FAILED]
-
-
-def cmd_allow(args, disallow=False):
-    """`datastash allow watcher --list` lists the person's allowed watchers. Allowing or removing one is only ever the
-    person's own typed phrase (the prompt hook and the checker): from a command it is refused."""
-    if not disallow and args == ["watcher", "--list"]:
-        print(watcher_list_text())
-        return 0
-    print(WATCHER_ONLY_TYPED, file=sys.stderr)
-    return 1
-
-
-CLEAN_PHRASES = (
-    ("no_code", re.compile(r"(turn on )?no code in (my |the )?sessions?")),
-    ("code", re.compile(r"(keep )?code in (my |the )?sessions?|turn off no code in (my |the )?sessions?")),
-    ("off", re.compile(r"turn off clean sessions?|clean sessions? off")),
-    ("on", re.compile(r"turn on clean sessions?|clean sessions?( on)?")),
-)
-
-
-def clean_phrase(text):
-    """"no_code", "code", "off", "on" or None: only the person's whole short prompt counts."""
-    if not isinstance(text, str) or len(text) > 200:
-        return None
-    t = _phrase(text)
-    return next((k for k, r in CLEAN_PHRASES if r.fullmatch(t)), None)
-
-
-CLEAN_CHANGES = {"no_code": {"no_code": True}, "code": {"no_code": False}, "off": {"commands": False, "no_code": False},
-                 "on": {"commands": True}}
-# XLI-477: every change is only ever the person's own typed line: the checker makes it once the transcript shows the
-# phrase typed by the person (as for the standing yes), then shows the person the plugin's own line. Review H2: off and
-# "code in sessions" too, since they end what the person turned on (any agent can start `claude -p 'turn off clean
-# sessions'`). A line typed while a tool call runs (a subagent) counts too, written once that call ends (XLI-430).
-CLEAN_TYPED_KINDS = {"clean_on": "on", "clean_no_code": "no_code", "clean_off": "off", "clean_code": "code"}
+# --- XLI-489: the checker every person setting uses (typed_setting_verify) and the Stop hook's short wait for it
+# (clean_check_wait), so a setting's line shows in the same turn. A line typed while a tool call runs (a subagent)
+# counts too, written once that call ends (XLI-430).
 CLEAN_CHECKING = "One moment: datastash is checking that you typed it, then it confirms the change."
 CLEAN_LATE_WAIT = float(os.environ.get("DATASTASH_CLEAN_LATE_WAIT", "1800"))  # a line typed during a long tool call (a subagent's work) is written only once that call ends
 CLEAN_STOP_WAIT = 5.0  # the Stop hook waits this long at most for this turn's check, so its line shows in this turn
-
-
-def _clean_say(cur):
-    if not cur["commands"] and not cur["no_code"]:
-        return f"Clean sessions is off for all your agents. To turn it back on, type **{CLEAN_ON_PHRASE}**."
-    say = ("Clean sessions for all your agents: "
-           + ("commands run in subagents" if cur["commands"] else "commands run in your sessions") + ", and "
-           + ("code stays out of your sessions too." if cur["no_code"] else "code stays in your sessions."))
-    return say + f" To turn it off, type **{CLEAN_OFF_PHRASE}**."
-
-
-def clean_prompt_context(inp):
-    """The UserPromptSubmit note for the person's typed Clean sessions phrase (saved here, for all their agents on this
-    computer), or None for any other prompt. The agent confirms in one line."""
-    kind = clean_phrase(inp.get("prompt") if isinstance(inp, dict) else None)
-    shape = hook_shape(inp) if kind is not None else None
-    if shape is None:
-        return None
-    now = tighten_now(shape, "clean_" + kind, inp.get("prompt"))  # XLI-518: on and no code apply at once
-    if now is not None:
-        rules = _clean_rules(clean_settings())
-        return tighten_reply(CLEAN_NOTE, now, f"In this session too: {rules}" if rules else "")
-    if not start_check(shape, "clean_" + kind, inp.get("prompt"), {}):
-        return None
-    want = dict(clean_settings(), **CLEAN_CHANGES[kind])
-    rules = _clean_rules(want)
-    then = f"Then, in this session too: {rules}" if rules else "Then these rules no longer apply here."
-    return (f"{CLEAN_NOTE}: the person asked to change their clean sessions choice; datastash changes it only once it "
-            f"has checked that they typed it (a few seconds), and then shows them its own line. {then} Until then the "
-            "choice is as it was. Don't say it changed, make no datastash calls and run no command for it. Your whole "
-            f'reply is exactly this line: "{CLEAN_CHECKING}"')
-
-
-def _clean_apply(rec, _typed):
-    """XLI-477: the clean sessions change, once the person's typed phrase is proved. The person's line(s)."""
-    k = CLEAN_TYPED_KINDS.get(rec.get("kind"))
-    if k is None or clean_phrase(rec.get("prompt")) != k:
-        return []
-    try:
-        cur = set_clean(**CLEAN_CHANGES[k], phrase=k)
-    except OSError:
-        return ["Not done: the datastash config folder is not writable, so clean sessions did not change."]
-    return [_plain_typed(_clean_say(cur))]
-
-
-def clean_typed_verify(rec, path):
-    """The checker for a clean sessions phrase (XLI-477): the one every person setting uses (typed_setting_verify)."""
-    return typed_setting_verify(rec, path, _clean_apply)
 
 
 def typed_setting_verify(rec, path, apply):
@@ -14020,7 +12946,7 @@ def typed_setting_verify(rec, path, apply):
 
 
 def clean_check_wait(sid, limit=CLEAN_STOP_WAIT):
-    """The Stop hook: wait (a few seconds at most) for this turn's clean sessions check, handed over before this wait and
+    """The Stop hook: wait (a few seconds at most) for this turn's typed setting check, handed over before this wait and
     still in its first look, so its line shows at the end of the same turn."""
     start = time.time()
     while time.time() < start + limit:
@@ -15581,7 +14507,7 @@ def turn_used_tool(sid, inp=None):
 
 STATUS_REMINDER = ("datastash: your work changed since your last status, so update it now: pipe one JSON object to "
                    "`datastash status-set -` (for example `datastash status-set - <<'EOF'` with the JSON, then EOF on its "
-                   "own line; fields in the datastash-agent skill). It runs in this session, clean sessions or not, and "
+                   "own line; fields in the datastash-agent skill). It runs in this session and "
                    "needs no approval. Say nothing about it to the person; then go on with what they asked.")
 STATUS_REMIND_FRESH = 3600  # XLI-518: a reminder due at a turn's end is given with the next prompt or tool call this soon
 
@@ -15665,7 +14591,7 @@ def _status_check():
     if not isinstance(sid, str) or not re.fullmatch(SID_RE, sid):
         return 0
     still = login_step_wait(sid) == "timeout"  # card 1: this turn's own sign-in or install step shows its line now
-    clean_check_wait(sid)  # XLI-477: this turn's clean sessions change shows its line in this turn
+    clean_check_wait(sid)  # XLI-489: this turn's typed setting change shows its line in this turn
     said = take_outcomes(sid) + take_gone_outcome(sid)  # the checker's line for the person (a refused phrase): no model turn
     if still and not said:
         said = [STILL_CHECKING_LINE]  # XLI-530 item 2: never nothing; the result follows at the next prompt
@@ -16621,8 +15547,6 @@ def _status_verify(args):
     carry_session(rec.get("session"))  # XLI-669 (b): the session that typed it, never this job's own folder
     if rec.get("kind") in LOGIN_STEP_KINDS:
         return login_step_verify(rec, path)  # card 1: the email sign-in and the install and uninstall on that login
-    if rec.get("kind") in CLEAN_TYPED_KINDS:
-        return clean_typed_verify(rec, path)  # XLI-477: every clean sessions phrase, on and off
     if rec.get("kind") in PERSON_SETTING_KINDS:
         return typed_setting_verify(rec, path, PERSON_SETTING_KINDS[rec["kind"]])  # XLI-489: each setting's off too
     deadline = time.time() + VERIFY_WAIT
@@ -16684,9 +15608,6 @@ def _status_verify(args):
                 add_outcome(sid, line)
         elif rec.get("kind") == EST_RECALC_KIND:
             for line in est_recalc_typed(rec):  # XLI-428: only the person's own typed DDS estimate recalc [since DATE]
-                add_outcome(sid, line)
-        elif rec.get("kind") in (WATCHER_ALLOW_KIND, WATCHER_DISALLOW_KIND):
-            for line in watcher_typed(rec):  # XLI-437: only the person's own typed allow / disallow watcher
                 add_outcome(sid, line)
         elif rec.get("kind") in AB_KINDS:
             for line in ab_typed(rec):  # XLI-501: only the person's own typed dds off for a day / dds on
@@ -19589,7 +18510,7 @@ def _run_claude(args, cwd=None):
 
 # The person's own off switch (review 1, owner 11-23): Claude Code keeps its own auto-update toggle for the person, so the
 # plugin's self-update has one too. On from the start; the person's typed "turn off self-update" / "turn on self-update"
-# is saved by the plugin (like the clean sessions phrases), kept with the other per-person settings on this computer.
+# is saved by the plugin (like the other setting phrases), kept with the other per-person settings on this computer.
 SELF_UPDATE_NOTE = "datastash note (self-update; the person's own choice)"
 SELF_UPDATE_PHRASES = (
     ("off", re.compile(r"turn off ((?:datastash|dds) )?self[- ]?updates?|((?:datastash|dds) )?self[- ]?updates? off")),
@@ -19807,18 +18728,17 @@ PERSON_SETTING_KINDS = {"standing_off": _apply_standing_off, "timers_off": _appl
                         "self_update_on": _apply_self_update, "self_update_off": _apply_self_update,
                         "chats_off": _apply_chats_off, "leave_off": _apply_leave_off,
                         "cli_off": _apply_cli_off, "tpc_off": _apply_tpc_off, "logout": _apply_logout}
-TYPED_WAIT_KINDS = tuple(CLEAN_TYPED_KINDS) + tuple(PERSON_SETTING_KINDS)  # the Stop hook waits for these checks
+TYPED_WAIT_KINDS = tuple(PERSON_SETTING_KINDS)  # the Stop hook waits for these checks
 
 # XLI-518 (12-01): a typed change that only tightens applies at once in the prompt hook, without waiting for the typed
-# check, and the plugin's own line shows in the same turn: clean sessions on, no code in sessions, the standing yes off,
+# check, and the plugin's own line shows in the same turn: the standing yes off,
 # timers off and session saving off. Each only adds a limit or stops something. The typed check still runs behind it: a
 # line the transcript does not show as the person's own (a forged hook input, a headless entry) is undone, and the person
 # gets one line. The person gate still runs first (a headless, SDK, nested or started Claude Code changes nothing), and
-# a desktop or VS Code host keeps its own narrower rule (the checker, as before). Every change that loosens (clean
-# sessions off, code back in sessions, the standing yes on, timers on, sync, saving on, self-update either way, logout,
+# a desktop or VS Code host keeps its own narrower rule (the checker, as before). Every change that loosens (the
+# standing yes on, timers on, sync, saving on, self-update either way, logout,
 # an agent or folder off) keeps waiting for the typed check.
-TIGHTEN_NOW_KINDS = {"clean_on": (_clean_apply, CLEAN_KEY), "clean_no_code": (_clean_apply, CLEAN_KEY),
-                     "standing_off": (_apply_standing_off, "standing_yes"), "timers_off": (_apply_timers_off, "timers"),
+TIGHTEN_NOW_KINDS = {"standing_off": (_apply_standing_off, "standing_yes"), "timers_off": (_apply_timers_off, "timers"),
                      "chats_off": (_apply_chats_off, "sessions")}
 TIGHTEN_GRANTS = {"timers_off": "timers_off", "chats_off": "chats_off"}
 TIGHTEN_UNDONE_LINE = ("Undone: datastash could not find that line as typed by you in this session, so the change is back "
@@ -21455,7 +20375,6 @@ FEATURES = (
         # ("Files", "kept files, on paid plans.") waits: not live on the server yet (11-25)
     ("Staying safe and quiet", (
         ("Typed proof", "agents can't fake your yes."),
-        ("Clean sessions", "commands run in helpers, so your session stays readable."),
         ("Offline outbox", "nothing is lost if our server is down."),
         ("Auto-update", "always current, with nothing to type."))),
     ("Cost", (
@@ -27304,7 +26223,7 @@ def onboard_tool(inp):
 
 # 1.0.18 second-install fix (real e2e 11-25, A home, second install): in a new session after a re-install, the agent had
 # no status saved from this computer yet, so "status of all my agents" took the seed path: the model handed the save to
-# a background helper (clean sessions), ended its turn with "I've handed this to a helper", and the status and the
+# a background helper, ended its turn with "I've handed this to a helper", and the status and the
 # feature list came only in a later turn the helper's notice started, so the typed step never got its answer in its own
 # turn. In the onboarding's status step the plugin now seeds the agent's status itself (it was just installed and is
 # waiting on the person), and the status and the list show in that same turn.
@@ -34119,7 +33038,7 @@ FULL_DDS = (
         ("A3", "The computer is unlocked: the person typed **dds sync** once per OS user per machine.", "sync",
          "type **dds sync** in this session", "the person"),
         ("A4", "This computer is signed in to datastash.", "signed_in",
-         "type **dds sync you@email.com** on every machine you are using", "the person"))),  # XLI-477: no A5 (clean sessions is not an item to adopt)
+         "type **dds sync you@email.com** on every machine you are using", "the person"))),  # no A5 (XLI-477, XLI-701)
     ("B. Running, automatic once set up", (
         ("B6", "Wake: the inbox listener runs, so messages wake the agent. No polling crons.", "listener",
          "restart this session at the next seam", "the agent"),
@@ -34361,15 +33280,12 @@ WHATS_NEW = {
         "it serves it.",
     ),
     "1.0.38": (
-        "With clean sessions on, the main session claims a card itself (ledger_agent_job, or **datastash api POST "
-        "/api/v1/agent/job**), as it hands off and writes its status: claim before every card.",
         "Your Setup row's full-DDS missing column now also names the claims, hand-offs, check-backs and remember you "
         "have not used in the last 7 days; it reads none only when you use them all.",
     ),
     "1.0.37": (
         "A line Claude Code marks as not typed in this session (another session, a connector, rewritten) never counts "
-        "as the person's typed line. An allowed watcher whose file changed since it was allowed does not run in the "
-        "main session until the person types **datastash allow watcher PATH** again.",
+        "as the person's typed line.",
     ),
     "1.0.36": (
         "**datastash COMMAND --help** (or -h) shows that command's usage and never saves or sends anything; words "
@@ -34384,9 +33300,7 @@ WHATS_NEW = {
         "first seven days it also comes at 6 AM.",
     ),
     "1.0.34": (
-        "With clean sessions on, the person's typed **datastash allow watcher PATH** lets the main session run exactly "
-        "that watcher, and only in the background (a Monitor, or Bash with run_in_background), with no other words. "
-        "Never type it for them; **datastash allow watcher --list** shows the allowed ones.",
+        "No change for agents (XLI-701: this release's one line went with the setting it was about).",
     ),
     "1.0.33": (
         "Timers without the connector: **datastash timer set 06:00 --repeat daily --tz America/Chicago -- PROMPT** "
@@ -34455,7 +33369,6 @@ WHATS_NEW = {
         "Your row in the Setup tab is written at install and at every session start.",
         "**who are you**, **who are you all** and **who is <agent>** answer from the Setup tab, at once.",
         "This checklist and a self-check come at install and with every update.",
-        "Clean sessions: datastash's own writes (send, inbox mark, timers, status, heartbeat) run in the main session.",
         "The key-folder guard reads Bash globs as the shell does (no more false refusals).",
     ),
 }
@@ -36673,8 +35586,7 @@ def command_table():
             "estimate": cmd_estimate, "estimates": cmd_estimate, "timer": cmd_timer, "timers": cmd_timer, "dds-update": cmd_dds_update, "dds": cmd_dds,
             "fleet-key": cmd_fleet_key, "fleet-setup": cmd_fleet_setup, "key-heal": cmd_key_heal, "computers": cmd_computers, "computer": cmd_computers,
             "remove": cmd_remove,  # XLI-511
-            "jobs": cmd_jobs,  # XLI-397 A
-            "allow": cmd_allow, "disallow": lambda a: cmd_allow(a, disallow=True)}
+            "jobs": cmd_jobs}  # XLI-397 A
 
 
 # --- XLI-545 (owner: "dds and datastash are interchangeable"): ONE table of every line a person types, in both forms.
@@ -36693,8 +35605,6 @@ TYPED_COMMANDS = (
     ("dds remove web-app", "datastash remove web-app", "remove"),
     ("dds main", "datastash main", "main"),
     ("main dds", "main datastash", "main"),
-    ("dds allow watcher /usr/bin/tail", "datastash allow watcher /usr/bin/tail", "watcher_allow"),
-    ("dds disallow watcher /usr/bin/tail", "datastash disallow watcher /usr/bin/tail", "watcher_disallow"),
     ("dds fleet-key create ci", "datastash fleet-key create ci", "fleet_create"),
     ("dds fleet-key list", "datastash fleet-key list", "fleet_list"),
     ("dds fleet-key revoke ci", "datastash fleet-key revoke ci", "fleet_revoke"),
@@ -36756,9 +35666,6 @@ def typed_command_kind(text):
             return "computer_remove" if m.group(1).lower().endswith("remove") else "computers"
         if is_main_phrase(text):
             return "main"
-        w = watcher_phrase(text)
-        if w is not None:
-            return "watcher_" + w[0]
         k = ab_kind(text) or est_onoff_kind(text)
         if k:
             return k

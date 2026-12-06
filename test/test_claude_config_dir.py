@@ -175,8 +175,6 @@ class Set(Base):
         with env(self.home, self.ms):
             ds = load()
             self.assertFalse(ds.autoupdate_env_off())  # HOME/.claude/settings.json's env is not read
-            self.assertTrue(ds.clean_own_skill({"skill": "msonly"}, cwd=self.other_root))
-            self.assertFalse(ds.clean_own_skill({"skill": "homeonly"}, cwd=self.other_root))
             self.assertEqual(ds.recent_folders(), [])
             ds.clear_connector_auth_mark(signed_in_now=True)
         self.assertEqual(self.snapshot(), self.before)
@@ -186,8 +184,6 @@ class Set(Base):
         with env(self.home):
             ds = load()
             self.assertTrue(ds.autoupdate_env_off())
-            self.assertTrue(ds.clean_own_skill({"skill": "homeonly"}, cwd=self.other_root))
-            self.assertFalse(ds.clean_own_skill({"skill": "msonly"}, cwd=self.other_root))
 
     def test_plugin_cache_dir_still_wins(self):
         cache = os.path.join(self.home, "plugin-cache")

@@ -117,7 +117,7 @@ class HelpNeverWrites(Base):
         rc, out, _err = self.main("--help")
         self.assertEqual(rc, 0)
         for cmd in ("remember", "skills-sync", "self-check", "setup-row", "self-update", "outbox-send", "status-verify",
-                    "dds-update", "timer", "estimate", "repeat", "share", "allow"):
+                    "dds-update", "timer", "estimate", "repeat", "share"):
             with self.subTest(cmd=cmd):
                 self.assertRegex(out, r"(?m)^  " + re.escape(cmd) + r"(\[s\])?\b.*\S{3,}", f"{cmd} has no help line")
         listed = set()
@@ -370,7 +370,6 @@ class GuardReadsPaths(OffBase):
         return bool(out) and out.get("hookSpecificOutput", {}).get("permissionDecision") == "deny"
 
     def test_a_report_that_names_the_checker_or_token_files_is_written(self):
-        ds.set_clean(commands=False)  # the token guard only, not the clean sessions refusal
         report = os.path.join(self.folder, "learnings", "review.md")
         text = ("Notes: the typed checker is datastash status-verify; the login keeps login.refresh, login.answer and "
                 "login.access.json; answer-key; agent-answer-x.")

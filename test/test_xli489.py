@@ -303,8 +303,6 @@ SETTINGS = (  # (the person's phrase, set the other way first, True once it chan
     ("turn off self-update", lambda: ds.set_self_update(True), lambda: ds.self_update_on() is False),
     ("turn on self-update", lambda: ds.set_self_update(False), lambda: ds.self_update_on() is True),
     ("do not save my sessions", lambda: ds.record_sessions(True), lambda: ds.sessions_on() is False),
-    ("turn off clean sessions", lambda: ds.set_clean(commands=True, phrase="on"),
-     lambda: ds.clean_settings()["commands"] is False),
 )
 
 
@@ -696,7 +694,7 @@ class MacTerminal(Base):
     def test_a_typed_off_mid_tool_call_works(self):
         """XLI-430 shape: the hook gets the running turn's prompt id; the line is written once the tool call ends."""
         offs = [x for x in SETTINGS if " off " in f" {x[0]} " or x[0].startswith("do not")]
-        self.assertEqual(len(offs), 5)
+        self.assertEqual(len(offs), 4)  # XLI-701: clean sessions' off went with it
         for text, before, changed in offs:
             before()
             running = f"running-{uuid.uuid4().hex[:8]}"

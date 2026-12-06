@@ -403,7 +403,7 @@ class StandingYes(HelloBase):
 
     def test_kept_with_the_other_per_person_settings(self):
         ds.set_standing_yes(False)
-        ds.set_clean(no_code=True)
+        ds.set_timers(True, "sync")
         self.assertFalse(ds.standing_yes())
         with open(ds.CONSENT_PATH) as f:
             self.assertFalse(json.load(f)["standing_yes"]["on"])

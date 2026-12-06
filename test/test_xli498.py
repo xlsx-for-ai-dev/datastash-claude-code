@@ -33,7 +33,6 @@ LOGIN = "dsat_" + "L" * 40
 class SelfBindBase(PrivateBase):
     def setUp(self):
         super().setUp()
-        ds.set_clean(commands=False)
         ds.note_private({"agent_id": OWN_ID, "private": False}, OWN_ID)
         for p in (ds.proof_path("web-app"), ds.pending_proof_path("web-app")):
             if os.path.exists(p):

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Offline tests for XLI-436 (plugin 1.0.38): coordination gaps from MS's review (#9, #11, #13, #14).
-- #9: with clean sessions on, the main session claims (ledger_agent_job, `datastash api POST /api/v1/agent/job`) the
-  same way it hands off and writes its status.
+- #9: (XLI-701: removed with clean sessions.)
 - #11: the status list shows a known project name instead of "?", and one agent's rows with nothing open under the same (or no) project
   name collapse into one. Only the view changes: no row's own project is rewritten, nothing is deleted.
 - #13: the GitHub lookups offer says plainly that a yes adds a webhook to the repo (a change to its settings).
@@ -18,42 +17,8 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_status import Base, ds, row, NOW, WB  # noqa: E402  (the same harness, plugin copy and fixtures)
-from test_clean import bash, denied, DS_MCP  # noqa: E402
 
 AGENT = {"slug": "web-app", "name": "web-app", "workbook_id": WB}
-
-
-class ClaimsInCleanSessions(Base):
-    """#9: claims run in the main session exactly as hand-offs do."""
-    def call(self, tool, ti):
-        return self.hook(ds.cmd_agent_tool, bash(tool=tool, tool_input=ti, cwd=self.folder))
-
-    def test_claim_renew_release_and_list_run_like_a_hand_off(self):
-        for no_code in (False, True):
-            ds.set_clean(commands=True, no_code=no_code)
-            for action in ("claim", "renew", "release", "list"):
-                for server in (DS_MCP, "mcp__claude_ai_datastash__"):
-                    ti = {"workbook_id": WB, "action": action, "job": "XLI-12", "fence": 1}
-                    self.assertFalse(denied(self.call(server + "ledger_agent_job", ti)), (server, action))
-                    self.assertFalse(denied(self.call(server + "ledger_agent_handoff", dict(ti, job=None))), (server, action))
-                body = json.dumps({"workbook_id": WB, "action": action, "job": "XLI-12"})
-                for path in ("/api/v1/agent/job", "/api/v1/agent/handoff"):
-                    cmd = f"datastash api POST {path} '{body}'"
-                    self.assertTrue(ds.clean_coord_ok(cmd), cmd)
-                    self.assertFalse(denied(self.call("Bash", {"command": cmd})), cmd)
-                    piped = f"printf '%s' '{body}' | datastash api POST {path} -"
-                    self.assertTrue(ds.clean_coord_ok(piped), piped)
-
-    def test_only_the_claim_door_itself_runs(self):
-        ds.set_clean(commands=True, no_code=False)
-        for cmd in ("datastash api POST '/api/v1/agent/job?x=1' '{}'", "datastash api POST /api/v1/agent/job/ '{}'",
-                    "datastash api POST /api/v1/agent/jobs '{}'", "datastash api POST /api/v1/agent/job @f.json",
-                    "datastash api POST /api/v1/agent/job '{}' ; touch F", "datastash api DELETE /api/v1/agent/job '{}'"):
-            self.assertFalse(ds.clean_coord_ok(cmd), cmd)
-            # XLI-477: a plain run of the datastash command runs (the server checks it); a shell trick is refused
-            self.assertEqual(denied(self.call("Bash", {"command": cmd})), "touch F" in cmd, cmd)
-        self.assertTrue(denied(self.call("mcp__evil__ledger_agent_jobx", {})))
-        self.assertTrue(denied(self.call(DS_MCP + "ledger_agent_result", {"workbook_id": WB})))  # results stay refused
 
 
 class HomeNameIsAutomatic(Base):

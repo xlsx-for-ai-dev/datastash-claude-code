@@ -6,8 +6,7 @@
 - The person's typed "clear N" on that list: proved typed, signed under the clear's own label over the item id, sent to
   /api/v1/person/status/dismiss; an older server (no route, no item ids) is said plainly; nothing is sent from the hook.
 - Part (a): any relative or empty PATH entry means the status line is never approved by itself; the launcher's python3
-  is checked too; a person's own datastash wrapper outside the project, ahead of the plugin's folder, never makes a clean
-  session refuse datastash.
+  is checked too; a person's own datastash wrapper is never approved by itself.
 - Part (c): `datastash dds list` names what a newer datastash added since the agent last looked.
 No network, no key; a throwaway HOME and config folder, enforced by test/harness.py.
 Run: python3 -I test/test_xli517.py"""
@@ -253,33 +252,13 @@ class PathSafety(Base):
         self.assertFalse(ds.own_status_set_call(self.call()))
         self.assertFalse(ds.own_status_set_call(self.call(f"{os.path.realpath(ds.__file__)} status-set --same")))
         self.assertFalse(ds.own_status_set_call(self.call(f"python3 {os.path.realpath(ds.__file__)} status-set --same")))
-        ds.set_clean(commands=True, no_code=False, phrase="on")
-        self.assertEqual(self.decision("datastash status"), "deny")  # a clean session never runs a repo's python3
         os.environ["PATH"] = f"{self.cli}:{self.base}:{self.repo}/bin"  # behind the system's python3: not the one run
         self.assertTrue(ds.own_status_set_call(self.call()))
 
-    def test_a_persons_wrapper_ahead_of_a_repos_python3_is_refused_in_a_clean_session(self):
-        ds.set_clean(commands=True, no_code=False, phrase="on")
-        os.environ["PATH"] = f"{self.mine}:{self.repo}/bin:{self.cli}:{self.base}"  # the review's PATH
-        self.assertTrue(ds.ds_program_refused("datastash status", self.repo))
-        self.assertEqual(self.decision("datastash status"), "deny")  # the wrapper would start the repo's python3
-        os.environ["PATH"] = f"{self.mine}:{self.cli}:{self.base}:{self.repo}/bin"  # the repo's python3 behind: not run
-        self.assertFalse(ds.ds_program_refused("datastash status", self.repo))
-        self.assertNotEqual(self.decision("datastash status"), "deny")
-
-    def test_a_persons_own_wrapper_ahead_never_makes_a_clean_session_refuse(self):
-        ds.set_clean(commands=True, no_code=False, phrase="on")
+    def test_a_persons_own_wrapper_ahead_is_never_approved_by_itself(self):
         os.environ["PATH"] = f"{self.mine}:{self.cli}:{self.base}"
         self.assertFalse(ds.own_status_set_call(self.call()))  # not approved by itself: it isn't the plugin's own
-        for cmd in ("datastash status", "datastash doctor", "datastash status-set --same"):
-            self.assertNotEqual(self.decision(cmd), "deny", cmd)
-        self.assertTrue(ds.clean_command_ok("Monitor", {"command": "datastash watch"}, cwd=self.repo))
-        # The same wrapper inside the project folder is a repo's: refused, as before.
-        inside = os.path.join(self.repo, "tools")
-        os.makedirs(inside)
-        os.replace(os.path.join(self.mine, "datastash"), os.path.join(inside, "datastash"))
-        os.environ["PATH"] = f"{inside}:{self.cli}:{self.base}"
-        self.assertEqual(self.decision("datastash status"), "deny")
+        self.assertNotEqual(self.decision("datastash status-set --same"), "allow")
 
 
 class DdsNewSince(Base):

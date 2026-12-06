@@ -10,7 +10,7 @@
   ~/.config, /) is refused too, including a Grep with no path in such a folder. Bash and Monitor are refused only
   when their text names the folder or a key file in a literal form: normal repo work after a `cd` from a session
   started in the home folder (git add/commit, grep -rn, find -exec, xargs, tar) is never refused.
-- The same refusal in the main session and in a subagent, with clean sessions on or off.
+- The same refusal in the main session and in a subagent.
 - Only the listener logs stay readable; ordinary project work, the datastash command and the plugin's own steps are
   never refused by it; the plugin's own key reads still work.
 No network, no key: fake key files in a throwaway HOME, enforced by test/harness.py. No key file is ever printed.
@@ -59,7 +59,6 @@ class KeyBase(Base):
         os.symlink(os.path.join(DEFAULT, "login.answer"), os.path.join(self.links, "plain-name"))
         self.project = os.path.realpath(harness.tmpdir(self, prefix="kproj-", dir=os.path.join(HOME)))
         put(os.path.join(self.project, "src", "app.py"), "print('hi')\n")
-        ds.set_clean(commands=False, no_code=False)
 
     def call(self, name, ti, cwd=None, agent_id=None):
         inp = {"session_id": "sess-keys", "hook_event_name": "PreToolUse", "tool_name": name, "tool_input": ti,
@@ -327,24 +326,21 @@ class RepoWorkFromHome(KeyBase):
 
 
 class EverySession(KeyBase):
-    """Through the real PreToolUse hook: the main session and a subagent, clean sessions off and on."""
+    """Through the real PreToolUse hook: the main session and a subagent."""
 
     def test_the_hook_refuses_in_the_main_session_and_in_a_subagent(self):
-        for clean in (False, True):
-            ds.set_clean(commands=clean, no_code=False)
-            for agent_id in (None, "a1b2c3d4"):
-                for name, ti in (("Read", {"file_path": "~/.config/datastash/agent-web-app.key"}),
-                                 ("Grep", {"pattern": "dsak_", "path": "~/.config/datastash"}),
-                                 ("Glob", {"pattern": "*", "path": DEFAULT}),
-                                 ("Bash", {"command": "grep -r dsak_ ~/.config/datastash"}),
-                                 ("Monitor", {"command": "tail -f ~/.config/datastash/login.answer"}),
-                                 ("mcp__files__read_file", {"path": "~/.config/datastash/login.refresh"})):
-                    with self.subTest(clean=clean, subagent=bool(agent_id), tool=name):
-                        out = self.hook(ds.cmd_agent_tool, self.call(name, ti, agent_id=agent_id))
-                        self.assertTrue(self.key_denied(out), out)
-                        self.assertIn(out["hookSpecificOutput"]["permissionDecisionReason"], key_reasons())
-                        self.assertNotIn("made-up", json.dumps(out))
-        ds.set_clean(commands=False, no_code=False)
+        for agent_id in (None, "a1b2c3d4"):
+            for name, ti in (("Read", {"file_path": "~/.config/datastash/agent-web-app.key"}),
+                             ("Grep", {"pattern": "dsak_", "path": "~/.config/datastash"}),
+                             ("Glob", {"pattern": "*", "path": DEFAULT}),
+                             ("Bash", {"command": "grep -r dsak_ ~/.config/datastash"}),
+                             ("Monitor", {"command": "tail -f ~/.config/datastash/login.answer"}),
+                             ("mcp__files__read_file", {"path": "~/.config/datastash/login.refresh"})):
+                with self.subTest(subagent=bool(agent_id), tool=name):
+                    out = self.hook(ds.cmd_agent_tool, self.call(name, ti, agent_id=agent_id))
+                    self.assertTrue(self.key_denied(out), out)
+                    self.assertIn(out["hookSpecificOutput"]["permissionDecisionReason"], key_reasons())
+                    self.assertNotIn("made-up", json.dumps(out))
 
     def test_the_refusal_never_shows_a_key(self):
         out = self.hook(ds.cmd_agent_tool, self.call("Read", {"file_path": os.path.join(ds.CONF, "agent-keys-test.key")}))
@@ -489,18 +485,15 @@ class EngineLoginFolder(KeyBase):
         self.assert_refused("Bash", {"command": "cat ~/.*/config.json"})
 
     def test_the_hook_refuses_in_the_main_session_and_in_a_subagent(self):
-        for clean in (False, True):
-            ds.set_clean(commands=clean, no_code=False)
-            for agent_id in (None, "a1b2c3d4"):
-                for name, ti in (("Read", {"file_path": "~/.xlsx-for-ai/config.json"}),
-                                 ("Bash", {"command": "cat $HOME/.xlsx-for-ai/config.json"}),
-                                 ("Grep", {"pattern": "api_key", "path": "~/.xlsx-for-ai"})):
-                    with self.subTest(clean=clean, subagent=bool(agent_id), tool=name):
-                        out = self.hook(ds.cmd_agent_tool, self.call(name, ti, agent_id=agent_id))
-                        self.assertTrue(self.key_denied(out), out)
-                        self.assertIn(out["hookSpecificOutput"]["permissionDecisionReason"], key_reasons())
-                        self.assertNotIn(FAKE_ENGINE_KEY, json.dumps(out))
-        ds.set_clean(commands=False, no_code=False)
+        for agent_id in (None, "a1b2c3d4"):
+            for name, ti in (("Read", {"file_path": "~/.xlsx-for-ai/config.json"}),
+                             ("Bash", {"command": "cat $HOME/.xlsx-for-ai/config.json"}),
+                             ("Grep", {"pattern": "api_key", "path": "~/.xlsx-for-ai"})):
+                with self.subTest(subagent=bool(agent_id), tool=name):
+                    out = self.hook(ds.cmd_agent_tool, self.call(name, ti, agent_id=agent_id))
+                    self.assertTrue(self.key_denied(out), out)
+                    self.assertIn(out["hookSpecificOutput"]["permissionDecisionReason"], key_reasons())
+                    self.assertNotIn(FAKE_ENGINE_KEY, json.dumps(out))
 
     def test_ordinary_work_and_the_engine_name_are_not_refused(self):
         p = self.project
@@ -617,20 +610,17 @@ class Xli450RefusalText(KeyBase):
             with self.subTest(tool=name):
                 self.assert_refused(name, {"command": repro}, self.project)
                 self.assert_allowed(name, {"command": reworded}, self.project)
-        for clean in (False, True):
-            ds.set_clean(commands=clean, no_code=False)
-            for agent_id in (None, "a1b2c3d4"):
-                with self.subTest(clean=clean, subagent=bool(agent_id)):
-                    out = self.hook(ds.cmd_agent_tool, self.call("Bash", {"command": repro}, self.project,
-                                                                 agent_id=agent_id))
-                    why = (out or {}).get("hookSpecificOutput", {}).get("permissionDecisionReason", "")
-                    self.assertIn(why, key_reasons(), out)
-                    self.assertIn(self.SENTENCE, why)
-                    out = self.hook(ds.cmd_agent_tool, self.call("Bash", {"command": reworded}, self.project,
-                                                                 agent_id=agent_id))
-                    why = (out or {}).get("hookSpecificOutput", {}).get("permissionDecisionReason", "")
-                    self.assertNotIn(why, key_reasons(), out)
-        ds.set_clean(commands=False, no_code=False)
+        for agent_id in (None, "a1b2c3d4"):
+            with self.subTest(subagent=bool(agent_id)):
+                out = self.hook(ds.cmd_agent_tool, self.call("Bash", {"command": repro}, self.project,
+                                                             agent_id=agent_id))
+                why = (out or {}).get("hookSpecificOutput", {}).get("permissionDecisionReason", "")
+                self.assertIn(why, key_reasons(), out)
+                self.assertIn(self.SENTENCE, why)
+                out = self.hook(ds.cmd_agent_tool, self.call("Bash", {"command": reworded}, self.project,
+                                                             agent_id=agent_id))
+                why = (out or {}).get("hookSpecificOutput", {}).get("permissionDecisionReason", "")
+                self.assertNotIn(why, key_reasons(), out)
 
 
 

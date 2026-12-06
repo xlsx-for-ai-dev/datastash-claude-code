@@ -371,7 +371,7 @@ class Wiring(Base):
 
 
 class OffSwitch(StatusBase):
-    """The person's typed phrase, caught and saved like the clean sessions phrases: only the whole typed prompt."""
+    """The person's typed phrase, caught and saved like the other setting phrases: only the whole typed prompt."""
 
     def prompt(self, text, sid="sess1"):
         """XLI-489: as Claude Code does it (the hook, then the person's typed entry, then the checker); the hook's output."""
@@ -409,10 +409,9 @@ class OffSwitch(StatusBase):
         self.assertEqual(self.outcomes(), [ds.SELF_UPDATE_ON_SAY])
 
     def test_kept_beside_the_other_per_person_choices(self):
-        ds.set_clean(no_code=True)
+        ds.set_standing_yes(False)
         self.prompt("turn off self-update")
-        self.assertEqual(ds.clean_settings(), {"commands": False, "no_code": True})  # XLI-477: no_code alone
-        ds.set_clean(commands=False)
+        self.assertFalse(ds.standing_yes())
         self.assertFalse(ds.self_update_on())
 
     def test_an_ordinary_prompt_or_a_forged_hook_changes_nothing(self):

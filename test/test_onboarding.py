@@ -7,7 +7,7 @@
   status: the feature list (one table, bold names), the sessions line, the hours line (only from the counter's totals,
   never made up) and how to see the list again, last. No transcripts: no hours line. A counter still running: the line
   comes at the next turn. "do not save my sessions" / "save my sessions"; "turn off timers" / "turn on timers".
-- "datastash functions" shows the list again. The clean-sessions guard lets the agent's own skills run.
+- "datastash functions" shows the list again.
 No network; a throwaway HOME and config folder, enforced by test/harness.py.
 Run: python3 -I test/test_onboarding.py"""
 import json
@@ -499,12 +499,6 @@ class Functions(OnboardBase):
         finally:
             ds.FEATURES_LIVE = keep
 
-    def test_plain_clean_sessions_turns_it_on(self):
-        self.assertEqual(ds.clean_phrase("clean sessions"), "on")
-        self.assertEqual(ds.clean_phrase("Clean sessions."), "on")
-        self.assertEqual(ds.clean_phrase("turn off clean sessions"), "off")
-        self.assertIsNone(ds.clean_phrase("quiet sessions"))
-
     def test_datastash_functions_shows_the_list(self):
         for phrase in ("datastash functions", "Functions datastash"):
             out, _ = self.prompt(phrase)
@@ -614,32 +608,6 @@ class DdsStats(OnboardBase):
         self.assertNotIn("Hours saved", ai)
         self.assertNotIn("estimate", ai.split("----")[1].lower())
         self.assertEqual(calls, [])
-
-
-class CleanOwnSkills(OnboardBase):
-    def setUp(self):
-        super().setUp()
-        self.home = harness.tmpdir(self, prefix="skills-", dir=harness.ROOT)
-        self.old_home = ds.HOME
-        ds.HOME = self.home
-        os.makedirs(os.path.join(self.home, ".claude", "skills", "rehydrate"))
-        open(os.path.join(self.home, ".claude", "skills", "rehydrate", "SKILL.md"), "w").close()
-
-    def tearDown(self):
-        ds.HOME = self.old_home
-        super().tearDown()
-
-    def test_own_skill_runs_others_stay_refused(self):
-        self.assertTrue(ds.clean_tool_ok({"tool_name": "Skill", "tool_input": {"skill": "rehydrate"}}))
-        self.assertFalse(ds.clean_tool_ok({"tool_name": "Skill", "tool_input": {"skill": "someplugin:rehydrate"}}))
-        self.assertFalse(ds.clean_tool_ok({"tool_name": "Skill", "tool_input": {"skill": "unknown"}}))
-        self.assertFalse(ds.clean_tool_ok({"tool_name": "Skill", "tool_input": {"skill": "../skills/rehydrate"}}))
-
-    def test_a_project_skill_counts_too(self):
-        os.makedirs(os.path.join(self.folder, ".claude", "skills", "proj"))
-        open(os.path.join(self.folder, ".claude", "skills", "proj", "SKILL.md"), "w").close()
-        self.assertTrue(ds.clean_tool_ok({"tool_name": "Skill", "tool_input": {"skill": "proj"}, "cwd": self.folder}))
-        self.assertFalse(ds.clean_tool_ok({"tool_name": "Skill", "tool_input": {"skill": "proj"}}))
 
 
 if __name__ == "__main__":
