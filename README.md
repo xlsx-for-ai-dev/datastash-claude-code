@@ -723,6 +723,7 @@ are kept there and not in a file at all.
 | `state/session-agent-<session>.json` | the agent a session's own `/datastash:install` made, for a folder it can't link (home, `/`): its local name and id only, no key (plugin 1.0.2); removed when that agent is uninstalled |
 | `state/*.lock` | the one-listener-per-agent lock and the state lock |
 | `state/agent-<name>.mausbot-bridge.lock` | a MausBot bot's wake bridge (XLI-653): its lock, held while it runs, and its record (pid, start time, bot name, agent name); never a key or message text; moved away by `datastash remove NAME` |
+| `state/mausbot-setup.json` | what the typed `/datastash:install` changed for MausBot bots (XLI-660): the bot settings files that got the datastash `enabledPlugins` entry (and whether that key was there before) and whether datastash turned MausBot's "Also use my Claude Code MCP servers" switch on; paths only, never a key; the uninstall takes back exactly that |
 | `state/outbox-<name>/` | the offline outbox (plugin 1.0.15, XLI-408): one file per kept write (`<16 digits>.json`: method, path, body, when and why kept; never the key) and `next.json`; mode 700, files 600; `state/outbox-<name>.add.lock`, `.send.lock` and `.refused.json` (refused on resend, said once) beside it |
 | `state/notices.json` | the once-per-cause notices (key refused, key missing, no agent, folder not linked): the line and whether it was told; never a key |
 | `person.key` / `person.json` | the person's watch key (watch and send as the person only) and the linked agent workbook and folders |
