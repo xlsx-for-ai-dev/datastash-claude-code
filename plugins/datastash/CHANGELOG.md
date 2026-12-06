@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.130**: Old self-setup code is gone: on an older sign-in, a folder with no agent now says to type /datastash:install instead of promising a setup that no longer runs. Nothing changes on the computer sign-in.
 - **1.0.129**: The old fleet switch is gone: a computer already signed in never joins with a fleet key, and the session start no longer starts the switch's background helpers. Nothing to adopt.
 - **1.0.128**: A long-running listener now checks again after 60 seconds whether the computer sign-in serves an agent, so an agent adopted while it ran never gets a new agent key, and two MausBot installs at once no longer lose the record of what the install turned on.
 - **1.0.127**: A session now runs one inbox listener per agent; extra listeners left by earlier starts stop at the next start.
