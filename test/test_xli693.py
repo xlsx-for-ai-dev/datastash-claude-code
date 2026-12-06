@@ -55,6 +55,7 @@ class StartWatch(unittest.TestCase):
         self.assertIn("fatal: could not start", report)
         self.assertRegex(open(rec + ".started").read(), r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         self.assertEqual(open(rec + ".tmux").read().strip(), "0")
+        self.assert_exit_record(rec, "3")
 
     def test_cli_alive_without_prompt(self):
         out, rec, took = self.run_start(self.fake_cli("echo starting; sleep 30"), 2)
@@ -73,40 +74,49 @@ class StartWatch(unittest.TestCase):
                              capture_output=True, text=True, timeout=10).stdout
         self.assertIn("off", opt)
 
-    def blank_status_tmux(self, times):
-        """XLI-748: a fake tmux first on PATH: the first `times` display-messages that ask for #{pane_dead_status} get
-        it blanked wherever it sits in the format (as tmux gives it between the pane's death and the CLI's reaping)."""
+    def never_status_tmux(self):
+        """XLI-748: a fake tmux first on PATH that never gives a status: #{pane_dead_status}, #{pane_dead_signal} and
+        #{pane_dead_time} are blanked wherever they sit, in every argument of every tmux call (as when tmux never reaps
+        the CLI). Everything else goes to the real tmux."""
         b = os.path.join(self.top, "bin")
         os.makedirs(b)
         with open(os.path.join(b, "tmux"), "w") as f:
             f.write(f"""#!/usr/bin/env bash
 a=("$@")
-if [[ "$1" == display-message && "$*" == *'#{{pane_dead_status}}'* ]]; then
-  n=$(cat "{self.top}/blanked" 2>/dev/null || echo 0)
-  if (( n < {times} )); then
-    echo $((n + 1)) > "{self.top}/blanked"
-    for i in "${{!a[@]}}"; do a[$i]="${{a[$i]//'#{{pane_dead_status}}'/}}"; done
-  fi
-fi
+for i in "${{!a[@]}}"; do
+  for k in pane_dead_status pane_dead_signal pane_dead_time; do a[$i]="${{a[$i]//"#{{$k}}"/}}"; done
+done
 exec "{shutil.which('tmux')}" "${{a[@]}}"
 """)
         os.chmod(os.path.join(b, "tmux"), 0o700)
         self.env["PATH"] = b + os.pathsep + self.env["PATH"]
 
-    def test_exit_status_read_after_tmux_reaps_the_cli(self):
-        self.blank_status_tmux(3)
+    def assert_exit_record(self, rec, code):
+        self.assertTrue(os.path.isfile(rec + ".exit"), "no exit record written by the started command")
+        self.assertEqual(open(rec + ".exit").read().strip(), code)
+
+    def test_exit_code_comes_from_the_cli_not_tmux(self):
+        self.never_status_tmux()
         out, rec, took = self.run_start(self.fake_cli('echo "fatal: could not start" >&2; exit 3'), 20)
         self.assertIn("CLI did not start: exit 3\n", out)
         self.assertIn("rc=1", out)
         self.assertLess(took, 15)
         self.assertTrue(open(rec + ".report").read().startswith("CLI did not start: exit 3\n"))
+        self.assert_exit_record(rec, "3")
 
-    def test_no_exit_status_from_tmux_is_said(self):
-        self.blank_status_tmux(10 ** 6)
+    def test_no_exit_record_and_no_tmux_status_is_said(self):
+        self.never_status_tmux()
+        os.mkdir(os.path.join(self.top, "start-4.exit"))  # the record cannot be written
         out, rec, took = self.run_start(self.fake_cli("exit 3"), 20)
-        self.assertIn("CLI did not start: exit unknown (tmux gave no status)\n", out)
+        self.assertIn("CLI did not start: exit unknown (no exit record, tmux gave no status)\n", out)
         self.assertIn("rc=1", out)
         self.assertLess(took, 15)
+
+    def test_cli_killed_by_a_signal(self):
+        self.never_status_tmux()
+        out, rec, took = self.run_start(self.fake_cli("kill -TERM $$"), 20)
+        self.assertIn("CLI did not start: killed by signal 15\n", out)
+        self.assertIn("rc=1", out)
 
 
 class Wiring(unittest.TestCase):
