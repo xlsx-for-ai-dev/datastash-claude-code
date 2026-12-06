@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Offline tests for XLI-328 card 3 (plugin 0.9.7): private folders, the plugin side. Card 2 (server) answers the
-approval poll, register and hello with private: true|false and refuses a private agent's sharing calls.
+"""Offline tests for XLI-328 card 3 (plugin 0.9.7): private folders, the plugin side. Card 2 (server) answers
+register and hello with private: true|false and refuses a private agent's sharing calls.
 - The plugin never sets private. "keep X private" (typed) shows the link line once datastash's answers carry the
   private field, else "Private mode is coming"; it makes no call and records nothing.
-- A folder is recorded private only from the plugin's own call to datastash that answers private: true (approval poll,
-  register or hello), and cleared only on private: false. A missing field changes nothing.
+- A folder is recorded private only from the plugin's own call to datastash that answers private: true (register or
+  hello), and cleared only on private: false. A missing field changes nothing.
 - In a private folder: `token --header` hands the connector the agent's own key (never the person's login); when the
   helper can't tell the folder, the PreToolUse hook denies the datastash connector there. Status-set and status-send,
   hello's causes, the heartbeat, the map's tab share (local map kept) and the lookup feed setup stay on this computer;
@@ -97,8 +97,8 @@ class NeverSetsPrivate(OffOnComputer, PrivateBase):
             src = f.read()
         # private is only ever read from an answer; no body the plugin builds names it
         self.assertEqual(re.findall(r"[\"']private[\"']\s*:(?!\s*$)", src, re.M), [])
-        # its def, approval, register, hello, and X6's typed "make <name> private|public" answer (plugin 1.0.1)
-        self.assertEqual(len(re.findall(r"\bnote_private\(", src)), 5)
+        # its def, register, hello, and X6's typed "make <name> private|public" answer (plugin 1.0.1)
+        self.assertEqual(len(re.findall(r"\bnote_private\(", src)), 4)
 
 
 class Recording(PrivateBase):
@@ -107,39 +107,23 @@ class Recording(PrivateBase):
         ds._set_enrolled(other, {"name": "docs", "agent_id": OTHER_ID, "proof": "p" * 43, "login": "login1", "at": 1})
         return other
 
-    def approval_answers(self, *answers):
-        seq = list(answers)
-
-        def fake(method, path, key=None, body=None, form=None, timeout=40, **kw):
-            self.calls.append((method, path, key, body))
-            if path.startswith(ds.AGENT_APPROVAL_PATH):
-                return 200, "application/json", json.dumps(seq.pop(0) if len(seq) > 1 else seq[0])
-            raise ds.ApiError(404, {})
-        ds.http = fake
-
-    def test_the_approval_poll_records_private_only_from_private_true(self):
+    def test_an_answer_records_private_only_from_private_true(self):
         other = self.waiting()
-        self.approval_answers({"agent_id": OTHER_ID, "approval": "waiting_for_person"})
-        self.assertEqual(ds.advance(other, "dsat_person"), "waiting")
+        self.assertIsNone(ds.note_private({"agent_id": OTHER_ID}, OTHER_ID))
         self.assertFalse(ds.is_private(other))  # no field: nothing changes
         self.assertFalse(ds.private_field_seen())
-        self.approval_answers({"agent_id": OTHER_ID, "approval": "waiting_for_person", "private": True})
-        ds.advance(other, "dsat_person")
+        self.assertTrue(ds.note_private({"agent_id": OTHER_ID, "private": True}, OTHER_ID))
         self.assertTrue(ds.is_private(other))
-        self.approval_answers({"agent_id": OTHER_ID, "approval": "waiting_for_person"})
-        ds.advance(other, "dsat_person")
+        self.assertIsNone(ds.note_private({"agent_id": OTHER_ID}, OTHER_ID))
         self.assertTrue(ds.is_private(other))  # a missing field never clears it
-        self.approval_answers({"agent_id": OTHER_ID, "approval": "waiting_for_person", "private": "yes"})
-        ds.advance(other, "dsat_person")
+        self.assertIsNone(ds.note_private({"agent_id": OTHER_ID, "private": "yes"}, OTHER_ID))
         self.assertTrue(ds.is_private(other))  # only a real false clears it
-        self.approval_answers({"agent_id": OTHER_ID, "approval": "waiting_for_person", "private": False})
-        ds.advance(other, "dsat_person")
+        self.assertIs(ds.note_private({"agent_id": OTHER_ID, "private": False}, OTHER_ID), False)
         self.assertFalse(ds.is_private(other))
 
     def test_an_answer_about_another_agent_records_nothing(self):
         other = self.waiting()
-        self.approval_answers({"agent_id": OWN_ID, "approval": "waiting_for_person", "private": True})
-        ds.advance(other, "dsat_person")
+        self.assertIsNone(ds.note_private({"agent_id": OWN_ID, "private": True}, OTHER_ID))
         self.assertFalse(ds.is_private(other))
         self.assertFalse(ds.is_private(self.folder))
 
@@ -152,17 +136,16 @@ class Recording(PrivateBase):
 
     def test_register_records_private(self):
         other = self.other_folder("api")
-        ds.recent_folders = lambda *a, **k: [other]
+        self.assertFalse(ds.computer_cred())  # the keyed (non-computer) sign-in: enroll_folder registers
+        self.assertTrue(ds.signed_in())
 
         def fake(method, path, key=None, body=None, form=None, timeout=40, **kw):
             self.calls.append((method, path, key, body))
             if path == ds.AGENT_REGISTER_PATH:
                 return 200, "application/json", json.dumps({"agent_id": OTHER_ID, "name": body["name"], "private": True})
-            if path.startswith(ds.AGENT_APPROVAL_PATH):
-                return 200, "application/json", json.dumps({"agent_id": OTHER_ID, "approval": "waiting_for_person"})
             raise ds.ApiError(404, {})
         ds.http = fake
-        ds.enroll()
+        self.assertEqual(ds.enroll_folder(other), "joined")
         self.assertTrue(ds.is_private(other))
         self.assertFalse(ds.is_private(self.folder))
 

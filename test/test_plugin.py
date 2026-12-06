@@ -2632,6 +2632,8 @@ class Login(Base):
 
     def test_the_background_poll_saves_the_refresh_token_in_the_keychain(self):
         self.finish_login()
+        self.assertEqual([c for c in self.calls if c[1] == ds.AGENT_REGISTER_PATH], [])  # XLI-586
+        self.assertEqual([c for c in self.calls if c[0] == "browser"], [])  # no install page opened
         self.assertEqual(self.keychain["rt"], "dsrt_" + "r" * 43)
         self.assertFalse(os.path.exists(ds.LOGIN_REFRESH_FILE))
         self.assertFalse(os.path.exists(ds.LOGIN_PENDING_FILE))
@@ -2644,6 +2646,8 @@ class Login(Base):
     def test_no_keychain_falls_back_to_a_private_file(self):
         self.keychain_works = False
         self.finish_login()
+        self.assertEqual([c for c in self.calls if c[1] == ds.AGENT_REGISTER_PATH], [])  # XLI-586
+        self.assertEqual([c for c in self.calls if c[0] == "browser"], [])  # no install page opened
         self.assertEqual(json.load(open(ds.LOGIN_FILE))["store"], "file")
         self.assertEqual(os.stat(ds.LOGIN_REFRESH_FILE).st_mode & 0o777, 0o600)
         self.assertEqual(ds.refresh_token(), "dsrt_" + "r" * 43)
@@ -4158,7 +4162,7 @@ class Xli374(OnComputerHere, Base):
 
 
 class Server:
-    """A fake datastash for XLI-375: register, approval, key (only_if_no_key), pickup, hello; every request recorded."""
+    """A fake datastash for XLI-375: register, key (only_if_no_key), pickup, hello; every request recorded."""
 
     def __init__(self, approval="waiting_for_person", has_key=False, workbooks=("wb-agent-1",)):
         self.calls = []
@@ -4167,7 +4171,6 @@ class Server:
         self.workbooks = list(workbooks)
         self.agents = {}  # name -> agent_id
         self.made = 0
-        self.unauthorized = set()  # agent ids the approval route answers 401 for (their login is cut, e.g. a re-login)
         self.down = False
         self.codes = {}
 
@@ -4190,13 +4193,6 @@ class Server:
             else:
                 ans.update(approval="waiting_for_person", approve_url=ds.AGENTS_URL)
             return 200, "application/json", json.dumps(ans)
-        if base == ds.AGENT_APPROVAL_PATH:
-            aid = urllib.parse.parse_qs(path.split("?", 1)[1])["agent_id"][0]
-            if aid in self.unauthorized:
-                raise ds.ApiError(401, {"code": "unauthorized"})
-            if aid not in self.agents.values():
-                raise ds.ApiError(404, {"code": "agent_not_found"})
-            return 200, "application/json", json.dumps({"agent_id": aid, "approval": self.approval})
         if base == ds.AGENT_KEY_PATH:
             assert body.get("only_if_no_key") is True
             if self.approval != "approved":
@@ -4221,12 +4217,13 @@ class Server:
 
 
 class Xli375(Base):
-    """XLI-375 P1: the plugin finds the recent folders, registers one agent each (waiting for the person's OK), the
-    listener waits with one notice and, once datastash says approved, makes the ONE first-key ask and listens."""
+    """XLI-375 P1, what stays after XLI-586 (D2): the recent-folder filter, the typed "add" registration (enroll_folder)
+    and its record (kept per login, forgotten on logout), and nothing the model can reach registers or asks for a
+    key."""
 
     def setUp(self):
         super().setUp()
-        for k in ("login_token", "send_beat", "APPROVAL_POLL_SECONDS", "time"):
+        for k in ("login_token", "send_beat", "time"):
             self.saved[k] = getattr(ds, k)
         ds.send_beat = lambda agent, key, project: None
         ds.login_token = lambda force=False: "dsat_" + "t" * 30
@@ -4291,209 +4288,50 @@ class Xli375(Base):
         for bad in (FAKE_HOME, "/", MAIN, os.path.join(MAIN, "inside"), TMP, ""):
             self.assertFalse(ds.linkable(bad), bad)
 
-    # register: one agent per folder, kept with no key; a retry reuses it
-    def test_enroll_registers_each_recent_folder_once_with_no_key(self):
-        a = self.used(os.path.join(self.root, "alpha"))
-        b = self.used(os.path.join(self.root, "beta"))
-        self.assertEqual(ds.enroll(), 2)
-        e = ds._enrolled()
-        self.assertEqual(sorted(e), [a, b])
-        self.assertEqual({r["name"] for r in e.values()}, {"alpha", "beta"})
+    # register: one agent per folder, kept with no key
+    def test_a_folder_inside_one_with_an_agent_gets_no_second_agent(self):
+        outer = self.used(os.path.join(self.root, "repo"))
+        inner = self.used(os.path.join(self.root, "repo", "sub"))
+        self.assertEqual(ds.enroll_folder(outer), "joined")
+        self.assertEqual(ds.enroll_folder(inner), "already")
+        self.assertEqual(list(ds._enrolled()), [outer])
         self.assertEqual(oct(os.stat(ds.ENROLL_FILE).st_mode & 0o777), "0o600")
-        self.assertEqual(self.key_calls(), [])  # waiting: never a key ask
-        self.assertIsNone(ds.read_key("alpha"))
-        self.assertEqual(ds.enroll(), 0)  # one agent per folder: nothing new
-        self.assertEqual(len(self.server.paths(ds.AGENT_REGISTER_PATH)), 2)
-        for c in self.server.calls:  # registered on the login, with this install's proof; no key, code or verifier
+        self.assertEqual(ds.enroll_folder(outer), "already")  # one agent per folder: nothing new
+        self.assertEqual(len(self.server.paths(ds.AGENT_REGISTER_PATH)), 1)
+        self.assertEqual(self.key_calls(), [])  # registered only: never a key ask
+        for c in self.server.calls:  # registered on the login; no key, code or verifier
             self.assertEqual(c[4], "dsat_" + "t" * 30)
             self.assertNotIn("code_challenge", c[2] or {})
 
-    def test_a_folder_inside_one_with_an_agent_gets_no_second_agent(self):
-        outer = self.used(os.path.join(self.root, "repo"))
-        self.used(os.path.join(self.root, "repo", "sub"))
-        self.assertEqual(ds.enroll(), 1)
-        self.assertEqual(list(ds._enrolled()), [outer])
-
-    def test_a_login_outage_registers_nothing_and_the_next_run_registers_once(self):
-        self.used(os.path.join(self.root, "alpha"))
-        ds.login_token = lambda force=False: None
-        self.assertEqual(ds.enroll(), 0)
-        ds.login_token = lambda force=False: "dsat_" + "t" * 30
-        self.server.down = True
-        self.assertEqual(ds.enroll(), 0)
-        self.assertEqual(ds._enrolled(), {})
-        self.server.down = False
-        self.assertEqual(ds.enroll(), 1)
-        self.assertEqual(ds.enroll(), 0)
-        self.assertEqual(list(self.server.agents), ["alpha"])  # never "alpha-2"
-
-    def test_a_retry_reuses_the_agent_id_it_registered(self):
-        a = self.used(os.path.join(self.root, "alpha"))
-        ds.enroll()
-        aid = ds._enrolled()[a]["agent_id"]
-        self.server.approval = "approved"
-        self.server.down = True
-        self.assertEqual(ds.advance(a), "retry")
-        self.server.down = False
-        self.assertEqual(ds.advance(a), "ready")
-        regs = self.server.paths(ds.AGENT_REGISTER_PATH)
-        self.assertEqual(regs[-1][2]["agent_id"], aid)  # the same agent again, never a second one
-        self.assertEqual(len(self.server.agents), 1)
-        self.assertEqual(ds.read_json(ds.conf_path("alpha"), {})["agent_id"], aid)
-
-    def test_no_agent_without_the_login(self):
-        self.used(os.path.join(self.root, "alpha"))
-        ds.signed_in = lambda: False
-        self.assertEqual(ds.enroll(), 0)
-        self.assertEqual(self.server.calls, [])
-
-    # exactly one key ask, only on datastash's say-so
-    def test_exactly_one_key_call_ever_after_approval(self):
-        a = self.used(os.path.join(self.root, "alpha"))
-        ds.enroll()
-        for _ in range(3):
-            self.assertEqual(ds.advance(a), "waiting")
-        self.assertEqual(self.key_calls(), [])
-        self.server.approval = "approved"
-        self.assertEqual(ds.advance(a), "ready")
-        self.assertEqual(len(self.key_calls()), 1)
-        k = self.key_calls()[0][2]
-        self.assertTrue(k["only_if_no_key"])
-        self.assertNotIn("verifier", json.dumps(k))
-        st = os.stat(ds.key_path("alpha"))
-        self.assertEqual(oct(st.st_mode & 0o777), "0o600")
-        self.assertEqual(ds.read_key("alpha"), "ldgr_ag_firstkey")
-        c = ds.read_json(ds.conf_path("alpha"), {})
-        self.assertEqual((c["projects"], c["workbook_id"]), ([a], "wb-agent-1"))  # linked, auto
-        self.assertEqual(ds._enrolled(), {})
-        for _ in range(3):
-            ds.enroll()
-            ds.advance(a)
-        self.assertEqual(len(self.key_calls()), 1)
-        for f in os.listdir(TMP):  # the key only in its own key file; no code or verifier anywhere
-            path = os.path.join(TMP, f)
-            if os.path.isfile(path) and f != "agent-alpha.key" and not f.startswith("old"):
-                with open(path, errors="replace") as fh:
-                    text = fh.read()
-                self.assertNotIn("ldgr_ag_firstkey", text, f)
-                self.assertNotIn("dspc_", text, f)
-
-    def test_has_key_means_no_key_call_ever_again(self):
-        a = self.used(os.path.join(self.root, "alpha"))
-        ds.enroll()
-        self.server.approval, self.server.has_key = "approved", True
-        self.assertEqual(ds.advance(a), "has_key")
-        self.assertEqual(len(self.key_calls()), 1)
-        self.assertEqual(self.server.paths(ds.PICKUP_PATH), [])
-        for _ in range(5):
-            self.assertEqual(ds.advance(a), "has_key")
-            ds.enroll()
-        self.assertEqual(len(self.key_calls()), 1)
-        self.assertIsNone(ds.read_key("alpha"))
-        told = ds.take_notices([ds.notice_cause("haskey", "alpha")])
-        self.assertEqual(len(told), 1)
-        self.assertIn("It keeps working there; nothing was changed.", told[0])  # XLI-516: no sentence to recite
-        self.assertNotIn("says to Claude", told[0])
-
-    def test_no_agent_workbook_asks_no_key_and_tells_once(self):
-        a = self.used(os.path.join(self.root, "alpha"))
-        ds.enroll()
-        self.server.approval, self.server.workbooks = "approved", []
-        self.assertEqual(ds.advance(a), "no_workbook")
-        self.assertEqual(ds.advance(a), "no_workbook")  # looks again only every 10 minutes
-        self.assertEqual(self.key_calls(), [])
-        told = ds.take_notices([ds.notice_cause("noworkbook")])
-        self.assertEqual(len(told), 1)
-        self.assertIn('"Make my datastash agent workbook."', told[0])
-        self.assertEqual(ds.take_notices([ds.notice_cause("noworkbook")]), [])
-
-    def test_denied_or_gone_agents_are_never_asked_for_a_key(self):
-        a = self.used(os.path.join(self.root, "alpha"))
-        b = self.used(os.path.join(self.root, "beta"))
-        ds.enroll()
-        self.server.approval = "switched_off"
-        self.assertEqual(ds.advance(a), "off")
-        del self.server.agents["beta"]
-        self.assertEqual(ds.advance(b), "gone")
-        self.assertEqual(self.key_calls(), [])
-        self.assertNotIn(b, ds._enrolled())
-        self.assertEqual(ds._enrolled()[a]["state"], "off")
-        ds.enroll()  # beta is registered anew; alpha stays off (the person said no)
-        self.assertIn(b, ds._enrolled())
-        self.assertEqual(ds._enrolled()[a]["state"], "off")
-
     # enroll.json belongs to the login that registered it (review 1 HIGH)
-    def relogin(self):
-        """Signed out and in again: datastash cut the old login's agents (cutGrantFootholds), so its approval route
-        answers 401 for them; the old names are free again."""
-        self.server.unauthorized |= set(self.server.agents.values())
-        self.server.agents = {}
-        self.cut_at = len(self.server.calls)
-        return self.sign_in()
+    def seed(self, folder, name):
+        """A registered-and-waiting record for folder on this login (as enroll_folder writes it)."""
+        rec = {"name": name, "agent_id": "bbbbbbbb-0000-0000-0000-000000000001", "proof": "p" * 43,
+               "login": ds._login_id(), "at": int(time.time())}
+        ds._set_enrolled(folder, rec)
+        self.assertIn(folder, ds._enrolled())
+        return rec
 
-    def approval_401s(self):
-        """Approval asks sent after the cut for an agent datastash answers 401 for."""
-        return [c for c in self.server.calls[self.cut_at:] if c[1].split("?")[0] == ds.AGENT_APPROVAL_PATH
-                and urllib.parse.parse_qs(c[1].split("?", 1)[1])["agent_id"][0] in self.server.unauthorized]
-
-    def test_each_record_keeps_its_login_and_a_relogin_registers_again_with_no_401s(self):
+    def test_each_record_keeps_its_login_and_a_relogin_registers_again(self):
         a = self.used(os.path.join(self.root, "alpha"))
         lid = ds._login_id()
-        self.assertEqual(ds.enroll(), 1)
-        old = ds._enrolled()[a]
+        old = self.seed(a, "alpha")
         self.assertEqual(old["login"], lid)
-        self.relogin()
+        self.sign_in()  # signed out and in again: a new login id
         self.assertNotEqual(ds._login_id(), lid)
         self.assertEqual(ds._enrolled(), {})  # the old login's record is not this login's
-        self.assertEqual(ds.enroll(), 1)  # the folder registers again, on the new login
+        self.assertIsNone(ds.waiting_record(a))
+        self.assertEqual(ds.enroll_folder(a), "joined")  # the folder registers again, on the new login
         new = ds._enrolled()[a]
         self.assertNotEqual(new["agent_id"], old["agent_id"])
         self.assertEqual(new["login"], ds._login_id())
         self.assertNotIn(old["agent_id"], open(ds.ENROLL_FILE).read())  # dropped from the file on that write
-        # the listener's polls: never a 401 for the old agent, never a second registration
-        for _ in range(5):
-            self.assertEqual(ds.advance(a), "waiting")
-            ds.enroll()
-        self.assertEqual(self.approval_401s(), [])
-        self.assertEqual(len(self.server.paths(ds.AGENT_REGISTER_PATH)), 2)
-
-    def test_a_401_on_a_live_login_forgets_the_record_once_and_the_folder_registers_again(self):
-        a = self.used(os.path.join(self.root, "alpha"))
-        forced = []
-        ds.login_token = lambda force=False: forced.append(force) or "dsat_" + "t" * 30
-        ds.enroll()
-        old = ds._enrolled()[a]["agent_id"]
-        self.server.unauthorized.add(old)
-        self.server.agents = {}  # this agent is not the login's any more at datastash
-        self.cut_at = len(self.server.calls)
-        self.assertEqual(ds.advance(a), "gone")  # a fresh token is refused too: gone, not "retry" forever
-        self.assertIn(True, forced)
-        self.assertNotIn(a, ds._enrolled())
-        self.assertEqual(len(self.approval_401s()), 2)  # the first ask, and one on the refreshed token
-        self.assertEqual(ds.advance(a), "gone")  # nothing left to ask about
-        self.assertEqual(ds.enroll(), 1)
-        for _ in range(3):
-            self.assertEqual(ds.advance(a), "waiting")
-        self.assertEqual(len(self.approval_401s()), 2)  # no endless 401s
-        self.assertEqual(self.key_calls(), [])
-
-    def test_a_401_from_a_stale_token_alone_just_retries_on_the_fresh_one(self):
-        a = self.used(os.path.join(self.root, "alpha"))
-        ds.enroll()
-        stale = "dsat_" + "s" * 30
-        real = self.server.__call__
-        def srv(method, path, key=None, **kw):
-            if key == stale:
-                raise ds.ApiError(401, {"code": "unauthorized"})
-            return real(method, path, key=key, **kw)
-        ds.http = srv
-        ds.login_token = lambda force=False: "dsat_" + "t" * 30 if force else stale
-        self.assertEqual(ds.advance(a), "waiting")
-        self.assertIn(a, ds._enrolled())
+        self.assertEqual(ds.enroll_folder(a), "already")  # never a second registration
+        self.assertEqual(len(self.server.paths(ds.AGENT_REGISTER_PATH)), 1)
 
     def test_logout_forgets_every_waiting_agent(self):
         a = self.used(os.path.join(self.root, "alpha"))
-        ds.enroll()
+        self.seed(a, "alpha")
         ds.raise_notice(ds.notice_cause("waiting", "alpha"), "waiting (test)")
         self.saved.setdefault("_keychain_del", ds._keychain_del)
         ds._keychain_del = lambda: None
@@ -4501,23 +4339,19 @@ class Xli375(Base):
         self.assertFalse(os.path.exists(ds.ENROLL_FILE))
         self.assertEqual(ds._enrolled(), {})
         self.assertEqual(ds.take_notices([ds.notice_cause("waiting", "alpha")]), [])
-        self.sign_in()
-        self.assertEqual(ds.enroll(), 1)
-        self.assertIn(a, ds._enrolled())
 
     def test_the_only_key_ask_in_the_plugin_is_the_first_key(self):
-        """Nothing anywhere else asks for a key: AGENT_KEY_PATH is used by _first_key and (1.0.23, card 1) the install on
-        the emailed-code login, _login_install (XLI-493: login_install's one-setup-per-folder body), both with
-        only_if_no_key."""
+        """Nothing anywhere else asks for a key: AGENT_KEY_PATH is used by (1.0.23, card 1) the install on the
+        emailed-code login, _login_install (XLI-493: login_install's one-setup-per-folder body), _rekey and _heal_ask,
+        each with only_if_no_key (XLI-586: the approval's own first-key ask is gone)."""
         import ast
         import inspect
         with open(BIN) as f:
             tree = ast.parse(f.read())
         users = sorted({fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
                         for n in ast.walk(fn) if isinstance(n, ast.Name) and n.id == "AGENT_KEY_PATH"})
-        self.assertEqual(users, ["_first_key", "_heal_ask", "_login_install", "_rekey"])  # XLI-504: the refused key's
-        # own first key; XLI-516: the refused key's ask on this computer's login (_heal_ask)
-        self.assertIn('"only_if_no_key": True', inspect.getsource(ds._first_key))
+        self.assertEqual(users, ["_heal_ask", "_login_install", "_rekey"])  # XLI-504: the refused key's own first
+        # key; XLI-516: the refused key's ask on this computer's login (_heal_ask)
         self.assertIn('"only_if_no_key": True', inspect.getsource(ds._login_install))
         self.assertIn('"only_if_no_key": True', inspect.getsource(ds._rekey))
         self.assertIn('"only_if_no_key": True', inspect.getsource(ds._heal_ask))
@@ -4543,43 +4377,7 @@ class Xli375(Base):
         self.assertEqual(self.key_calls(), [])
         self.assertEqual(self.server.paths(ds.PICKUP_PATH), [])
 
-    # the listener: one notice, ~10 s approval polls, then the key, the link, hello and the inbox
-    def test_the_listener_waits_tells_once_then_listens_with_the_first_key(self):
-        a = self.used(os.path.join(self.root, "alpha"))
-        self.assertEqual(ds.enroll(), 1)  # registered by 0.9.x (release 1.0.0: the listener itself registers none)
-        inp = {"session_id": "s375", "cwd": a}
-        rc, err = self.listen(inp)
-        self.assertEqual(rc, 2)  # the one notice wakes the session once
-        self.assertIn("is not set up on this computer yet. Type /datastash:install in its session", err)
-        self.assertNotIn(ds.AGENTS_URL, err)  # XLI-390 P1: the notice no longer points at /agents
-        sleeps = []
-
-        def sl(sec, parent):
-            sleeps.append(sec)
-            if len(sleeps) == 3:
-                self.server.approval = "approved"  # the person pressed Allow
-        ds._sleep = sl
-        polls = []
-
-        def fetch(agent, key, cursor, wait, timeout=None, beat=None):
-            polls.append((agent["slug"], key))
-            if len(polls) > 1:
-                raise Stop()
-            return [], "0", False  # the first key works (P2: then the hello goes, as on every listener start)
-        ds.fetch_page = fetch
-        with self.assertRaises(Stop):
-            self.listen(inp)  # told already: waits quietly, then listens
-        self.assertTrue(all(8.5 <= s <= 11.5 for s in sleeps), sleeps)
-        # one look by the 0.9.x enroll above (no listener start enrolls), then one per ~10 s wait until the Allow
-        self.assertEqual(len(self.server.paths(ds.AGENT_APPROVAL_PATH)), 1 + 4)
-        self.assertEqual(len(self.key_calls()), 1)
-        self.assertEqual(polls, [("alpha", "ldgr_ag_firstkey")] * 2)
-        end = time.time() + 5
-        while time.time() < end and not self.server.paths(ds.AGENT_HELLO_PATH):
-            time.sleep(0.02)
-        self.assertEqual(len(self.server.paths(ds.AGENT_HELLO_PATH)), 1)
-        self.assertEqual(ds._read_notices(), {})  # the waiting notice is gone with its cause
-
+    # the listener: no agent here yet means one line to type /datastash:install, never a wait for an OK
     def test_an_old_login_listener_registers_nothing_and_tells_once_to_install(self):
         # Release 1.0.0: with a 0.9.x login on this computer, the listener no longer registers waiting agents for the
         # recent folders; it tells the person once to type /datastash:install, then stays quiet.
@@ -4600,7 +4398,7 @@ class Xli375(Base):
 
     def test_each_notice_is_shown_once_session_start_or_listener(self):
         a = self.used(os.path.join(self.root, "alpha"))
-        ds.enroll()
+        self.seed(a, "alpha")
         ds.resolve = lambda p, me=None: (None, [])
         ds.hook_input = lambda: {"session_id": "s1", "cwd": a}
         out = io.StringIO()
@@ -4608,19 +4406,23 @@ class Xli375(Base):
             ds.cmd_check([])
         ctx = json.loads(out.getvalue())["hookSpecificOutput"]["additionalContext"]
         self.assertEqual(ctx.count("is not set up on this computer yet"), 1)
+        self.assertNotIn(ds.AGENTS_URL, ctx)  # XLI-390 P1: the notice no longer points at /agents
         out = io.StringIO()
         with redirect_stdout(out):
             ds.cmd_check([])
         self.assertNotIn("is not set up on this computer yet", out.getvalue())
         ds.resolve = self.saved["resolve"]
         ds._sleep = lambda sec, parent: (_ for _ in ()).throw(Stop())
-        with self.assertRaises(Stop):
-            self.listen({"session_id": "s1", "cwd": a})  # told already: no wake, just waits
+        rc, err = self.listen({"session_id": "s1", "cwd": a})  # XLI-586: no approval wait; the one install line
+        self.assertEqual(rc, 2)
+        self.assertEqual(err.count("Type /datastash:install"), 1)
+        self.assertEqual(self.listen({"session_id": "s1", "cwd": a}), (0, ""))  # told once
+        self.assertEqual(self.key_calls(), [])
         self.assertNotIn("Set this folder up", ctx)
 
     def test_waiting_never_in_the_main_folder(self):
         self.used(MAIN)
-        self.assertEqual(ds.enroll(), 0)
+        self.seed(MAIN, "main")
         self.assertIsNone(ds.waiting_record(MAIN))
 
 

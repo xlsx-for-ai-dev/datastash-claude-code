@@ -3727,11 +3727,7 @@ def start_beat(agent, project, live, stop=None):
 # Owner 11-22: "list the agents all at once for the user to approve and they should approve any new agents"; "All agents
 # at once at install." After this computer's one datastash login, the plugin (never the model) finds the folders Claude
 # Code was used in during the last 30 days, registers one agent per folder over the REST door on that login and keeps
-# each agent_id here, with no key. The person allows them on https://getdatastash.com/agents (the install opens it). A
-# session's listener waits for its folder's agent (one notice) and asks the approval route about every 10 s. Once the
-# server says the agent is approved, the listener asks for its ONE first key with only_if_no_key (the server refuses an
-# agent that holds a key before anything is issued, so no live key ever stops), picks it up with a verifier held in
-# memory only, saves it (mode 600), links the folder and listens.
+# each agent_id here, with no key. The person allows them on https://getdatastash.com/agents (the install opens it).
 # What the model can reach decides nothing here: which folders come only from Claude Code's own transcript folders; no
 # prompt, stdin, argument or environment value names a folder, an agent, an approval or a key; the approval and the key
 # come only from datastash's answers. Running these commands by hand does exactly what the hooks do, no more.
@@ -3740,12 +3736,9 @@ AGENT_REGISTER_PATH = "/api/v1/agent/register"
 # 1.0.11 final: the paths that name a new agent (register; a join code traded for a new agent), checked by cmd_api.
 NEW_NAME_PATHS = (AGENT_REGISTER_PATH, "/api/v1/agent/join/redeem")
 AGENT_KEY_PATH = "/api/v1/agent/key"
-AGENT_APPROVAL_PATH = "/api/v1/agent/approval"
 AGENT_HELLO_PATH = "/api/v1/agent/hello"  # XLI-375 S2 (P2: sent on every listener start; a 404 waits long)
 ENROLL_FILE = os.path.join(CONF, "enroll.json")  # folder -> {name, agent_id, proof, login, at, key_call?, state?} (mode 600)
 RECENT_DAYS = 30
-APPROVAL_POLL_SECONDS = float(os.environ.get("DATASTASH_APPROVAL_POLL_SECONDS", "10"))
-NO_WORKBOOK_RECHECK_SECONDS = 600  # an allowed agent whose account has no agent workbook yet looks again this often
 PROOF_RE = r"[A-Za-z0-9_\-]{43,128}"
 AGENT_ID_RE = r"[A-Za-z0-9\-]{1,64}"
 
@@ -3871,16 +3864,6 @@ def _set_enrolled(folder, rec):
         write_private(ENROLL_FILE, json.dumps(e, indent=2))
 
 
-def _update_enrolled(folder, **fields):
-    with _EnrollFileLock():
-        e = _enrolled()
-        if folder not in e:
-            return None
-        e[folder].update(fields)
-        write_private(ENROLL_FILE, json.dumps(e, indent=2))
-        return e[folder]
-
-
 class _EnrollFileLock:
     """enroll.json's write lock (none where there is no file locking)."""
 
@@ -3989,50 +3972,6 @@ def _body_code(e):
     return (e.body.get("code") or e.body.get("error") or "") if isinstance(e, ApiError) else ""
 
 
-def enroll(open_page=False):
-    """Register one agent for every recent folder that has none here yet (one at a time per computer, under the enroll
-    lock), then give each allowed agent its first key (advance). open_page: the install's end, so the person's browser
-    opens /agents once when anything new is waiting. Returns the number of agents newly registered. Never prints."""
-    if not signed_in():
-        return 0
-    lock = _try_lock(os.path.join(STATE, "enroll.lock"), wait=5)
-    if lock is None and fcntl is not None:
-        return 0  # another enroll runs now; it covers these folders
-    made = 0
-    try:
-        tok = login_token()
-        if not tok:
-            return 0  # a login outage: nothing registered, nothing lost; the next session start or listener tries again
-        # Outer folders first: a folder inside one that has (or now gets) an agent already belongs to that agent.
-        for folder in sorted(recent_folders(), key=lambda f: (len(f), f)):
-            if _covered(folder) or is_off(folder):
-                continue  # one agent per folder; never one for a folder the person left off (XLI-328)
-            try:
-                rec, _ans = _register(tok, folder)
-            except ApiError as e:
-                log("enroll", f"enroll: register refused (HTTP {e.status} {re.sub(r'[^A-Za-z0-9_]', '', _body_code(e))[:40]})")
-                if e.status in (401, 429) or e.status >= 500:
-                    break
-                continue
-            except (urllib.error.URLError, httpclient.HTTPException, OSError, ValueError) as e:
-                log("enroll", f"enroll: datastash not reached ({type(e).__name__}); tries again later")
-                break
-            if rec is not None:
-                made += 1
-        for folder in list(_enrolled()):
-            if is_off(folder):
-                continue  # left off while waiting: nothing more is asked for it (the person may press Don't allow)
-            try:
-                advance(folder, tok)
-            except Exception as e:  # noqa: BLE001 (one agent's trouble never stops the others)
-                log("enroll", f"enroll: {type(e).__name__}")
-    finally:
-        _unlock(lock)
-    if made and open_page:
-        _open_browser(AGENTS_URL)
-    return made
-
-
 def enroll_folder(folder, prefer=None):
     """XLI-328: the person's own typed "add <folder>" (or "put <name> back on datastash"), checked by the checker:
     register the agent for this one folder now, as enroll does for recent folders. Only the registration: the key comes
@@ -4065,173 +4004,6 @@ def enroll_folder(folder, prefer=None):
         return "joined" if rec is not None else "not_reached"
     finally:
         _unlock(lock)
-
-
-def _mint_lock(s):
-    """The agent's first-key lock (non-blocking): one key ask per agent at a time on this computer."""
-    ensure_dirs()
-    fd = os.open(os.path.join(STATE, f"agent-{s}.mint.lock"), os.O_RDWR | os.O_CREAT, 0o600)
-    if fcntl is None:
-        return fd
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return fd
-    except OSError:
-        os.close(fd)
-        return None
-
-
-def _approval(tok, rec):
-    """The approval route's answer for rec's agent: "approved" | "waiting_for_person" | "switched_off" | "not_found"."""
-    try:
-        ans = api_json("GET", AGENT_APPROVAL_PATH + "?agent_id=" + urllib.parse.quote(rec["agent_id"]), tok, timeout=20)
-    except ApiError as e:
-        if e.status == 404:
-            return "not_found"
-        raise
-    note_private(ans, rec["agent_id"], slug(rec["name"]))  # XLI-328 card 3: only an answer saying so changes it
-    st = ans.get("approval") if isinstance(ans, dict) else None
-    return st if st in ("approved", "waiting_for_person", "switched_off") else "waiting_for_person"
-
-
-def _approval_on_fresh_token(rec):
-    """After a 401: the approval answer on a freshly refreshed token, "unauthorized" when that live token is refused
-    too, or None (no live login: not reached, or signed out)."""
-    tok = login_token(force=True)
-    if not tok:
-        return None
-    try:
-        return _approval(tok, rec)
-    except ApiError as e:
-        return "unauthorized" if e.status == 401 else None
-    except (urllib.error.URLError, httpclient.HTTPException, OSError, ValueError):
-        return None
-
-
-def advance(folder, tok=None):
-    """One step for folder's waiting agent. Returns "ready" (its key is saved and the folder linked), "waiting",
-    "no_workbook", "off" (the person said no), "gone" (datastash has no such agent: forgotten here, so the next
-    enroll registers anew), "has_key", "failed" or "retry" (datastash not reached; nothing changed)."""
-    rec = _enrolled().get(folder)
-    if rec is None:
-        return "ready" if _folder_has_agent(folder) else "gone"
-    if rec.get("state") == "off":
-        return "off"
-    s = slug(rec["name"])
-    if read_key(s) and _folder_has_agent(folder):
-        _set_enrolled(folder, None)
-        return "ready"
-    if rec.get("key_call"):
-        return rec.get("state") or "failed"  # its one key ask was answered: never a second one
-    tok = tok or login_token()
-    if not tok:
-        return "retry"
-    try:
-        st = _approval(tok, rec)
-    except ApiError as e:
-        if e.status != 401:
-            log(s, f"approval: HTTP {e.status}")
-            return "retry"
-        st = _approval_on_fresh_token(rec)
-        if st is None:
-            return "retry"  # the login itself is out (an outage, or signed out: then its records go with it)
-        if st == "unauthorized":
-            # A live login (a fresh token just worked to refresh) that datastash still turns away for this agent: the
-            # agent is not this login's any more. Forget it, so the folder registers again; never a 401 every poll.
-            _set_enrolled(folder, None)
-            clear_notices([notice_cause("waiting", s)])
-            log(s, "approval: refused on a live login; forgotten, registers again")
-            return "gone"
-    except (urllib.error.URLError, httpclient.HTTPException, OSError, ValueError):
-        return "retry"
-    if st == "waiting_for_person":
-        return "waiting"
-    if st == "switched_off":
-        _update_enrolled(folder, state="off")
-        clear_notices([notice_cause("waiting", s)])
-        return "off"
-    if st == "not_found":
-        _set_enrolled(folder, None)
-        clear_notices([notice_cause("waiting", s)])
-        return "gone"
-    if rec.get("no_workbook_at") and time.time() - rec["no_workbook_at"] < NO_WORKBOOK_RECHECK_SECONDS:
-        return "no_workbook"
-    lock = _mint_lock(s)
-    if lock is None:
-        return "waiting"  # another process here is giving it its key right now
-    try:
-        return _first_key(folder, s, tok)
-    finally:
-        _unlock(lock)
-
-
-def _first_key(folder, s, tok):
-    """The ONE key ask, only after datastash said the agent is approved: only_if_no_key (refused, before anything is
-    issued, when the agent holds a key: no live key ever stops). The verifier lives in this function only."""
-    rec = _enrolled().get(folder)  # re-read under the mint lock
-    if rec is None or rec.get("key_call"):
-        return "ready" if rec is None and _folder_has_agent(folder) else "failed"
-    try:
-        _rec, ans = _register(tok, folder, rec)  # the same agent again: its agent workbooks, now that it may see them
-    except (ApiError, urllib.error.URLError, httpclient.HTTPException, OSError, ValueError):
-        return "retry"
-    wbs = [t.get("workbook_id") for t in (ans.get("notes_tabs") or []) if isinstance(t, dict)
-           and isinstance(t.get("workbook_id"), str) and re.fullmatch(AGENT_ID_RE, t["workbook_id"])]
-    if not wbs:
-        _update_enrolled(folder, no_workbook_at=int(time.time()))
-        raise_notice(notice_cause("noworkbook"), notice_text("noworkbook", agent={"name": rec["name"]}))
-        return "no_workbook"
-    clear_notices([notice_cause("noworkbook")])
-    v = secrets.token_urlsafe(48)
-    try:
-        ans = api_json("POST", AGENT_KEY_PATH, tok, body={"name": rec["name"], "agent_id": rec["agent_id"],
-                                                           "code_challenge": challenge_of(v), "agent_proof": rec["proof"],
-                                                           "only_if_no_key": True}, timeout=30)
-    except ApiError as e:
-        c = _body_code(e)
-        if e.status == 401 or e.status == 429 or e.status >= 500 or c == AGENT_WAITING:
-            return "retry"  # nothing was issued: asked again on the next step
-        state = "has_key" if c == "has_key" else "failed"
-        _update_enrolled(folder, key_call=int(time.time()), state=state)
-        cause = notice_cause("haskey" if state == "has_key" else "keyfailed", s)
-        raise_notice(cause, notice_text("haskey" if state == "has_key" else "keyfailed", agent={"name": rec["name"]}))
-        log(s, f"first key: refused (HTTP {e.status} {re.sub(r'[^A-Za-z0-9_]', '', c)[:40]}); never asked again")
-        return state
-    except (urllib.error.URLError, httpclient.HTTPException, OSError, ValueError):
-        return "retry"  # no answer: a code may have been issued, but no key is live; only_if_no_key keeps a retry safe
-    _update_enrolled(folder, key_call=int(time.time()), state="failed")  # answered: from here on, never a second ask
-    code = ans.get("pickup_code") if isinstance(ans, dict) else None
-    key = None
-    try:
-        if isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_\-]{6,200}", code):
-            key = _pickup(code, v)
-    except (ApiError, urllib.error.URLError, httpclient.HTTPException, OSError, ValueError):
-        key = None
-    code = v = None
-    if key is None:
-        raise_notice(notice_cause("keyfailed", s), notice_text("keyfailed", agent={"name": rec["name"]}))
-        log(s, "first key: no key picked up; never asked again")
-        return "failed"
-    others = sorted({a.get("workbook_id") for a in all_agents() if not is_person(a)} & set(wbs))
-    try:
-        save_agent(rec["name"], rec["agent_id"], key, others[0] if others else wbs[0], folder, proof=rec["proof"])
-    except OSError as e:
-        log(s, f"first key: not saved ({type(e).__name__})")
-        raise_notice(notice_cause("keyfailed", s), notice_text("keyfailed", agent={"name": rec["name"]}))
-        return "failed"
-    finally:
-        key = None
-    _set_enrolled(folder, None)
-    clear_notices([notice_cause("waiting", s), notice_cause("haskey", s), notice_cause("keyfailed", s)])
-    log(s, "first key: saved; folder linked")
-    return "ready"
-
-
-def _pickup(code, verifier):
-    """Trade a bound pickup code (with its in-memory verifier) for its key: the key text, or None. Never printed."""
-    status, _ctype, text = http("POST", PICKUP_PATH, form=pickup_form(code, verifier), timeout=30)
-    key = text.strip()
-    return key if status == 200 and re.fullmatch(r"ldgr_ag_[A-Za-z0-9_\-]+", key) else None
 
 
 # XLI-508 (S68): an agent moved to another workbook (a re-link) is still sent messages in its earlier one (a reply to
@@ -4624,58 +4396,6 @@ def start_hello(agent, project, live, stop, in_hook=True):
     except Exception:  # noqa: BLE001
         return None
     return due
-
-
-def _listen_waiting(folder, rec, session_id, project, me):
-    """The listener of a session whose folder's agent waits for the person's OK: it holds that agent's listener lock,
-    tells the waiting notice once (one wake), then asks the approval route about every APPROVAL_POLL_SECONDS. Once the
-    agent's key is saved it listens as that agent in this same process."""
-    s = slug(rec["name"])
-    lock = _take_listener_lock(s, session_id)
-    if lock is None:
-        return 0
-    try:
-        parent = _session_pid()
-        if parent is not None:
-            _PARENT_START[parent] = _proc_start(parent)
-        raise_notice(notice_cause("waiting", s), notice_text("waiting", agent={"name": rec["name"]}))
-        told = take_notices([notice_cause("waiting", s)])
-        if told:
-            log(s, "listen: waiting for the person's OK; tells the session once")
-            print(" ".join(told), file=sys.stderr)
-            sys.stderr.flush()
-            return 2  # the Stop hook after that turn starts the listener again, which then waits quietly
-        log(s, f"listen: waiting for the person's OK; asks every {APPROVAL_POLL_SECONDS:g}s")
-        while True:
-            if parent is not None and not _parent_alive(parent):
-                return 0
-            if me is not None and is_main_session(me):
-                return 0
-            st = advance(folder)
-            if st == "ready":
-                break
-            if st in ("off", "gone", "has_key", "failed"):
-                told = take_notices([notice_cause("haskey", s), notice_cause("keyfailed", s)])
-                if told:
-                    print(" ".join(told), file=sys.stderr)
-                    sys.stderr.flush()
-                    return 2
-                return 0
-            if st == "no_workbook":
-                told = take_notices([notice_cause("noworkbook")])
-                if told:
-                    print(" ".join(told), file=sys.stderr)
-                    sys.stderr.flush()
-                    return 2
-            _sleep(APPROVAL_POLL_SECONDS * random.uniform(0.9, 1.1), parent)
-        agent = listen_target(project, me=me)
-        if agent is None or agent.get("slug") != s:
-            return 0
-        mark_agent_use(me, "listen")  # hello: sent by the listen loop itself, as on every listener start
-        mine = lambda: _still_mine(s, project, me)  # noqa: E731
-        return _listen_loop(agent, s, session_id, None, me, mine=mine, project=project)
-    finally:
-        os.close(lock)
 
 
 # ------------------------------------------------------------------ hooks
@@ -5363,13 +5083,9 @@ def _listen_start(inp, printer, forced):
         return computer_listen(inp, project, me, printer)
     if (agent is None or agent.get("via")) and printer is None and forced is None and signed_in() \
             and main_root(project) is None and not is_main_session(me):
-        # This folder has no agent here yet on a signed-in computer. The listener never registers one itself; an agent
-        # waiting for the person's OK is waited for. XLI-515 C: as doctor and the session start say, there is no "no
-        # agent" notice while the plugin sets this folder up by itself or a setup of it runs; otherwise the person is
-        # told once to type /datastash:install.
-        w = waiting_record(project, me)
-        if w is not None:
-            return _listen_waiting(w[0], w[1], str(inp.get("session_id") or ""), project, me)
+        # This folder has no agent here yet on a signed-in computer. The listener never registers one itself. XLI-515 C:
+        # as doctor and the session start say, there is no "no agent" notice while the plugin sets this folder up by
+        # itself or a setup of it runs; otherwise the person is told once to type /datastash:install.
         told = []
         # A fallback agent (the one agent with no folder) still listens here, and several agents with no folder have
         # their own "unlinked" notice: nothing more to tell then.
@@ -12141,14 +11857,6 @@ def _login_poll_loop(p, interval, deadline):
             _drop(LOGIN_PENDING_FILE)
     finally:
         _unlock(lock)
-    if signed_in():
-        # XLI-375 plan item 1 / owner "All agents at once at install": the install ends by registering an agent for each
-        # folder used here in the last 30 days (all waiting for the person's OK) and opening /agents with them listed.
-        try:
-            # The /agents tab the plugin opened for the code refreshes itself; else the page opens now.
-            enroll(open_page=not p.get("opened"))
-        except Exception:  # noqa: BLE001 (the login is saved; the next session start or listener tries again)
-            pass
     return 0
 
 
@@ -13109,7 +12817,7 @@ def _here_root(here):
 
 # --- XLI-328 card 3: PRIVATE folders. Private is set and cleared only by the person, on the agents page (ruling D2):
 # the plugin never sets it and sends it in no request. It records an agent as private only from datastash's own answer
-# to the plugin's own call (the approval poll, register or hello) that says private: true, and forgets it only on
+# to the plugin's own call (register or hello) that says private: true, and forgets it only on
 # private: false; a missing field, an error or an answer about another agent changes nothing. In a private folder:
 # the connector's headersHelper hands over the agent's own key (D3), never the person's login. Claude Code runs the
 # helper with no project folder, so where it can't tell the folder the PreToolUse hook denies the datastash connector
