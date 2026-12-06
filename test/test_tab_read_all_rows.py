@@ -12,6 +12,7 @@ import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from plugin_source import plugin_source  # noqa: E402
 import harness  # noqa: E402,F401  (a throwaway HOME; no network; enforced)
 from test_status import ds  # noqa: E402
 
@@ -129,8 +130,7 @@ class FailurePartWay(Base):
 
 class NoCap(unittest.TestCase):
     def test_no_page_cap_left_in_the_readers(self):
-        with open(os.path.join(HERE, "..", "plugins", "datastash", "scripts", "datastash"), encoding="utf-8") as f:
-            text = f.read()
+        text = plugin_source()
         for name in ("def read_dds_rows", "def read_setup_rows", "def load_facts"):
             body = text[text.index(name):]
             body = body[:body.index("\n\n\n")]

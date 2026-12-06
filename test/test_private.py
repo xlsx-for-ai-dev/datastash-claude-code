@@ -23,6 +23,7 @@ from contextlib import redirect_stdout, redirect_stderr
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from plugin_source import plugin_source  # noqa: E402
 import harness  # noqa: E402,F401
 from test_off import OffBase, OffOnComputer, AGENT_ID, mcp_answer  # noqa: E402
 from test_status import ds, WB, BIN, TMP  # noqa: E402
@@ -93,8 +94,7 @@ class NeverSetsPrivate(OffOnComputer, PrivateBase):
         self.assertNotIn("Until you do", text)
 
     def test_no_request_the_plugin_sends_carries_private(self):
-        with open(BIN) as f:
-            src = f.read()
+        src = plugin_source()
         # private is only ever read from an answer; no body the plugin builds names it
         self.assertEqual(re.findall(r"[\"']private[\"']\s*:(?!\s*$)", src, re.M), [])
         # its def, register, hello, and X6's typed "make <name> private|public" answer (plugin 1.0.1)

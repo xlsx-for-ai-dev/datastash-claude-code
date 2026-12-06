@@ -13,6 +13,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from plugin_source import plugin_source  # noqa: E402
 import harness  # noqa: E402,F401  (a throwaway HOME and datastash folder; no network)
 import test_status  # noqa: E402
 from test_status import ds  # noqa: E402
@@ -138,8 +139,7 @@ class TeachesTheDdsForm(unittest.TestCase):
         self.assertIn('every line the person types works the same as "dds X" and as "datastash X"', text)
 
     def test_the_plugins_shown_lines_teach_only_dds(self):
-        with open(os.path.join(PLUGIN, "scripts", "datastash")) as f:
-            src = f.read()
+        src = plugin_source()
         self.assertEqual(TEACHES_DATASTASH.findall(src), [])
         for line in (ds.SYNC_TYPE_LINE, ds.FUNCTIONS_AGAIN_LINE, ds.MAIN_READY, ds.UNINSTALL_QUESTION, ds.REMOVE_USAGE_LINE,
                      ds.FLEET_USAGE_LINE, ds.COMPUTER_USAGE_LINE, ds.TPC_ON_LINE, ds.AB_OFF_DONE,

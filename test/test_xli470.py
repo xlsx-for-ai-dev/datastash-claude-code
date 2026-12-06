@@ -14,6 +14,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from plugin_source import plugin_source  # noqa: E402
 import test_email_signin as signin  # noqa: E402
 from test_install import ds, signed_in_msg  # noqa: E402
 
@@ -228,8 +229,7 @@ class SameFolderOnAnotherComputer(signin.EmailSignIn):
         self.assertEqual(self.names(), ["web-app", "web-app"])
 
     def test_no_pick_another_name_line_is_reachable(self):
-        with open(os.path.join(HERE, "..", "plugins", "datastash", "scripts", "datastash"), encoding="utf-8") as f:
-            src = f.read()
+        src = plugin_source()
         self.assertNotIn("Or pick another name", src)
         self.assertNotIn("_plain_line(msg)  # XLI-419", src)
         self.signed_in_by_code()

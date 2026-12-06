@@ -18,6 +18,7 @@ from contextlib import redirect_stderr, redirect_stdout
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from plugin_source import plugin_trees  # noqa: E402
 import test_email_signin as tes  # noqa: E402  (the module, so its own tests are not collected here)
 from test_email_signin import ACCESS, ds  # noqa: E402
 
@@ -493,11 +494,10 @@ class Lookups(Pin):
         """Every CLAUDE_PROJECT_DIR read is in session_here, the SessionStart record, the connector helper, or a guard
         that refuses more (either folder off or private, a repo's own files); nothing else works a folder out from it."""
         import ast
-        with open(ds.__file__, encoding="utf-8") as f:
-            tree = ast.parse(f.read())
         allowed = {"session_here", "_named_folder", "note_session_start", "on_session", "helper_computer_headers",
                    "off_here", "private_here", "private_helper_header", "_ds_inside"}
-        reads = sorted({n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
+        reads = sorted({n.name for _path, tree in plugin_trees() for n in ast.walk(tree)
+                        if isinstance(n, ast.FunctionDef)
                         for c in ast.walk(n) if isinstance(c, ast.Constant) and c.value == "CLAUDE_PROJECT_DIR"})
         self.assertEqual([r for r in reads if r not in allowed], [])
         self.assertIn("_named_folder", reads)

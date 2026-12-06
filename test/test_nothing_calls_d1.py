@@ -25,11 +25,11 @@ from contextlib import redirect_stderr, redirect_stdout
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from plugin_source import plugin_trees  # noqa: E402
 from test_install import KEY, OWN  # noqa: E402
 from test_xli504 import KEY2, PROOF, PROOF2, SPARE, Base504, ds  # noqa: E402
 
 ROOT = os.path.dirname(HERE)
-SCRIPT = os.path.join(ROOT, "plugins", "datastash", "scripts", "datastash")
 SKILL = os.path.join(ROOT, "plugins", "datastash", "skills", "datastash-agent", "SKILL.md")
 README = os.path.join(ROOT, "README.md")
 GONE = ("cmd_auto_name", "auto_setup_wake", "auto_setup_due", "AUTO_SETUP_AI", "AUTO_SETUP_RETRY", "AUTO_SETUP_WAIT",
@@ -50,9 +50,8 @@ def _read(path):
 
 class NamesGone(unittest.TestCase):
     def test_no_d1_name_or_literal_left_in_the_script(self):
-        tree = ast.parse(_read(SCRIPT))
         names, texts = set(), []
-        for n in ast.walk(tree):
+        for n in (n for _path, tree in plugin_trees() for n in ast.walk(tree)):
             if isinstance(n, ast.Name):
                 names.add(n.id)
             elif isinstance(n, ast.Attribute):

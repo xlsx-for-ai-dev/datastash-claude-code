@@ -28,6 +28,7 @@ from contextlib import redirect_stdout
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from plugin_source import plugin_source  # noqa: E402
 from test_status import EXAMPLE, Base, ds  # noqa: E402
 from test_xli515 import STRAY, Base515  # noqa: E402
 from test_install import TOOL  # noqa: E402
@@ -360,8 +361,7 @@ class ReviewLows(MovedOnComputer, Base):
     def test_doctor_and_the_refusal_name_the_same_step(self):
         self.assertIn("dds remove {old}", ds.HEAL_AGAIN_STEPS)
         self.assertIn("/datastash:install", ds.HEAL_AGAIN_STEPS)
-        src = open(ds.__file__ if ds.__file__.endswith("datastash") else
-                   os.path.join(HERE, "..", "plugins", "datastash", "scripts", "datastash")).read()
+        src = plugin_source()
         self.assertNotIn("folder then gets its new agent by itself", src)
         self.assertEqual(src.count("HEAL_AGAIN_STEPS.format("), 2)
 

@@ -26,6 +26,7 @@ from contextlib import redirect_stderr, redirect_stdout
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from plugin_source import plugin_source  # noqa: E402
 from test_install import KEY, OWN, WB  # noqa: E402,F401
 from test_xli504 import KEY2, PROOF, PROOF2, SPARE, Base504, ds  # noqa: E402
 import harness  # noqa: E402,F401  (the throwaway HOME)
@@ -249,8 +250,7 @@ class Notes(Base515):
         text = ds.notice_text("oldlogin")
         self.assertNotIn("0.9", text)
         self.assertNotIn(" older ", text)
-        with open(ds.__file__, encoding="utf-8") as f:
-            src = f.read()
+        src = plugin_source()
         self.assertNotIn("older (0.9.x) login", src)
         self.assertNotIn("listen: older login", src)
 

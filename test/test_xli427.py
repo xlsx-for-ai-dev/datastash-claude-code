@@ -20,6 +20,7 @@ from contextlib import redirect_stdout
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from plugin_source import plugin_source  # noqa: E402
 import harness  # noqa: E402,F401
 import test_email_signin  # noqa: E402
 import test_xli428  # noqa: E402
@@ -110,8 +111,7 @@ class UtcLabelled(test_xli428.LocalTime):
     def test_doctor_and_help_name_the_override(self):
         self.assertIn("DATASTASH_TZ", ds.EST_TZ_LINE)
         self.assertIn(ds.EST_TZ_LINE, ds.EST_USAGE)
-        with open(os.path.join(os.path.dirname(HERE), "plugins", "datastash", "scripts", "datastash")) as f:
-            self.assertIn('print("note: time zone: " + EST_TZ_LINE)', f.read())  # doctor prints it
+        self.assertIn('print("note: time zone: " + EST_TZ_LINE)', plugin_source())  # doctor prints it
 
 
 only_own_tests(UtcLabelled, test_xli428.LocalTime)

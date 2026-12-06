@@ -19,6 +19,8 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "..", "plugins", "datastash", "scripts", "datastash")
+sys.path.insert(0, HERE)  # -I leaves the test folder off the path
+from plugin_source import plugin_source  # noqa: E402
 BASELINE = os.path.join(HERE, "old_key_ratchet_baseline.json")
 
 OLD_KEY_NAMES = {
@@ -116,8 +118,7 @@ def over_baseline(source, baseline):
 
 
 def read_script():
-    with open(SCRIPT, encoding="utf-8") as f:
-        return f.read()
+    return plugin_source()  # the whole program, its parts pasted back in place
 
 
 class OldKeyRatchet(unittest.TestCase):

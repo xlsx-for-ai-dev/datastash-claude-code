@@ -23,6 +23,7 @@ from contextlib import redirect_stdout, redirect_stderr
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from plugin_source import plugin_source  # noqa: E402
 import harness  # noqa: E402  (a throwaway HOME, datastash folder and Claude Code folder; no network; enforced)
 
 BIN = os.path.join(HERE, "..", "plugins", "datastash", "scripts", "datastash")
@@ -1902,8 +1903,7 @@ class ZzAnswerRoute(unittest.TestCase):
             self.assertEqual(set(body["typed_proof"]), {"v", "prompt_id", "typed_sha256", "typed_at", "iat", "mac"})
 
     def test_no_answer_command_in_the_plugin(self):
-        with open(BIN) as f:
-            code = f.read()
+        code = plugin_source()
         for word in ("/answer/undo", '"answer": cmd_answer', "status-answer-send", "def undo_answer"):
             self.assertNotIn(word, code)
         r = subprocess.run([sys.executable, "-I", BIN, "answer", "3"], capture_output=True, text=True, timeout=20)

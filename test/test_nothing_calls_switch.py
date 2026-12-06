@@ -18,10 +18,10 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from plugin_source import plugin_trees  # noqa: E402
 import test_fleet_key as tfk  # noqa: E402  (the module, so its own tests are not collected here)
 from test_install import WB, ds  # noqa: E402
 
-SCRIPT = os.path.join(os.path.dirname(HERE), "plugins", "datastash", "scripts", "datastash")
 GONE = ("adopt_entries", "_adopt_over_old_signin", "_record_adopted", "remove_adopted_keys", "_move_old_agent_files",
         "_claim_head", "fleet_key_import", "old_keys_kick", "cmd_old_keys", "fleet_join_kick", "cmd_fleet_join",
         "fleet_join_gate", "_ADOPT_WHY", "_key_refused_here", "adopted.json", "DDS-Claim", ".datastash-claim",
@@ -43,10 +43,8 @@ def own_tests_only(cls):
 
 class SwitchNamesGone(unittest.TestCase):
     def test_no_switch_name_or_literal_left_in_the_script(self):
-        with open(SCRIPT) as f:
-            tree = ast.parse(f.read())
         names, texts = set(), []
-        for n in ast.walk(tree):
+        for n in (n for _path, tree in plugin_trees() for n in ast.walk(tree)):
             if isinstance(n, ast.Name):
                 names.add(n.id)
             elif isinstance(n, ast.Attribute):

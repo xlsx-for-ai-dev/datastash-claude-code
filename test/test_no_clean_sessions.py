@@ -17,6 +17,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from plugin_source import plugin_source  # noqa: E402
 from test_status import Base, ds  # noqa: E402  (the same harness, plugin copy and fixtures)
 
 ROOT = os.path.join(HERE, "..")
@@ -148,10 +149,14 @@ class SessionStart(Base):
 
 class NoTextLeft(unittest.TestCase):
     def test_no_clean_text_left(self):
-        for rel in ("plugins/datastash/scripts/datastash", "plugins/datastash/skills/datastash-agent/SKILL.md",
+        texts = [("plugins/datastash/scripts/datastash", plugin_source())]
+        for rel in ("plugins/datastash/skills/datastash-agent/SKILL.md",
                     "plugins/datastash-app/skills/datastash/SKILL.md", "plugins/datastash/hooks/hooks.json"):
             with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
-                hits = [(i + 1, m.group(0)) for i, line in enumerate(f) for m in GONE_TEXT.finditer(line)]
+                texts.append((rel, f.read()))
+        for rel, text in texts:
+            hits = [(i + 1, m.group(0)) for i, line in enumerate(text.splitlines(True))
+                    for m in GONE_TEXT.finditer(line)]
             self.assertEqual(hits, [], rel)
 
 

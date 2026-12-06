@@ -26,6 +26,7 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from plugin_source import plugin_source  # noqa: E402
 import harness  # noqa: E402
 from test_status import Base, ds, WB, BIN, row, TMP  # noqa: E402  (the same harness, plugin copy and fixtures)
 from computer_fixture import OnComputer, computer_sign_in  # noqa: E402
@@ -553,8 +554,7 @@ class GitBlanks(Base):
         self.assertIn("log.showSignature=false", argv)
 
     def test_every_git_call_goes_through_the_one_helper(self):
-        with open(BIN) as f:
-            src = f.read()
+        src = plugin_source()
         self.assertEqual(src.count('["git"'), 1, "a git call outside git_argv")
         argv, env = ds.git_argv("/x", ["rev-parse", "HEAD"])
         for blank in ("core.fsmonitor=", "core.hooksPath=/dev/null", "core.alternateRefsCommand=", "core.sshCommand=",

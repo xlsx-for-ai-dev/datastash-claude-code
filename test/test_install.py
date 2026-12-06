@@ -33,6 +33,7 @@ from contextlib import redirect_stdout
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from plugin_source import plugin_source  # noqa: E402
 from test_status import BIN, ds  # noqa: E402  (the same harness and plugin copy)
 import harness  # noqa: E402
 
@@ -1194,7 +1195,7 @@ class NothingLeft(Base):
             self.assertNotIn("datastash login", text)
             self.assertNotIn(ds.AGENTS_URL, text)
         self.assertFalse(hasattr(ds, "LOGIN_FIRST"))
-        src = open(ds.__file__).read()
+        src = plugin_source()
         keep = src[src.index("def cmd_keep("):src.index("def ", src.index("def cmd_keep(") + 10)]
         self.assertNotIn("cmd_login(", keep)
 

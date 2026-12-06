@@ -24,6 +24,7 @@ from contextlib import redirect_stdout, redirect_stderr
 HERE = os.path.dirname(os.path.abspath(__file__))
 BIN = os.path.join(HERE, "..", "plugins", "datastash", "scripts", "datastash")
 sys.path.insert(0, HERE)
+from plugin_source import plugin_source, plugin_trees  # noqa: E402
 # One harness for every plugin test file (P2 add: the files run together in one process share ONE throwaway folder and
 # ONE set of guards; each file making its own broke the other's HOME check). test/harness.py: a throwaway HOME,
 # datastash folder and Claude Code config folder, no real network call, no process started outside the throwaway folder.
@@ -2196,8 +2197,7 @@ class ApiBody(Base):
         self.assertNotEqual(code, 0)
         self.assertIn("-", err)
         self.assertIn("@FILE", err)
-        with open(BIN) as f:
-            self.assertIn("api METHOD PATH [JSON | - | @FILE]", f.read())  # the command's own help
+        self.assertIn("api METHOD PATH [JSON | - | @FILE]", plugin_source())  # the command's own help
 
 
 class SignInHint(Base):
@@ -3359,8 +3359,7 @@ class Transition(Base):
         r = self.run_bin("token", "--header")
         self.assertEqual(json.loads(r.stdout), {"Authorization": "Bearer signed-out"})
         self.assertEqual(self.mode(), ds.SIGNIN_DEVICE)
-        with open(BIN) as f:  # nothing but the first decision ever writes the legacy mode
-            src = f.read()
+        src = plugin_source()  # nothing but the first decision ever writes the legacy mode
         self.assertEqual(src.count("mode=SIGNIN_LEGACY"), 1)  # the one first-decision case in _decide_signin
 
     # 4. legacy still sees the device link; the deadline and its one warning
@@ -4396,9 +4395,8 @@ class Xli375(Base):
         each with only_if_no_key (XLI-586: the approval's own first-key ask is gone)."""
         import ast
         import inspect
-        with open(BIN) as f:
-            tree = ast.parse(f.read())
-        users = sorted({fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
+        users = sorted({fn.name for _path, tree in plugin_trees() for fn in ast.walk(tree)
+                        if isinstance(fn, ast.FunctionDef)
                         for n in ast.walk(fn) if isinstance(n, ast.Name) and n.id == "AGENT_KEY_PATH"})
         self.assertEqual(users, ["_heal_ask", "_login_install", "_rekey"])  # XLI-504: the refused key's own first
         # key; XLI-516: the refused key's ask on this computer's login (_heal_ask)
@@ -4537,9 +4535,10 @@ class AllowRules(unittest.TestCase):
     def texts(self):
         out = []
         for rel in ("skills/datastash-agent/SKILL.md", "commands/install.md", "commands/uninstall.md",
-                    "hooks/hooks.json", "scripts/datastash"):
+                    "hooks/hooks.json"):
             with open(os.path.join(self.PLUGIN, rel)) as f:
                 out.append((rel, f.read()))
+        out.append(("scripts/datastash", plugin_source()))
         agent = {"name": "Free", "slug": "free", "workbook_id": "w1"}
         out.append(("wake line, one-agent fallback", ds.wake_text(dict(agent, via="only-agent"), 1, [1])))
         out.append(("wake line, linked folder", ds.wake_text(agent, 1, [1])))
@@ -4629,8 +4628,7 @@ class ConfigFolderGuard(unittest.TestCase):
                       '"claude-code-" + "cred",\n                  "claude_config" + "_dir")', src)
 
     def test_planted_reads_through_the_helper_are_caught_wherever_the_constants_are(self):
-        with open(BIN) as f:
-            base = f.read()
+        base = plugin_source()
         self.assertFalse(self.caught(base))
         rows, gaps = [], []
         for i, p in enumerate(self.PROBES, 1):
@@ -4647,16 +4645,14 @@ class ConfigFolderGuard(unittest.TestCase):
         self.assertTrue(any("helper=CAUGHT" in r for r in rows))
 
     def test_an_edit_to_the_helper_fails_the_guard(self):
-        with open(BIN) as f:
-            base = f.read()
+        base = plugin_source()
         edited = base.replace('return os.path.normpath(d), True', 'return os.path.normpath(d), True  # x', 1)
         self.assertNotEqual(edited, base)
         with self.assertRaises(AssertionError):
             self.caught(edited)
 
     def test_the_banned_name_outside_the_helper_still_fails(self):
-        with open(BIN) as f:
-            base = f.read()
+        base = plugin_source()
         self.assertTrue(self.caught(base + '\n\nX = os.environ.get("CLAUDE_CONFIG_DIR")\n'))
 
 

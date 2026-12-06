@@ -28,6 +28,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from plugin_source import plugin_source  # noqa: E402
 import harness  # noqa: E402
 
 BIN = os.path.join(os.path.dirname(HERE), "plugins", "datastash", "scripts", "datastash")
@@ -235,8 +236,7 @@ class Launcher(Base):
 
 class Source(unittest.TestCase):
     def test_no_home_dot_claude_join_outside_the_helpers(self):
-        with open(BIN) as f:
-            lines = f.read().splitlines()
+        lines = plugin_source().splitlines()
         join = re.compile(r'os\.path\.join\((?:HOME|home|os\.path\.expanduser\("~"\)), "\.claude')
         allowed = {"claude_folder", "claude_user_config", "claude_dirs"}
         hits = []
@@ -248,8 +248,7 @@ class Source(unittest.TestCase):
         self.assertEqual([h for h in hits if h[1] not in allowed], [])
 
     def test_env_is_documented(self):
-        with open(BIN) as f:
-            src = f.read()
+        src = plugin_source()
         self.assertIn("CLAUDE_CONFIG_DIR", src)
         self.assertNotIn("the plugin reads no Claude Code env path", src)
 
