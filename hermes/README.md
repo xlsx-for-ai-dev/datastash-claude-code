@@ -13,6 +13,7 @@ What it does:
 - Context line: Hermes sees how many messages and hand-offs wait for it and who sent them. Never the message text.
 - Hand-offs: Hermes is told to say so in one line whenever it sends one.
 - One chat: a Hermes session stays one chat in datastash.
+- First prompt: if "Hermes" is new to your datastash account, the add-on sets it up once, after that reply, and saves that first turn with it.
 
 What it does not do:
 
