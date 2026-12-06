@@ -1127,8 +1127,47 @@ def folder_key(project):
     common = _git(here, "rev-parse", "--path-format=absolute", "--git-common-dir")  # the plugin's one git helper
     if common and os.path.basename(common.rstrip("/")) == ".git":
         out = os.path.realpath(os.path.dirname(common.rstrip("/")))
+    if sys.platform == "darwin" and not _key_seen(out):  # XLI-714: a new Mac folder is keyed in its on-disk case
+        out = _disk_case(out)
     _FOLDER_KEYS[here] = out
     return out
+
+
+def _key_seen(key):
+    """True when this computer has a record for key's agent (state, listener lock, log or folder identity): that agent
+    keeps the key it has. A record that cannot be checked (any error but not found) counts as seen."""
+    s = "c-" + hashlib.sha256(key.encode()).hexdigest()[:16]
+    for p in (state_path(s), lock_path(s), log_path(s), _folder_identity_path(s)):
+        try:
+            os.lstat(p)
+            return True
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except (OSError, ValueError):
+            return True
+    return False
+
+
+def _disk_case(path):
+    """A Mac folder with each part's letters as its parent folder lists them (a case-sensitive volume keeps the exact
+    typed name). Unchanged off a Mac, under /Volumes, for a non-folder, when a folder cannot be listed, or when the walk
+    is not the same folder. Never raises. No ctypes."""
+    try:
+        low = path.casefold()
+        if sys.platform != "darwin" or low == "/volumes" or low.startswith("/volumes/") or not os.path.isdir(path):
+            return path
+        out = "/"
+        for part in [x for x in path.split("/") if x]:
+            names = os.listdir(out)
+            if part not in names:
+                m = [n for n in names if n.casefold() == part.casefold()]
+                part = m[0] if len(m) == 1 else part
+            out = os.path.join(out, part)
+        if out != path and (out.casefold() != low or not os.path.samefile(out, path)):
+            return path
+        return out
+    except (OSError, ValueError):
+        return path
 
 
 def folder_header_value(folder):
