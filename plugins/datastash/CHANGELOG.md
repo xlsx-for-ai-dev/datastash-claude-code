@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.127**: A session now runs one inbox listener per agent; extra listeners left by earlier starts stop at the next start.
 - **1.0.126**: Old key files of agents the computer sign-in took over are now cleaned up in the background, and key heal no longer makes a new agent key for an agent the computer sign-in serves.
 - **1.0.125**: MausBot bots now wake for new messages and hand-offs through a small local bridge, even after MausBot has closed an idle bot, and the typed install turns datastash on for every MausBot bot. The uninstall takes back exactly what the install turned on. Nothing changes if you do not use MausBot.
 - **1.0.124**: The fleet join now writes one line saying why whenever it does not join, runs in the background outside the session-start time limit, and never sends an agent whose key was refused on this computer. Setup and key heal keep running on computers that have not joined.
