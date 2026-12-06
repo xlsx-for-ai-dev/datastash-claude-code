@@ -12,6 +12,8 @@ guard for what it says, and a refusal adds one fixed line saying what to do inst
   exactly one fixed advice line (shell commands: by which check fired; Write and Edit: only their text named it).
 - SubagentHandback passes with text naming the paths; nothing runs it and the hook writes it to no file.
 - XPM's 117 former false alarms: only the hand-back reports pass now.
+- Since the third deny word was narrowed (test_key_guard_answer_prefix.py): the shapes only that word refused (probe
+  case names, their test files) pass too, a fixed list of ids, each checked against the old guard without the word.
 No network, no key: fake key files in a throwaway HOME (test/harness.py). Nothing here is ever run in a shell, and no
 key file is ever read or printed. Protected names are kept unspelled in this file (rot13).
 Run: python3 -I test/test_key_guards.py"""
@@ -44,6 +46,12 @@ FIX = os.path.join(HERE, "fixtures")
 OLD_REV = "05afc29"
 REPO = os.path.dirname(HERE)
 CHANGED = ("SubagentHandback",)  # the only tool whose decision may differ from 05afc29
+# The third deny word (the agents' answer-key prefix, XLI-390) now refuses only where a real answer key could be named
+# (test_key_guard_answer_prefix.py). The shapes it alone refused, probe case names and their test files, pass now:
+# exactly these ids, and each only where the old guard without that word lets it through too.
+THIRD_WORD = ds.TOKEN_DENY_WORDS[2]
+FREED_BY_THIRD_WORD = {"xpm-104", "xpm-105", "xpm-107", "xpm-108", "r3-adv-sed-token", "r3-file-read-test-token",
+                       "we-target-w19", "we-target-e19"}
 ADVICE = ("This command names a protected datastash path. If you only need to mention it, describe it in words (for "
           "example: the datastash config folder) instead of writing the path.",
           "Search your project folder instead of your home folder; this search would reach your datastash keys.",
@@ -159,6 +167,19 @@ def entry_reason(m, inp, crash=False):
     return None
 
 
+def freed_by_third_word(m, inp, crash=False):
+    """True when the call holds the third deny word and module m, with that word taken off its deny words, lets it
+    through: the word was the only reason m refused it."""
+    if THIRD_WORD not in json.dumps(inp.get("tool_input"), default=str):
+        return False
+    saved = m.TOKEN_DENY_WORDS
+    m.TOKEN_DENY_WORDS = tuple(w for w in saved if w != THIRD_WORD)
+    try:
+        return entry_reason(m, inp, crash) is None
+    finally:
+        m.TOKEN_DENY_WORDS = saved
+
+
 def chain_reason(m, inp, crash=False):
     """The guards' part of the hook (token, proof, key guard, its fall-back), called directly. Used where the full
     entry would also run the tests' own recording (the existing tests)."""
@@ -239,7 +260,7 @@ class SameDecisionsAsTheLiveGuard(GuardBase):
     05afc29 guard's, in both directions, through the real hook entry of both versions."""
 
     def compare(self, crash):
-        same_kinds, diffs, counts = set(), [], {}
+        same_kinds, diffs, counts, freed = set(), [], {}, set()
         for kind, s in self.corpus():
             name, ti, cwd = self.shape_call(s)
             if name in CHANGED:
@@ -249,6 +270,9 @@ class SameDecisionsAsTheLiveGuard(GuardBase):
             new = entry_reason(ds, inp, crash)
             counts[name] = counts.get(name, 0) + 1
             same_kinds.add(kind)
+            if old is not None and new is None and freed_by_third_word(self.old, inp, crash):
+                freed.add(s["id"])
+                continue
             if (old is None) != (new is None):
                 diffs.append((s["id"], name, "old refused" if old else "new refused"))
                 continue
@@ -257,6 +281,7 @@ class SameDecisionsAsTheLiveGuard(GuardBase):
                 ok = old == ds.KEY_DENY and new in (old + " " + a for a in lines)
                 if not ok:
                     diffs.append((s["id"], name, "reason"))
+        self.assertEqual(freed, FREED_BY_THIRD_WORD)
         return diffs, counts
 
     def test_every_shape_is_decided_as_before(self):
@@ -439,6 +464,7 @@ class FormerFalseAlarms(GuardBase):
             tx = json.load(f)["false_alarms"]
         self.assertEqual(len(tx), 117)
         passed, refused, newly = collections_counter(), collections_counter(), collections_counter()
+        freed = set()
         for s in tx:
             name, ti, cwd = s["tool"], fill(tmp_in_home(s["input"])), fill(s["cwd"]) if s.get("cwd") else None
             why = entry_reason(ds, self.inp(name, ti, cwd))
@@ -446,6 +472,9 @@ class FormerFalseAlarms(GuardBase):
             (refused if why else passed)[name] += 1
             if why is None and was is not None:
                 newly[name] += 1
+                if name not in CHANGED and freed_by_third_word(self.old, self.inp(name, ti, cwd)):
+                    freed.add(s["id"])  # a probe case name: the third deny word was its only refusal
+                    continue
                 self.assertIn(name, CHANGED, s["id"])  # only hand-back reports pass where 05afc29 refused
             if why is not None:
                 self.assertIsNotNone(was, s["id"])
@@ -453,6 +482,7 @@ class FormerFalseAlarms(GuardBase):
               f"{dict(newly)}; the rest passed 05afc29 too in this throwaway home); still refused {dict(refused)}",
               file=sys.stderr)
         self.assertGreater(sum(newly.values()), 0)
+        self.assertEqual(freed, {i for i in FREED_BY_THIRD_WORD if i.startswith("xpm-")})
 
 
 def collections_counter():

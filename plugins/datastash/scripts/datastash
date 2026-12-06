@@ -10069,6 +10069,71 @@ TOKEN_FILE_NAMES = ("login.access.json", "login.refresh", "login.answer")  # whe
 # XLI-310 item 2: the answer key's keychain account and the typed checker's command (plain forms only, like the rest)
 TOKEN_DENY_WORDS = (ANSWER_KEY_ACCOUNT, "status-verify", "agent-answer-")  # XLI-390: agents' answer keys too
 TOKEN_HELPER_RE = re.compile(r"(?:datastash|(?<![\w.-])dds)[\"']?\s+[\"']?token(?![\w.-])")  # the helper's script, then its subcommand
+# The third deny word (the agents' answer-key prefix: keychain account <word><slug>, and the <word><slug>.keychain file a
+# spare's key is moved into) also starts ordinary names, like x-live's probe case names and their test files. So it is
+# not matched as a bare substring: a call holding it is refused only where a real answer key could be named (see
+# _answer_prefix_names_key). The other deny words and the token file names still refuse as plain substrings.
+AGENT_ANSWER_WORD = TOKEN_DENY_WORDS[2]
+# a keychain or secret store, by its tool, library or item words (searched in the text with quotes, escapes, spaces and
+# joins taken out, so a tool's name split into pieces still counts)
+AGENT_ANSWER_STORE_RE = re.compile(r"security|secret-?tool|secret_tool|keyring|keychain|secretstorage|libsecret"
+                                   r"|freedesktop\.secret|kwallet|secitem|dbus|cmdkey|generic-password"
+                                   r"|internet-password|dump-keychain")
+AGENT_ANSWER_ATTR_RE = re.compile(r"(?<![\w-])(?:lookup|search|clear|store)(?![\w-])[^;|&]*"
+                                  r"(?<![\w-])(?:service|account)(?![\w-])", re.I)  # secret-tool's form, under any name
+# a command that builds or runs a program from text, where a tool's name could be hidden from the checks above
+AGENT_ANSWER_RUN_RE = re.compile(
+    r"\$\(|`|\$'|<<|\\[0-7xu]"
+    r"|(?<![\w.-])(?:eval|exec|source|xargs|base64|base32|xxd|uudecode|openssl|rev|printf|gzip|gunzip|zcat|bzcat"
+    r"|xzcat|[gmn]?awk|osascript|swift|lua|tclsh|rscript)(?![\w.-])"
+    r"|(?:^|[;&|(])\s*\.\s+\S"  # the dot command
+    r"|(?<![\w.-])(?:python[0-9.]*|pypy[0-9.]*)(?![\w.-])[^;|&]*?\s-[a-z]*c(?![\w-])"
+    r"|(?<![\w.-])(?:node|nodejs|bun|deno)(?![\w.-])[^;|&]*?\s(?:-[a-z]*[ep](?![\w-])|--eval|--print|eval(?![\w-]))"
+    r"|(?<![\w.-])(?:perl|ruby)(?![\w.-])[^;|&]*?\s-[a-z]*e(?![\w-])"
+    r"|(?<![\w.-])php(?![\w.-])[^;|&]*?\s-[a-z]*r(?![\w-])"
+    r"|(?<![\w.-])(?:ba|z|da|k|c|tc|fi|mk)?sh(?![\w.-])[^;|&]*?\s-[a-z]*[cs](?![\w-])"
+    r"|\|\s*(?:(?:sudo|env|command|nohup|exec)\s+)*(?:python[0-9.]*|pypy[0-9.]*|node|nodejs|bun|deno|perl|ruby|php"
+    r"|(?:ba|z|da|k|c|tc|fi|mk)?sh)(?![\w.-])", re.I)
+AGENT_ANSWER_SAFE_VARS = ("HOME", "PWD", "TMPDIR")  # the only expansions allowed beside the word, and only if not set
+
+
+def _answer_prefix_names_key(text, shell=True):
+    """True when a tool call's text holding the third deny word could name a real answer key, so it stays refused
+    (shell False: one path a file tool opens or a Glob pattern; only the first three checks, a path runs nothing):
+    - a keychain or secret-store read or write (any tool, library or item word for one, or secret-tool's attribute form);
+    - the datastash folder (where the keys and the spares' .keychain files are), or the datastash/dds command;
+    - a name with the word that a wildcard, brace, variable or substitution could complete (to <word><slug>.keychain);
+    - an unquoted wildcard or brace anywhere, or a variable other than HOME, PWD or TMPDIR (or one of those set in the
+      command): a tool's name could be completed there;
+    - a command that builds or runs a program from text (substitution, eval, a here-doc, an escape, a decoder, an
+      inline -c/-e program or a pipe into an interpreter), where a tool's name could be hidden.
+    Anything else is the word as the start of an ordinary name (a probe case name such as <word>effect or
+    <word>typed.test.ts as an argument, a grep pattern, a commit message, a test file path) and passes. False when the
+    word is not in the text at all, so this never refuses a call the plain substring match let through."""
+    if AGENT_ANSWER_WORD not in text:
+        return False
+    low = text.lower()
+    squashed = re.sub(r"\$\(|['\"\\`\s+,()]", "", low)
+    if AGENT_ANSWER_STORE_RE.search(squashed) or AGENT_ANSWER_ATTR_RE.search(text):
+        return True
+    if _touches_datastash_text(low) or _touches_datastash_text(squashed) or "/trash/agents" in squashed:
+        return True
+    for m in re.finditer(re.escape(AGENT_ANSWER_WORD), text):
+        token = re.match(r"[^\s;|&()<>]*", text[m.end():]).group(0)
+        if re.search(r"[*?\[\]{}$`]", token):
+            return True
+    if not shell:
+        return False
+    unquoted = re.sub(r"'[^']*'|\"(?:\\.|[^\"\\])*\"", " ", text)
+    if re.search(r"[*?\[]|\{[^}\s]*(?:,|\.\.)[^}\s]*\}", unquoted):
+        return True
+    for m in re.finditer(r"\$\{?([A-Za-z_]\w*|[0-9@*#?!$-])", text):
+        name = m.group(1)
+        if name not in AGENT_ANSWER_SAFE_VARS or re.search(
+                rf"(?<![\w$]){name}\s*\+?=|(?<![\w-])(?:for|read|select|declare|export|local|typeset|let|readonly"
+                rf"|getopts|mapfile|readarray|unset)(?![\w-])[^;|&]*(?<![\w$]){name}(?!\w)", text):
+            return True
+    return AGENT_ANSWER_RUN_RE.search(text) is not None
 
 
 FILE_TOOL_PATH_KEYS = ("file_path", "path", "notebook_path", "glob")
@@ -10100,7 +10165,10 @@ def token_tool_deny(inp):
         text, hit = _file_tool_paths(name, args), False  # XLI-435 #15: what the tool opens, never the text it writes
     else:
         return None
-    hit = hit or any(n in text for n in TOKEN_FILE_NAMES + TOKEN_DENY_WORDS)
+    hit = hit or any(n in text for n in TOKEN_FILE_NAMES + TOKEN_DENY_WORDS if n != AGENT_ANSWER_WORD)
+    # the third deny word: only where a real answer key could be named (a file tool: each path it opens, on its own)
+    hit = hit or (_answer_prefix_names_key(text) if name == "Bash" else
+                  any(_answer_prefix_names_key(p, shell=False) for p in json.loads(text)))
     if not hit:
         return None
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
@@ -33381,7 +33449,8 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
-    "1.0.131": ("Old approval-wait code is gone: on an older sign-in, a folder waiting for an OK now says to type /datastash:install instead of waiting. A folder kept private stays private. Nothing changes on the computer sign-in. Nothing to adopt.",),
+    "1.0.132": ("The key guard no longer refuses x-live probe case names that begin with the agents' answer-key prefix, in test runs, searches, commit messages or test file paths. An agent's answer key itself, in the keychain or a moved key file, is still refused. Nothing to adopt.",),
+    "1.0.131":("Old approval-wait code is gone: on an older sign-in, a folder waiting for an OK now says to type /datastash:install instead of waiting. A folder kept private stays private. Nothing changes on the computer sign-in. Nothing to adopt.",),
     "1.0.130": ("Old self-setup code is gone: on an older sign-in, a folder with no agent now says to type /datastash:install instead of promising a setup that no longer runs. Nothing changes on the computer sign-in. Nothing to adopt.",),
     "1.0.129": ("The old fleet switch is gone: a computer already signed in never joins with a fleet key, and the session start no longer starts the switch's background helpers. Nothing to adopt.",),
     "1.0.128": ("An agent the computer sign-in took over while a listener ran no longer gets a new agent key, and two MausBot installs at once keep the record of what the install turned on. Nothing to adopt.",),
