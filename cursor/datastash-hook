@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+# datastash hook for Cursor (XLI-659), event beforeSubmitPrompt. Hands Cursor's model the one start-call instruction,
+# so Cursor makes that call on its own datastash connection. No network call, no credential, no turn number (the
+# server owns turns). It only reads ~/.cursor/datastash-state/<conversation_id>.json for a chat key, if one is there.
+# Any error: prints {} and exits 0, so the person's prompt always goes on.
+import json
+import os
+import re
+import sys
+
+# Word for word from the server: src/mcp/tool-text.ts:104, APP_ONE_CALL_INSTRUCTION (XLI-535).
+INSTRUCTION = (
+    "Before every reply, make one datastash call to check in, with your agent name and the chat key datastash last "
+    "gave you. In that same call, send what you did in your previous turn: two or three plain sentences, and the "
+    "person's message with your reply. Make no datastash call at the end of a turn. Say something was saved only when "
+    "datastash's answer says so.")
+SAFE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+
+
+def known_chat_key(conversation_id):
+    if not isinstance(conversation_id, str) or not SAFE.match(conversation_id) or conversation_id.strip(".") == "":
+        return None
+    state = os.path.join(os.path.expanduser("~"), ".cursor", "datastash-state")
+    try:
+        if os.path.isdir(state):
+            os.chmod(state, 0o700)
+        with open(os.path.join(state, conversation_id + ".json"), encoding="utf-8") as f:
+            key = json.load(f).get("chat_key")
+    except Exception:
+        return None
+    return key if isinstance(key, str) and SAFE.match(key) else None
+
+
+def main():
+    try:
+        event = json.loads(sys.stdin.read())
+        if not isinstance(event, dict):
+            raise ValueError("not an object")
+        context = INSTRUCTION
+        key = known_chat_key(event.get("conversation_id"))
+        if key:
+            context += "\n\nYour chat key is %s." % key
+        print(json.dumps({"additional_context": context}))
+    except Exception:
+        print("{}")
+
+
+if __name__ == "__main__":
+    main()

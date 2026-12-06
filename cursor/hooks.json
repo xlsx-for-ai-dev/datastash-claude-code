@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeSubmitPrompt": [
+      { "command": "~/.cursor/datastash-hook", "timeout": 5 }
+    ]
+  }
+}
