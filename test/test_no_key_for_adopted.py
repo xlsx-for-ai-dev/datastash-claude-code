@@ -180,6 +180,44 @@ class NotServed(Base):
 
 
 @own_tests_only
+class CachedNo(Base):
+    """XLI-727: a cached "no" (the sign-in did not serve this agent) is kept only SIGNIN_SERVES_UNKNOWN_SECONDS; after
+    that datastash is asked again, so an agent adopted later gets no per-agent key. A "yes" stays for the process."""
+
+    def age(self, answer):
+        """The cache entry for this agent, set older than the window (the clock is not patched: ds.time is global)."""
+        ds._SIGNIN_SERVES[OWN.lower()] = (answer, time.time() - ds.SIGNIN_SERVES_UNKNOWN_SECONDS - 1)
+
+    def test_a_cached_no_is_asked_again_after_the_window_and_own_rekey_mints_nothing(self):
+        self.lookup[ds.folder_key(self.folder)] = (OTHER, True)
+        self.assertIs(ds.signin_serves(self.rec(), self.folder), False)  # primed with no heal and no rekey
+        self.assertEqual(len(self.looked), 1)
+        self.age(False)
+        self.lookup[ds.folder_key(self.folder)] = (OWN, True)  # adopted now: the folder answers the agent's own id
+        self.assertFalse(ds.own_rekey(self.rec(), ds._key_digest(KEY)))
+        self.nothing_minted()
+        self.assertEqual(len(self.looked), 2)
+
+    def test_a_cached_no_is_asked_again_after_the_window_and_listen_heal_mints_nothing(self):
+        self.age(False)
+        self.assertIsNone(ds._listen_heal(self.rec(), self.folder, "s1", None))
+        self.nothing_minted()
+        self.assertEqual(len(self.looked), 1)
+        self.assertIn(NOT_ASKED, self.logged())
+
+    def test_a_no_is_reused_inside_the_window_and_a_yes_is_kept_past_it(self):
+        self.lookup[ds.folder_key(self.folder)] = (OTHER, True)
+        self.assertIs(ds.signin_serves(self.rec(), self.folder), False)
+        self.lookup[ds.folder_key(self.folder)] = (OWN, True)
+        self.assertIs(ds.signin_serves(self.rec(), self.folder), False)  # inside the window: reused, not asked
+        self.assertEqual(len(self.looked), 1)
+        self.age(True)
+        self.lookup[ds.folder_key(self.folder)] = (OTHER, True)
+        self.assertIs(ds.signin_serves(self.rec(), self.folder), True)  # a yes is kept for the process
+        self.assertEqual(len(self.looked), 1)
+
+
+@own_tests_only
 class MacCase(Base):
     """12-06 Mac, end to end: the computer sign-in after the adopt, 3 adopted agents (old records, revoked key files,
     key refused). A session start in one of their folders, the key heal on every path, then the old-keys helper with
