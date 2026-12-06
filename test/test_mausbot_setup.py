@@ -421,6 +421,63 @@ class SignedIn(MausMixin, p2.Base):
         self.assertEqual(read(self.settings(self.bot_b)), {})
         self.assertEqual(read(self.settings(self.chief)), {"enabledPlugins": {ENTRY: True}})  # never ours
 
+    # -- XLI-724: two typed installs at almost the same time (deterministic interleave: install A runs whole inside B)
+    def _a_inside_b(self, name):
+        """Wrap ds.<name> so install B's first call to it runs all of install A first, then the real function."""
+        real = getattr(ds, name)
+        self.addCleanup(setattr, ds, name, real)
+        state = {"done": False}
+
+        def wrapped(*a, **k):
+            if not state["done"]:
+                state["done"] = True
+                setattr(ds, name, real)
+                try:
+                    self.assertTrue(ds.mausbot_setup())  # install A, whole
+                finally:
+                    setattr(ds, name, wrapped)
+            return real(*a, **k)
+
+        setattr(ds, name, wrapped)
+
+    def test_two_installs_at_once_keep_switch_turned_on_by_us(self):
+        """two installs at once keep switch turned on by us"""
+        srv = self.mausbot()
+        self._a_inside_b("_mausbot_switch")  # B read the old record; A turns the switch on; B's GET says "already"
+        self.install()
+        self.assertEqual(srv.patches(), [{"features": {"claudeUserMcp": True}}])
+        rec = self.record()
+        self.assertTrue(rec["switch_ours"])
+        self.assertEqual(sorted(rec["files"]), sorted(self.settings(f) for f in (self.bot_a, self.bot_b, self.chief)))
+        self.assertEqual(self.lines(), [SET_UP.format(names="Shop bot, Mail bot, Chief")])
+
+    def test_two_installs_at_once_keep_the_first_installs_settings_files(self):
+        """two installs at once keep switch turned on by us (A runs inside B's first settings write: A's files kept)"""
+        self.mausbot()
+        self._a_inside_b("_mausbot_entry")
+        self.install()
+        rec = self.record()
+        self.assertTrue(rec["switch_ours"])
+        self.assertEqual(sorted(rec["files"]), sorted(self.settings(f) for f in (self.bot_a, self.bot_b, self.chief)))
+        self.assertFalse(rec["files"][self.settings(self.bot_a)]["plugins_absent"])
+        self.assertTrue(rec["files"][self.settings(self.bot_b)]["plugins_absent"])
+
+    def test_uninstall_after_two_installs_at_once_turns_the_switch_off(self):
+        """uninstall after two installs at once turns the switch off"""
+        srv = self.mausbot()
+        self._a_inside_b("_mausbot_entry")
+        self.install()
+        lines, steps, run = self.uninstall()
+        self.assertEqual(srv.patches(), [{"features": {"claudeUserMcp": True}}, {"features": {"claudeUserMcp": False}}])
+        self.assertFalse(srv.features["claudeUserMcp"])
+        self.assertEqual(read(self.settings(self.bot_a)), self.a_before)
+        self.assertFalse(self.has_entry(self.bot_b))
+        self.assertFalse(self.has_entry(self.chief))
+        self.assertIn(("mausbot", "ok"), steps)
+        self.assertEqual(run["state"], "done")
+        self.assertNotIn(NO_ANSWER, lines)
+        self.assertIsNone(self.record())
+
     def test_an_entry_the_person_changed_to_false_is_left_as_it_is(self):
         self.mausbot()
         self.install()
