@@ -23431,6 +23431,8 @@ def _pick_up_login(waiting, email=None, switch=None):
 
 
 LOGIN_SYNC_FAILED_LINE = "Not done: datastash could not be reached. Type **dds sync** again in a minute."
+NO_AGENT_SYNC_LINE = ("Not synced here: this folder has no datastash agent of its own, so nothing was sent. Type **dds sync** "
+                      "in a folder whose agent is already set up.")
 
 
 def login_sync(sid, here, typed, folder=False):
@@ -23439,8 +23441,9 @@ def login_sync(sid, here, typed, folder=False):
     itself, on this computer's login, with the typed proof the connector call would carry (x-live #519: door
     grant:<grant id>, signed with the login's answer key, for this folder's agent): keeping, timers and sync on here,
     session saving as datastash answers, then the Synced line and the onboarding's next step in the same session. With
-    no agent of this folder here, the login's own sign-in already counted as the typed sync at datastash (x-live #531):
-    keeping and sync turn on here only. typed: {pid, prompt, typed_at (ms)}. Lines for the person."""
+    no agent of this folder here (XLI-700): nothing is sent, keeping and timers turn on here only, sync and session
+    saving are not recorded on, and the plain Not synced line says so. typed: {pid, prompt, typed_at (ms)}. Lines for
+    the person."""
     failed = _plain_typed(LOGIN_SYNC_FAILED_LINE)
     record_keep_all(True, "typed")
     set_timers(True, "sync")  # owner 11-25: "the timers should be turned on with datastash sync"
@@ -23474,9 +23477,7 @@ def login_sync(sid, here, typed, folder=False):
         if body.get("sessions") == "on":  # x-live #519: the typed start turned session saving on too
             record_sessions(True)
     else:
-        record_sync_on()
-        if sessions_on() is None:
-            record_sessions(True)
+        return [_plain_typed(NO_AGENT_SYNC_LINE)]  # XLI-700: no agent of this folder, nothing reached datastash
     hours_wait()  # owner 11-25: up to 15 s, less when the counter is done; never longer
     onboard_set(sid, "status")
     return [_plain_typed(SYNCED_LINE)]
