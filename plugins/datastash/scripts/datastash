@@ -9693,12 +9693,7 @@ def cmd_watch_once(args):
     if agent is None:
         die(ONCE_NO_AGENT)
     sid, s = me["sid"], agent["slug"]
-    agent["workbook_id"] = computer_workbook(ComputerCall(here, sid))
-    if agent["workbook_id"] is None:
-        die(ONCE_NO_WORKBOOK)
-    mem = _once_memory(agent) if after is None else None
-    baseline = after if after is not None else (mem["last_id"] if mem else None)
-    cursor = mem["cursor"] if mem else None
+    looked, baseline, cursor = False, None, None
     woken, backoff, wait = {}, BACKOFF_START, WAIT_SECONDS
     while True:
         if not computer_cred():
@@ -9706,6 +9701,14 @@ def cmd_watch_once(args):
         if main_marked(sid):
             die(ONCE_NO_AGENT)
         try:
+            if not looked:  # review H1: the startup workbook lookup backs off with the wait, as computer_listen does
+                agent["workbook_id"] = computer_workbook(ComputerCall(here, sid))
+                if agent["workbook_id"] is None:
+                    die(ONCE_NO_WORKBOOK)
+                looked = True
+                mem = _once_memory(agent) if after is None else None
+                baseline = after if after is not None else (mem["last_id"] if mem else None)
+                cursor = mem["cursor"] if mem else None
             items, cursor_next, more = fetch_page(agent, ComputerCall(here, sid), cursor, wait)
         except NoStartFolder:
             raise
