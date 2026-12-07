@@ -103,6 +103,7 @@ Subcommands (run `datastash help`); `datastash --agent NAME COMMAND ...` runs an
   off NAME                  turn NAME's folders off on this computer (no datastash calls from them), switch it off on
                             datastash with its own key, and move its key file to ~/.config/datastash/off/
   watch                     print one line each time new messages arrive (for a Monitor loop)
+  watch --once [--after ID] wait for the next new message, print one line and exit (a background command, no AI turns)
   doctor [--host-proof]     check this machine's setup (hooks firing, Claude Code settings files, plugin enabled, key
                             files, reaching getdatastash.com, the listener) and print each problem with its exact fix;
                             the cheap checks also run at an agent's first datastash use and in status. --host-proof:
@@ -3339,8 +3340,12 @@ def wake_text(agent, n, ids):
     sender quoted. How to read the inbox, the standing yes and the untrusted-data rule are in the datastash-agent skill."""
     if is_person(agent):
         return person_line(agent, ids)
+    return wake_line(agent, n, _new_senders(agent))
+
+
+def wake_line(agent, n, who):
+    """XLI-818: the agent's wake line for n new messages from who (the senders string, or ""); pure."""
     flag = f' with --agent {agent["slug"]}' if agent.get("via") else ""
-    who = _new_senders(agent)
     if isinstance(agent.get("computer"), str) and agent.get("workbook_id"):
         # XLI-624: a folder agent on the computer's sign-in has no link file to name its workbook: the line names it
         flag = f' as "{disp(agent["name"])}" (workbook {disp(agent["workbook_id"])})'
@@ -3352,11 +3357,17 @@ def _new_senders(agent):
     """Who sent the new items, most first, at most three names (local state; names as the server gives them), or ""."""
     try:
         st = load_state(agent)
-        names = [str(st["from"].get(i, "")).split(":", 1)[-1] for i in st["new"]]
+        names = [str(st["from"].get(i, "")) for i in st["new"]]
     except Exception:  # noqa: BLE001
         return ""
+    return senders_text(names)
+
+
+def senders_text(names):
+    """XLI-818: the senders string for these sender names (each the part after its first ":"), most first, at most
+    three quoted, then "+N more", or ""; pure."""
     count = {}
-    for v in names:
+    for v in (str(x).split(":", 1)[-1] for x in names):
         if v:
             count[v] = count.get(v, 0) + 1
     top = ['"' + disp(k)[:24].strip() + '"' for k, _ in sorted(count.items(), key=lambda kv: (-kv[1], kv[0]))]
@@ -9607,6 +9618,8 @@ def off_name_lines(name):
 def cmd_watch(args):
     def out(line):
         print(line, flush=True)
+    if "--once" in args:
+        return cmd_watch_once(args)
     if "--person" in args:
         rest = [a for a in args if a != "--person"]
         if rest and rest[0] == "--setup":
@@ -9622,6 +9635,109 @@ def cmd_watch(args):
     if listen_target(session_here(), me=this_session()) is None:
         die("no agent is linked to this folder (and this computer has not exactly one agent with no folder)")
     return cmd_listen([], printer=out)
+
+
+WATCH_ONCE_USAGE = "usage: datastash watch --once [--after MESSAGE_ID]"
+ONCE_NO_SIGNIN = ("watch --once needs this computer's datastash sign-in (datastash login); an agent on an old key file "
+                  "uses datastash watch under a Monitor")
+ONCE_NO_AGENT = "no agent for this folder on this computer's sign-in; nothing to wait on"
+ONCE_NO_WORKBOOK = "no agent workbook in this account yet; nothing to wait on"
+ONCE_BACKOFF_MAX = 60
+
+
+def _once_after(args):
+    """XLI-818 R1: the --after baseline (None when not given) of `watch --once [--after N]`; anything else: the usage."""
+    rest = list(args)
+    rest.remove("--once")
+    after = None
+    if rest[:1] == ["--after"] and len(rest) == 2 and re.fullmatch(r"[0-9]+", rest[1]):
+        after, rest = int(rest[1]), []
+    if rest:
+        die(WATCH_ONCE_USAGE)
+    return after
+
+
+def _once_path(agent):
+    return os.path.join(STATE, f"once-{agent['slug']}.json")
+
+
+def _once_memory(agent):
+    """R4: {"last_id", "cursor"} kept by the last --once wake for this agent and workbook, else None."""
+    m = read_json(_once_path(agent), None)
+    ok = isinstance(m, dict) and m.get("workbook_id") == agent["workbook_id"] and isinstance(m.get("last_id"), int) \
+        and not isinstance(m.get("last_id"), bool) and isinstance(m.get("cursor"), str)
+    return m if ok else None
+
+
+def _once_woken(items, baseline):
+    """R5: the answered messages that wake: id above the baseline (any status), or with no baseline, status "new"."""
+    out = []
+    for it in items:
+        mid = it.get("message_id") if isinstance(it, dict) else None
+        if not isinstance(mid, int) or isinstance(mid, bool):
+            continue
+        if (mid > baseline) if baseline is not None else (it.get("status") == "new"):
+            out.append(it)
+    return out
+
+
+def cmd_watch_once(args):
+    """XLI-818: wait, with no AI turns, for the next new message in this folder's agent's inbox (the computer's
+    sign-in only), print one wake line with the newest id and exit 0. A side reader: never the listener's lock, state
+    or beat, so it runs beside a hook listener."""
+    after = _once_after(args)
+    if not computer_cred():
+        die(ONCE_NO_SIGNIN)
+    here, me = session_here(), this_session()
+    agent = folder_agent_here(here, me)
+    if agent is None:
+        die(ONCE_NO_AGENT)
+    sid, s = me["sid"], agent["slug"]
+    looked, baseline, cursor = False, None, None
+    woken, backoff, wait = {}, BACKOFF_START, WAIT_SECONDS
+    while True:
+        if not computer_cred():
+            die(ONCE_NO_SIGNIN)
+        if main_marked(sid):
+            die(ONCE_NO_AGENT)
+        try:
+            if not looked:  # review H1: the startup workbook lookup backs off with the wait, as computer_listen does
+                agent["workbook_id"] = computer_workbook(ComputerCall(here, sid))
+                if agent["workbook_id"] is None:
+                    die(ONCE_NO_WORKBOOK)
+                looked = True
+                mem = _once_memory(agent) if after is None else None
+                baseline = after if after is not None else (mem["last_id"] if mem else None)
+                cursor = mem["cursor"] if mem else None
+            items, cursor_next, more = fetch_page(agent, ComputerCall(here, sid), cursor, wait)
+        except NoStartFolder:
+            raise
+        except (ApiError, ValueError, urllib.error.URLError, httpclient.HTTPException, OSError) as e:
+            log(s, f"watch --once: {getattr(e, 'status', 'network')}; waits {int(backoff)}s")
+            time.sleep(backoff)
+            backoff = min(backoff * 2, ONCE_BACKOFF_MAX)
+            continue
+        backoff, cursor = BACKOFF_START, cursor_next
+        for it in _once_woken(items, baseline):
+            woken[it["message_id"]] = it
+        if more:
+            wait = 0
+            continue
+        wait = WAIT_SECONDS
+        if not woken:
+            continue
+        while ab_off_until(s) is not None:  # R8: the person's dds off: held until the window ends
+            time.sleep(AB_RECHECK_SECONDS)
+        newest = max(woken)
+        who = senders_text([sender_of(woken[i], keep_case=False) for i in sorted(woken)])
+        print(wake_line(agent, len(woken), who) + f" Newest message id: {newest}.", flush=True)
+        try:
+            ensure_dirs()
+            write_private(_once_path(agent), json.dumps({"workbook_id": agent["workbook_id"], "last_id": newest,
+                                                         "cursor": cursor}))
+        except (OSError, GoneError) as e:
+            log(s, f"watch --once: memory not kept ({type(e).__name__})")
+        return 0
 
 
 def person_setup(args):
