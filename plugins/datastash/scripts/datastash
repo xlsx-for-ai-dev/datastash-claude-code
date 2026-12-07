@@ -10202,8 +10202,8 @@ TOKEN_ADVICE = ("If you only mention these words, write them in a file with Edit
 # key_path_deny's file-name text test for the Bash command); the helper test and every path check read the full text.
 # A span is mention text only when it is
 #   (a) a single-quoted argument, or a double-quoted one with no $ or backtick, of a SINK: echo, printf, gh pr/issue
-#       comment and gh pr review (--body/-b value), linear-card comment/create/update, git commit -m, grep/rg pattern
-#       (-e values, else the first plain argument); or
+#       comment and gh pr review (--body/-b value), linear-card comment/create/update, git commit -m, grep pattern
+#       (-e values, else the first plain argument, only with flag-only options and never recursive; rg: none); or
 #   (b) the body of a quoted-delimiter heredoc (<<'X' or <<"X") on cat or tee, or on a sink with a > or >> redirect;
 # and only when every command word of the line is a SINK or PLAIN, with no | after a sink or heredoc line, no <<<, <( >(
 # or ( ) grouping, no $( or backtick outside the blanked spans, and no form that stores text for later or runs it (T-1:
@@ -10369,16 +10369,54 @@ def _mention_exempt_words(base, words, texts):
         if len(words) > 1 and texts[1] == "commit":
             return [words[k + 1] for k in range(2, len(words) - 1) if texts[k] in ("-m", "--message")]
         return []
-    if base in ("grep", "rg"):
-        ev = [words[k + 1] for k in range(1, len(words) - 1) if texts[k] == "-e"]
-        if ev:
-            return ev
-        k = 1
-        while k < len(words) and texts[k].startswith("-") and texts[k] != "--":
-            k += 1
-        k += 1 if k < len(words) and texts[k] == "--" else 0
-        return words[k:k + 1]
-    return []
+    if base == "grep":
+        return _mention_grep_pattern(words, texts)
+    return []  # rg searches folders by default: recursive, so the full word test (strike 1)
+
+
+GREP_FLAG_CHARS = set("abcEFGhHilLnoPqsTUuvVwxyzZ0123456789")
+GREP_FLAG_LONG = ("--count", "--ignore-case", "--no-ignore-case", "--line-number", "--files-with-matches",
+                  "--files-without-match", "--word-regexp", "--line-regexp", "--invert-match", "--fixed-strings",
+                  "--extended-regexp", "--basic-regexp", "--perl-regexp", "--only-matching", "--quiet", "--silent",
+                  "--no-messages", "--with-filename", "--no-filename", "--byte-offset", "--text", "--null",
+                  "--null-data", "--initial-tab")
+
+
+def _mention_grep_pattern(words, texts):
+    """Strike 1: grep's exempt words are the -e / --regexp values, or else the first non-option argument, and only when
+    every other option is in the flag-only list (any option taking a value, or a recursive one such as -r, -R,
+    --recursive or -d recurse, means no exempt word: the full word test)."""
+    ev, args, k, n = [], [], 1, len(words)
+    while k < n:
+        t = texts[k]
+        if t == "--":
+            args += words[k + 1:]
+            break
+        if t.startswith("--"):
+            if t.startswith("--regexp="):
+                ev.append(words[k])
+            elif t == "--regexp" and k + 1 < n:
+                ev.append(words[k + 1])
+                k += 1
+            elif t not in GREP_FLAG_LONG:
+                return []
+        elif t.startswith("-") and t != "-":
+            for j, ch in enumerate(t[1:], 1):
+                if ch == "e":
+                    if j + 1 < len(t):
+                        ev.append(words[k])
+                    elif k + 1 < n:
+                        ev.append(words[k + 1])
+                        k += 1
+                    else:
+                        return []
+                    break
+                if ch not in GREP_FLAG_CHARS:
+                    return []
+        else:
+            args.append(words[k])
+        k += 1
+    return ev or args[:1]
 
 
 def _mention_stores_or_runs(base, texts):
@@ -11164,10 +11202,8 @@ def cmd_agent_tool(_args):
         pass
     try:
         tdeny = tdeny or key_path_deny(inp)  # XLI-399: nor any datastash key file, in any form, in any session
-    except Exception:  # noqa: BLE001  can't tell: a call that names datastash at all is refused (fails closed)
-        ti = inp.get("tool_input") if isinstance(inp, dict) else None
-        if tdeny is None and isinstance(inp, dict) and inp.get("hook_event_name") == "PreToolUse" \
-                and inp.get("tool_name") not in KEY_PROSE_TOOLS and _touches_datastash_text(json.dumps(ti, default=str)):
+    except Exception:  # noqa: BLE001  XLI-730 B-1: can't tell, so the call is refused (fails closed, as the token guard)
+        if tdeny is None and isinstance(inp, dict) and inp.get("hook_event_name") == "PreToolUse":
             tdeny = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                             "permissionDecisionReason": KEY_DENY}}
     if tdeny is not None:
