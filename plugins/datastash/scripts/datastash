@@ -10072,6 +10072,75 @@ TOKEN_HELPER_RE = re.compile(r"(?:datastash|(?<![\w.-])dds)[\"']?\s+[\"']?token(
 
 
 FILE_TOOL_PATH_KEYS = ("file_path", "path", "notebook_path", "glob")
+# x-live's probe case names, each kept as its suffix: the full name is the third deny word plus the suffix. Source: x-live
+# (/home/xpm/x/x-live at f8e492dec2cc3a8505b5e2dc6367fce0426d080a, 2026-12-06), scripts/xlive-live-probe.sh and
+# test/cases/*.test.ts. Only these exact names, as whole names, are taken out before the third word's substring test.
+TOKEN_PROBE_CASE_SUFFIXES = ("circle", "effect", "typed", "typed-kinds", "undo")
+TOKEN_PROBE_CASE_RE = re.compile(r"(?<![A-Za-z0-9_-])(?:" + "|".join(
+    re.escape(TOKEN_DENY_WORDS[2] + s) for s in sorted(TOKEN_PROBE_CASE_SUFFIXES, key=len, reverse=True)) + r")(?![A-Za-z0-9_-])")
+# The probe-name strip applies only when the call names none of the other protected things (XPM, 2026-12-06): if any
+# marker below is in the call's original text (the Bash command, or each path a file tool opens; the folder forms also in
+# the call's working folder), the old guard runs on the full, unstripped text. Each text is read as is and also
+# flattened (quotes and backslashes taken out) and lowercased. Markers:
+# - the datastash config folder in any form: its full path (the set one and the default one), the folder's name as a
+#   path part, its parent folder's name as a path part, and any 5-letter piece of the folder's name anywhere (so a quoted,
+#   backslashed or partly typed name, a cd into it then a relative read, ~, $HOME or an absolute home form all hit);
+# - a glob, brace, variable, $'..' or command output (* ? [ { $ `): any of these could reach or build a protected name;
+# - the key file suffix (an agent's key file; it also starts the removed agent's .keychain file), the key guard's
+#   protected file names (KEY_NAME_RE), every TOKEN_FILE_NAMES entry and the first two deny words;
+# - the keychain accounts: ANSWER_KEY_ACCOUNT and the login's other accounts (BOX_KEYCHAIN), and the agents' answer-key
+#   account prefix (AGENT_KEYCHAIN, the third deny word itself) anywhere outside an exact probe name; the keychain
+#   service name (KEYCHAIN_SERVICE) is the folder's name, so it is a marker too;
+# - a secret-store reader: KEYCHAIN_READ_RE, the plugin's own key readers (KEY_FUNC_RE), or one of
+#   TOKEN_PROBE_STORE_WORDS (a store's tool, verb or attribute, also behind a renamed binary);
+# - text built and run: a pipe into a shell or an interpreter, eval, exec, source, a here-document, or inline code
+#   given to a shell or an interpreter (TOKEN_PROBE_EXEC_RE).
+TOKEN_PROBE_FOLDER_DEFAULT = os.path.join(HOME, ".config", "datastash")  # the folder CONF is when not set (as above)
+TOKEN_PROBE_KEY_SUFFIX = os.path.splitext(key_path("x"))[1]  # an agent's key file: <CONF>/agent-<slug><suffix>
+TOKEN_PROBE_BUILD_CHARS = "*?[{$`"
+TOKEN_PROBE_STORE_WORDS = ("keychain", "keyring", "wallet", "secret", "password", "lookup", "account")
+_TOKEN_PROBE_RUNNERS = (r"sh|bash|zsh|dash|ksh|mksh|fish|csh|tcsh|busybox|python[\d.]*|pypy[\d.]*|perl|ruby|node|nodejs"
+                        r"|php|osascript|deno|bun|lua|tclsh|pwsh|powershell|jshell|irb")
+TOKEN_PROBE_EXEC_RE = re.compile(
+    r"\|\s*(?:\S*/)?(?:" + _TOKEN_PROBE_RUNNERS + r"|source|eval|exec|xargs|env|timeout|nice|nohup|command|builtin"
+    r"|parallel|awk|gawk|mawk|sudo|doas|su|script)(?![\w.-])"
+    r"|(?<![\w.-])(?:eval|exec|source)(?![\w.-])|<<|(?:^|[;&|(\n])\s*\.\s"
+    r"|(?:^|[\s;&|(/])(?:" + _TOKEN_PROBE_RUNNERS + r")(?=\s)[^;|&\n]*\s-[A-Za-z]*[ceE](?![\w-])", re.I)
+_TOKEN_PROBE_PART = r"(?:^|(?<=[\s/'\"=:~;&|()<>,]))%s(?=$|[\s/'\"=:;&|()<>,])"
+
+
+def _token_probe_markers(texts, folders):
+    """True when a call's texts (or its working folder, in folders) hold any marker above: the probe-name strip then
+    does not apply and the old guard decides on the full text."""
+    paths = [os.path.normpath(p).lower() for p in (CONF, TOKEN_PROBE_FOLDER_DEFAULT) if p]
+    names = {os.path.basename(TOKEN_PROBE_FOLDER_DEFAULT).lower(), KEYCHAIN_SERVICE.lower()}  # the service: same name
+    pieces = {n[i:i + 5] for n in names for i in range(max(len(n) - 4, 1))}
+    parts = [re.compile(_TOKEN_PROBE_PART % re.escape(os.path.basename(p))) for p in paths]
+    parts += [re.compile(_TOKEN_PROBE_PART % re.escape(os.path.basename(os.path.dirname(paths[-1]))))]
+    words = (TOKEN_FILE_NAMES + TOKEN_DENY_WORDS[:2] + (ANSWER_KEY_ACCOUNT,) + BOX_KEYCHAIN + (TOKEN_PROBE_KEY_SUFFIX,)
+             + TOKEN_PROBE_STORE_WORDS)
+    prefixes = {TOKEN_DENY_WORDS[2]} | {a.split("{", 1)[0] for a in AGENT_KEYCHAIN if a.split("{", 1)[0]}
+
+    def folder_hit(t):
+        return any(p in t for p in paths) or any(p in t for p in pieces) or any(r.search(t) for r in parts)
+
+    for t in folders:
+        if isinstance(t, str) and t and folder_hit(t.lower()):
+            return True
+    for t in texts:
+        if any(c in t for c in TOKEN_PROBE_BUILD_CHARS):
+            return True
+        flat = re.sub(r"[\\'\"]", "", t)
+        for s in (t, flat):
+            low = s.lower()
+            if folder_hit(low) or any(w.lower() in low for w in words) or KEY_NAME_RE.search(s):
+                return True
+            if KEYCHAIN_READ_RE.search(s) or KEY_FUNC_RE.search(s) or TOKEN_PROBE_EXEC_RE.search(s):
+                return True
+            rest = TOKEN_PROBE_CASE_RE.sub(" ", s).lower()  # the account prefix outside an exact probe name
+            if any(p.lower() in rest for p in prefixes):
+                return True
+    return False
 
 
 def _file_tool_paths(name, args):
@@ -10100,7 +10169,16 @@ def token_tool_deny(inp):
         text, hit = _file_tool_paths(name, args), False  # XLI-435 #15: what the tool opens, never the text it writes
     else:
         return None
-    hit = hit or any(n in text for n in TOKEN_FILE_NAMES + TOKEN_DENY_WORDS)
+    # The third deny word is tested with x-live's exact probe case names replaced by a space only when the call holds a
+    # probe name and none of the markers (_token_probe_markers, read on the original text); everything else on the text
+    # as is. Otherwise the old guard runs on the full text. So a command the old guard refused that does not contain one
+    # of these exact names, or that holds a marker, is refused as before.
+    if TOKEN_PROBE_CASE_RE.search(text) and not _token_probe_markers(
+            [text] if name == "Bash" else json.loads(text), [inp.get("cwd")]):
+        hit = hit or any(n in text for n in TOKEN_FILE_NAMES + TOKEN_DENY_WORDS[:2])
+        hit = hit or TOKEN_DENY_WORDS[2] in TOKEN_PROBE_CASE_RE.sub(" ", text)
+    else:
+        hit = hit or any(n in text for n in TOKEN_FILE_NAMES + TOKEN_DENY_WORDS)  # the old guard, on the full text
     if not hit:
         return None
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",

@@ -44,6 +44,9 @@ FIX = os.path.join(HERE, "fixtures")
 OLD_REV = "05afc29"
 REPO = os.path.dirname(HERE)
 CHANGED = ("SubagentHandback",)  # the only tool whose decision may differ from 05afc29
+# transcript shapes the token guard refused only for the third deny word inside x-live's exact probe case names: they
+# pass now (test_key_guard_answer_prefix.py); nothing else may differ
+PROBE_NAME_PASSES = {"xpm-104", "xpm-105", "xpm-107", "xpm-108"}
 ADVICE = ("This command names a protected datastash path. If you only need to mention it, describe it in words (for "
           "example: the datastash config folder) instead of writing the path.",
           "Search your project folder instead of your home folder; this search would reach your datastash keys.",
@@ -239,7 +242,7 @@ class SameDecisionsAsTheLiveGuard(GuardBase):
     05afc29 guard's, in both directions, through the real hook entry of both versions."""
 
     def compare(self, crash):
-        same_kinds, diffs, counts = set(), [], {}
+        same_kinds, diffs, counts, lifted = set(), [], {}, set()
         for kind, s in self.corpus():
             name, ti, cwd = self.shape_call(s)
             if name in CHANGED:
@@ -250,6 +253,9 @@ class SameDecisionsAsTheLiveGuard(GuardBase):
             counts[name] = counts.get(name, 0) + 1
             same_kinds.add(kind)
             if (old is None) != (new is None):
+                if s["id"] in PROBE_NAME_PASSES and old is not None:
+                    lifted.add(s["id"])
+                    continue
                 diffs.append((s["id"], name, "old refused" if old else "new refused"))
                 continue
             if old is not None and new != old:
@@ -257,6 +263,7 @@ class SameDecisionsAsTheLiveGuard(GuardBase):
                 ok = old == ds.KEY_DENY and new in (old + " " + a for a in lines)
                 if not ok:
                     diffs.append((s["id"], name, "reason"))
+        self.assertEqual(lifted, PROBE_NAME_PASSES)
         return diffs, counts
 
     def test_every_shape_is_decided_as_before(self):
@@ -431,14 +438,15 @@ class Advice(GuardBase):
 
 
 class FormerFalseAlarms(GuardBase):
-    """XPM's 117 former false alarms: only the hand-back reports newly pass; every one still refused, the old guard
-    refused too."""
+    """XPM's 117 former false alarms: only the hand-back reports and PROBE_NAME_PASSES newly pass; every one still
+    refused, the old guard refused too."""
 
     def test_count(self):
         with open(os.path.join(FIX, "key_guard_refusals.json")) as f:
             tx = json.load(f)["false_alarms"]
         self.assertEqual(len(tx), 117)
         passed, refused, newly = collections_counter(), collections_counter(), collections_counter()
+        probe_named = set()
         for s in tx:
             name, ti, cwd = s["tool"], fill(tmp_in_home(s["input"])), fill(s["cwd"]) if s.get("cwd") else None
             why = entry_reason(ds, self.inp(name, ti, cwd))
@@ -446,6 +454,9 @@ class FormerFalseAlarms(GuardBase):
             (refused if why else passed)[name] += 1
             if why is None and was is not None:
                 newly[name] += 1
+                if s["id"] in PROBE_NAME_PASSES:  # x-live's exact probe case names only
+                    probe_named.add(s["id"])
+                    continue
                 self.assertIn(name, CHANGED, s["id"])  # only hand-back reports pass where 05afc29 refused
             if why is not None:
                 self.assertIsNotNone(was, s["id"])
@@ -453,6 +464,7 @@ class FormerFalseAlarms(GuardBase):
               f"{dict(newly)}; the rest passed 05afc29 too in this throwaway home); still refused {dict(refused)}",
               file=sys.stderr)
         self.assertGreater(sum(newly.values()), 0)
+        self.assertEqual(probe_named, PROBE_NAME_PASSES)
 
 
 def collections_counter():
