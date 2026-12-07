@@ -434,6 +434,40 @@ class Compare(unittest.TestCase):
         self.assertEqual(line, "answers: DIFF a stdout: base=" + json.dumps("1" + long)[:400] + " head="
                          + json.dumps("x" + long)[:400])
 
+    def test_ruling5_moving_relative_time_is_clock_only(self):
+        # Code review 1 MED-1: base and noise say "9 s ago", head "8 s ago"; same program, so no real difference.
+        for b_text, h_text in (("hooks last ran 9 s ago\n", "hooks last ran 8 s ago\n"),
+                               ("seen 3 min ago", "seen 12 minutes ago"),
+                               ("x\n1 h ago\n", "x\n2 hours ago\n"),
+                               ("synced 1.5 days ago", "synced 2 d ago")):
+            rc, out = run(an.compare, [self.rec("a", stdout=b_text)], [self.rec("a", stdout=h_text)],
+                          [self.rec("a", stdout=b_text)])
+            self.assertEqual((rc, out.splitlines()), (0, [
+                "answers: noise-only a stdout",
+                "answers: 5 fields byte-identical; 1 clock-only (also differ base vs noise, equal with digits masked); "
+                "0 real differences"]), (b_text, h_text))
+        rc, out = run(an.compare, [self.rec("a", stderr="9 sec ago")], [self.rec("a", stderr="10 seconds ago")])
+        self.assertEqual((rc, out.splitlines()[0]), (0, "answers: noise-only a stderr"))
+
+    def test_ruling5_real_change_beside_relative_time_is_real(self):
+        # A text change on the same line or the next line: real, whether noise moved or not. A digit change outside
+        # the phrase ("3 rows" -> "4 rows", "9 s" without "ago"): real when noise equals base (the mask stays narrow;
+        # with a moving noise it is inert.py's stated limit, unchanged).
+        cases = (("ran 9 s ago (ok)", "ran 8 s ago (bad)", True),
+                 ("ran 9 s ago\nstatus ok\n", "ran 8 s ago\nstatus bad\n", True),
+                 ("ran 9 s ago, 3 rows", "ran 8 s ago, 4 rows", False),
+                 ("ran 9 s", "ran 8 s", False))
+        for b_text, h_text, moving_too in cases:
+            for noise in (b_text, b_text.replace("9", "7"))[:2 if moving_too else 1]:
+                rc, out = run(an.compare, [self.rec("a", stdout=b_text)], [self.rec("a", stdout=h_text)],
+                              [self.rec("a", stdout=noise)])
+                lines = out.splitlines()
+                self.assertEqual(rc, 1, (b_text, noise))
+                self.assertEqual(lines[0], "answers: 5 fields byte-identical; 0 clock-only (also differ base vs "
+                                 "noise, equal with digits masked); 1 real differences", (b_text, noise))
+                self.assertEqual(lines[1:], [f"answers: DIFF a stdout: base={json.dumps(b_text)} "
+                                             f"head={json.dumps(h_text)}"], (b_text, noise))
+
     def test_load_records(self):
         top = tmp()
         for body in ("{}", "[1]", '[{"x": 1}]', '[{"name": 3}]', "nope"):
@@ -508,6 +542,46 @@ class RunCase(unittest.TestCase):
             if p.poll() is None:
                 p.terminate()
                 p.wait(timeout=10)
+
+
+def ago_script(counter, word):
+    """A program that prints "<word> N s ago": N is 9, 9, 8 on its 1st, 2nd, 3rd run (count kept in counter)."""
+    return ("import os, sys\n"
+            f"p = {counter!r}\n"
+            "n = int(open(p).read()) if os.path.exists(p) else 0\n"
+            "open(p, 'w').write(str(n + 1))\n"
+            f"print('the plugin hooks {word} %d s ago' % [9, 9, 8, 7][min(n, 3)])\n")
+
+
+class ReplayRelativeTime(unittest.TestCase):
+    """XPM ruling 5 on a real replay: base and noise print "9 s ago", head "8 s ago" (MED-1's shape)."""
+
+    def replay(self, head_word):
+        top = tmp()
+        counter = os.path.join(top, "count")
+        b = os.path.join(top, "b", "plugins", "datastash")
+        h = os.path.join(top, "h", "plugins", "datastash")
+        wr(os.path.join(b, "scripts", "datastash"), ago_script(counter, "last ran"))
+        wr(os.path.join(h, "scripts", "datastash"), ago_script(counter, head_word))
+        cases = os.path.join(top, "cases.json")
+        wr(cases, json.dumps([{"name": "flow-doctor", "argv": ["doctor"], "launcher": "script", "stdin": None}]))
+        rc, out = run(an.main, ["replay", "--cases", cases, "--base", b, "--head", h, "--work", os.path.join(top, "w")])
+        with open(counter) as f:
+            self.assertEqual(f.read(), "3")
+        return rc, out.splitlines()[1:]
+
+    def test_identical_scripts_moving_relative_time_compare_clean(self):
+        self.assertEqual(self.replay("last ran"), (0, [
+            "answers: noise-only flow-doctor stdout",
+            "answers: 5 fields byte-identical; 1 clock-only (also differ base vs noise, equal with digits masked); "
+            "0 real differences"]))
+
+    def test_text_change_next_to_relative_time_is_real(self):
+        self.assertEqual(self.replay("last run"), (1, [
+            "answers: 5 fields byte-identical; 0 clock-only (also differ base vs noise, equal with digits masked); "
+            "1 real differences",
+            'answers: DIFF flow-doctor stdout: base="the plugin hooks last ran 9 s ago\\n" '
+            'head="the plugin hooks last run 8 s ago\\n"']))
 
 
 class HooktimeStats(unittest.TestCase):

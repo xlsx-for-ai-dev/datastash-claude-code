@@ -15,6 +15,7 @@ answers.py replay --cases ANSWERS.json --base ROOT_B --head ROOT_H --work DIR [-
 answers.py compare BASE.json HEAD.json [NOISE.json]
 - inert.py's rule (ops trace/driver/inert.py): per case and field (rc, stdout, stderr, files, gone, left_behind):
   equal -> byte-identical; else when NOISE differs from BASE and the masked BASE equals the masked HEAD -> clock-only;
+  also clock-only (XPM ruling 5) when BASE and HEAD are equal once relative times ("<N> <unit word> ago") are masked;
   else a real difference (printed as "answers: DIFF <case> <field>: base=<json[:400]> head=<json[:400]>"). rc 1 when
   any real difference.
 Leftover processes are stopped only by PID, only those whose environ holds HOME=<a home of this run>. Nothing is
@@ -262,6 +263,15 @@ def mask(v):
     return re.sub(r"[0-9a-f]{8,}|\d+", "#", json.dumps(v, sort_keys=True))
 
 
+# XPM ruling 5 (12-07): a relative time "<count> <unit word> ago" (9 s ago, 2 min ago, 1.5 hours ago) is clock noise.
+RELTIME_RE = re.compile(r"(?<![\d.])\d+(?:\.\d+)? ?[A-Za-z]{1,12} ago\b")
+
+
+def reltime_mask(v):
+    """json.dumps(v, sort_keys) with only the relative-time phrases masked; other digits are kept."""
+    return RELTIME_RE.sub("<N ago>", json.dumps(v, sort_keys=True))
+
+
 def compare(base, head, noise=None):
     """Prints the comparison of three record lists (noise may be None); rc 0 when no real difference."""
     a = {r["name"]: r for r in base}
@@ -278,7 +288,7 @@ def compare(base, head, noise=None):
                 exact += 1
                 continue
             vn = n.get(k, {}).get(f, va)
-            if vn != va and mask(va) == mask(vb):
+            if (vn != va and mask(va) == mask(vb)) or reltime_mask(va) == reltime_mask(vb):
                 noisy += 1
                 print(f"answers: noise-only {k} {f}")
                 continue
