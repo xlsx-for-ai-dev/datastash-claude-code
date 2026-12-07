@@ -15,7 +15,11 @@ test still sees the whole program once some of its code lives in part files (scr
   "datastash" or with a last part ending "scripts/datastash"; ds.__file__, inspect.getfile(ds); realpath, abspath,
   normpath, str, Path of a script path; Path / a script path; either branch of an if-expression; a name the file
   binds to one, or imports (from M import NAME) from a test module that binds it; a for or comprehension variable
-  over a literal tuple or list holding a "...scripts/datastash" text.
+  over a literal tuple or list holding a "...scripts/datastash" text; and (XLI-752):
+  (a) a module attribute M.NAME or A.NAME after `import M` or `import M as A`, where test module M binds NAME to one;
+  (b) a + chain whose trailing text pieces, joined, end "scripts/datastash", or whose last piece is a script path;
+  (c) an f-string by the same rule over its pieces (a formatted value counts as its expression);
+  (d) os.path.join / os.sep.join with a starred literal (*[...] or *(...)) among its parts, spread in place first.
   Not seen (stated limit): a python heredoc inside a shell file, eval'd or built-up command texts, a path passed
   through another module's function.
 - ALLOW: the 4 kept by-path reads in this repo (not the plugin script, or the helper's own byte-for-byte test). The
@@ -94,11 +98,13 @@ def _is_path(e, names, loopvars):
     if isinstance(e, ast.Name):
         return e.id in names or e.id in loopvars
     if isinstance(e, ast.Attribute):
-        return e.attr == "__file__" and _is_ds(e.value)
+        return (e.attr == "__file__" and _is_ds(e.value)) or _dotted(e) in names
     if isinstance(e, ast.IfExp):
         return _is_path(e.body, names, loopvars) or _is_path(e.orelse, names, loopvars)
     if isinstance(e, ast.BinOp) and isinstance(e.op, ast.Div):
         return _is_path(e.right, names, loopvars)
+    if (isinstance(e, ast.BinOp) and isinstance(e.op, ast.Add)) or isinstance(e, ast.JoinedStr):
+        return _ends_path(_add_pieces(e), names, loopvars)
     if isinstance(e, ast.Call):
         fn = _dotted(e.func) or ""
         if fn in ("inspect.getfile", "inspect.getsourcefile") and e.args and _is_ds(e.args[0]):
@@ -107,9 +113,9 @@ def _is_path(e, names, loopvars):
                   "pathlib.Path", "PurePath", "pathlib.PurePath") and e.args:
             return _is_path(e.args[0], names, loopvars)
         if fn in ("os.path.join", "os.sep.join"):
-            a = e.args
+            a = _spread(e.args)
             if fn == "os.sep.join" and len(a) == 1 and isinstance(a[0], (ast.List, ast.Tuple)):
-                a = a[0].elts
+                a = _spread(a[0].elts)
             lits = [_const(x) for x in a]
             if len(a) >= 2 and lits[-2:] == ["scripts", "datastash"]:
                 return True
@@ -117,6 +123,38 @@ def _is_path(e, names, loopvars):
                 return True
             return any(isinstance(x, ast.Name) and x.id in loopvars for x in a)
     return False
+
+
+def _add_pieces(e):
+    """The pieces of a + chain or an f-string, in order (a formatted value counts as its expression)."""
+    if isinstance(e, ast.BinOp) and isinstance(e.op, ast.Add):
+        return _add_pieces(e.left) + _add_pieces(e.right)
+    if isinstance(e, ast.JoinedStr):
+        out = []
+        for v in e.values:
+            out += [v.value] if isinstance(v, ast.FormattedValue) else _add_pieces(v)
+        return out
+    return [e]
+
+
+def _ends_path(pieces, names, loopvars):
+    """Joined pieces give a script path: the trailing text pieces end "scripts/datastash", or the last piece is one."""
+    tail = []
+    for x in reversed(pieces):
+        if not (isinstance(x, ast.Constant) and isinstance(x.value, str)):
+            break
+        tail.insert(0, x.value)
+    if tail:
+        return _script_text("".join(tail))
+    return bool(pieces) and _is_path(pieces[-1], names, loopvars)
+
+
+def _spread(args):
+    """Join arguments with each starred literal list or tuple spread in place."""
+    out = []
+    for x in args:
+        out += x.value.elts if isinstance(x, ast.Starred) and isinstance(x.value, (ast.List, ast.Tuple)) else [x]
+    return out
 
 
 def _arg(call, pos, name):
@@ -282,6 +320,10 @@ def scan(test_dir):
         for n in ast.walk(tree):
             if isinstance(n, ast.ImportFrom) and n.module and n.module + ".py" in own:
                 names |= {a.asname or a.name for a in n.names if a.name in own[n.module + ".py"]}
+            if isinstance(n, ast.Import):
+                for a in n.names:
+                    if a.name + ".py" in own:
+                        names |= {(a.asname or a.name) + "." + b for b in own[a.name + ".py"]}
         names = _bound_names(tree, names)
         loopvars, wrappers = _loop_vars(tree), _wrappers(tree)
         lines = texts[f].split("\n")
