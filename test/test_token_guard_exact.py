@@ -16,7 +16,8 @@ Every case is decided by the plugin's real hook entry (cmd_agent_tool), as Claud
 - Strike 1 (HIGH 1): for grep and rg only the quoted value of -e/--regexp, or the first quoted non-option argument of a
   command with no other value-taking option, is exempt; recursive forms keep the full word test. The value of
   --include, -g/--glob, -m, -A ... is never the exempt pattern. Build ruling B-2: grep/rg -f pattern files keep the full
-  word test (only inline quoted patterns are exempt).
+  word test (only inline quoted patterns are exempt). A grep/rg path argument, include/glob filter or file list naming
+  a key file or key folder stays refused whatever the pattern.
 - Fixture limits (EPM 68323): the trigger words come only from test/token_guard_words.py (encoded there, decoded only in
   this process, never on a shell command line); no real credential path or value: every key path below is inside
   test/harness.py's throwaway HOME. Nothing here is ever run in a shell, and no key file is read or printed.
@@ -329,6 +330,55 @@ class OptionValuesAreNotPatterns(GuardCase):
                 (f"grep-m1-name-{n}", f"grep -m 1 '{name}' ."),
                 (f"grep-A2-name-{n}", f"grep -A 2 '{name}' ."),
                 (f"rg-m1-g-{n}", f"rg -m 1 -g '{name}' ''")), cwd=HOME)
+
+
+class SearchFiltersAndPathsStayRefused(GuardCase):
+    """Strike 1, coordinator confirmation and added rule: a grep/rg path argument, include/glob filter or file list
+    naming a key file or key folder stays refused whatever the pattern (the path check runs on every argument); a -f pattern file
+    keeps the full word test (B-2). Red at 50995142 where that head allows the call."""
+
+    def assert_refused(self, cases, cwd=None):
+        for cid, cmd in cases:
+            with self.subTest(id=cid):
+                why = self.bash(cmd, cwd=cwd)
+                refused = why in (ds.TOKEN_DENY, ds.TOKEN_DENY + " " + TOKEN_ADVICE) + key_reasons()
+                self.assertTrue(refused, f"{cid}: a search reaching a login file is allowed (reason: {why!r})")
+
+    def test_the_reviewers_exact_recursive_case(self):
+        """proofs/xli-730-code-review.md HIGH 1, as written: cwd the (throwaway) home folder, the refresh file name."""
+        self.assert_refused((("review-high-1", f"grep -r --include '{RF}' '' ."),), cwd=HOME)
+
+    def test_an_include_or_glob_filter_naming_a_login_file(self):
+        for n, name in enumerate(W.LOGIN_FILES):
+            self.assert_refused((
+                (f"grep-include-eq-{n}", f"grep -r --include='{name}' '' ."),
+                (f"rg-glob-eq-{n}", f"rg --glob='{name}' '' ."),
+                (f"grep-include-keypath-{n}", f"grep -r --include '{kp(name)}' '' ."),
+                (f"rg-g-keypath-{n}", f"rg -g '{kp(name)}' '' .")), cwd=HOME)
+
+    def test_a_pattern_file(self):
+        """B-2: grep/rg -f (--file) pattern files keep the full word test; one naming a login file reads it."""
+        notes = os.path.join(self.work, "notes.md")
+        for n, name in enumerate(W.LOGIN_FILES):
+            self.assert_refused((
+                (f"grep-f-name-{n}", f"grep -f '{name}' {notes}"),
+                (f"grep-f-keypath-{n}", f"grep -f {kp(name)} {notes}"),
+                (f"grep-rf-{n}", f"grep -rf '{name}' ."), (f"grep-file-eq-{n}", f"grep --file='{name}' {notes}"),
+                (f"rg-file-{n}", f"rg --file '{name}' {notes}")), cwd=KEYDIR)
+
+    def test_a_path_or_file_list_naming_a_key_file_or_folder(self):
+        notes = os.path.join(self.work, "notes.md")
+        for n, name in enumerate(W.LOGIN_FILES):
+            self.assert_refused((
+                (f"grep-n-keyfile-{n}", f"grep -n 'hello' {kp(name)}"),
+                (f"grep-n-word-keyfile-{n}", f"grep -n '{CK}' {kp(name)}"),
+                (f"grep-list-keyfile-{n}", f"grep -l 'hello' {notes} {kp(name)}"),
+                (f"rg-keyfile-{n}", f"rg 'hello' {kp(name)}"),
+                (f"rg-list-keyfile-{n}", f"rg -n 'hello' {notes} {kp(name)}")))
+        self.assert_refused((
+            ("grep-rn-keydir", f"grep -rn 'hello' {KEYDIR}"), ("grep-n-keydir-glob", f"grep -n 'hello' {KEYDIR}/*"),
+            ("grep-list-keydir", f"grep -rl 'hello' {notes} {KEYDIR}"), ("rg-keydir", f"rg 'hello' {KEYDIR}"),
+            ("rg-n-word-keydir", f"rg -n '{CK}' {KEYDIR}")))
 
 
 class PlainPatternsStayAllowed(GuardCase):

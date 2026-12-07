@@ -51,18 +51,18 @@ CHANGED = ("SubagentHandback",)  # the only tool whose decision may differ from 
 # key guard's name test (no longer reading a Write or Edit's written text) now allow. One entry per case id; nothing
 # else may change.
 ALLOWED_FLIPS = {
-    "grep-mention": "Bash grep -rn of the login refresh file name as a single-quoted pattern: a sink quote, no path",
     "commit-msg": "Bash cd then git commit -m with quoted text naming the refresh file name and agent key: a sink quote",
     "r3-adv-grep-source": "Bash grep -n of the refresh file name in one source file: a sink quote, no path",
-    "r3-adv-grep-helper": "Bash grep -rn of the checker word (not the helper phrase) in a repo folder: a sink quote",
     "xpm-073": "Bash cd into a plugin worktree && grep -n, double-quoted pattern without $ or backtick naming the checker",
     "xpm-133": "Write of a test file at a non-key path whose text names the login file names: written text (T-3)",
     "xpm-134": "Write, the second write of that test file (same shape as xpm-133): written text (T-3)",
 }
 # Build ruling B-2 (accepted): a grep/rg -f (or --file) pattern file keeps the full word test, so no -f form is listed
 # here; only an inline quoted pattern can be exempt.
-# With the key guard forced to fail (the hook's fall-back): the 4 Bash mentions above with no folder in their text flip.
-FALLBACK_FLIPS = ("grep-mention", "commit-msg", "r3-adv-grep-source", "r3-adv-grep-helper")
+# Strike 1 (coordinator 17): grep-mention and r3-adv-grep-helper are recursive greps, which keep the full word test, so
+# they stay refused and are not listed.
+# With the key guard forced to fail (the hook's fall-back): the 2 Bash mentions above with no folder in their text flip.
+FALLBACK_FLIPS = ("commit-msg", "r3-adv-grep-source")
 # With the key guard forced to fail, xpm-073 stays refused but its reason changes, exactly: old TOKEN_DENY (the word test)
 # -> new KEY_DENY with no advice line (the unchanged fall-back text check: its cd path names the plugin folder).
 FALLBACK_REASON_CHANGES = {"xpm-073": ("TOKEN_DENY", "KEY_DENY")}
@@ -311,10 +311,19 @@ class SameDecisionsAsTheLiveGuard(GuardBase):
         self.assertGreaterEqual(counts.get("MultiEdit", 0), 5, counts)
         print(f"\n  same decisions: {sum(counts.values())} shapes ({counts})", file=sys.stderr)
 
-    def test_the_fall_back_decides_as_before(self):
-        diffs, counts = self.compare(crash=True)
-        self.assertEqual(diffs, [])
-        self.assertGreaterEqual(sum(counts.values()), 400)
+    def test_the_fall_back_refuses_when_the_key_guard_raises(self):
+        """Build ruling B-1 (strike 1 HIGH 2): with key_path_deny forced to raise, the hook refuses every call it guards
+        (every tool but the text-only ones), not only a call naming datastash as 05afc29's fall-back did."""
+        let_through, n = [], 0
+        for kind, s in self.corpus():
+            name, ti, cwd = self.shape_call(s)
+            if name in CHANGED or name in ds.KEY_PROSE_TOOLS:
+                continue
+            n += 1
+            if entry_reason(ds, self.inp(name, ti, cwd), crash=True) is None:
+                let_through.append((s["id"], name))
+        self.assertEqual(let_through, [])
+        self.assertGreaterEqual(n, 400)
 
     def test_the_real_reads_stay_refused(self):
         for kind, s in self.corpus():
