@@ -10187,6 +10187,11 @@ TOKEN_DENY_WORDS = (ANSWER_KEY_ACCOUNT, "status-verify", "agent-answer-")  # XLI
 TOKEN_HELPER_RE = re.compile(r"(?:datastash|(?<![\w.-])dds)[\"']?\s+[\"']?token(?![\w.-])")  # the helper's script, then its subcommand
 
 
+def _token_word_hit(text):
+    """The token guard's word test: a login file name or a protected word anywhere in the text."""
+    return any(n in text for n in TOKEN_FILE_NAMES + TOKEN_DENY_WORDS)
+
+
 FILE_TOOL_PATH_KEYS = ("file_path", "path", "notebook_path", "glob")
 
 
@@ -10216,7 +10221,7 @@ def token_tool_deny(inp):
         text, hit = _file_tool_paths(name, args), False  # XLI-435 #15: what the tool opens, never the text it writes
     else:
         return None
-    hit = hit or any(n in text for n in TOKEN_FILE_NAMES + TOKEN_DENY_WORDS)
+    hit = hit or _token_word_hit(text)
     if not hit:
         return None
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
@@ -10617,6 +10622,11 @@ def _key_squash(text):
     return re.sub(r"['\"\\`]|\$\(|[()]", "", t).lower()
 
 
+def _key_name_hit(text):
+    """The key guard's file-name text test (squashed and plain)."""
+    return KEY_NAME_RE.search(_key_squash(text)) is not None or KEY_NAME_RE.search(_key_norm(text).lower()) is not None
+
+
 def _key_text_deny(text, cwd, roots, recurse_tool=False, ancestors=True, why=None):
     """True when a command (or any tool's text) names a datastash key file or folder, or searches a folder holding one.
     With ancestors False (Bash and Monitor) only a literal name of the folder or a key file counts: a search of a folder
@@ -10632,7 +10642,7 @@ def _key_text_deny(text, cwd, roots, recurse_tool=False, ancestors=True, why=Non
     low = t.lower()
     shell = not ancestors  # XLI-422: Bash and Monitor: globs as the shell expands them
     squashed = _key_squash(text)
-    if KEY_NAME_RE.search(squashed) or KEY_NAME_RE.search(low):
+    if _key_name_hit(text):
         return deny("name")
     for r in list(roots[0]) + list(roots[1]) + ["/.config/datastash", "/" + KEY_ENGINE_DIR]:
         if squashed.count(r) > re.sub(r"\s", "", low).count(r):
@@ -10692,6 +10702,7 @@ KEY_PARENT_FLAG_RE = {
 # never "/" itself); the command inside `bash -c '...'`, `sh -c "..."` or `eval '...'`; and a variable set in the same
 # command line (`H=~; find $H`). The 1.0.36 rules stay: only words of the command line count.
 KEY_CMD_POS = r"(?:^|[;&|(\n{]|\bthen\b|\bdo\b|\belse\b)\s*"
+KEY_HEREDOC_RE = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?(?:\n\s*\2\s*(?:\n|$)|$)", re.S)
 KEY_SHELL_C_RE = re.compile(
     KEY_CMD_POS + r"(?:(?:sudo|command|nice|nohup|time|env|exec|xargs)\s+(?:-\S+\s+)*)*"
     r"(?:(?:\S*/)?(?:ba|z|da|k|fi)?sh\s+(?:-[a-zA-Z]+\s+)*-[a-zA-Z]*c|eval)\s+('[^']*'|\"(?:[^\"\\\\]|\\\\.)*\")")
@@ -10737,7 +10748,7 @@ def _key_parent_search(command, cwd=None, _depth=0):
     """True when a Bash or Monitor command copies or searches the home folder or ~/.config by name (exposure #4)."""
     if not isinstance(command, str) or not command or _depth > 3:
         return False
-    t = re.sub(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?(?:\n\s*\2\s*(?:\n|$)|$)", "\n", command, flags=re.S)  # here-docs
+    t = KEY_HEREDOC_RE.sub("\n", command)  # here-docs
     for m in KEY_SHELL_C_RE.finditer(t):  # XLI-441: the command a shell -c or an eval runs is a command line too
         inner = m.group(1)[1:-1]
         if m.group(1)[0] == '"':
