@@ -33459,6 +33459,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.135": ("The key guard no longer refuses x-live probe case names in test runs, searches, commit messages or test file paths. Keys stay refused. Nothing to adopt.",),
     "1.0.131": ("Old approval-wait code is gone: on an older sign-in, a folder waiting for an OK now says to type /datastash:install instead of waiting. A folder kept private stays private. Nothing changes on the computer sign-in. Nothing to adopt.",),
     "1.0.130": ("Old self-setup code is gone: on an older sign-in, a folder with no agent now says to type /datastash:install instead of promising a setup that no longer runs. Nothing changes on the computer sign-in. Nothing to adopt.",),
     "1.0.129": ("The old fleet switch is gone: a computer already signed in never joins with a fleet key, and the session start no longer starts the switch's background helpers. Nothing to adopt.",),
