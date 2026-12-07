@@ -11,7 +11,12 @@ Every case is decided by the plugin's real hook entry (cmd_agent_tool), as Claud
   send of a login file, the keychain reads of the answer key, file tools on the login files, Write or Edit whose target is a
   key path or whose old text names a key file or folder (T-3), and every line the mask cannot read (fail closed).
 - The advice line follows TOKEN_DENY only under Amendment 2's four conditions; other refusals keep the bare words.
-- An exception inside the token guard denies the call (today it lets the call through).
+- An exception inside the token guard denies the call (today it lets the call through); so does one inside the key guard
+  (build ruling B-1), even on a call with no datastash text.
+- Strike 1 (HIGH 1): for grep and rg only the quoted value of -e/--regexp, or the first quoted non-option argument of a
+  command with no other value-taking option, is exempt; recursive forms keep the full word test. The value of
+  --include, -g/--glob, -m, -A ... is never the exempt pattern. Build ruling B-2: grep/rg -f pattern files keep the full
+  word test (only inline quoted patterns are exempt).
 - Fixture limits (EPM 68323): the trigger words come only from test/token_guard_words.py (encoded there, decoded only in
   this process, never on a shell command line); no real credential path or value: every key path below is inside
   test/harness.py's throwaway HOME. Nothing here is ever run in a shell, and no key file is read or printed.
@@ -53,17 +58,20 @@ class GuardCase(KeyBase):
         self.work = os.path.join(HOME, "work")
         os.makedirs(self.work, exist_ok=True)
 
-    def reason(self, name, ti, cwd=None, boom=False):
+    def reason(self, name, ti, cwd=None, boom=False, boom_key=False):
         """The refusal reason the real hook entry prints for this PreToolUse call, or None (allowed).
-        boom: token_tool_deny raises (the dispatch's fail-closed case)."""
+        boom: token_tool_deny raises; boom_key: key_path_deny raises (the dispatch's fail-closed cases, B-1)."""
         inp = {"session_id": "sess-730", "hook_event_name": "PreToolUse", "tool_name": name, "tool_input": ti,
                "cwd": cwd or self.work, "transcript_path": os.path.join(harness.ROOT, "no-transcript.jsonl")}
-        saved = {k: getattr(ds, k) for k in ("hook_input", "token_tool_deny")}
+        saved = {k: getattr(ds, k) for k in ("hook_input", "token_tool_deny", "key_path_deny")}
         ds.hook_input = lambda: copy.deepcopy(inp)
+
+        def raises(_inp):
+            raise RuntimeError("forced")
         if boom:
-            def raises(_inp):
-                raise RuntimeError("forced")
             ds.token_tool_deny = raises
+        if boom_key:
+            ds.key_path_deny = raises
         out = io.StringIO()
         try:
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
@@ -262,6 +270,78 @@ class FailsClosed(GuardCase):
         """Dispatch: an exception inside token_tool_deny on a PreToolUse call denies with TOKEN_DENY (red at the base:
         the exception is swallowed and the call goes through)."""
         self.assertEqual(self.bash("git status", boom=True), ds.TOKEN_DENY, "dispatch")
+
+    def test_key_guard_exception_denies(self):
+        """Build ruling B-1 (strike 1 HIGH 2): an exception inside key_path_deny on a PreToolUse call refuses it too, even
+        when the call carries no datastash text (red at 50995142: the old fall-back refuses only a call naming
+        datastash, so these go through)."""
+        for cid, cmd in (("git-status", "git status"), ("ls", "ls -la"), ("echo", "echo hello")):
+            with self.subTest(id=cid):
+                why = self.bash(cmd, boom_key=True)
+                refused = why in (ds.TOKEN_DENY,) + key_reasons()
+                self.assertTrue(refused, f"{cid}: a key guard exception let the call through (reason: {why!r})")
+
+
+class OptionValuesAreNotPatterns(GuardCase):
+    """Strike 1 HIGH 1 (coordinator fix): for grep and rg the only exempt text is the quoted value of -e/--regexp, or the
+    first quoted non-option argument when no other option takes a value; a recursive form keeps the full word test.
+    So the value of --include, -g/--glob, -m, -A ... is never the exempt pattern. Red at 50995142 (allowed there: the
+    option's value was taken as the pattern), refused at b900a7db and after the fix. cwd is the throwaway HOME."""
+
+    def assert_refused(self, cases, cwd):
+        for cid, cmd in cases:
+            with self.subTest(id=cid):
+                why = self.bash(cmd, cwd=cwd)
+                refused = why in (ds.TOKEN_DENY, ds.TOKEN_DENY + " " + TOKEN_ADVICE) + key_reasons()
+                self.assertTrue(refused, f"{cid}: a search for a login file name is allowed (reason: {why!r})")
+
+    def test_include_and_glob_values_naming_a_login_file(self):
+        for n, name in enumerate(W.LOGIN_FILES):
+            self.assert_refused((
+                (f"grep-r-include-{n}", f"grep -r --include '{name}' '' ."),
+                (f"grep-rh-include-{n}", f"grep -rh --include '{name}' '' ."),
+                (f"rg-uu-g-{n}", f"rg -uu -g '{name}' ''"),
+                (f"rg-glob-{n}", f"rg --glob '{name}' ''"),
+                (f"rg-uu-glob-dot-{n}", f"rg -uu --glob '{name}' '' .")), cwd=HOME)
+
+    def test_recursive_search_for_a_quoted_login_file_name(self):
+        for n, name in enumerate(W.LOGIN_FILES):
+            self.assert_refused(((f"grep-R-{n}", f"grep -R '{name}' ."),
+                                 (f"grep-rn-{n}", f"grep -rn '{name}' ."),
+                                 (f"grep-recursive-{n}", f"grep --recursive '{name}' .")), cwd=HOME)
+
+    def test_a_quoted_name_with_more_value_options(self):
+        for n, name in enumerate(W.LOGIN_FILES):
+            self.assert_refused((
+                (f"grep-include-m1-{n}", f"grep -r --include '{name}' -m 1 '' ."),
+                (f"grep-include-A2-{n}", f"grep -r --include '{name}' -A 2 '' ."),
+                (f"grep-include-first-m1-{n}", f"grep --include '{name}' -m 1 -r '' ."),
+                (f"rg-g-m1-{n}", f"rg -g '{name}' -m 1 ''"),
+                (f"rg-glob-A2-{n}", f"rg --glob '{name}' -A 2 '' .")), cwd=HOME)
+
+    def test_value_option_before_a_quoted_name(self):
+        """Guard for the fix (green at 50995142 too: there the value of -m/-A was taken as the pattern, so the quoted name
+        was not exempt): with a value-taking option before it, the quoted name keeps the full word test."""
+        for n, name in enumerate(W.LOGIN_FILES):
+            self.assert_refused((
+                (f"grep-m1-include-{n}", f"grep -m 1 -r --include '{name}' '' ."),
+                (f"grep-A2-include-{n}", f"grep -A 2 -r --include '{name}' '' ."),
+                (f"grep-m1-name-{n}", f"grep -m 1 '{name}' ."),
+                (f"grep-A2-name-{n}", f"grep -A 2 '{name}' ."),
+                (f"rg-m1-g-{n}", f"rg -m 1 -g '{name}' ''")), cwd=HOME)
+
+
+class PlainPatternsStayAllowed(GuardCase):
+    """Strike 1 fix, the allowed side: a plain grep of one file whose pattern is the first quoted argument (no other option
+    taking a value, not recursive), or the quoted value of -e, stays allowed (green at 50995142 and after the fix)."""
+
+    def test_plain_and_e_patterns(self):
+        notes = os.path.join(self.work, "notes.md")
+        for cid, cmd in (("grep-n-checker", f"grep -n '{CK}' {notes}"), ("grep-n-refresh", f"grep -n '{RF}' notes.md"),
+                         ("grep-n-account", f'grep -n "{AK}" notes.md'), ("grep-e-checker", f"grep -e '{CK}' notes.md"),
+                         ("grep-e-answer", f"grep -e '{AN}' {notes}")):
+            with self.subTest(id=cid):
+                self.assert_allowed(cid, "Bash", {"command": cmd})
 
 
 class AdviceOnlyWhenAllFourHold(GuardCase):

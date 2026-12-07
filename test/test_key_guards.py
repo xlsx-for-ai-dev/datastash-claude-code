@@ -59,6 +59,8 @@ ALLOWED_FLIPS = {
     "xpm-133": "Write of a test file at a non-key path whose text names the login file names: written text (T-3)",
     "xpm-134": "Write, the second write of that test file (same shape as xpm-133): written text (T-3)",
 }
+# Build ruling B-2 (accepted): a grep/rg -f (or --file) pattern file keeps the full word test, so no -f form is listed
+# here; only an inline quoted pattern can be exempt.
 # With the key guard forced to fail (the hook's fall-back): the 4 Bash mentions above with no folder in their text flip.
 FALLBACK_FLIPS = ("grep-mention", "commit-msg", "r3-adv-grep-source", "r3-adv-grep-helper")
 # With the key guard forced to fail, xpm-073 stays refused but its reason changes, exactly: old TOKEN_DENY (the word test)
