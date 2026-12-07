@@ -10072,6 +10072,12 @@ TOKEN_HELPER_RE = re.compile(r"(?:datastash|(?<![\w.-])dds)[\"']?\s+[\"']?token(
 
 
 FILE_TOOL_PATH_KEYS = ("file_path", "path", "notebook_path", "glob")
+# x-live's probe case names, each kept as its suffix: the full name is the third deny word plus the suffix. Source: x-live
+# (/home/xpm/x/x-live at f8e492dec2cc3a8505b5e2dc6367fce0426d080a, 2026-12-06), scripts/xlive-live-probe.sh and
+# test/cases/*.test.ts. Only these exact names, as whole names, are taken out before the third word's substring test.
+TOKEN_PROBE_CASE_SUFFIXES = ("circle", "effect", "typed", "typed-kinds", "undo")
+TOKEN_PROBE_CASE_RE = re.compile(r"(?<![A-Za-z0-9_-])(?:" + "|".join(
+    re.escape(TOKEN_DENY_WORDS[2] + s) for s in sorted(TOKEN_PROBE_CASE_SUFFIXES, key=len, reverse=True)) + r")(?![A-Za-z0-9_-])")
 
 
 def _file_tool_paths(name, args):
@@ -10100,7 +10106,10 @@ def token_tool_deny(inp):
         text, hit = _file_tool_paths(name, args), False  # XLI-435 #15: what the tool opens, never the text it writes
     else:
         return None
-    hit = hit or any(n in text for n in TOKEN_FILE_NAMES + TOKEN_DENY_WORDS)
+    # The third deny word is tested with x-live's exact probe case names replaced by a space; everything else on the
+    # text as is. Any command the old guard refused that does not contain one of these exact names is refused as before.
+    hit = hit or any(n in text for n in TOKEN_FILE_NAMES + TOKEN_DENY_WORDS[:2])
+    hit = hit or TOKEN_DENY_WORDS[2] in TOKEN_PROBE_CASE_RE.sub(" ", text)
     if not hit:
         return None
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
