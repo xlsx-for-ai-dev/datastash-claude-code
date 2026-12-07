@@ -351,6 +351,57 @@ class Once(MovedOnComputer, Base):
         rc, out, err = self.run_once()
         self.assertEqual((rc, out, err), (1, "", NO_AGENT + "\n"))
 
+    # ---------------------------------------------------------------- R7 the startup workbook lookup (review H1)
+    def lookup_failing_first(self, *errors, then=WB):
+        """The startup workbook lookup raises `errors` in turn (as http does for a blip), then answers `then`."""
+        left, calls = list(errors), []
+
+        def lookup(call, timeout=30):
+            self.assertIsInstance(call, ds.ComputerCall)
+            calls.append(call)
+            if left:
+                raise left.pop(0)
+            return then
+        ds.computer_workbook = lookup
+        return calls
+
+    def assert_lookup_blip_backs_off_then_wakes(self, *errors):
+        calls = self.lookup_failing_first(*errors)
+        self.inbox.arrivals = [lambda: self.inbox.add("Epm", mid=68031)]
+        rc, out, err = self.run_once()
+        self.assertEqual((rc, out), (0, line_for(1, '"epm"', 68031)), err)
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(len(calls), len(errors) + 1)  # asked again after each blip
+        self.assertEqual(self.slept[:len(errors)], [5, 10, 20, 40, 60, 60][:len(errors)])
+
+    def test_a_network_error_at_the_startup_lookup_backs_off_and_keeps_waiting(self):
+        self.assert_lookup_blip_backs_off_then_wakes(urllib.error.URLError("down"))
+
+    def test_an_os_error_then_a_5xx_at_the_startup_lookup_back_off_doubling(self):
+        self.assert_lookup_blip_backs_off_then_wakes(OSError("reset"), ds.ApiError(503, {}), ds.ApiError(429, {}))
+
+    def test_a_503_at_the_startup_lookup_backs_off_and_keeps_waiting(self):
+        self.assert_lookup_blip_backs_off_then_wakes(ds.ApiError(503, {}))
+
+    def test_a_401_at_the_startup_lookup_backs_off_and_keeps_waiting(self):
+        self.assert_lookup_blip_backs_off_then_wakes(ds.ApiError(401, {"error": "signed_out"}))
+
+    def test_a_403_at_the_startup_lookup_backs_off_and_keeps_waiting(self):
+        self.assert_lookup_blip_backs_off_then_wakes(ds.ApiError(403, {}))
+
+    def test_a_lookup_blip_then_no_agent_workbook_still_declines(self):
+        self.lookup_failing_first(urllib.error.URLError("down"), then=None)
+        rc, out, err = self.run_once()
+        self.assertEqual((rc, out, err), (1, "", NO_WORKBOOK + "\n"))
+        self.assertEqual(self.slept, [5])
+        self.assertEqual(self.inbox.reads, [])
+
+    def test_no_start_folder_at_the_startup_lookup_stops_with_its_fixed_line(self):
+        self.lookup_failing_first(ds.NoStartFolder())
+        rc, out, err = self.run_once()
+        self.assertEqual((rc, out, err), (1, "", ds.NO_START_FOLDER_LINE + "\n"))
+        self.assertEqual(self.inbox.reads, [])
+
     # ---------------------------------------------------------------- R8 dds off
     def test_dds_off_holds_the_line_until_the_window_ends(self):
         ds._ab_set(self.agent["slug"], False)
