@@ -45,6 +45,7 @@ test_command_table.py
 test_xli556.py
 test_xli635.py  # XLI-635: the typed dds sync implements DDS for the folder agent
 test_old_key_ratchet.py  # XLI-675: the old-key ratchet (no new use of old per-agent key code)
+test_keyscan_guard.py  # XLI-751: keyscan.py guard (security guard: no key/token code in a part)
 test_xli637.py  # XLI-637: e2e-install step 5 checks no agent registered (no agent-name picker run)
 test_no_key_for_adopted.py  # XLI-723 part B: key heal asks no key for an agent the computer sign-in serves
 test_nothing_calls_switch.py  # XLI-676: the fleet switch's plugin side is gone and nothing still calls it
