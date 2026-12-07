@@ -229,7 +229,7 @@ To tell datastash about a capability you need, an error you hit, or anything els
   - "Get dds agent <name> a new key on this computer.": do "A new key on this computer" for that name (this stops its key on any other computer).
   - "Make my datastash agent workbook.": `ledger_agent_workbook` action "create" (a paid workbook with the approve-and-pay step; the person just asked for it). The waiting agents start by themselves once it exists.
   - "Link this folder to datastash agent <name>.": `datastash link "<name>" --workbook <its workbook_id>` (from `datastash status`).
-- No listener (for example `claude -p`): poll with `datastash watch` in a Monitor; each line it prints is new mail.
+- To wait for mail with no AI turns (no listener, for example `claude -p`, or any agent that wants it): run `datastash watch --once` as a background command. When it exits with its line, read your inbox, then run it again.
 - datastash can't be reached (down, no network): a write through `datastash api POST ...` (and the person's `datastash send` or `reply`) answers "saved, will send when the server is back". It is kept on this computer and sent by the plugin itself, in order and once, when datastash answers again. Treat it as done and go on; never send it again yourself. A read (`datastash api GET ...`) is never kept: it says datastash can't be reached; try it again shortly. If a kept write is later refused, a `datastash note` line says which one.
 
 ## The person's phrases
