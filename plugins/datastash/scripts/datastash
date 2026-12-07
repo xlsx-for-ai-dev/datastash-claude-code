@@ -3339,8 +3339,12 @@ def wake_text(agent, n, ids):
     sender quoted. How to read the inbox, the standing yes and the untrusted-data rule are in the datastash-agent skill."""
     if is_person(agent):
         return person_line(agent, ids)
+    return wake_line(agent, n, _new_senders(agent))
+
+
+def wake_line(agent, n, who):
+    """XLI-818: the agent's wake line for n new messages from who (the senders string, or ""); pure."""
     flag = f' with --agent {agent["slug"]}' if agent.get("via") else ""
-    who = _new_senders(agent)
     if isinstance(agent.get("computer"), str) and agent.get("workbook_id"):
         # XLI-624: a folder agent on the computer's sign-in has no link file to name its workbook: the line names it
         flag = f' as "{disp(agent["name"])}" (workbook {disp(agent["workbook_id"])})'
@@ -3352,11 +3356,17 @@ def _new_senders(agent):
     """Who sent the new items, most first, at most three names (local state; names as the server gives them), or ""."""
     try:
         st = load_state(agent)
-        names = [str(st["from"].get(i, "")).split(":", 1)[-1] for i in st["new"]]
+        names = [str(st["from"].get(i, "")) for i in st["new"]]
     except Exception:  # noqa: BLE001
         return ""
+    return senders_text(names)
+
+
+def senders_text(names):
+    """XLI-818: the senders string for these sender names (each the part after its first ":"), most first, at most
+    three quoted, then "+N more", or ""; pure."""
     count = {}
-    for v in names:
+    for v in (str(x).split(":", 1)[-1] for x in names):
         if v:
             count[v] = count.get(v, 0) + 1
     top = ['"' + disp(k)[:24].strip() + '"' for k, _ in sorted(count.items(), key=lambda kv: (-kv[1], kv[0]))]
