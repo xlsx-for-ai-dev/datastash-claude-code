@@ -100,12 +100,31 @@ if [ "$bad" = 0 ] && [ $((passed + skipped)) -ne "$want" ]; then
 fi
 # XLI-757: the test picker in shadow beside every full set run (no extra files). It never skips a test, and nothing it
 # does changes this run's exit code or summary: its own output shows only when it exits 0, else one "cannot check" line.
+# XLI-845: it gets SELECT_TIMEOUT seconds (a positive number up to 300; unset = 60; else 60 and one note line)
+# through the python3 wrapper below (no coreutils `timeout`: macOS has none); past that the wrapper kills the picker's
+# process group by the picker's own PID and exits 124.
 if [ $# -eq 0 ]; then
-  if [ -f tools/split/select.py ]; then
-    printf '%s\n' "${files[@]}" > "$logs/files"; src=0
-    python3 -I tools/split/select.py record --repo . --set "$set_name" --files "$logs/files" --failed "$logs/failed" \
-      --rc "$bad" > "$logs/select.out" 2> "$logs/select.err" || src=$?
+  if [ -f tools/split/select.py ] && ! command -v python3 > /dev/null; then
+    echo "shadow: cannot check (no python3)"
+  elif [ -f tools/split/select.py ]; then
+    printf '%s\n' "${files[@]}" > "$logs/files"; src=0; limit=${SELECT_TIMEOUT-60}
+    case $limit in *[!0-9.]* | *.*.*) limit= ;; esac
+    whole=${limit%%.*}; whole=${whole#"${whole%%[!0]*}"}; frac=${limit#"${limit%%.*}"}
+    case ${#whole}:$whole:$frac in 3:300:*[1-9]*) limit= ;; [0-2]:* | 3:[12]??:* | 3:300:*) ;; *) limit= ;; esac
+    case $limit in *[1-9]*) ;; *) limit=60
+      echo "shadow: SELECT_TIMEOUT is not a positive number of seconds up to 300; using 60" ;; esac
+    bound='import os, signal, subprocess, sys
+t = float(sys.argv[1])
+p = subprocess.Popen(sys.argv[2:], start_new_session=True)
+try:
+    rc = p.wait(t)
+except subprocess.TimeoutExpired:
+    os.killpg(p.pid, signal.SIGKILL); p.wait(); rc = 124
+sys.exit(rc if rc >= 0 else 128 - rc)'
+    python3 -I -c "$bound" "$limit" python3 -I tools/split/select.py record --repo . --set "$set_name" \
+      --files "$logs/files" --failed "$logs/failed" --rc "$bad" > "$logs/select.out" 2> "$logs/select.err" || src=$?
     if [ "$src" = 0 ]; then cat "$logs/select.out"
+    elif [ "$src" = 124 ]; then echo "shadow: cannot check (timeout)"
     else echo "shadow: cannot check (select.py exit $src: $(tail -n 1 "$logs/select.err"))"; fi
   else
     echo "shadow: cannot check (tools/split/select.py not found)"
