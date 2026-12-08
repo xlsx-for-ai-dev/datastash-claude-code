@@ -1,0 +1,5 @@
+❯ /datastash:install <test email>
+  ⎿  UserPromptSubmit says: Asking datastash for a code.
+  ⎿  Stop says: datastash: Check your email for a 6-digit code. Then type just the code here.
+✻ Sautéed for 5s · done 12:41 AM
+❯ 
