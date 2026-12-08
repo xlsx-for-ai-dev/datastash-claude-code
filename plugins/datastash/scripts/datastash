@@ -23859,6 +23859,10 @@ def login_sync(sid, here, typed, folder=False):
         record_sync_on()
         if body.get("sessions") == "on":  # x-live #519: the typed start turned session saving on too
             record_sessions(True)
+        try:  # XLI-850: the login is unlocked now; a key repair refused while it was locked asks once more
+            heal_unlocked(here, sid)
+        except Exception:  # noqa: BLE001  never in the way of the Synced line
+            pass
     else:
         return [_plain_typed(NO_AGENT_SYNC_LINE)]  # XLI-700: no agent of this folder, nothing reached datastash
     hours_wait()  # owner 11-25: up to 15 s, less when the counter is done; never longer
@@ -23906,6 +23910,11 @@ def email_sign_in_code(sid, code, name, here):
     _drop(_code_req_path(sid))
     _drop(_code_req_computer())
     got = _pick_up_login(req["waiting"], req.get("email"), req.get("switch"))
+    if got in (True, "same"):
+        try:  # XLI-850: the typed code unlocked this computer's login (x-live #531: the code is the typed sync)
+            heal_unlocked(here, sid)
+        except Exception:  # noqa: BLE001  never in the way of the sign-in's lines
+            pass
     if got == "same":  # XLI-530 (review ruling 1): already signed in to this account: nothing changed
         return [f"{_guard_head(here)} {ALREADY_SAME_TAIL}"]
     if got == "kept":  # XLI-530 (review 2, ruling 2): can't tell, or not a switch the person asked for: kept
@@ -24216,7 +24225,7 @@ def rekey_doctor_lines(agents=None):
     """M1, XLI-516: doctor's one plain line per agent whose key datastash refused (fixed by the plugin, what the plugin
     does next, or datastash's own reason it can't), and per folder the plugin gave a fresh agent. Never a sentence for
     the person to recite: at most one typed command, in bold. Nothing for an agent with no refused key and no try."""
-    out = []
+    out, live = [], {}
     for a in (all_agents() if agents is None else agents):
         if is_person(a) or not isinstance(a.get("slug"), str):
             continue
@@ -24239,7 +24248,9 @@ def rekey_doctor_lines(agents=None):
             out.append(("problem", f'key: "{name}": datastash refuses its key, and this computer is not signed in to '
                                    "datastash, so the plugin can't ask for a new one. " + KEY_FIX_SIGNIN))
             continue
-        if heal.get("result") == "refused":
+        if heal.get("result") == "refused" and heal.get("code") in HEAL_REOPEN_CODES:
+            out.append(_heal_locked_line(name, heal, live))  # XLI-850: re-checked, never the stale refusal
+        elif heal.get("result") == "refused":
             out.append(("problem", f'key: "{name}": datastash refuses its key and won\'t give this sign-in a new one: '
                                    f'{heal.get("why") or "unknown"}' + (f'; {heal["stop"]}' if heal.get("stop") else "")
                                    + "."))
@@ -24262,6 +24273,23 @@ def rekey_doctor_lines(agents=None):
                                    f'{rec.get("why") or "unknown"}), and it did not finish; ' + HEAL_AGAIN_STEPS.format(old=old)
                                    + "."))  # XLI-518 (516 review LOW): the same step as the refusal line
     return out
+
+
+def _heal_locked_line(name, heal, live):
+    """XLI-850: doctor's line for a key repair datastash refused only because this computer's login was still locked: the
+    ask after the unlock is due, it was refused again after one, or (neither noted here) one call to the login's own agent
+    list says whether the login is unlocked now (once per doctor run, cached in live). Never a key or code."""
+    head = f'key: "{name}": datastash refused its key while this computer was still locked for datastash'
+    if _heal_reopen_due(heal):
+        return "note", head + "; it was unlocked since, so the plugin asks for a new key again at the next prompt there."
+    if _num_ok(heal.get("reopens")) and heal["reopens"] >= HEAL_REOPENS:
+        return "problem", (f'key: "{name}": datastash refused its key again after this computer was unlocked; the '
+                           "plugin asks again at the next session start.")
+    if "v" not in live:
+        live["v"] = computer_login_live()
+    if live["v"]:
+        return "note", head + "; it is unlocked now, so the plugin asks for a new key again at the next session start."
+    return "problem", head + "; type **dds sync** in its folder to unlock it, and the plugin asks for a new key again."
 
 
 # ------------------------------------------------------------------ XLI-516: a refused key heals itself on a signed-in computer
@@ -24292,6 +24320,8 @@ HEAL_WHY = {  # datastash's refusal code -> plain words (doctor and the notice)
 HEAL_RUN_REFUSED_LINE = "datastash: key-heal runs only from the plugin's own session start; nothing was done."
 HEAL_TRIES = 2  # owner: per refusal per session, at most two asks: a second one only after a passing failure
 HEAL_RETRY_WAIT = 60  # seconds before the second ask (the listener waits it; a hook asks at the first hook after it)
+HEAL_REOPEN_CODES = ("datastash_sync_needed",)  # XLI-850: refused only because this computer's login was still locked
+HEAL_REOPENS = 1  # XLI-850: per session mark, at most one more ask after the person's typed step unlocked the login
 
 
 def _heal_mark_path(s):
@@ -24384,7 +24414,7 @@ def heal_due(agent, sid, waited=False):
     if m.get("sid") != sid or m.get("version") != plugin_version() or m.get("digest") != d:
         return True
     tries = m.get("tries") if _num_ok(m.get("tries")) else 0
-    if tries <= 0:
+    if tries <= 0 or _heal_reopen_due(m):
         return True
     if tries >= HEAL_TRIES or m.get("result") != "later":
         return False
@@ -24405,10 +24435,46 @@ def heal_claim(agent, sid, waited=False):
         m = m if isinstance(m, dict) else {}
         if m.get("sid") != sid or m.get("version") != plugin_version() or m.get("digest") != d:
             m = {"sid": sid, "version": plugin_version(), "digest": d, "tries": 0}
+        elif _heal_reopen_due(m):  # XLI-850: the one ask after the unlock, counted
+            m["reopens"] = (m["reopens"] if _num_ok(m.get("reopens")) else 0) + 1
         m.update({"tries": (m.get("tries") or 0) + 1, "at": int(time.time()), "result": "asking"})
         m.pop("next_at", None)
         write_private(_heal_mark_path(s), json.dumps(m))
         return True
+
+
+def _unlocked_path():
+    return os.path.join(STATE, "login-unlocked.json")
+
+
+def _heal_reopen_due(m):
+    """XLI-850: True when a key repair's ask, in this session mark m, was refused only because this computer's login was
+    still locked (HEAL_REOPEN_CODES), that ask began before the person's typed step last unlocked the login, and this
+    mark has had fewer than HEAL_REOPENS asks after an unlock. Any other refusal: False (unchanged)."""
+    got = read_json(_unlocked_path(), {})
+    at = got.get("at") if isinstance(got, dict) else None
+    reopens = m.get("reopens") if _num_ok(m.get("reopens")) else 0
+    return m.get("result") == "refused" and m.get("code") in HEAL_REOPEN_CODES and _num_ok(at) \
+        and _num_ok(m.get("at")) and at >= m["at"] and reopens < HEAL_REOPENS
+
+
+def heal_unlocked(here, sid):
+    """XLI-850: the person's own typed step (the typed sync, the emailed code) just unlocked this computer's login. Noted
+    (heal_due and doctor read it), then this folder's agent asks once more in the background when its key repair was
+    refused only because the login was still locked. Never off this computer's own login, in a private, off or main
+    folder, for a private agent, or in a session with any main record (this checker has no Claude Code above it to tell
+    the person's main session apart, so any record of one counts). Never a key or code here."""
+    if not email_login():
+        return False
+    try:
+        ensure_dirs()
+        write_private(_unlocked_path(), json.dumps({"at": int(time.time())}))
+    except OSError:
+        return False
+    if not (isinstance(sid, str) and re.fullmatch(SID_RE, sid)) or os.path.exists(_main_path(sid)) \
+            or main_marked(sid) or not (isinstance(here, str) and _heal_folder_ok(here)):
+        return False
+    return _heal_kick(agent_for(here), here, sid)
 
 
 def _listen_heal(agent, project, sid, parent):
