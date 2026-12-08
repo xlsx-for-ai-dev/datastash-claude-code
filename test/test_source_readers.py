@@ -22,7 +22,7 @@ test still sees the whole program once some of its code lives in part files (scr
   (d) os.path.join / os.sep.join with a starred literal (*[...] or *(...)) among its parts, spread in place first.
   Not seen (stated limit): a python heredoc inside a shell file, eval'd or built-up command texts, a path passed
   through another module's function.
-- ALLOW: the 4 kept by-path reads in this repo (not the plugin script, or the helper's own byte-for-byte test). The
+- ALLOW: the 5 kept by-path reads in this repo (not the plugin script, or the helper's own byte-for-byte test, or XLI-842's fixture copy). The
   ops probe ~/x/ops/proofs/xli-645-review-2-guardprobe.py:8 is outside the repo and outside the scan.
 - FixturePart: each converted reader's own test, run in this process against a fixture repo whose script loads one
   part (`_part("p1proof")` before the first top-level def), with plugin_source._REPO pointed at the fixture: a clean
@@ -59,13 +59,16 @@ TEXT_READERS = {"cat", "tac", "nl", "grep", "egrep", "fgrep", "rg", "sed", "awk"
 PART = "p1proof"
 FIX = "read it through test/plugin_source.py"
 
-# (file, exact stripped line text): the kept by-path reads (not the plugin script, or the helper's own test).
+# (file, exact stripped line text): the kept by-path reads (not the plugin script, or the helper's own test, or XLI-842 M2's fixture copy).
+FX_COPY_READ = 'with open(os.path.join(self.FX, "plugins", "datastash", "scripts", "datastash"), "rb") as f:'
 ALLOW = (
     ("test_fingerprint.py",
      'with open(os.path.join(HERE, "..", "plugins", "datastash", "skills", "datastash-agent", "SKILL.md")) as f:'),
     ("test_xli489.py", 'with open(os.path.join(HERE, "fixtures", "desktop-process-chain-2026-11-30.json")) as _f:'),
     ("test_xli435.py", 'with open(os.path.join(ds.VERSIONS_TRASH, t, "scripts", "datastash")) as f:'),
     ("test_plugin_source.py", 'with open(SCRIPT, encoding="utf-8") as f:'),
+    # XLI-842 M2: hashes the fixture repo's own made-up script (self.FX = a temp git repo), never the real plugins/ one.
+    ("test_split_mutate.py", FX_COPY_READ),
 )
 
 
@@ -350,6 +353,19 @@ class NoByPathRead(unittest.TestCase):
                 with open(os.path.join(HERE, name), encoding="utf-8") as f:
                     found = [line.strip() for line in f.read().split("\n")].count(text)
                 self.assertEqual(found, 1, "ALLOW entry %s: %r is stale or moved" % (name, text))
+
+    def test_fx_copy_allow_does_not_cover_the_real_script(self):
+        # XLI-842: the ALLOW entry names only M2's fixture copy; the same read of the real script from that file is refused.
+        real = 'with open(os.path.join(ROOT, "plugins", "datastash", "scripts", "datastash"), "rb") as f:'
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        _write(d, "test_split_mutate.py",
+               "import os\nROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))\n\n\nclass M:\n"
+               "    def a(self):\n        " + FX_COPY_READ + "\n            return f.read()\n\n"
+               "    def b(self):\n        " + real + "\n            return f.read()\n")
+        hits = scan(d)
+        self.assertEqual([h[1] for h in hits], [7, 11])
+        self.assertEqual([h[2] for h in hits if (h[0], h[2]) not in ALLOW], [real])
 
 
 def _write(folder, name, text):
