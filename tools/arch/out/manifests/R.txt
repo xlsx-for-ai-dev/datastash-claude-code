@@ -1,0 +1,10 @@
+component: R
+job: support report, doctor
+areas: 17, 96
+names: 29
+lines: 120
+door: 24 names, 56 refs in
+uses: P 6, H 4, E 2, T 1
+may use (v7 A): K, A, P, T, E, I (install-log reader), H output helpers, registered check()s
+promises: none yet
+tables: none yet

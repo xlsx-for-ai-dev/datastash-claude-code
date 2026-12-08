@@ -1,0 +1,10 @@
+component: N
+job: data, connector, chats
+areas: 20, 21, 46, 47, 50, 76, 78, 79
+names: 195
+lines: 2369
+door: 45 names, 95 refs in
+uses: A 33, P 32, I 30, H 29, T 29, C 24, S 22, G 14, W 11, R 3, U 1, E 1
+may use (v7 A): K, W, C, A, T, I
+promises: none yet
+tables: none yet

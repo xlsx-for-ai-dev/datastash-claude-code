@@ -1,0 +1,10 @@
+component: S
+job: sign in
+areas: 18, 24, 68, 69, 74, 75
+names: 241
+lines: 2745
+door: 101 names, 233 refs in
+uses: A 125, C 82, I 79, H 45, W 37, P 28, R 18, T 15, F 11, N 7, L 3, G 2, Q 2, E 1
+may use (v7 A): K, W, C, A, P; tells I by registry event
+promises: none yet
+tables: none yet

@@ -1,0 +1,10 @@
+component: H
+job: hook dispatcher
+areas: 11, 14, 15, 23, 93, 103
+names: 350
+lines: 5166
+door: 84 names, 434 refs in
+uses: A 251, C 76, P 48, S 47, I 41, T 38, G 31, N 28, E 28, W 24, Q 8, R 7, F 7, L 6, U 4, M 3
+may use (v7 A): K, registry, H output helpers, G door
+promises: none yet
+tables: none yet

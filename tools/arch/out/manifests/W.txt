@@ -1,0 +1,10 @@
+component: W
+job: API client
+areas: 6
+names: 7
+lines: 67
+door: 5 names, 220 refs in
+uses: C 2
+may use (v7 A): K, token slot
+promises: none yet
+tables: none yet

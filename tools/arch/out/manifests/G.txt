@@ -1,0 +1,10 @@
+component: G
+job: person gate, settings
+areas: 31, 32, 42, 43, 52, 53, 63
+names: 136
+lines: 1699
+door: 45 names, 150 refs in
+uses: T 74, P 54, A 25, I 15, Q 15, C 11, H 10, E 5, S 4, W 2, R 1, N 1
+may use (v7 A): K, W, C, A, P, T doors
+promises: none yet
+tables: none yet
