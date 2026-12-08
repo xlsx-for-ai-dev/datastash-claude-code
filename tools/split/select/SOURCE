@@ -1,0 +1,3 @@
+Selector data (XLI-757): sets.tsv and names.tsv are written by `python3 -I tools/split/select.py build`; refreshed only by a card that re-traces or re-maps (never edited by hand).
+traces = ops plans/plugin-split/trace-e275169-signed/work/traces (sets/ digest 5458b13d2e0b5e30146ce3e318bc9a375f528d6186ba8c443d2a2ad95c512656); script = that trace's repo at e275169 (sha256 7e0ab1007f1492d2e5eba92744dde840d265b7b6c163219c8bbcfca2078dfd1c); areas = ops plans/plugin-split/map/out-v7/areas.tsv (sha256 e720670c5ffc60c0f21ab965ec65bb5700effaea02d3d40f3420270d3f807f9d).
+sets.tsv is byte-equal to XLI-842's selector set (sha256 5a5b67c2f84f935731badbaad79ff29e9736804580f3d209e21f71201f0cb1e5); the ops script that made it for XLI-842 stays in ops as frozen evidence.
