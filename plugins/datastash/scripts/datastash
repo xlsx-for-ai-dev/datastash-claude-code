@@ -22507,6 +22507,10 @@ def _clearable(i):
             and isinstance(wb, str) and re.fullmatch(GRANT_ID_RE, wb.lower()) is not None)
 
 
+# XLI-735: no answer at all (network, timeout, 5xx, unreadable); a refusal is read_refused's line
+READ_NO_ANSWER = "datastash didn't answer just now"
+
+
 def _asks_read():
     """checkin's asks (dict) on this computer's key, or a short reason it isn't there. 1019-reach: the same key as "status of
     all my agents" and show dds stats (_dds_key: the person's own, else this computer's agent key); the server answers an
@@ -22517,10 +22521,10 @@ def _asks_read():
     try:
         err, out = mcp_tool(key, "checkin", {}, timeout=DDS_TIMEOUT)
     except Exception:  # noqa: BLE001  any network or answer problem: say so, never fail the prompt
-        return "datastash didn't answer just now"
+        return READ_NO_ANSWER
     a = out.get("asks") if not err and isinstance(out, dict) else None
     if not isinstance(a, dict) or not isinstance(a.get("items"), list):
-        return "datastash didn't answer just now" if err else "not on this server yet"
+        return READ_NO_ANSWER if err else "not on this server yet"
     return a
 
 
@@ -22613,11 +22617,11 @@ def dds_update_read(key, timeout=DDS_UPDATE_TIMEOUT, post=False):
         status, _ct, text = http("GET", DDS_UPDATE_PATH + ("?post=auto" if post else ""), key=key, timeout=timeout)
         d = json.loads(text)
     except ApiError as e:
-        return "not on this server yet" if e.status == 404 else "datastash didn't answer just now"
+        return "not on this server yet" if e.status == 404 else READ_NO_ANSWER
     except Exception:  # noqa: BLE001  any network or answer problem: say so, never fail the prompt
-        return "datastash didn't answer just now"
+        return READ_NO_ANSWER
     if status != 200 or not isinstance(d, dict) or not isinstance(d.get("own"), dict):
-        return "datastash didn't answer just now"
+        return READ_NO_ANSWER
     return d
 
 
@@ -27205,15 +27209,25 @@ def _kc(op, account, value=None):
     return None
 
 
-def server_refused(body, failed=None):
-    """ONE line for a refusal datastash answered: its code and its own message (made plain and short), or `failed`
-    (else REFUSED_LINE) when the answer carries no readable code."""
+def refusal_parts(body):
+    """(code, message) of a refusal datastash answered: its code, and its own message made plain and short ("" when
+    none); None when the answer carries no readable code."""
     code = (body.get("code") or body.get("error")) if isinstance(body, dict) else None
     if not isinstance(code, str) or not re.fullmatch(r"[a-z0-9_]{1,48}", code):
-        return failed or REFUSED_LINE
+        return None
     msg = body.get("message") if isinstance(body.get("message"), str) else ""
     msg = re.sub(r"\s+", " ", "".join(ch for ch in msg if unicodedata.category(ch)[0] != "C")).strip()[:240]
     msg = re.sub(r"\s*Nothing changed\.?$", "", msg).rstrip(" .")
+    return code, msg
+
+
+def server_refused(body, failed=None):
+    """ONE line for a refusal datastash answered: its code and its own message (made plain and short), or `failed`
+    (else REFUSED_LINE) when the answer carries no readable code."""
+    parts = refusal_parts(body)
+    if parts is None:
+        return failed or REFUSED_LINE
+    code, msg = parts
     if code == "not_finished":  # XLI-511 (1.0.81): something was already done, so never "Nothing changed"
         return f"Not finished yet ({msg or code}). Try again in a minute."
     return f"Not done: datastash refused it ({code}{': ' + msg if msg else ''}). Nothing changed."
