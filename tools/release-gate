@@ -38,6 +38,11 @@ class Refused(Exception):
     pass
 
 
+class Opts:
+    def __init__(self, records):
+        self.records = records
+
+
 def git(*args, check=True):
     r = subprocess.run(["git"] + list(args), capture_output=True, text=True)
     if check and r.returncode != 0:
@@ -50,8 +55,8 @@ def vt(v):
     return tuple(int(x) for x in m.groups()) if m else None
 
 
-def verdicts(dirs):
-    """[(verdict, sha prefix)] from every file in the record folders."""
+def verdicts(dirs, pattern=LINE_RE):
+    """[(verdict, sha prefix)] (or pattern's groups) from every file in the record folders."""
     if not dirs:
         raise Refused("no review records: give --records DIR or RELEASE_GATE_RECORDS")
     out = []
@@ -62,7 +67,7 @@ def verdicts(dirs):
             for n in sorted(names):
                 try:
                     with open(os.path.join(root, n), encoding="utf-8", errors="replace") as f:
-                        out += LINE_RE.findall(f.read())
+                        out += pattern.findall(f.read())
                 except OSError:
                     pass
     return out
@@ -93,18 +98,18 @@ def head_version():
     return v
 
 
-def cmd_check(dirs, rest):
+def cmd_check(o, rest):
     rev = rest[0] if rest else "HEAD"
-    require_pass(git("rev-parse", rev + "^{commit}"), dirs, rev)
+    require_pass(git("rev-parse", rev + "^{commit}"), o.records, rev)
     print(f"PASS recorded for {rev}")
 
 
-def cmd_tag(dirs, rest):
+def cmd_tag(o, rest):
     dry = "--dry-run" in rest
     if git("status", "--porcelain"):
         raise Refused("the working tree is not clean")
     head = git("rev-parse", "HEAD")
-    require_pass(head, dirs, "HEAD")
+    require_pass(head, o.records, "HEAD")
     v = head_version()
     tags = release_tags()
     if v in tags:
@@ -118,14 +123,14 @@ def cmd_tag(dirs, rest):
     print(f"tagged {head[:12]} v{v}")
 
 
-def cmd_pin(dirs, rest):
+def cmd_pin(o, rest):
     if len(rest) != 1 or not rest[0].startswith("v") or not vt(rest[0][1:]):
         raise SystemExit("usage: release-gate pin vX.Y.Z")
     v = rest[0][1:]
     commit = release_tags().get(v)
     if commit is None:
         raise Refused(f"no tag v{v}")
-    require_pass(commit, dirs, f"v{v}")
+    require_pass(commit, o.records, f"v{v}")
     with open(CATALOG) as f:
         cat = json.load(f)
     entry = next((p for p in cat.get("plugins", []) if p.get("name") == "datastash"), None)
@@ -138,9 +143,9 @@ def cmd_pin(dirs, rest):
     print(f"pinned {CATALOG} to v{v} ({commit[:12]}); commit it, get it reviewed, then run release-gate main")
 
 
-def cmd_main(dirs, rest):
+def cmd_main(o, rest):
     head = git("rev-parse", "HEAD")
-    require_pass(head, dirs, "HEAD")
+    require_pass(head, o.records, "HEAD")
     cat = json.loads(git("show", "HEAD:" + CATALOG))
     entry = next((p for p in cat.get("plugins", []) if p.get("name") == "datastash"), {})
     src = entry.get("source") if isinstance(entry.get("source"), dict) else {}
@@ -152,7 +157,7 @@ def cmd_main(dirs, rest):
         raise Refused(f"the catalog pins {ref} at {str(sha)[:12]}, which is not that tag's commit")
     if vt(ref[1:]) != max(vt(t) for t in tags):
         raise Refused(f"the catalog pins {ref}, not the newest release v{max(tags, key=vt)}")
-    require_pass(sha, dirs, ref)
+    require_pass(sha, o.records, ref)
     print(f"ok: HEAD {head[:12]} pins {ref} ({sha[:12]}); fast-forward main to it (never force)")
 
 
@@ -173,9 +178,10 @@ def main(argv):
     if cmd not in table:
         print(__doc__, file=sys.stderr)
         return 2
+    o = Opts(dirs)
     try:
         os.chdir(git("rev-parse", "--show-toplevel"))
-        table[cmd](dirs, rest)
+        table[cmd](o, rest)
     except Refused as e:
         print(f"release-gate: refused: {e}", file=sys.stderr)
         return 1
