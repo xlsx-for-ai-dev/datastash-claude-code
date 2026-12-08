@@ -1,0 +1,7 @@
+component	name
+C	auth_for
+C	signed_in
+C	who_am_i
+C	sign
+C	login_store
+C	logout
