@@ -22,9 +22,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.path.join(HERE, "..", "tools", "arch", "manifests.py")
 PLACE = os.path.join(HERE, "..", "tools", "arch", "place.py")
 
-# Reuses fixture F's builders from the locked XLI-754 test (XPM ruling R-832-2); a third user moves them to a shared helper.
+# Fixture F's builders live in test/arch_fixture.py (moved there by the XLI-755 untangle, XPM ruling R-832-2).
 sys.path.insert(0, HERE)
-from test_arch_place import datastash_text, areas_text, areas_rows, KSET, BASE_JSON  # noqa: E402,F401
+from arch_fixture import datastash_text, areas_text, areas_rows, KSET, BASE_JSON  # noqa: E402,F401
 
 # Appendix A2, Part M expected values (copied, never computed).
 SUMMARY = ["manifests: ok: ctable.tsv 1 rows; 18 manifests"]
