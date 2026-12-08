@@ -1,0 +1,3120 @@
+name	component	why	area	line	end	kind	sites	refs_in	users
+base64	K	import	0	187	187	import	1	0	C:2,E:2,S:1
+difflib	K	import	0	188	188	import	1	0	I:3,H:2
+errno	K	import	0	189	189	import	1	0	H:1,P:1,N:1
+fnmatch	K	import	0	190	190	import	1	0	H:3,P:1
+hashlib	K	import	0	191	191	import	1	0	E:7,H:6,P:5,N:5,S:4,T:4,G:3,F:3,C:2,I:2,A:2,Q:2,U:1
+hmac	K	import	0	192	192	import	1	0	H:2,S:2,G:1,I:1,N:1
+httpclient	K	import	0	193	193	import	1	0	S:18,A:14,T:14,H:13,E:8,I:7,U:6,N:6,C:3,F:3,P:2,G:1,Q:1,M:1
+io	K	import	0	194	194	import	1	0	H:1
+json	K	import	0	195	195	import	1	0	H:55,E:44,S:41,T:37,N:31,A:29,P:28,I:19,C:13,G:12,M:9,Q:8,L:4,F:4,W:3,U:1,R:1
+math	K	import	0	196	196	import	1	0	E:9,T:1
+os	K	import	0	197	197	import	1	0	P:306,A:226,H:200,N:147,E:132,S:117,M:95,C:79,T:77,I:66,G:49,F:47,L:45,Q:36,U:19,R:2,W:1
+platform	K	import	0	198	198	import	1	0	S:2
+posixpath	K	import	0	199	199	import	1	0	H:3
+random	K	import	0	200	200	import	1	0	H:8,L:2,Q:2,A:1
+re	K	import	0	201	201	import	1	0	H:103,A:101,E:76,T:74,I:71,S:56,N:44,C:30,F:29,P:24,G:20,U:16,L:13,Q:10,M:10
+secrets	K	import	0	202	202	import	1	0	S:8,H:5,E:4,A:3,C:2,U:1,N:1,T:1,Q:1,F:1
+shlex	K	import	0	203	203	import	1	0	P:7,N:5,T:1,Q:1
+shutil	K	import	0	204	204	import	1	0	C:15,P:5,I:3,E:2,H:1,N:1
+signal	K	import	0	205	205	import	1	0	H:4,I:1,A:1,M:1
+socket	K	import	0	206	206	import	1	0	H:1,S:1,I:1
+stat	K	import	0	207	207	import	1	0	P:6,N:6,F:4,A:3,E:2,M:2,G:1,Q:1
+subprocess	K	import	0	208	208	import	1	0	H:18,N:13,P:10,C:8,S:8,T:6,A:5,E:4,G:3,I:3,M:2
+sys	K	import	0	209	209	import	1	0	H:36,G:14,C:12,S:11,P:11,N:8,A:6,T:5,I:4,E:4,L:1,Q:1,M:1
+tempfile	K	import	0	210	210	import	1	0	P:2,A:1,E:1
+threading	K	import	0	211	211	import	1	0	H:12,A:4,L:2,C:1,S:1,N:1,T:1,Q:1,F:1
+time	K	import	0	212	212	import	1	0	S:68,E:66,H:55,A:50,T:49,P:33,N:31,I:30,Q:27,C:22,G:18,L:10,U:8,F:8,R:4,M:1
+unicodedata	K	import	0	213	213	import	1	0	I:8,U:1,T:1,F:1
+urllib	K	import	0	216	216	import	3	0	H:26,S:20,T:19,A:18,N:13,E:11,I:9,M:8,W:6,U:6,C:5,P:4,F:3,G:1,Q:1
+uuid	K	import	0	217	217	import	1	0	H:3,U:1,N:1,E:1
+fcntl	K	import	0	222	222	assign	2	0	H:25,S:25,E:24,A:18,P:13,M:8,C:6,Q:6,G:1,T:1
+ORIGIN	K	kset	0	224	224	assign	1	0	S:4,H:2,W:1,A:1,T:1
+PLUGIN_ROOT	K	kset	0	227	227	assign	1	0	P:13,M:2
+VERSION_RE	K	kset	0	228	228	assign	1	0	P:1
+plugin_version	K	kset	0	231	238	def	1	0	S:3,R:3,T:3,P:2,I:1,M:1
+version_tuple	P	users	0	241	243	def	1	36	G:12,N:10,T:8,I:6
+PLUGIN_VERSION	K	kset	0	246	246	assign	1	0	P:18,N:8,W:3,I:3,M:3,G:2
+VERSION_HEADER	W	seed	0	247	247	assign	1	0	
+USER_AGENT	W	seed	0	248	248	assign	1	4	E:2,P:1,N:1
+API_PREFIX	H	users	0	249	249	assign	1	0	
+PICKUP_PATH	C	key	0	250	250	assign	1	4	S:3,A:1
+INBOX_PATH	A	users	0	251	251	assign	1	2	H:2
+PERSON_WATCH_PATH	A	users	0	252	252	assign	1	1	H:1
+PERSON_INBOX_PATH	H	users	0	253	253	assign	1	0	
+PERSON_SLUG	K	kset	0	256	256	assign	1	0	H:16,C:4,S:3,A:3,T:1,Q:1
+PERSON_KEY_RE	C	key	0	257	257	assign	1	0	
+MAIN_KEY_RE	C	key	0	262	262	assign	1	0	
+PERSON_FILTER_PATH	H	users	0	263	263	assign	1	0	
+PERSON_WORKBOOKS_PATH	H	users	0	264	264	assign	1	0	
+MAIN_PICKUP_RE	C	key	0	265	265	assign	1	1	H:1
+MAIN_CODE_TOOL	C	key	0	267	267	assign	1	1	H:1
+MAIN_CODE_INPUT	C	key	0	268	268	assign	1	4	H:4
+MAIN_CODE_KEYS	C	key	0	269	269	assign	1	1	H:1
+WAIT_SECONDS	H	users	0	272	272	assign	1	0	
+PARK_CHECK_SECONDS	A	users	0	279	279	assign	1	2	H:1,L:1
+HEARTBEAT_PATH	A	users	0	282	282	assign	1	0	
+BEAT_SECONDS	A	users	0	283	283	assign	1	0	
+POLL_BEAT_MIN_SECONDS	C	users	0	289	289	assign	1	1	H:1
+POLL_BEAT_COVERS_SECONDS	A	users	0	290	290	assign	1	0	
+POLL_BEAT_GRACE_SECONDS	A	users	0	291	291	assign	1	0	
+BEAT_NOT_FOUND_SECONDS	A	users	0	292	292	assign	1	0	
+CHECK_BUDGET_SECONDS	H	users	0	293	293	assign	1	0	
+BACKOFF_MAX	C	users	0	294	294	assign	1	3	M:2,H:1
+BACKOFF_START	C	users	0	294	294	assign	1	4	H:2,M:2
+NOT_FOUND_BACKOFF	H	users	0	295	295	assign	1	0	
+GONE_LIMIT	H	users	0	297	297	assign	1	0	
+FAST_POLL_SECONDS	H	users	0	299	299	assign	1	0	
+WAKE_GATHER_SECONDS	H	users	0	303	303	assign	1	0	
+WAKE_MIN_SECONDS	M	users	0	304	304	assign	1	3	H:2,C:1
+WAKE_IDLE_MAX_SECONDS	H	follow	0	307	307	assign	1	0	
+CHECK_WAIT_SECONDS	H	users	0	309	309	assign	1	0	
+LOG_MAX_BYTES	K	kset	0	310	310	assign	1	0	
+HOME	K	kset	0	312	312	assign	1	0	H:13,P:9,A:8,T:5,I:4,G:3,N:2,E:2,F:2,L:1,S:1,U:1,R:1,Q:1,M:1
+CLAUDE_FOLDER_SRC	P	users	0	318	325	assign	1	1	R:1
+claude_folder	R	users	0	326	326	exec	1	2	H:1,T:1
+claude_user_config	H	users	0	329	333	def	1	0	
+CONF	K	kset	0	336	336	assign	1	0	A:14,S:9,P:7,C:6,H:6,N:6,I:4,T:4,U:3,F:3,Q:2,E:2,G:1,L:1
+MAIN_DIR	K	kset	0	339	339	assign	1	0	H:9,A:2,I:1
+MAIN_MARKER	H	users	0	340	340	assign	1	2	I:1,A:1
+MAIN_CONF	H	users	0	341	341	assign	1	1	A:1
+MAIN_KEY_FILE	C	key	0	342	342	assign	1	2	H:2
+LOGIN_FILE	C	users	0	346	346	assign	1	5	S:4,N:1
+LOGIN_REFRESH_FILE	C	users	0	347	347	assign	1	5	S:4,N:1
+LOGIN_ACCESS_FILE	C	users	0	348	348	assign	1	1	S:1
+LOGIN_PENDING_FILE	S	users	0	349	349	assign	1	1	C:1
+KEYCHAIN_SERVICE	C	users	0	350	350	assign	1	6	I:6
+KEYCHAIN_ACCOUNT	C	users	0	351	351	assign	1	1	I:1
+DEVICE_START_PATH	S	users	0	352	352	assign	1	0	
+DEVICE_TOKEN_PATH	S	users	0	353	353	assign	1	0	
+DEVICE_REFRESH_PATH	C	users	0	354	354	assign	1	0	
+DEVICE_LOGOUT_PATH	S	users	0	355	355	assign	1	0	
+REFRESH_RE	S	users	0	356	356	assign	1	7	C:6,F:1
+ANSWER_KEY_ACCOUNT	C	users	0	361	361	assign	1	2	H:1,I:1
+ANSWER_KEY_RE	C	users	0	362	362	assign	1	0	
+GRANT_ID_RE	T	users	0	363	363	assign	1	36	I:10,C:5,A:4,E:4,U:3,F:3,G:2,S:2,N:2,M:1
+ACCESS_RE	S	users	0	364	364	assign	1	4	C:2,N:1,F:1
+STATE	K	kset	0	365	365	assign	1	0	S:30,T:21,A:19,H:18,I:18,P:18,E:18,N:12,G:7,M:7,C:5,L:4,F:4,U:3,Q:3,R:2
+OFF	H	users	0	366	366	assign	1	2	A:2
+PENDING	N	users	0	371	371	assign	1	2	C:1,I:1
+PICKUP_TOOL_RE	H	follow	0	372	372	assign	1	0	
+ApiError	W	seed	0	375	380	class	1	128	T:27,A:21,S:19,H:15,I:12,E:7,U:6,C:5,N:5,Q:4,F:3,G:1,L:1,P:1,M:1
+GoneError	K	kset	1	385	386	class	1	0	C:4
+ensure_dirs	K	kset	1	389	397	def	1	0	A:21,T:20,S:16,E:14,H:13,P:11,I:10,N:10,C:8,G:5,Q:4,F:3,L:2,M:2,R:1
+slug	A	users	1	400	404	def	1	29	S:11,I:9,H:4,P:3,C:1,T:1
+person_slug	K	kset	1	407	410	def	1	0	H:3,C:1,A:1
+key_path	A	users	1	413	416	def	1	9	H:3,C:2,P:2,I:1,T:1
+conf_path	K	kset	1	419	422	def	1	0	A:15,H:10,I:8,S:4,Q:3,E:3,G:1,U:1,N:1,T:1
+is_person	H	users	1	425	426	def	1	84	A:25,T:21,I:12,S:6,Q:5,P:4,N:3,C:2,L:2,U:2,G:1,R:1
+state_path	K	kset	1	429	430	def	1	0	A:2,C:1,H:1,I:1,T:1,M:1
+lock_path	K	kset	1	433	434	def	1	0	H:7,C:1,I:1,A:1
+challenge_of	S	users	1	437	439	def	1	2	H:1,N:1
+verifier_path	C	users	1	442	443	def	1	3	I:1,A:1,N:1
+new_challenge	N	users	1	446	457	def	1	1	H:1
+read_verifier	C	key	1	460	466	def	1	5	N:2,H:1,I:1,A:1
+pickup_form	S	users	1	469	470	def	1	2	A:1,N:1
+pickup_binding	H	users	1	473	486	def	1	0	
+strip_challenge	H	users	1	489	495	def	1	0	
+log_path	K	kset	1	498	499	def	1	0	E:3,C:1
+write_private	K	kset	1	502	518	def	1	0	S:35,A:30,T:28,E:20,I:19,N:17,H:15,C:13,P:12,G:10,L:9,Q:4,F:4,M:2,U:1,R:1
+read_json	K	kset	1	521	527	def	1	0	I:38,A:38,T:31,P:28,H:27,S:26,E:26,N:17,G:15,C:13,Q:7,M:6,F:5,L:4,U:3,R:1
+read_key	C	key	1	530	535	def	1	72	S:14,I:13,T:11,E:10,A:9,H:6,P:3,Q:3,N:2,L:1
+read_main_key	C	key	1	538	540	def	1	3	H:3
+_run	C	area	2	545	551	def	1	6	I:6
+_keychain_set	C	area	2	554	565	def	1	0	
+_keychain_get	C	area	2	568	576	def	1	0	
+_keychain_state	C	area	2	579	599	def	1	1	S:1
+_keychain_del	C	area	2	602	606	def	1	0	
+_answer_kc_set	C	area	2	609	620	def	1	0	
+_answer_kc_get	C	area	2	623	631	def	1	0	
+_answer_kc_del	C	area	2	634	638	def	1	0	
+_answer_key_file	C	area	2	641	642	def	1	0	
+_answer_meta_file	C	area	2	645	646	def	1	0	
+_answer_meta	C	area	2	649	653	def	1	4	S:4
+answer_key_kept	C	area	2	656	658	def	1	4	T:4
+answer_key_readable	C	area	2	661	671	def	1	0	
+save_answer_key	C	area	2	674	687	def	1	0	
+read_answer_key	C	area	2	690	696	def	1	13	A:3,U:2,T:2,F:2,G:1,S:1,N:1,E:1
+forget_answer_key	C	area	2	699	702	def	1	3	G:1,U:1,T:1
+_read_private_json	C	area	2	705	722	def	1	16	S:16
+refresh_token	C	area	2	725	732	def	1	1	S:1
+signed_in	C	area	2	735	736	def	1	14	H:8,P:2,S:1,I:1,A:1,N:1
+_save_login	C	area	2	739	758	def	1	4	S:3,F:1
+LOGIN_ID_RE	C	area	2	761	761	assign	1	0	
+_new_login_id	C	area	2	764	765	def	1	0	
+_login_id	C	area	2	768	792	def	1	2	A:2
+_save_access	C	area	2	795	800	def	1	0	
+_forget_login	C	area	2	803	812	def	1	1	S:1
+LOGIN_REFRESH_TIMEOUT	C	area	2	815	815	assign	1	0	
+LOGIN_LOCK_FILE	C	area	2	816	816	assign	1	1	S:1
+LOGIN_LOCK_WAIT	C	area	2	817	817	assign	1	0	
+HELPER_LOCK_WAIT	C	area	2	822	822	assign	1	1	S:1
+LOGIN_DEADLINE	C	area	2	823	823	assign	1	0	
+LOGIN_SAVE_RESERVE	C	area	2	824	824	assign	1	0	
+_cached_access	C	area	2	827	831	def	1	0	
+_store_refresh	C	area	2	834	849	def	1	0	
+login_token	C	area	2	852	931	def	1	26	S:8,A:7,H:2,U:2,T:2,F:2,W:1,G:1,E:1
+_read_key_file	C	area	2	934	956	def	1	6	S:3,H:2,I:1
+CREDS_PREFIX	C	area	3	963	963	assign	1	2	S:1,N:1
+CREDS_FORM_RE	C	area	3	964	964	assign	1	0	
+CREDS_NAME	C	area	3	965	965	assign	1	0	
+CREDS_VARIANTS	C	area	3	966	966	assign	1	0	
+CREDS_TIMEOUT	C	area	3	967	967	assign	1	0	
+_CREDS_SEEN	C	area	3	968	968	assign	1	0	
+_creds_tool	C	area	3	971	974	def	1	1	N:1
+_creds_run	C	area	3	977	983	def	1	0	
+_creds_encrypt	C	area	3	986	998	def	1	0	
+_creds_decrypt	C	area	3	1001	1019	def	1	1	S:1
+_key_file_text	C	area	3	1022	1028	def	1	1	S:1
+stat_ok	K	kset	3	1031	1032	def	1	0	C:2,A:1,T:1
+_REMOVED_HERE	K	kset	3	1035	1035	assign	1	0	A:2,H:1,S:1,I:1
+log	K	kset	3	1038	1053	def	1	0	H:63,A:26,S:16,M:15,T:14,U:11,Q:9,E:9,C:8,G:8,I:6,P:6,N:5,L:4,F:4,R:1
+die	K	kset	3	1056	1058	def	1	0	H:73,A:24,T:20,N:5,S:4,E:2
+LOGIN_PREVIOUS_FILE	C	area	4	1070	1070	assign	1	0	
+FOLDER_HEADER	C	area	4	1071	1071	assign	1	0	
+SESSION_HEADER	C	area	4	1072	1072	assign	1	0	
+DDS_SESSION_RE	C	area	4	1073	1073	assign	1	1	A:1
+COMPUTER_SESSIONS	C	area	4	1074	1074	assign	1	1	U:1
+LABEL_JOIN	C	area	4	1075	1075	assign	1	4	T:2,U:1,M:1
+computer_cred	C	area	4	1078	1082	def	1	37	A:8,T:8,P:5,H:4,S:4,N:2,M:2,G:1,I:1,U:1,F:1
+previous_refresh	C	area	4	1085	1091	def	1	0	
+keep_previous	C	area	4	1094	1102	def	1	0	
+with_previous	C	area	4	1105	1108	def	1	2	S:1,F:1
+_FOLDER_KEYS	C	area	4	1111	1111	assign	1	0	
+folder_key	C	area	4	1114	1129	def	1	6	T:2,M:2,S:1,U:1
+_key_seen	C	area	4	1132	1144	def	1	0	
+_disk_case	C	area	4	1147	1166	def	1	0	
+folder_header_value	C	area	4	1169	1171	def	1	0	
+computer_headers	C	area	4	1174	1187	def	1	0	
+_detached_headers	C	area	4	1190	1200	def	1	0	
+_folder_headers	C	area	4	1203	1215	def	1	0	
+ComputerCall	C	area	4	1218	1225	class	1	14	T:8,H:3,W:1,S:1,I:1
+FolderCall	C	area	4	1228	1233	class	1	3	H:1,N:1,M:1
+kept_folder	C	area	4	1236	1240	def	1	1	H:1
+SessionCall	C	area	4	1243	1248	class	1	2	A:2
+MAIN_SESSION_PATH	C	area	4	1254	1254	assign	1	1	A:1
+MAIN_SESSION_END_PATH	C	area	4	1255	1255	assign	1	1	A:1
+_main_mark_path	C	area	4	1258	1259	def	1	2	A:2
+main_marked	C	area	4	1262	1264	def	1	5	A:3,H:2
+_proc_map_path	C	area	4	1267	1268	def	1	1	A:1
+note_session_folder	C	area	4	1271	1284	def	1	2	H:2
+SESSION_STARTS	C	area	4	1291	1291	assign	1	0	
+PROCESS_STARTS	C	area	4	1292	1292	assign	1	1	M:1
+NO_START_FOLDER_LINE	C	area	4	1293	1294	assign	1	1	H:1
+NoStartFolder	C	area	4	1297	1301	class	1	1	H:1
+session_start_path	C	area	4	1304	1305	def	1	0	
+_process_start_path	C	area	4	1308	1309	def	1	0	
+_write_once	C	area	4	1312	1326	def	1	0	
+_start_rec	C	area	4	1329	1331	def	1	0	
+pin_start	C	area	4	1334	1353	def	1	0	
+note_session_start	C	area	4	1356	1360	def	1	2	H:2
+pin_on_session	C	area	4	1363	1368	def	1	1	G:1
+on_session	C	area	4	1371	1375	def	1	2	T:2
+session_here	C	area	4	1378	1389	def	1	28	H:10,P:5,A:4,T:4,N:3,I:1,E:1
+_CARRIED	C	area	4	1392	1392	assign	1	0	
+session_pin_now	C	area	4	1395	1399	def	1	1	G:1
+carry_session	C	area	4	1402	1409	def	1	2	G:2
+_named_folder	C	area	4	1412	1414	def	1	0	
+start_project_of	C	area	4	1417	1420	def	1	2	H:2
+pinned_session	C	area	4	1423	1451	def	1	0	
+session_pin	C	area	4	1454	1481	def	1	0	
+HELPER_RECORD_WAIT	C	area	4	1484	1484	assign	1	0	
+HELPER_RECORD_STEP	C	area	4	1485	1485	assign	1	0	
+_helper_sleep	C	area	4	1486	1486	assign	1	0	
+_proc_cwd	C	area	4	1489	1503	def	1	0	
+helper_computer_headers	C	area	4	1506	1532	def	1	1	S:1
+computer_agent	C	area	4	1535	1540	def	1	17	N:4,T:3,H:2,G:2,P:2,U:2,M:2
+folder_agent_here	C	area	4	1543	1550	def	1	20	T:6,H:3,A:3,S:2,G:1,I:1,N:1,E:1,M:1,F:1
+FOLDER_ID_TIMEOUT	C	area	4	1553	1553	assign	1	0	
+FOLDER_NOT_FOUND	C	area	4	1554	1554	assign	1	1	A:1
+folder_agent_id	C	area	4	1557	1559	def	1	4	S:1,N:1,T:1,F:1
+folder_agent_found	C	area	4	1562	1568	def	1	1	A:1
+_folder_identity_path	C	area	4	1571	1572	def	1	0	
+_keep_folder_identity	C	area	4	1575	1585	def	1	0	
+folder_identity	C	area	4	1588	1598	def	1	1	I:1
+_folder_agent_lookup	C	area	4	1601	1604	def	1	1	S:1
+_folder_identity_lookup	C	area	4	1607	1652	def	1	0	
+computer_workbook	C	area	4	1655	1673	def	1	9	T:5,H:2,I:1,N:1
+COMPUTER_LISTEN_WAIT	C	area	4	1676	1676	assign	1	2	M:2
+COMPUTER_STANDBY_SECONDS	C	area	4	1677	1677	assign	1	0	
+computer_listen	C	area	4	1680	1775	def	1	2	H:2
+MAUSBOT_WAKE_TEXT	M	area	5	1788	1788	assign	1	0	
+MAUSBOT_PORTS	M	area	5	1789	1789	assign	1	0	
+MAUSBOT_TIMEOUT	M	area	5	1790	1790	assign	1	0	
+MAUSBOT_ID_RE	M	area	5	1791	1791	assign	1	0	
+BRIDGE_CMD	M	area	5	1792	1792	assign	1	0	
+BRIDGE_MARK	M	area	5	1793	1793	assign	1	0	
+BRIDGE_IDLE_SECONDS	M	area	5	1794	1794	assign	1	0	
+mausbot_data_dir	M	area	5	1797	1799	def	1	0	
+mausbot_bot	M	area	5	1802	1827	def	1	0	
+bridge_lock_path	M	area	5	1830	1831	def	1	0	
+_take_bridge_lock	M	area	5	1834	1846	def	1	0	
+mausbot_bridge_kick	M	area	5	1849	1861	def	1	1	H:1
+_is_bridge	M	area	5	1864	1882	def	1	0	
+stop_mausbot_bridges	M	area	5	1885	1907	def	1	2	U:2
+_bot_process_live	M	area	5	1910	1930	def	1	0	
+_bridge_stale	M	area	5	1933	1949	def	1	0	
+_bridge_stop_why	M	area	5	1952	1965	def	1	0	
+_state_workbook	M	area	5	1968	1972	def	1	0	
+_MausNoRedirect	M	area	5	1975	1977	class	1	0	
+_maus_opener	M	area	5	1980	1980	assign	1	0	
+mausbot_bases	M	area	5	1983	2002	def	1	0	
+_maus_call	M	area	5	2005	2019	def	1	0	
+mausbot_wake	M	area	5	2022	2037	def	1	0	
+MAUSBOT_SET_UP_LINE	M	area	5	2045	2046	assign	1	0	
+MAUSBOT_ALREADY_ON_LINE	M	area	5	2047	2047	assign	1	0	
+MAUSBOT_SWITCH_REFUSED_LINE	M	area	5	2048	2049	assign	1	0	
+MAUSBOT_NOT_SET_UP_LINE	M	area	5	2050	2050	assign	1	0	
+MAUSBOT_NO_ANSWER_LINE	M	area	5	2051	2051	assign	1	1	U:1
+MAUSBOT_SETTINGS_MAX	M	area	5	2052	2052	assign	1	0	
+mausbot_record_path	M	area	5	2055	2056	def	1	1	U:1
+mausbot_bots	M	area	5	2059	2079	def	1	1	I:1
+_mausbot_base	M	area	5	2082	2092	def	1	0	
+_mausbot_switch	M	area	5	2095	2111	def	1	0	
+_bot_settings_read	M	area	5	2114	2136	def	1	0	
+_bot_settings_write	M	area	5	2139	2154	def	1	0	
+_bot_claude_dir	M	area	5	2157	2171	def	1	0	
+_mausbot_entry	M	area	5	2174	2204	def	1	0	
+mausbot_setup	M	area	5	2207	2214	def	1	2	A:2
+_mausbot_setup	M	area	5	2217	2284	def	1	0	
+_mausbot_take_back	M	area	5	2287	2306	def	1	0	
+_un_mausbot	M	area	5	2309	2329	def	1	1	U:1
+_own_sender	M	area	5	2332	2336	def	1	0	
+cmd_mausbot_bridge	M	area	5	2339	2358	def	1	1	T:1
+_bridge_loop	M	area	5	2361	2382	def	1	0	
+_bridge_hold	M	area	5	2385	2430	def	1	0	
+_NoRedirect	W	area	6	2435	2437	class	1	0	
+_opener	W	area	6	2440	2440	assign	1	2	N:1,E:1
+http	W	area	6	2443	2481	def	1	35	T:10,S:9,H:6,N:3,C:2,A:2,G:1,P:1,E:1
+api_json	W	area	6	2484	2489	def	1	51	A:10,S:9,I:7,U:6,F:5,T:4,E:4,H:3,Q:2,N:1
+all_agents	A	area	7	2494	2507	def	1	37	I:10,H:5,P:5,T:5,S:4,U:3,N:2,Q:2,E:1
+_within	A	area	8	2516	2517	def	1	16	P:8,H:3,T:2,S:1,N:1,E:1
+_main_default	A	area	8	2520	2523	def	1	0	
+_marker_token	A	area	8	2526	2539	def	1	1	H:1
+main_root	A	area	8	2542	2567	def	1	27	H:9,T:6,C:3,S:3,P:3,N:2,M:1
+_person_conf	A	area	8	2570	2577	def	1	0	
+_links_into_main	A	area	8	2580	2583	def	1	0	
+MAIN_PHRASES	A	area	9	2601	2601	assign	1	0	
+MAIN_REQUEST_SECONDS	A	area	9	2602	2602	assign	1	0	
+SID_RE	A	area	9	2603	2603	assign	1	45	P:7,T:7,C:6,E:6,S:5,I:5,H:4,L:2,G:1,N:1,Q:1
+MAIN_NOTE	A	area	9	2604	2604	assign	1	4	H:4
+MAIN_READY	A	area	9	2605	2605	assign	1	1	H:1
+_proc_start	A	area	9	2608	2620	def	1	20	H:12,M:3,E:2,C:1,I:1,P:1
+_claude_chain	A	area	9	2623	2645	def	1	4	C:4
+this_session	A	area	9	2648	2654	def	1	54	H:19,T:11,I:6,N:5,S:4,C:3,G:1,L:1,P:1,Q:1,E:1,F:1
+_main_path	A	area	9	2657	2658	def	1	6	H:3,N:2,T:1
+_request_path	A	area	9	2661	2662	def	1	3	H:3
+_used_paths	A	area	9	2665	2670	def	1	0	
+_same_proc	A	area	9	2673	2675	def	1	0	
+is_main_session	A	area	9	2678	2690	def	1	25	H:15,P:3,C:2,T:2,L:1,S:1,Q:1
+mark_agent_use	A	area	9	2693	2706	def	1	6	H:5,T:1
+main_refusal	A	area	9	2709	2719	def	1	5	H:5
+is_main_phrase	A	area	9	2722	2726	def	1	3	H:3
+main_request_ok	A	area	9	2729	2731	def	1	3	H:3
+_drop	A	area	9	2734	2738	def	1	94	I:22,S:17,H:15,G:9,F:9,C:6,P:4,N:4,U:2,E:2,M:2,L:1,T:1
+resolve	A	area	9	2741	2748	def	1	6	T:3,H:2,P:1
+_resolve	A	area	9	2751	2780	def	1	0	
+_link_owner	A	area	9	2783	2802	def	1	0	
+_sets_up_here	A	area	9	2805	2808	def	1	3	H:2,P:1
+_is_home	A	area	9	2811	2814	def	1	3	P:2,S:1
+desktop_login	A	area	9	2817	2825	def	1	1	H:1
+_has_folder	A	area	9	2828	2829	def	1	1	S:1
+home_agent	A	area	9	2832	2853	def	1	0	
+login_agent	A	area	9	2856	2880	def	1	0	
+_at_home	A	area	9	2883	2888	def	1	0	
+home_parent_agent	A	area	9	2891	2906	def	1	0	
+session_for	A	area	9	2909	2911	def	1	1	H:1
+agent_for	A	area	9	2914	2918	def	1	27	S:7,I:6,H:5,T:4,P:2,N:2,L:1
+person_for	A	area	9	2921	2927	def	1	2	H:2
+watch_spec	A	area	9	2930	2934	def	1	1	H:1
+item_id_and_new	A	area	9	2937	2949	def	1	1	C:1
+StateLock	K	kset	10	2954	2966	class	1	0	N:7,T:5,H:4,C:1,A:1
+ConfLock	K	kset	10	2969	2986	class	1	0	A:3,S:1
+load_state	K	kset	10	2989	3004	def	1	0	H:10,S:4,C:3,A:3,M:2,I:1
+_str_list	K	kset	10	3007	3008	def	1	0	
+_state_shape_ok	K	kset	10	3011	3035	def	1	0	
+_num_ok	K	kset	10	3038	3039	def	1	0	S:16,A:7,T:7,I:3,P:3,N:2,C:1,H:1,L:1,F:1
+save_state	K	kset	10	3042	3043	def	1	0	H:4,C:1
+fetch_page	H	users	10	3046	3071	def	1	2	C:1,M:1
+apply_page	C	users	10	3074	3113	def	1	3	H:2,M:1
+_num	K	kset	10	3116	3120	def	1	0	C:3,H:3,A:2
+unannounced	H	users	10	3123	3127	def	1	0	
+announce_ids	H	users	10	3130	3161	def	1	2	C:1,M:1
+_judge_last_wake	H	follow	10	3164	3174	def	1	0	
+sender_pause	H	follow	10	3177	3183	def	1	0	
+due_ids	H	users	10	3186	3199	def	1	0	
+sender_of	C	follow	10	3202	3205	def	1	0	
+reset_cursor	H	users	10	3208	3214	def	1	0	
+set_flag	H	users	10	3217	3224	def	1	2	A:2
+catch_up	H	users	10	3227	3249	def	1	0	
+_HOOK_RAW	H	area	11	3254	3254	assign	1	4	P:4
+hook_input	H	area	11	3257	3269	def	1	5	P:2,E:2,L:1
+project_of	H	area	11	3272	3276	def	1	42	I:9,E:8,A:7,N:5,T:5,S:4,G:2,L:1,F:1
+_repo_project	H	area	11	3279	3287	def	1	1	C:1
+worktree_has_agent	H	area	11	3290	3304	def	1	0	
+what	H	area	11	3307	3308	def	1	48	E:24,P:8,T:4,G:3,R:3,A:3,I:2,S:1
+disp	H	area	11	3311	3313	def	1	46	A:16,S:9,E:9,P:5,T:4,C:1,G:1,Q:1
+NOTE	H	area	11	3317	3317	assign	1	1	T:1
+LINK_NOTE	H	area	11	3318	3318	assign	1	2	A:2
+inbox_pointer	H	area	11	3320	3334	def	1	0	
+wake_text	H	area	11	3337	3348	def	1	1	C:1
+_new_senders	H	area	11	3351	3363	def	1	0	
+_tally	H	area	11	3366	3370	def	1	0	
+person_summary	H	area	11	3373	3380	def	1	0	
+person_line	H	area	11	3383	3393	def	1	0	
+unlinked_agents	A	area	12	3398	3402	def	1	2	H:2
+only_agent	A	area	12	3405	3409	def	1	4	T:2,H:1,I:1
+_unreadable_agent_configs	A	area	12	3412	3425	def	1	0	
+_fallback_allowed	A	area	12	3428	3432	def	1	5	H:2,T:2,I:1
+listen_target	A	area	12	3435	3443	def	1	7	H:4,P:3
+NOTICE	A	area	12	3452	3452	assign	1	6	H:5,S:1
+NOTICES_FILE	A	area	12	3453	3453	assign	1	0	
+_NoticeLock	A	area	12	3456	3470	class	1	0	
+_read_notices	A	area	12	3473	3476	def	1	2	H:2
+notice_cause	A	area	12	3479	3484	def	1	19	H:15,S:4
+_fix	A	area	12	3487	3488	def	1	0	
+KEY_FIX_SIGNED	A	area	12	3494	3495	assign	1	0	
+KEY_FIX_SIGNIN	A	area	12	3496	3497	assign	1	1	S:1
+KEY_FIX_MISSING	A	area	12	3498	3498	assign	1	1	P:1
+KEY_FIX_PRIVATE	A	area	12	3499	3500	assign	1	1	S:1
+_key_fix	A	area	12	3503	3507	def	1	0	
+notice_text	A	area	12	3510	3557	def	1	8	H:7,S:1
+raise_notice	A	area	12	3560	3571	def	1	11	H:9,S:2
+AGENT_WAITING	A	area	12	3574	3574	assign	1	1	H:1
+take_notices	A	area	12	3577	3591	def	1	10	H:10
+clear_notices	A	area	12	3594	3605	def	1	10	H:6,S:3,I:1
+replaced_now	A	area	12	3608	3616	def	1	1	H:1
+notice_causes	A	area	12	3619	3621	def	1	3	S:2,I:1
+key_works	A	area	12	3624	3628	def	1	2	H:2
+_park	A	area	12	3631	3671	def	1	2	H:2
+send_beat	A	area	12	3674	3678	def	1	0	
+_poll_beat_covers	A	area	12	3681	3686	def	1	0	
+_beat_loop	A	area	12	3689	3713	def	1	0	
+start_beat	A	area	12	3716	3723	def	1	1	H:1
+AGENTS_URL	A	area	13	3734	3734	assign	1	10	T:5,S:4,G:1
+AGENT_REGISTER_PATH	A	area	13	3735	3735	assign	1	3	S:2,H:1
+NEW_NAME_PATHS	A	area	13	3737	3737	assign	1	1	H:1
+AGENT_KEY_PATH	A	area	13	3738	3738	assign	1	3	S:3
+AGENT_HELLO_PATH	A	area	13	3739	3739	assign	1	1	H:1
+ENROLL_FILE	A	area	13	3740	3740	assign	1	0	
+RECENT_DAYS	A	area	13	3741	3741	assign	1	0	
+PROOF_RE	A	area	13	3742	3742	assign	1	2	H:2
+AGENT_ID_RE	A	area	13	3743	3743	assign	1	8	S:5,H:2,I:1
+proof_path	A	area	13	3746	3747	def	1	2	H:2
+linkable	A	area	13	3750	3760	def	1	5	S:2,G:1,I:1,P:1
+_transcript_cwd	A	area	13	3763	3777	def	1	0	
+known_folders	A	area	13	3780	3782	def	1	0	
+recent_folders	A	area	13	3785	3822	def	1	1	T:1
+_enrolled	A	area	13	3825	3836	def	1	3	H:2,T:1
+_forget_enrolled	A	area	13	3839	3849	def	1	1	C:1
+_set_enrolled	A	area	13	3852	3864	def	1	1	I:1
+_EnrollFileLock	A	area	13	3867	3881	class	1	0	
+waiting_record	A	area	13	3884	3900	def	1	1	H:1
+_covered	A	area	13	3903	3907	def	1	1	T:1
+_folder_has_agent	A	area	13	3910	3912	def	1	0	
+_free_name	A	area	13	3915	3925	def	1	0	
+_register	A	area	13	3928	3935	def	1	0	
+_register_once	A	area	13	3938	3968	def	1	0	
+_body_code	A	area	13	3971	3972	def	1	8	S:4,T:2,H:1,I:1
+enroll_folder	A	area	13	3975	4006	def	1	2	G:2
+MOVED_MAX	A	area	13	4012	4012	assign	1	0	
+MOVED_KEEP	A	area	13	4013	4013	assign	1	0	
+OLD_INBOX_EVERY	A	area	13	4014	4014	assign	1	1	H:1
+OLD_INBOX_PAGES	A	area	13	4015	4015	assign	1	0	
+_WB_ID_RE	A	area	13	4016	4016	assign	1	0	
+note_workbook_move	A	area	13	4019	4030	def	1	0	
+moved_workbooks	A	area	13	4033	4039	def	1	0	
+_forget_moved	A	area	13	4042	4050	def	1	0	
+_old_inbox_path	A	area	13	4053	4054	def	1	0	
+OLD_INBOX_LINE	A	area	13	4057	4058	assign	1	0	
+old_inbox_check	A	area	13	4061	4118	def	1	1	H:1
+save_agent	A	area	13	4121	4149	def	1	4	S:3,I:1
+BLOCKED_CAUSES	H	area	14	4158	4158	assign	1	0	
+HELLO_RETRY_START	H	area	14	4159	4159	assign	1	0	
+HELLO_RETRY_MAX	H	area	14	4160	4160	assign	1	0	
+HELLO_NOT_FOUND_SECONDS	H	area	14	4161	4161	assign	1	0	
+HELLO_NETWORK_NOTICE_AFTER	H	area	14	4162	4162	assign	1	0	
+HELLO_RECHECK_SECONDS	H	area	14	4163	4163	assign	1	0	
+DATASTASH_FIX_RULE	H	area	14	4164	4164	assign	1	1	T:1
+_DATASTASH_TRIES	H	area	14	4165	4165	assign	1	0	
+denies_datastash	H	area	14	4168	4181	def	1	0	
+blocked_text	H	area	14	4184	4203	def	1	0	
+_blocked_key	H	area	14	4206	4208	def	1	0	
+blocking_findings	H	area	14	4211	4241	def	1	1	N:1
+hello_causes	H	area	14	4244	4245	def	1	0	
+blocked_notices	H	area	14	4248	4258	def	1	0	
+_hello_wait	H	area	14	4261	4263	def	1	0	
+_net_why	H	area	14	4266	4268	def	1	0	
+send_hello	H	area	14	4271	4298	def	1	0	
+hello_until_done	H	area	14	4301	4335	def	1	0	
+HelloDue	H	area	14	4338	4355	class	1	0	
+_hello_loop	H	area	14	4358	4387	def	1	0	
+start_hello	H	area	14	4390	4398	def	1	0	
+cmd_check	H	area	15	4403	4699	def	1	1	T:1
+_no_agent_notices	H	area	15	4702	4720	def	1	0	
+own_id_part	H	area	15	4723	4727	def	1	0	
+pending_proof_path	H	area	15	4730	4732	def	1	0	
+SELF_BIND_TIMEOUT	H	area	15	4735	4735	assign	1	0	
+self_bind	H	area	15	4738	4792	def	1	0	
+_check_counts	H	area	15	4795	4851	def	1	0	
+_folder_check_counts	H	area	15	4854	4888	def	1	0	
+_code	H	area	15	4891	4894	def	1	8	S:2,T:2,L:1,A:1,N:1,E:1
+_session_pid	H	area	15	4897	4918	def	1	2	C:1,E:1
+_alive	H	area	15	4921	4926	def	1	6	P:2,A:1,N:1,E:1,M:1
+_take_listener_lock	H	area	15	4929	4944	def	1	5	C:2,S:1,A:1,M:1
+STANDBY_GRACE_SECONDS	H	area	15	4960	4960	assign	1	0	
+CRASH_BACKOFF_MAX	H	area	15	4961	4961	assign	1	0	
+CRASH_BACKOFF_START	H	area	15	4961	4961	assign	1	0	
+_LISTEN_PARENT	H	area	15	4962	4962	assign	1	2	C:2
+standby_path	H	area	15	4965	4967	def	1	0	
+_take_standby_lock	H	area	15	4970	4982	def	1	0	
+_holder_session_live	H	area	15	4985	4990	def	1	0	
+_standby	H	area	15	4993	5033	def	1	0	
+cmd_listen	H	area	15	5036	5068	def	1	1	T:1
+_listen_start	H	area	15	5071	5136	def	1	0	
+_still_mine	H	area	15	5139	5148	def	1	0	
+_key_digest	H	area	15	5151	5153	def	1	8	S:7,A:1
+_listen_loop	H	area	15	5156	5462	def	1	0	
+_last_wake	H	area	15	5465	5467	def	1	0	
+_PARENT_START	H	area	15	5472	5472	assign	1	0	
+_parent_alive	H	area	15	5475	5485	def	1	4	C:2,S:1,A:1
+_sleep	H	area	15	5488	5493	def	1	10	M:5,C:3,S:1,A:1
+cmd_end	H	area	15	5496	5522	def	1	1	T:1
+stop_session_listeners	H	area	15	5525	5549	def	1	0	
+_lock_held	H	area	15	5552	5569	def	1	3	M:2,I:1
+_is_listener	H	area	15	5572	5587	def	1	2	I:1,A:1
+EXTRAS_MIN_AGE_SECONDS	H	area	15	5595	5595	assign	1	0	
+_LOCK_FILE_RE	H	area	15	5596	5596	assign	1	0	
+_own_session_listens	H	area	15	5599	5612	def	1	2	C:2
+_session_holds_lock	H	area	15	5615	5627	def	1	0	
+_held_lock_pids	H	area	15	5630	5647	def	1	0	
+_child_pids	H	area	15	5650	5664	def	1	0	
+_stat_fields	H	area	15	5667	5673	def	1	0	
+_ppid_of	H	area	15	5676	5684	def	1	0	
+_age_seconds	H	area	15	5687	5705	def	1	0	
+_is_listen_run	H	area	15	5708	5720	def	1	0	
+_stop_session_extras	H	area	15	5723	5766	def	1	1	C:1
+_plugin_script	H	area	15	5769	5785	def	1	0	
+listener_running	H	area	15	5788	5797	def	1	5	P:3,S:1,A:1
+_acts_as_agent	A	area	16	5802	5812	def	1	0	
+_person_allowed	A	area	16	5815	5824	def	1	3	H:3
+_no_agent_in_main	A	area	16	5827	5830	def	1	2	H:1,T:1
+cmd_fetch	A	area	16	5833	5875	def	1	1	T:1
+cmd_link	A	area	16	5878	5933	def	1	1	T:1
+cmd_status	A	area	16	5936	5989	def	1	1	T:1
+_folder_wb_here	A	area	16	5992	5996	def	1	0	
+HEARTBEAT	R	area	17	6003	6003	assign	1	4	P:4
+HEARTBEAT_FRESH_SECONDS	R	area	17	6004	6004	assign	1	1	P:1
+TOOL_HEARTBEAT_EVERY	R	area	17	6005	6005	assign	1	2	H:2
+CLAUDE_DIR	R	area	17	6006	6006	assign	1	15	P:8,N:2,E:2,G:1,A:1,Q:1
+FIX_ASK	R	area	17	6007	6008	assign	1	1	P:1
+WATCH_FALLBACK	R	area	17	6009	6009	assign	1	1	P:1
+SIGN_IN_NOTE	R	area	17	6013	6013	assign	1	3	H:2,S:1
+LOGIN_HINT	R	area	17	6016	6016	assign	1	0	
+RESTART_LINE	R	area	17	6022	6022	assign	1	0	
+CONNECT_LINE	R	area	17	6023	6023	assign	1	1	S:1
+NO_MCP_AI	R	area	17	6024	6026	assign	1	1	S:1
+AI_SHOWN_NOTE	R	area	17	6027	6032	assign	1	2	S:2
+AI_FALLBACK_NOTE	R	area	17	6033	6035	assign	1	2	S:2
+AI_LEGACY_NOTE	R	area	17	6036	6039	assign	1	1	S:1
+AI_CONNECT_NOTE	R	area	17	6040	6040	assign	1	1	S:1
+HOOK_START_SECONDS	R	area	17	6041	6041	assign	1	5	S:3,H:1,F:1
+START_FAIL_GAP	R	area	17	6042	6042	assign	1	1	S:1
+BROWSER_EVERY	R	area	17	6043	6043	assign	1	1	S:1
+USER_CODE_RE	R	area	17	6044	6044	assign	1	2	S:2
+SIGNED_OUT_BEARER	R	area	17	6045	6045	assign	1	4	S:2,A:1,N:1
+SIGNIN_LEGACY	S	area	18	6053	6053	assign	1	1	I:1
+SIGNIN_DEVICE	S	area	18	6054	6054	assign	1	1	F:1
+SIGNIN_OLD	S	area	18	6055	6055	assign	1	0	
+LEGACY_DAYS	S	area	18	6056	6056	assign	1	0	
+LEGACY_WARN_DAYS	S	area	18	6057	6057	assign	1	0	
+DEVICE_HOSTS	S	area	18	6061	6061	assign	1	0	
+_signin_file	S	area	18	6064	6065	def	1	0	
+_signin_lock_file	S	area	18	6068	6069	def	1	0	
+_installed_before	S	area	18	6072	6084	def	1	0	
+_decide_signin	S	area	18	6087	6100	def	1	0	
+_signin_ok	S	area	18	6103	6105	def	1	0	
+SIGNIN_HELPER_WAIT	S	area	18	6108	6108	assign	1	1	H:1
+signin_state	S	area	18	6112	6132	def	1	2	H:1,I:1
+_change_signin	S	area	18	6135	6152	def	1	1	F:1
+_legacy_deadline	S	area	18	6155	6156	def	1	0	
+effective_signin	S	area	18	6159	6165	def	1	0	
+device_host	S	area	18	6168	6170	def	1	0	
+HOOK_SIGN_IN	S	area	18	6173	6173	assign	1	0	
+placeholder_applies	S	area	18	6176	6186	def	1	0	
+hooks_offer_sign_in	S	area	18	6189	6194	def	1	0	
+legacy_warning	S	area	18	6197	6220	def	1	0	
+signin_doctor_line	S	area	18	6223	6233	def	1	1	N:1
+_sid	S	area	18	6236	6238	def	1	27	N:10,I:9,H:7,P:1
+_start_lock_file	S	area	18	6241	6242	def	1	0	
+_poll_lock_file	S	area	18	6245	6246	def	1	0	
+_start_state_file	S	area	18	6249	6250	def	1	0	
+_signed_out_mark	S	area	18	6253	6254	def	1	1	H:1
+_try_lock	S	area	18	6257	6275	def	1	2	C:1,A:1
+_unlock	S	area	18	6278	6285	def	1	2	C:1,A:1
+_login_recorded	S	area	18	6288	6290	def	1	0	
+login_present	S	area	18	6293	6309	def	1	17	F:6,U:4,N:4,A:2,H:1
+_pending_code	S	area	18	6312	6323	def	1	0	
+_start_blocked	S	area	18	6326	6331	def	1	0	
+_note_start_failure	S	area	18	6334	6342	def	1	0	
+_spawn_poller	S	area	18	6345	6351	def	1	0	
+_ensure_poller	S	area	18	6354	6360	def	1	0	
+_hook_browser	S	area	18	6363	6375	def	1	0	
+_start_code	S	area	18	6378	6438	def	1	0	
+_spawn_starter	S	area	18	6441	6449	def	1	0	
+device_sign_in	S	area	18	6452	6473	def	1	0	
+person_sign_in_text	S	area	18	6476	6488	def	1	0	
+keyed_agent_here	S	area	18	6491	6501	def	1	2	I:1,P:1
+_late_sign_in_note	S	area	18	6504	6516	def	1	2	H:2
+session_sign_in	S	area	18	6519	6544	def	1	1	H:1
+sign_in_followup	S	area	18	6547	6568	def	1	0	
+_safe_followup	S	area	18	6571	6584	def	1	4	H:4
+IMPORTED_HINT_MARK	S	area	18	6587	6587	assign	1	0	
+IMPORTED_HINT	S	area	18	6588	6588	assign	1	0	
+imported_connector_hint	S	area	18	6591	6605	def	1	1	H:1
+put_on_path	S	area	18	6608	6631	def	1	1	H:1
+DS_COMMAND_NAMES	P	area	19	6642	6642	assign	1	2	L:2
+RUN_ROOT_ENV	P	area	19	6643	6643	assign	1	1	S:1
+FIXED_BIN_NAME	P	area	19	6644	6644	assign	1	0	
+FIXED_LAUNCHER_TEXT	P	area	19	6645	6748	assign	1	0	
+fixed_command_dir	P	area	19	6751	6753	def	1	1	L:1
+fixed_command_files	P	area	19	6756	6763	def	1	3	L:2,H:1
+ensure_fixed_command	P	area	19	6766	6795	def	1	1	S:1
+OLD_CLI_GLOBS	P	area	19	6801	6802	assign	1	0	
+_old_cli_entry	P	area	19	6805	6806	def	1	3	L:2,S:1
+path_line	P	area	19	6809	6817	def	1	1	S:1
+_seen_path	P	area	19	6820	6821	def	1	1	H:1
+hook_heartbeat	P	area	19	6824	6842	def	1	4	H:4
+_tilde	P	area	19	6845	6846	def	1	18	N:10,H:5,S:2,T:1
+_q	P	area	19	6849	6850	def	1	1	H:1
+_user	P	area	19	6853	6858	def	1	1	I:1
+_owner	P	area	19	6861	6866	def	1	0	
+_finding	P	area	19	6869	6870	def	1	0	
+finding_line	P	area	19	6873	6889	def	1	1	N:1
+_hooks_fired	P	area	19	6892	6903	def	1	1	N:1
+_settings_files	P	area	19	6906	6913	def	1	1	H:1
+_lstat	P	area	19	6916	6917	def	1	0	
+_file_findings	P	area	19	6920	6981	def	1	0	
+_json_findings	P	area	19	6984	6996	def	1	0	
+_plugin_enabled	P	area	19	6999	7010	def	1	2	H:1,N:1
+setup_findings	P	area	19	7013	7073	def	1	2	I:1,N:1
+_reach	P	area	19	7076	7085	def	1	0	
+auto_setup_check	P	area	19	7088	7104	def	1	2	H:1,A:1
+doctor_agent_line	P	area	19	7107	7158	def	1	1	N:1
+_listener_line	P	area	19	7161	7177	def	1	1	N:1
+CATALOG_URL	P	area	19	7182	7182	assign	1	0	
+UPDATE_CMD	P	area	19	7183	7183	assign	1	0	
+published_version	P	area	19	7186	7198	def	1	1	N:1
+installed_version	P	area	19	7201	7210	def	1	0	
+installed_entries	P	area	19	7230	7245	def	1	4	G:1,I:1,U:1,N:1
+_entry_applies	P	area	19	7248	7254	def	1	0	
+next_session_version	P	area	19	7257	7263	def	1	2	I:1,N:1
+scope_name	P	area	19	7266	7269	def	1	0	
+scope_blocked	P	area	19	7272	7294	def	1	1	G:1
+heal_scopes	P	area	19	7297	7320	def	1	2	G:2
+extra_copies	P	area	19	7323	7327	def	1	1	G:1
+_user_entry	P	area	19	7330	7331	def	1	1	G:1
+settings_file_of	P	area	19	7334	7339	def	1	0	
+remove_copies	P	area	19	7342	7392	def	1	2	G:2
+claude_home_dir	P	area	19	7395	7407	def	1	0	
+_user_settings	P	area	19	7410	7412	def	1	0	
+_is_user_settings	P	area	19	7415	7420	def	1	0	
+_user_enabled	P	area	19	7423	7429	def	1	0	
+COPIES_TOLD_FILE	P	area	19	7434	7434	assign	1	0	
+PROJECT_REMOVED_LINE	P	area	19	7435	7435	assign	1	0	
+note_removed	P	area	19	7438	7453	def	1	1	G:1
+removed_copies_line	P	area	19	7456	7466	def	1	2	H:1,I:1
+scopes_signature	P	area	19	7469	7475	def	1	1	G:1
+installed_entries_at	P	area	19	7478	7482	def	1	0	
+_scope_fix_cmd	P	area	19	7485	7488	def	1	0	
+_remove_fix_cmd	P	area	19	7491	7500	def	1	0	
+version_lines	P	area	19	7503	7606	def	1	1	N:1
+_session_moves_line	P	area	19	7609	7622	def	1	0	
+_doctor_when	P	area	19	7625	7630	def	1	0	
+version_report	P	area	19	7633	7649	def	1	0	
+CONNECTOR_SERVER_KEY	N	area	20	7661	7661	assign	1	0	
+NEEDS_AUTH_CACHE	N	area	20	7662	7662	assign	1	0	
+NEXT_SESSION_LINE	N	area	20	7663	7663	assign	1	4	S:4
+NEW_SESSION_LINE	N	area	20	7664	7664	assign	1	2	P:2
+_claude_dirs	N	area	20	7667	7669	def	1	0	
+clear_connector_auth_mark	N	area	20	7672	7704	def	1	4	H:2,L:1,S:1
+RECONNECT_AI	N	area	20	7716	7721	assign	1	1	H:1
+MARK_PROBLEM	N	area	20	7723	7723	assign	1	0	
+MARK_FIXED	N	area	20	7724	7725	assign	1	0	
+connector_mark_present	N	area	20	7728	7738	def	1	0	
+doctor_connector_lines	N	area	20	7741	7756	def	1	0	
+CONNECTOR_MARK_TTL	N	area	21	7772	7772	assign	1	0	
+HELPER_TIMEOUT	N	area	21	7773	7773	assign	1	0	
+SESSION_PROBE_BUDGET	N	area	21	7774	7774	assign	1	1	H:1
+DUPLICATE_REMOVE_TIMEOUT	N	area	21	7776	7776	assign	1	0	
+_url_sig	N	area	21	7779	7796	def	1	0	
+_DUP_KEEP_OUT	N	area	21	7799	7799	assign	1	0	
+_dup_readd_cfg	N	area	21	7802	7812	def	1	0	
+duplicate_connectors	N	area	21	7815	7845	def	1	0	
+_user_config_writable	N	area	21	7848	7860	def	1	0	
+_owner_name	N	area	21	7863	7868	def	1	0	
+_remove_cmd	N	area	21	7871	7872	def	1	0	
+DUP_REMOVED_PATH	N	area	21	7875	7875	assign	1	0	
+DUP_BACKUP_DIR	N	area	21	7876	7876	assign	1	0	
+_dup_own_mark	N	area	21	7879	7886	def	1	0	
+_probe_works	N	area	21	7889	7890	def	1	0	
+_probe_why	N	area	21	7893	7907	def	1	0	
+_dup_backup	N	area	21	7910	7928	def	1	0	
+_dup_readd	N	area	21	7931	7934	def	1	0	
+_dup_record	N	area	21	7937	7951	def	1	0	
+dup_removed_lines	N	area	21	7954	7966	def	1	0	
+remove_duplicate_connectors	N	area	21	7969	8028	def	1	1	H:1
+_dup_names	N	area	21	8031	8032	def	1	0	
+duplicate_ai_line	N	area	21	8035	8054	def	1	1	H:1
+connector_mark_info	N	area	21	8057	8078	def	1	2	H:1,I:1
+mark_fresh	N	area	21	8081	8083	def	1	2	H:1,I:1
+_helper_env	N	area	21	8086	8091	def	1	0	
+probe_connector	N	area	21	8094	8171	def	1	1	H:1
+_placeholder_why	N	area	21	8174	8193	def	1	0	
+doctor_probe_lines	N	area	21	8196	8268	def	1	0	
+_session_plugin_path	N	area	21	8271	8272	def	1	0	
+record_session_plugin	N	area	21	8275	8288	def	1	1	H:1
+_in_use_version	N	area	21	8291	8302	def	1	0	
+session_loaded_version	N	area	21	8305	8319	def	1	0	
+new_session_line	N	area	21	8322	8344	def	1	1	H:1
+NEW_SESSION_MARK_DAYS	N	area	21	8347	8347	assign	1	0	
+prune_new_session_marks	N	area	21	8350	8364	def	1	0	
+cmd_doctor	N	area	21	8367	8473	def	1	1	T:1
+SETUP_STATE_V	I	area	22	8484	8484	assign	1	0	
+SETUP_STAGES	I	area	22	8485	8485	assign	1	0	
+SETUP_CODES	I	area	22	8486	8513	assign	1	0	
+SETUP_FINDING_CODES	I	area	22	8515	8517	assign	1	0	
+SETUP_EVENT_TTL	I	area	22	8518	8518	assign	1	0	
+_SETUP_WORD	I	area	22	8519	8519	assign	1	0	
+_SETUP_VER	I	area	22	8520	8520	assign	1	0	
+_setup_path	I	area	22	8523	8524	def	1	0	
+_setup_events_path	I	area	22	8527	8528	def	1	0	
+setup_event	I	area	22	8531	8545	def	1	2	H:1,A:1
+setup_event_clear	I	area	22	8548	8556	def	1	1	A:1
+_setup_events	I	area	22	8559	8571	def	1	0	
+_cc_version	I	area	22	8574	8586	def	1	0	
+_os_word	I	area	22	8589	8591	def	1	0	
+_setup_word	I	area	22	8594	8596	def	1	0	
+setup_state	I	area	22	8599	8678	def	1	0	
+_setup_same	I	area	22	8681	8683	def	1	0	
+setup_state_save	I	area	22	8686	8694	def	1	0	
+setup_for_status	I	area	22	8697	8709	def	1	1	T:1
+setup_state_kick	I	area	22	8712	8728	def	1	2	H:1,N:1
+setup_doctor_line	I	area	22	8731	8737	def	1	1	N:1
+OUTBOX_EVERY	H	area	23	8752	8752	assign	1	0	
+OUTBOX_SAVED	H	area	23	8753	8753	assign	1	0	
+READ_UNREACHABLE	H	area	23	8754	8754	assign	1	0	
+API_READ_HINT	H	area	23	8755	8756	assign	1	0	
+UNREACHABLE_STATUSES	H	area	23	8757	8757	assign	1	0	
+OUTBOX_NEVER	H	area	23	8760	8761	assign	1	0	
+OUTBOX_PROOF_FIELDS	H	area	23	8764	8766	assign	1	0	
+OUTBOX_KEYED	H	area	23	8768	8768	assign	1	0	
+OUTBOX_HANDOFF	H	area	23	8769	8769	assign	1	0	
+_outbox_slug	H	area	23	8772	8773	def	1	0	
+outbox_dir	H	area	23	8776	8777	def	1	0	
+_outbox_lock_path	H	area	23	8780	8781	def	1	0	
+_outbox_refused_path	H	area	23	8784	8785	def	1	0	
+_bare_path	H	area	23	8788	8789	def	1	0	
+outbox_keeps	H	area	23	8792	8797	def	1	0	
+replay_safe	H	area	23	8800	8812	def	1	0	
+unreachable	H	area	23	8815	8824	def	1	2	N:2
+_OutboxLock	H	area	23	8827	8846	class	1	1	N:1
+outbox_entries	H	area	23	8849	8855	def	1	3	A:2,N:1
+outbox_put	H	area	23	8858	8879	def	1	3	N:3
+_outbox_refused	H	area	23	8882	8892	def	1	0	
+outbox_take_refused	H	area	23	8895	8909	def	1	0	
+outbox_send	H	area	23	8912	8968	def	1	1	N:1
+outbox_waiting_line	H	area	23	8971	8974	def	1	0	
+outbox_kick	H	area	23	8977	8984	def	1	1	S:1
+cmd_outbox_send	H	area	23	8987	8992	def	1	1	T:1
+outbox_sender	H	area	23	8995	9010	def	1	0	
+start_outbox_sender	H	area	23	9013	9018	def	1	1	C:1
+outbox_call	H	area	23	9021	9059	def	1	0	
+API_USAGE	H	area	23	9062	9063	assign	1	0	
+api_body	H	area	23	9066	9082	def	1	0	
+cmd_api	H	area	23	9085	9120	def	1	1	T:1
+AGENT_TAB_SHARE_PATH	H	area	23	9123	9123	assign	1	0	
+SHARE_USAGE	H	area	23	9124	9124	assign	1	0	
+share_args	H	area	23	9127	9159	def	1	0	
+cmd_share	H	area	23	9162	9170	def	1	1	T:1
+SHARE_PHRASE_RE	H	area	23	9175	9175	assign	1	0	
+SHARE_TAB_RE	H	area	23	9176	9176	assign	1	0	
+SHARE_AGENT_RE	H	area	23	9177	9177	assign	1	0	
+SHARE_NOTE	H	area	23	9178	9178	assign	1	0	
+SHARE_MAIN_LINE	H	area	23	9179	9179	assign	1	0	
+share_phrase	H	area	23	9182	9198	def	1	0	
+_share_prompt_note	H	area	23	9201	9215	def	1	0	
+AGENT_REPEATS_PATH	H	area	23	9218	9218	assign	1	0	
+REPEAT_USAGE	H	area	23	9219	9220	assign	1	0	
+REPEAT_WORDS	H	area	23	9222	9222	assign	1	0	
+REPEAT_ACTIONS	H	area	23	9223	9225	assign	1	0	
+REPEAT_FUZZY	H	area	23	9227	9227	assign	1	0	
+repeat_word	H	area	23	9230	9238	def	1	0	
+repeat_action	H	area	23	9241	9251	def	1	0	
+repeat_target	H	area	23	9254	9261	def	1	0	
+repeat_args	H	area	23	9264	9287	def	1	0	
+cmd_repeat	H	area	23	9290	9318	def	1	2	T:2
+AGENT_TIMERS_PATH	H	area	23	9325	9325	assign	1	3	T:3
+TIMER_REPEATS	H	area	23	9326	9326	assign	1	0	
+TIMER_USAGE	H	area	23	9327	9328	assign	1	0	
+TIMER_HELP	H	area	23	9329	9339	assign	1	0	
+_TIMER_DELAY	H	area	23	9340	9340	assign	1	0	
+_TIMER_ZONED	H	area	23	9341	9341	assign	1	0	
+_TIMER_LOCAL	H	area	23	9342	9342	assign	1	0	
+_TIMER_ID	H	area	23	9343	9343	assign	1	0	
+local_zone_name	H	area	23	9346	9370	def	1	0	
+timer_set_body	H	area	23	9373	9437	def	1	0	
+_timer_flags	H	area	23	9440	9454	def	1	0	
+folder_workbook	H	area	23	9457	9480	def	1	0	
+timer_help	H	area	23	9483	9491	def	1	0	
+cmd_timer	H	area	23	9494	9517	def	1	2	T:2
+plain_call	H	area	23	9520	9544	def	1	0	
+path_ok	H	area	23	9547	9561	def	1	0	
+framed	H	area	23	9564	9573	def	1	0	
+cmd_off	H	area	23	9576	9588	def	1	1	T:1
+off_name_lines	H	area	23	9591	9604	def	1	1	G:1
+cmd_watch	H	area	23	9607	9624	def	1	1	T:1
+person_setup	H	area	23	9627	9647	def	1	0	
+_trade_watch_code	H	area	23	9650	9652	def	1	0	
+make_main_dir	H	area	23	9656	9680	def	1	0	
+RESERVED_NAMES	H	area	23	9683	9683	assign	1	0	
+PICK_WORDS	H	area	23	9686	9686	assign	1	2	I:2
+_PICK_LOOKALIKE	H	area	23	9688	9688	assign	1	0	
+pick_word_like	H	area	23	9691	9697	def	1	7	I:7
+PLAIN_NAME_RE	H	area	23	9702	9702	assign	1	0	
+plain_name	H	area	23	9705	9707	def	1	3	I:3
+ascii_text	H	area	23	9710	9712	def	1	1	I:1
+name_reserved	H	area	23	9715	9719	def	1	6	S:2,I:2,P:1,A:1
+reserved_word_in	H	area	23	9722	9729	def	1	0	
+without_reserved_words	H	area	23	9732	9738	def	1	0	
+RESERVED_NAME_LINE	H	area	23	9741	9742	assign	1	0	
+NOT_PLAIN_NAME_LINE	H	area	23	9743	9744	assign	1	0	
+NOT_ASCII_NAME_LINE	H	area	23	9745	9746	assign	1	0	
+_known_name	H	area	23	9749	9752	def	1	0	
+new_name_refused	H	area	23	9755	9762	def	1	2	I:2
+agent_name_refused	H	area	23	9765	9770	def	1	4	A:4
+plain_agent_name	H	area	23	9773	9780	def	1	8	I:5,S:2,P:1
+YOU_ARE_RE	H	area	23	9783	9784	assign	1	0	
+NOT_A_NAME	H	area	23	9785	9785	assign	1	0	
+claude_md_name	H	area	23	9788	9808	def	1	2	S:1,I:1
+_folder_name	H	area	23	9811	9814	def	1	4	I:2,A:2
+fallback_name	H	area	23	9817	9823	def	1	1	A:1
+_next_name	H	area	23	9826	9831	def	1	9	S:3,I:2,P:2,A:2
+_home_or_root	H	area	23	9834	9836	def	1	5	A:2,I:1,P:1,E:1
+auto_name	H	area	23	9839	9882	def	1	3	I:1,P:1,A:1
+APPROVAL_STEP	H	area	23	9885	9887	assign	1	0	
+approval_url	H	area	23	9890	9897	def	1	3	G:1,A:1,T:1
+NO_TOKEN_NOW	H	area	23	9900	9901	assign	1	0	
+LOGIN_STEP	H	area	23	9902	9904	assign	1	0	
+DATASTASH_HOST	H	area	23	9913	9913	assign	1	0	
+_DS_CMD	H	area	23	9915	9915	assign	1	0	
+MAIN_STEP_RE	H	area	23	9916	9918	assign	1	0	
+CLAUDE_USER_CONFIG	H	area	23	9919	9919	assign	1	8	N:8
+FILE_TOOLS	H	area	23	9920	9920	assign	1	0	
+_host_is_datastash	H	area	23	9923	9928	def	1	0	
+_mcp_configs	H	area	23	9931	9952	def	1	1	A:1
+_server_carries_datastash	H	area	23	9955	9962	def	1	1	A:1
+_touches_datastash_text	H	area	23	9965	9968	def	1	0	
+DDS_WORD_RE	H	area	23	9971	9971	assign	1	0	
+_strings	H	area	23	9974	9983	def	1	1	I:1
+main_code_answer_ok	H	area	23	9986	9998	def	1	0	
+is_main_code_input	H	area	23	10001	10010	def	1	0	
+is_main_code_call	H	area	23	10013	10025	def	1	0	
+tool_carries_datastash	H	area	23	10028	10062	def	1	0	
+TOKEN_DENY	H	area	23	10065	10067	assign	1	0	
+TOKEN_FILE_NAMES	H	area	23	10068	10068	assign	1	0	
+TOKEN_DENY_WORDS	H	area	23	10070	10070	assign	1	0	
+TOKEN_HELPER_RE	H	area	23	10071	10071	assign	1	0	
+FILE_TOOL_PATH_KEYS	H	area	23	10074	10074	assign	1	0	
+_file_tool_paths	H	area	23	10077	10086	def	1	0	
+token_tool_deny	H	area	23	10089	10107	def	1	0	
+PROOF_ARG	H	area	23	10117	10117	assign	1	0	
+NO_PROOF_TOOLS	H	area	23	10118	10118	assign	1	0	
+PROOF_DENY	H	area	23	10119	10120	assign	1	0	
+PROOF_FILE_RE	H	area	23	10121	10121	assign	1	0	
+read_proof	H	area	23	10125	10127	def	1	2	S:1,A:1
+_url_is_datastash_exact	H	area	23	10130	10138	def	1	0	
+_trusted_connector	H	area	23	10141	10148	def	1	4	I:2,N:2
+_proof_server	H	area	23	10151	10155	def	1	0	
+_own_proof	H	area	23	10158	10178	def	1	0	
+INBOX_SELF_TOOLS	H	area	23	10181	10181	assign	1	0	
+_own_register_proof	H	area	23	10184	10194	def	1	0	
+proof_binding	H	area	23	10197	10212	def	1	0	
+proof_file_deny	H	area	23	10215	10231	def	1	0	
+KEY_DENY	H	area	23	10243	10249	assign	1	0	
+KEY_ADVICE_NAMES	H	area	23	10251	10252	assign	1	0	
+KEY_PATH_REASONS	H	area	23	10253	10253	assign	1	0	
+KEY_ADVICE_SEARCH	H	area	23	10254	10254	assign	1	0	
+KEY_PROSE_TOOLS	H	area	23	10258	10261	assign	1	0	
+KEY_ADVICE_TEXT	H	area	23	10264	10265	assign	1	0	
+KEY_TEXT_ADVICE_TOOLS	H	area	23	10266	10266	assign	1	0	
+KEY_ADVICE_STAGE	H	area	23	10268	10269	assign	1	0	
+_key_text_free	H	area	23	10272	10274	def	1	0	
+KEY_LOG_OK_RE	H	area	23	10277	10277	assign	1	0	
+KEY_NAME_RE	H	area	23	10278	10279	assign	1	0	
+KEY_GLOB_CHARS	H	area	23	10280	10280	assign	1	0	
+KEY_RECURSE_RE	H	area	23	10281	10286	assign	1	0	
+KEY_HOME_RE	H	area	23	10287	10288	assign	1	0	
+KEYCHAIN_READ_RE	H	area	23	10289	10291	assign	1	0	
+KEY_FUNC_RE	H	area	23	10293	10295	assign	1	0	
+KEY_RUN_RE	H	area	23	10296	10297	assign	1	0	
+KEY_FOLDER_TEXT_RE	H	area	23	10299	10300	assign	1	0	
+KEY_ENGINE_DIR	H	area	23	10301	10301	assign	1	0	
+_key_dot_skip	H	area	23	10304	10312	def	1	0	
+KEY_MAX_WORDS	H	area	23	10313	10313	assign	1	0	
+KEY_MAX_GLOB	H	area	23	10314	10314	assign	1	0	
+_key_roots	H	area	23	10317	10335	def	1	0	
+_key_within	H	area	23	10338	10339	def	1	0	
+KEY_OWN_DIRS	H	area	23	10342	10342	assign	1	0	
+_key_class	H	area	23	10345	10365	def	1	0	
+_key_braces	H	area	23	10368	10378	def	1	0	
+_key_glob	H	area	23	10381	10403	def	1	0	
+_key_glob_class	H	area	23	10406	10420	def	1	0	
+_key_glob_class1	H	area	23	10423	10447	def	1	0	
+_key_norm	H	area	23	10450	10458	def	1	0	
+_key_words	H	area	23	10461	10466	def	1	0	
+_key_expand	H	area	23	10469	10470	def	1	0	
+_key_forms	H	area	23	10473	10493	def	1	0	
+_key_squash	H	area	23	10496	10501	def	1	0	
+_key_text_deny	H	area	23	10504	10557	def	1	0	
+KEY_PARENT_CMD_RE	H	area	23	10564	10566	assign	1	0	
+KEY_PARENT_FLAG_RE	H	area	23	10567	10571	assign	1	0	
+KEY_CMD_POS	H	area	23	10578	10578	assign	1	0	
+KEY_SHELL_C_RE	H	area	23	10579	10581	assign	1	0	
+KEY_ASSIGN_RE	H	area	23	10582	10583	assign	1	0	
+KEY_CD_RE	H	area	23	10584	10584	assign	1	0	
+KEY_DEFAULT_DOT	H	area	23	10585	10585	assign	1	0	
+_key_parent_folders	H	area	23	10588	10606	def	1	0	
+_key_assigned	H	area	23	10609	10617	def	1	0	
+_key_parent_search	H	area	23	10620	10669	def	1	0	
+_fleet_stage_roots	H	area	23	10672	10679	def	1	0	
+key_path_deny	H	area	23	10682	10742	def	1	0	
+cmd_agent_tool	H	area	23	10745	10941	def	1	1	T:1
+USE_REASONS	H	area	23	10944	10944	assign	1	0	
+APPROVAL_TOOL_RE	H	area	23	10950	10950	assign	1	0	
+APPROVAL_CODES	H	area	23	10951	10951	assign	1	0	
+OPEN_CONFIRM_FOR_AGENT	H	area	23	10952	10952	assign	1	0	
+LOGIN_APPROVE_OPENED	H	area	23	10953	10953	assign	1	0	
+LOGIN_APPROVE_LINK	H	area	23	10954	10954	assign	1	0	
+LOGIN_APPROVE_NONE	H	area	23	10956	10957	assign	1	0	
+login_approval_note	H	area	23	10960	11005	def	1	0	
+_agent_tool	H	area	23	11008	11032	def	1	0	
+JOINED_FRESH	H	area	23	11039	11039	assign	1	0	
+JOINED_LINE	H	area	23	11040	11040	assign	1	0	
+_blocked_prompt_path	H	area	23	11043	11044	def	1	0	
+_prompt_salt_path	H	area	23	11047	11048	def	1	0	
+_prompt_salt	H	area	23	11051	11076	def	1	0	
+_prompt_digest	H	area	23	11079	11081	def	1	0	
+note_blocked_prompt	H	area	23	11084	11098	def	1	0	
+typed_step_phrase	H	area	23	11101	11122	def	1	0	
+joined_prompt_line	H	area	23	11125	11140	def	1	0	
+_mark_refused	H	area	23	11143	11150	def	1	1	T:1
+cmd_prompt	H	area	23	11153	11193	def	1	1	T:1
+REFUSAL_HEADS	H	area	23	11198	11200	assign	1	0	
+is_refusal_line	H	area	23	11203	11206	def	1	0	
+not_error_head	H	area	23	11209	11223	def	1	0	
+_prompt_hook	H	area	23	11226	11402	def	1	0	
+cmd_main	H	area	23	11405	11446	def	1	1	T:1
+_main_gate	H	area	23	11449	11456	def	1	0	
+_main_on	H	area	23	11459	11480	def	1	0	
+_set_aside	H	area	23	11483	11489	def	1	0	
+INTERACTIVE_HOSTS	H	area	23	11492	11492	assign	1	0	
+interactive_run	H	area	23	11495	11502	def	1	1	T:1
+_open_browser	H	area	23	11505	11526	def	1	3	S:2,G:1
+_main_key_works	H	area	23	11529	11542	def	1	0	
+_pick_person_workbook	H	area	23	11545	11562	def	1	1	A:1
+_main_finish	H	area	23	11565	11585	def	1	0	
+_main_workbook	H	area	23	11588	11599	def	1	0	
+_person_call	H	area	23	11602	11620	def	1	0	
+_person_post	H	area	23	11623	11624	def	1	0	
+cmd_list	H	area	23	11627	11632	def	1	1	T:1
+cmd_read	H	area	23	11635	11639	def	1	1	T:1
+cmd_filter	H	area	23	11642	11664	def	1	2	T:2
+_stdin_text	H	area	23	11667	11671	def	1	0	
+cmd_reply	H	area	23	11674	11679	def	1	1	T:1
+cmd_send	H	area	23	11682	11695	def	1	1	T:1
+_device_name	S	area	24	11700	11709	def	1	6	E:4,H:1,T:1
+_device_os	S	area	24	11712	11720	def	1	0	
+LOGIN_POLL_MAX	S	area	24	11723	11723	assign	1	0	
+cmd_login	S	area	24	11726	11758	def	1	1	T:1
+_login_lock	S	area	24	11761	11788	class	1	1	F:1
+_pending_live	S	area	24	11791	11793	def	1	1	H:1
+_login_poll	S	area	24	11796	11815	def	1	0	
+POLL_FINAL_ERRORS	S	area	24	11818	11818	assign	1	0	
+_login_poll_loop	S	area	24	11821	11860	def	1	0	
+cmd_logout	S	area	24	11863	11874	def	1	1	T:1
+logout_lines	S	area	24	11877	11894	def	1	1	G:1
+CONNECTOR_URL	S	area	24	11902	11902	assign	1	3	N:3
+connector_helper_call	S	area	24	11905	11908	def	1	0	
+cmd_token	S	area	24	11911	11956	def	1	1	T:1
+STATUS_PATH	T	area	25	11971	11971	assign	1	1	S:1
+PERSON_STATUS_PATH	T	area	25	11972	11972	assign	1	0	
+STATUS_FRESH_SECONDS	T	area	25	11973	11973	assign	1	2	A:2
+STATUS_REFRESH_SECONDS	T	area	25	11974	11974	assign	1	4	L:4
+STATUS_IDLE_REFRESH_SECONDS	T	area	25	11978	11978	assign	1	2	L:1,A:1
+STATUS_POKE_PATH	T	area	25	11982	11982	assign	1	2	L:2
+STATUS_POKE_CHECK_SECONDS	T	area	25	11983	11983	assign	1	1	L:1
+STATUS_POKE_WAIT_SECONDS	T	area	25	11984	11984	assign	1	2	A:2
+STATUS_NOT_FOUND_PAUSE	T	area	25	11985	11985	assign	1	1	L:1
+STATUS_SEND_RETRIES	T	area	25	11986	11986	assign	1	0	
+STATUS_RESEND_EVERY	T	area	25	11987	11987	assign	1	1	L:1
+VIEW_MAX_AGE	T	area	25	11988	11988	assign	1	2	A:2
+VIEW_MAX_PROMPTS	T	area	25	11989	11989	assign	1	1	A:1
+TEXT_STALE	T	area	25	11990	11990	assign	1	0	
+SHOW_ITEMS_PER_AGENT	T	area	25	11991	11991	assign	1	0	
+SHOW_AGENTS	T	area	25	11992	11992	assign	1	0	
+SHOW_CHARS	T	area	25	11993	11993	assign	1	0	
+REMIND_EVERY	T	area	25	11994	11994	assign	1	1	L:1
+VERIFY_WAIT	T	area	25	11995	11995	assign	1	5	G:3,A:1,N:1
+TYPED_FRESH	T	area	25	11996	11996	assign	1	3	G:2,A:1
+STATUS_SHARED_SKIP	T	area	25	11997	11997	assign	1	1	L:1
+STATUS_HEAD	T	area	25	11998	11998	assign	1	0	
+STATUS_WORDS_LINE	T	area	25	11999	11999	assign	1	0	
+INSTALL_QUESTION	T	area	25	12000	12000	assign	1	0	
+INSTALL_ASKED_PATH	T	area	25	12001	12001	assign	1	2	A:2
+DO_LATER	T	area	25	12002	12003	assign	1	0	
+PERSON_ANSWER_PATH	T	area	25	12006	12006	assign	1	1	G:1
+TYPED_PROOF_LABEL	T	area	25	12007	12007	assign	1	2	G:2
+ANSWER_NOTE	T	area	25	12008	12010	assign	1	0	
+ANSWER_OPTIONS_LINE	T	area	25	12011	12011	assign	1	0	
+PERSON_DEFAULT_UNDO_PATH	T	area	25	12016	12016	assign	1	1	G:1
+TYPED_UNDO_DEFAULT_LABEL	T	area	25	12017	12017	assign	1	2	G:2
+TYPED_UNDO_DEFAULT_ANSWER	T	area	25	12018	12018	assign	1	2	G:2
+PERSON_DISMISS_PATH	T	area	25	12021	12021	assign	1	0	
+TYPED_DISMISS_LABEL	T	area	25	12022	12022	assign	1	1	G:1
+TYPED_DISMISS_ANSWER	T	area	25	12023	12023	assign	1	1	G:1
+TYPED_LABELS	T	area	25	12024	12024	assign	1	1	G:1
+CLEAR_NOTE	T	area	25	12025	12027	assign	1	0	
+CLEAR_SENT_LINE	T	area	25	12028	12028	assign	1	0	
+CLEAR_GONE_LINE	T	area	25	12029	12029	assign	1	0	
+CLEAR_NOT_YET_LINE	T	area	25	12030	12030	assign	1	0	
+CLEAR_HELD_LINE	T	area	25	12031	12031	assign	1	0	
+CLEAR_NO_ITEM_LINE	T	area	25	12032	12032	assign	1	0	
+PERSON_ASK_KINDS	T	area	25	12033	12033	assign	1	0	
+STUCK_KINDS	T	area	25	12034	12034	assign	1	0	
+UNDO_NOTE	T	area	25	12035	12037	assign	1	0	
+UNDO_ONLY_LINE	T	area	25	12038	12038	assign	1	0	
+UNDO_SENT_LINE	T	area	25	12039	12039	assign	1	1	G:1
+ANSWER_SENT_LINE	T	area	25	12040	12040	assign	1	1	G:1
+PERSON_OPTIONS_WORDS_LINE	T	area	25	12041	12042	assign	1	0	
+ANSWER_HELD_LINE	T	area	25	12043	12043	assign	1	1	G:1
+ANSWER_HELD_NOLINK	T	area	25	12044	12044	assign	1	1	G:1
+ANSWER_CHANGED_LINE	T	area	25	12045	12045	assign	1	1	G:1
+ANSWER_NO_LOGIN_LINE	T	area	25	12046	12046	assign	1	1	G:1
+ANSWER_UNREACHED_LINE	T	area	25	12047	12047	assign	1	1	G:1
+ANSWER_NO_KEY_LINE	T	area	25	12048	12048	assign	1	1	G:1
+TURN_ON_LINE	T	area	25	12049	12050	assign	1	0	
+_PLAIN	T	area	25	12051	12051	assign	1	0	
+STATUS_NOTE	T	area	25	12052	12052	assign	1	3	A:2,N:1
+STATUS_CONTEXT_KEYS	T	area	25	12053	12053	assign	1	0	
+CONSENT_PATH	T	area	25	12054	12054	assign	1	27	A:12,G:6,I:6,P:3
+DOOR_PATH	T	area	25	12055	12055	assign	1	0	
+STATUS_BIG	T	area	25	12056	12056	assign	1	0	
+INSTALL_HEAD	T	area	25	12057	12057	assign	1	0	
+INSTALL_TAIL	T	area	25	12058	12063	assign	1	0	
+KEEP_PHRASE	T	area	25	12065	12065	assign	1	1	H:1
+KEEP_PHRASE_DDS	T	area	25	12066	12066	assign	1	0	
+TEST_CMD_RE	T	area	25	12067	12069	assign	1	1	L:1
+_CUT	T	area	25	12072	12072	assign	1	0	
+_clean	T	area	25	12075	12083	def	1	58	A:21,N:12,G:9,P:9,S:3,I:2,H:1,Q:1
+_when	T	area	25	12086	12099	def	1	8	G:5,I:1,A:1,Q:1
+_version	T	area	25	12102	12108	def	1	0	
+ask_id	T	area	25	12111	12113	def	1	0	
+ANSWER_ID_RE	T	area	25	12116	12116	assign	1	1	Q:1
+_norm_answer	T	area	25	12119	12137	def	1	0	
+PLAIN_ASK_FIELDS	T	area	25	12144	12144	assign	1	0	
+SERVER_ASK_FIELDS	T	area	25	12145	12145	assign	1	0	
+_single	T	area	25	12148	12149	def	1	0	
+_plain_option	T	area	25	12152	12153	def	1	0	
+_plain_ask	T	area	25	12156	12168	def	1	0	
+_norm_ask	T	area	25	12171	12203	def	1	0	
+CARD_STEPS	T	area	25	12206	12206	assign	1	0	
+CARD_STEP_WORDS	T	area	25	12207	12208	assign	1	0	
+_norm_card	T	area	25	12211	12220	def	1	0	
+_norm_running	T	area	25	12223	12228	def	1	0	
+_norm_health	T	area	25	12231	12239	def	1	0	
+_norm_done	T	area	25	12242	12247	def	1	0	
+_norm_waiting	T	area	25	12250	12255	def	1	0	
+_list	T	area	25	12258	12259	def	1	0	
+norm_status_row	T	area	25	12262	12284	def	1	0	
+_row_key	T	area	25	12287	12288	def	1	0	
+_status_rows	T	area	25	12291	12296	def	1	0	
+_wb_tag	T	area	25	12299	12300	def	1	3	I:2,N:1
+status_cache_path	T	area	25	12303	12304	def	1	1	I:1
+_read_private_big	T	area	25	12307	12324	def	1	2	A:2
+read_status_cache	T	area	25	12327	12336	def	1	6	A:4,L:1,I:1
+_merge_rows	T	area	25	12339	12350	def	1	0	
+_KEEP_MORNING	T	area	25	12353	12353	assign	1	0	
+save_status_cache	T	area	25	12356	12389	def	1	0	
+note_refresh_failed	T	area	25	12392	12401	def	1	0	
+put_own_row	T	area	25	12404	12419	def	1	0	
+door_missing	T	area	26	12424	12426	def	1	3	A:2,L:1
+note_door	T	area	26	12429	12438	def	1	0	
+_status_cred	T	area	26	12441	12446	def	1	1	N:1
+_folder_status_sess	T	area	26	12449	12455	def	1	2	A:1,N:1
+STATUS_MAX_PAGES	T	area	26	12458	12458	assign	1	0	
+_utc_offset_minutes	T	area	26	12461	12466	def	1	0	
+_status_page	T	area	26	12469	12484	def	1	1	S:1
+fetch_status	T	area	26	12487	12539	def	1	2	L:1,A:1
+read_consent	A	area	27	12544	12550	def	1	0	
+off_folders	A	area	27	12553	12561	def	1	2	N:1,T:1
+is_off	A	area	27	12564	12572	def	1	23	C:5,S:4,P:4,T:4,N:2,M:2,H:1,E:1
+keep_state	A	area	27	12575	12581	def	1	6	S:2,T:2,L:1,I:1
+KEPT_KEYS	A	area	27	12584	12584	assign	1	0	
+RETIRED_CONSENT_KEYS	A	area	27	12587	12587	assign	1	0	
+RETIRED_FILES	A	area	27	12588	12589	assign	1	0	
+drop_retired_state	A	area	27	12592	12600	def	1	1	H:1
+record_keep_all	A	area	27	12603	12615	def	1	4	S:2,G:1,T:1
+consent_for	A	area	27	12618	12629	def	1	6	T:4,L:1,I:1
+record_consent	A	area	27	12632	12644	def	1	0	
+record_left_off	A	area	27	12647	12659	def	1	0	
+record_back_on	A	area	27	12662	12673	def	1	1	G:1
+OFF_SWITCH_TIMEOUT	A	area	28	12683	12683	assign	1	0	
+OFF_OK	A	area	28	12684	12684	assign	1	0	
+OFF_SWITCHED	A	area	28	12685	12685	assign	1	1	H:1
+OFF_REFUSED	A	area	28	12686	12686	assign	1	1	H:1
+OFF_WAITING	A	area	28	12687	12687	assign	1	0	
+OFF_BACK	A	area	28	12688	12688	assign	1	0	
+OFF_CHECK_LINE	A	area	28	12689	12691	assign	1	1	H:1
+OFF_DENY	A	area	28	12692	12693	assign	1	1	H:1
+OFF_REFUSAL	A	area	28	12694	12695	assign	1	0	
+INSTALL_UPDATED_PATH	A	area	28	12696	12696	assign	1	0	
+off_here	A	area	28	12699	12703	def	1	18	H:5,E:4,T:3,N:2,G:1,I:1,P:1,Q:1
+off_connector_deny	A	area	28	12706	12727	def	1	1	H:1
+switch_off_on_datastash	A	area	28	12730	12740	def	1	1	H:1
+park_agent	A	area	28	12743	12759	def	1	1	H:1
+turn_off	A	area	28	12762	12780	def	1	2	H:1,G:1
+_name_hit	A	area	28	12783	12784	def	1	3	T:3
+_off_matches	A	area	28	12787	12791	def	1	1	T:1
+_known_match	A	area	28	12794	12803	def	1	1	T:1
+_here_root	A	area	28	12806	12815	def	1	1	T:1
+PRIVATE_PATH	A	area	29	12827	12827	assign	1	1	S:1
+PLUGIN_SERVER	A	area	29	12828	12828	assign	1	0	
+PRIVATE_COMING	A	area	29	12829	12829	assign	1	0	
+PRIVATE_LINK	A	area	29	12830	12830	assign	1	0	
+PRIVATE_ALREADY	A	area	29	12831	12832	assign	1	0	
+PRIVATE_STATUS	A	area	29	12833	12834	assign	1	1	T:1
+PRIVATE_FEED	A	area	29	12835	12835	assign	1	2	N:2
+PRIVATE_DENY	A	area	29	12836	12839	assign	1	1	H:1
+PRIVATE_REFUSAL	A	area	29	12840	12841	assign	1	0	
+_private_rec	A	area	29	12844	12850	def	1	0	
+note_private	A	area	29	12853	12878	def	1	2	H:1,I:1
+private_field_seen	A	area	29	12881	12883	def	1	0	
+agent_private	A	area	29	12886	12896	def	1	9	S:6,N:2,T:1
+shares_from	A	area	29	12899	12901	def	1	6	H:2,Q:2,L:1,T:1
+is_private	A	area	29	12904	12920	def	1	6	S:6
+private_here	A	area	29	12923	12927	def	1	7	N:2,H:1,I:1,P:1,T:1,E:1
+_helper_mark_path	A	area	29	12930	12931	def	1	0	
+private_helper_header	A	area	29	12934	12959	def	1	1	S:1
+_helper_served	A	area	29	12962	12972	def	1	0	
+private_link_refusal	A	area	29	12975	12989	def	1	0	
+private_answer	A	area	29	12992	13000	def	1	1	T:1
+install_window	A	area	29	13003	13006	def	1	1	T:1
+install_update_lines	A	area	29	13009	13030	def	1	4	G:3,T:1
+_CLEAN_DS	L	area	30	13036	13036	assign	1	0	
+_CLEAN_DS_PREFIX	L	area	30	13037	13037	assign	1	0	
+_CLEAN_BARE	L	area	30	13038	13038	assign	1	0	
+_CLEAN_WORD	L	area	30	13040	13040	assign	1	0	
+_CLEAN_PIECE	L	area	30	13041	13041	assign	1	0	
+_clean_words	L	area	30	13044	13059	def	1	0	
+_CLEAN_AGENT_NAME	L	area	30	13062	13062	assign	1	0	
+_clean_ds_words	L	area	30	13065	13091	def	1	0	
+_ds_own_files	L	area	30	13094	13098	def	1	0	
+_ds_session_path	L	area	30	13101	13113	def	1	0	
+_ds_which	L	area	30	13116	13131	def	1	0	
+ds_path_relative	L	area	30	13134	13140	def	1	0	
+_ds_inside	L	area	30	13143	13154	def	1	0	
+_ds_python_ok	L	area	30	13157	13161	def	1	0	
+_ds_head	L	area	30	13164	13172	def	1	0	
+ds_program_own	L	area	30	13175	13217	def	1	0	
+_CLEAN_DS_FEED	L	area	30	13223	13223	assign	1	0	
+_CLEAN_DS_HEREDOC	L	area	30	13224	13225	assign	1	0	
+_clean_mask_literals	L	area	30	13228	13250	def	1	0	
+CLEAN_DS_MAIN_OK	L	area	30	13258	13264	assign	1	0	
+CLEAN_DS_NOT_ARGS	L	area	30	13265	13266	assign	1	0	
+clean_ds_main_ok	L	area	30	13269	13279	def	1	0	
+own_status_set_call	L	area	30	13282	13310	def	1	1	H:1
+_clean_ds_command_words	L	area	30	13313	13327	def	1	0	
+clean_ds_command_ok	L	area	30	13330	13360	def	1	0	
+CLEAN_CHECKING	G	area	31	13366	13366	assign	1	0	
+CLEAN_LATE_WAIT	G	area	31	13367	13367	assign	1	0	
+CLEAN_STOP_WAIT	G	area	31	13368	13368	assign	1	0	
+typed_setting_verify	G	area	31	13371	13422	def	1	0	
+clean_check_wait	G	area	31	13425	13445	def	1	1	L:1
+STANDING_NOTE	G	area	31	13449	13449	assign	1	0	
+STANDING_YES_RULE	G	area	32	13450	13453	assign	1	0	
+STANDING_OFF_RULE	G	area	32	13454	13454	assign	1	0	
+STANDING_PHRASES	G	area	32	13455	13458	assign	1	0	
+standing_yes	G	area	32	13461	13464	def	1	0	
+set_standing_yes	G	area	32	13467	13473	def	1	0	
+standing_rule	G	area	32	13476	13480	def	1	2	H:2
+standing_phrase	G	area	32	13483	13490	def	1	1	H:1
+standing_prompt_context	G	area	32	13493	13516	def	1	1	H:1
+TIMERS_SERVER_CONTRACT	T	area	33	13526	13529	assign	1	0	
+TIMERS_NOTE	T	area	33	13530	13530	assign	1	0	
+TIMERS_ON_RULE	T	area	33	13531	13532	assign	1	0	
+TIMERS_OFF_RULE	T	area	33	13533	13534	assign	1	0	
+TIMERS_ON_LINE	T	area	33	13535	13536	assign	1	0	
+TIMERS_OFF_LINE	T	area	33	13537	13538	assign	1	1	G:1
+TIMERS_PHRASES	T	area	33	13539	13542	assign	1	0	
+timers_choice	T	area	33	13545	13549	def	1	1	S:1
+set_timers	T	area	33	13552	13559	def	1	4	G:2,S:2
+server_takes_timers	T	area	33	13562	13564	def	1	0	
+timers_server_said	T	area	33	13567	13574	def	1	1	N:1
+timers_rule	T	area	33	13577	13583	def	1	1	H:1
+timers_phrase	T	area	33	13586	13593	def	1	2	H:1,G:1
+timers_prompt_context	T	area	33	13596	13619	def	1	1	H:1
+linked_folder	T	area	33	13622	13630	def	1	5	A:2,H:1,L:1,I:1
+_project_name	T	area	33	13633	13634	def	1	7	A:5,C:1,H:1
+_copy_fresh	L	area	34	13639	13643	def	1	0	
+_poke_mtime	L	area	34	13646	13650	def	1	0	
+status_poke	L	area	34	13653	13659	def	1	1	A:1
+_refresh_wait	L	area	34	13662	13674	def	1	0	
+status_refresher	L	area	34	13677	13728	def	1	0	
+_sent_path	L	area	34	13731	13732	def	1	2	S:1,T:1
+resend_unsent	L	area	34	13735	13749	def	1	2	S:2
+start_status_refresher	L	area	34	13752	13759	def	1	2	C:1,H:1
+_ago	T	area	35	13764	13774	def	1	3	A:3
+_dim	T	area	35	13777	13784	def	1	0	
+_b	T	area	35	13787	13788	def	1	0	
+_sentence	T	area	35	13791	13793	def	1	1	R:1
+_stale	T	area	35	13796	13797	def	1	0	
+context_line	T	area	35	13800	13816	def	1	0	
+card_line	T	area	35	13819	13829	def	1	0	
+extra_lines	T	area	35	13832	13853	def	1	0	
+_active	T	area	35	13856	13857	def	1	0	
+ask_line	T	area	35	13860	13868	def	1	0	
+_doing	T	area	35	13871	13876	def	1	0	
+_CUT_OFF	T	area	35	13882	13882	assign	1	0	
+cut_off_labels	T	area	35	13885	13898	def	1	0	
+NO_PROJECT_WORDS	T	area	35	13901	13901	assign	1	0	
+_known_project	T	area	35	13904	13917	def	1	0	
+_tidy_group	T	area	35	13920	13937	def	1	0	
+_shown_project	T	area	35	13940	13941	def	1	0	
+_groups	T	area	35	13944	13958	def	1	0	
+_Screen	T	area	35	13961	13971	class	1	0	
+_VIEWER	T	area	35	13974	13974	assign	1	0	
+own_answer_line	T	area	35	13977	13987	def	1	0	
+_agent_block	T	area	35	13990	14043	def	1	0	
+status_list	T	area	35	14046	14062	def	1	0	
+_status_list	T	area	35	14065	14103	def	1	0	
+_view_path	A	area	36	14108	14109	def	1	1	H:1
+_prompts_path	A	area	36	14112	14113	def	1	1	H:1
+prompt_count	A	area	36	14116	14118	def	1	2	T:2
+count_prompt	A	area	36	14121	14129	def	1	1	H:1
+save_view	A	area	36	14132	14142	def	1	3	T:3
+read_view	A	area	36	14145	14156	def	1	4	T:4
+_sid_of	A	area	36	14159	14163	def	1	2	T:2
+_status_where	A	area	36	14166	14186	def	1	2	T:2
+_newest_copy_wb	A	area	36	14189	14205	def	1	1	T:1
+load_status	A	area	36	14208	14242	def	1	2	T:2
+_poked_copy	A	area	36	14245	14265	def	1	0	
+_framed_block	A	area	36	14268	14272	def	1	5	T:4,N:1
+_freshness	A	area	36	14275	14282	def	1	4	T:4
+CAUSE_WORDS	T	area	37	14288	14300	assign	1	0	
+_one_line_name	T	area	37	14303	14304	def	1	0	
+norm_listening	T	area	37	14307	14329	def	1	0	
+_option_ok	T	area	38	14334	14336	def	1	0	
+_person_ask	T	area	38	14339	14346	def	1	0	
+norm_person_asks	T	area	38	14349	14380	def	1	0	
+_person_asks_of	T	area	38	14383	14400	def	1	1	I:1
+person_ask_line	T	area	38	14403	14410	def	1	0	
+_label	T	area	38	14413	14414	def	1	0	
+_listening_of	T	area	38	14417	14419	def	1	0	
+listening_lines	T	area	38	14422	14436	def	1	1	I:1
+not_listening_morning	T	area	38	14439	14441	def	1	0	
+MORNING_PATH	T	area	39	14446	14446	assign	1	0	
+_day_ok	T	area	39	14453	14454	def	1	0	
+_morning_ok	T	area	39	14457	14459	def	1	0	
+take_morning	T	area	39	14462	14483	def	1	0	
+MORNING_ESTIMATE_RE	T	area	39	14487	14487	assign	1	0	
+render_status_all	T	area	39	14490	14550	def	1	0	
+_page_path	T	area	39	14553	14554	def	1	0	
+_read_page	T	area	39	14557	14568	def	1	0	
+_save_page	T	area	39	14571	14582	def	1	0	
+_detail_lines	T	area	39	14585	14609	def	1	0	
+render_status_details	T	area	39	14612	14660	def	1	1	A:1
+GIT_SUBCOMMANDS	T	area	40	14668	14668	assign	1	0	
+GIT_BLANKS	T	area	40	14669	14671	assign	1	0	
+GIT_LOG_FLAGS	T	area	40	14675	14675	assign	1	0	
+git_argv	T	area	40	14678	14692	def	1	2	A:1,N:1
+_git	T	area	40	14695	14701	def	1	5	A:3,C:1,N:1
+git_context	T	area	40	14704	14709	def	1	0	
+build_status	T	area	40	14712	14732	def	1	0	
+status_body	T	area	40	14735	14746	def	1	0	
+_written_path	T	area	40	14749	14750	def	1	3	L:2,I:1
+_outbox_path	T	area	40	14753	14754	def	1	4	S:3,L:1
+_snap_path	T	area	40	14757	14758	def	1	1	L:1
+spawn_detached	T	area	40	14761	14765	def	1	17	E:4,P:3,I:2,H:1,G:1,L:1,S:1,A:1,N:1,Q:1,M:1
+save_own_status	T	area	40	14768	14809	def	1	1	I:1
+cmd_status_set	T	area	40	14812	14854	def	1	0	
+_status_set_as	T	area	40	14857	14875	def	1	0	
+cmd_status_send	T	area	40	14878	14923	def	1	0	
+_turn_path	L	area	41	14928	14929	def	1	7	T:5,I:1,A:1
+_mtime	L	area	41	14932	14936	def	1	4	T:4
+turn_started	L	area	41	14939	14947	def	1	1	H:1
+WORK_TOOLS	L	area	41	14950	14950	assign	1	0	
+WORK_CMD_RE	L	area	41	14951	14951	assign	1	0	
+turn_used_tool	L	area	41	14954	14983	def	1	1	H:1
+STATUS_REMINDER	L	area	41	14986	14989	assign	1	0	
+STATUS_REMIND_FRESH	L	area	41	14990	14990	assign	1	0	
+status_remind_due	L	area	41	14993	14998	def	1	0	
+take_status_remind	L	area	41	15001	15015	def	1	2	H:2
+_last_assistant_text	L	area	41	15020	15028	def	1	0	
+material_change	L	area	41	15031	15046	def	1	0	
+cmd_status_check	L	area	41	15049	15059	def	1	1	T:1
+_status_check	L	area	41	15062	15099	def	1	0	
+_status_remind	L	area	41	15102	15143	def	1	0	
+_cc_project_folder	G	area	42	15148	15153	def	1	0	
+_new_folder_ok	G	area	42	15156	15163	def	1	0	
+_transcript_ok	G	area	42	15166	15189	def	1	7	I:2,N:2,H:1,L:1,A:1
+_typed_text	G	area	42	15192	15203	def	1	3	N:2,I:1
+DESKTOP_HOSTS	G	area	42	15210	15210	assign	1	1	I:1
+CC_PROC_NAMES	G	area	42	15219	15219	assign	1	0	
+HEADLESS_FLAGS	G	area	42	15220	15220	assign	1	0	
+DESKTOP_APP_CHAIN	G	area	42	15224	15224	assign	1	0	
+FLAG_RE	G	area	42	15225	15225	assign	1	0	
+_headless	G	area	42	15228	15232	def	1	1	T:1
+_proc_row	G	area	42	15235	15238	def	1	0	
+_proc_row_full	G	area	42	15241	15280	def	1	0	
+_parse_procargs2	G	area	42	15283	15303	def	1	0	
+_darwin_argv	G	area	42	15306	15325	def	1	0	
+process_chain	G	area	42	15328	15358	def	1	1	T:1
+desktop_host_proven	G	area	42	15361	15377	def	1	1	I:1
+_is_cc	G	area	42	15380	15382	def	1	1	T:1
+terminal_host_proven	G	area	42	15385	15398	def	1	0	
+STREAM_FLAGS	G	area	43	15417	15417	assign	1	0	
+PERSON_HOST_ENTRYPOINTS	G	area	43	15418	15418	assign	1	0	
+DESKTOP_CC_RE	G	area	43	15425	15426	assign	1	0	
+DESKTOP_CHAIN_SHAPE	G	area	43	15427	15427	assign	1	0	
+MAC_HOST_BUNDLES	G	area	43	15428	15428	assign	1	0	
+LINUX_HOST_NAMES	G	area	43	15429	15429	assign	1	0	
+STRICT_CC_NAMES	G	area	43	15430	15430	assign	1	0	
+HOST_NARROW_KINDS	G	area	43	15433	15433	assign	1	0	
+PERSON_ONLY_LINE	G	area	43	15434	15434	assign	1	4	H:1,S:1,N:1,E:1
+STARTED_LINE	G	area	43	15435	15437	assign	1	0	
+UNPROVEN_HOST_LINE	G	area	43	15438	15439	assign	1	0	
+HOST_LATER_LINE	G	area	43	15440	15441	assign	1	0	
+VSCODE_HOST_PROVEN	G	area	43	15445	15445	assign	1	0	
+VSCODE_LINE	G	area	43	15446	15447	assign	1	0	
+_cdll	G	area	43	15450	15452	def	1	0	
+_libc_name	G	area	43	15455	15457	def	1	0	
+_pidpath_libs	G	area	43	15460	15463	def	1	0	
+_darwin_exe_via	G	area	43	15466	15478	def	1	0	
+_darwin_exe	G	area	43	15481	15484	def	1	0	
+_root_owned	G	area	43	15487	15499	def	1	0	
+_host_tag	G	area	43	15502	15529	def	1	0	
+_start_env	G	area	43	15532	15544	def	1	0	
+_strict_cc	G	area	43	15547	15551	def	1	0	
+_words	G	area	43	15554	15555	def	1	0	
+_is_start_arg	G	area	43	15558	15565	def	1	0	
+person_host	G	area	43	15568	15608	def	1	0	
+_unproven_route	G	area	43	15611	15614	def	1	0	
+person_gate	G	area	43	15617	15649	def	1	0	
+_GATE	G	area	43	15652	15652	assign	1	8	H:4,I:2,U:1,A:1
+gate_refused	G	area	43	15655	15664	def	1	5	I:2,H:1,U:1,A:1
+gate_line	G	area	43	15667	15675	def	1	4	I:2,U:1,A:1
+gate_block	G	area	43	15678	15684	def	1	4	H:4
+chain_line	G	area	43	15687	15695	def	1	1	N:1
+_path_pattern	G	area	43	15698	15708	def	1	0	
+_real_exe	G	area	43	15711	15718	def	1	0	
+host_proof_lines	G	area	43	15721	15757	def	1	0	
+cmd_host_proof	G	area	43	15760	15763	def	1	1	N:1
+_desktop_typed	G	area	43	15766	15770	def	1	0	
+_host_typed	G	area	43	15773	15778	def	1	0	
+_person_origin	G	area	43	15781	15788	def	1	1	I:1
+NOT_PERSON_LINE	G	area	43	15791	15792	assign	1	2	I:1,A:1
+_typed_used_path	G	area	43	15795	15796	def	1	5	I:2,A:2,H:1
+PROMPT_ID_RE	G	area	43	15799	15799	assign	1	0	
+_Shape	G	area	43	15802	15808	class	1	0	
+hook_shape	G	area	43	15811	15819	def	1	18	T:13,H:2,I:1,P:1,N:1
+_said_turns	G	area	43	15822	15837	def	1	0	
+_midturn_typed	G	area	43	15840	15852	def	1	0	
+NOT_TYPED_MARKS	G	area	43	15859	15860	assign	1	0	
+_marked_not_typed	G	area	43	15863	15866	def	1	1	A:1
+MIDTURN_HOSTS	G	area	43	15869	15869	assign	1	0	
+typed_id	G	area	43	15872	15877	def	1	1	A:1
+find_typed	G	area	43	15880	15921	def	1	1	A:1
+_pending_path	G	area	43	15924	15925	def	1	0	
+_outcome_path	G	area	43	15928	15929	def	1	2	H:1,A:1
+add_outcome	G	area	43	15932	15938	def	1	9	N:5,A:4
+drop_outcome	G	area	43	15941	15954	def	1	1	A:1
+take_step_outcomes	G	area	43	15957	15962	def	1	2	H:2
+take_outcomes	G	area	43	15965	15971	def	1	1	L:1
+start_check	G	area	43	15974	16001	def	1	33	T:16,I:5,A:4,H:2,U:2,F:2,P:1,N:1
+cmd_status_verify	G	area	43	16004	16009	def	1	1	T:1
+_status_verify	G	area	43	16012	16098	def	1	0	
+js_json	G	area	43	16101	16121	def	1	0	
+typed_proof	G	area	43	16124	16138	def	1	1	T:1
+_prompt_matches	G	area	43	16141	16151	def	1	0	
+send_typed_answer	G	area	43	16154	16204	def	1	0	
+install_answer	G	area	43	16207	16228	def	1	0	
+STATUS_ALL_RES	T	area	44	16233	16238	assign	1	0	
+STATUS_DETAILS_RE	T	area	44	16239	16240	assign	1	0	
+STATUS_MORE_OF_RE	T	area	44	16241	16241	assign	1	0	
+STATUS_MORE_ON_RE	T	area	44	16242	16242	assign	1	0	
+STATUS_BARE_RE	T	area	44	16243	16243	assign	1	0	
+STATUS_OF_RE	T	area	44	16244	16244	assign	1	0	
+DO_RE	T	area	44	16245	16245	assign	1	0	
+ANSWER_NO_RE	T	area	44	16246	16246	assign	1	0	
+ANSWER_TEXT_RE	T	area	44	16247	16247	assign	1	0	
+UNDO_RE	T	area	44	16248	16248	assign	1	0	
+CLEAR_RE	T	area	44	16249	16249	assign	1	0	
+LEAVE_OFF_RE	T	area	44	16250	16251	assign	1	0	
+HERE_OFF_RE	T	area	44	16252	16252	assign	1	1	G:1
+BACK_ON_RE	T	area	44	16253	16253	assign	1	0	
+ADD_RE	T	area	44	16254	16254	assign	1	0	
+KEEP_PRIVATE_RE	T	area	44	16255	16255	assign	1	0	
+_phrase	T	area	44	16256	16257	def	1	9	A:6,G:2,P:1
+DDS_LEAD_RE	T	area	44	16261	16261	assign	1	0	
+_strip_lead	T	area	44	16264	16269	def	1	2	G:1,I:1
+status_phrase	T	area	44	16272	16284	def	1	4	H:2,G:1,I:1
+_status_bare	T	area	44	16287	16316	def	1	0	
+answer_phrase	T	area	44	16319	16334	def	1	1	G:1
+clear_phrase	T	area	44	16337	16342	def	1	0	
+typed_clear_context	T	area	44	16345	16365	def	1	0	
+send_typed_clear	T	area	44	16368	16413	def	1	1	G:1
+undo_phrase	T	area	44	16416	16421	def	1	2	G:2
+_fold	T	area	44	16424	16426	def	1	8	C:3,U:3,G:2
+person_answer_context	T	area	44	16429	16466	def	1	0	
+typed_answer_context	T	area	44	16469	16503	def	1	0	
+_keep_norm	T	area	44	16506	16509	def	1	0	
+keep_phrase	T	area	44	16512	16517	def	1	2	H:2
+BACK_ON_NOTE	T	area	44	16520	16522	assign	1	0	
+ADD_NOTE	T	area	44	16523	16525	assign	1	0	
+KEEP_NOTE	T	area	44	16526	16527	assign	1	0	
+own_status_missing	T	area	44	16530	16548	def	1	1	A:1
+SEED_NOTE	T	area	44	16551	16554	assign	1	0	
+SEED_NOTE_COMPUTER	T	area	44	16555	16559	assign	1	0	
+seed_note	T	area	44	16562	16564	def	1	1	A:1
+_leave_folders	T	area	44	16567	16584	def	1	1	A:1
+status_prompt_context	T	area	44	16587	16695	def	1	1	H:1
+lazy_me	T	area	44	16698	16705	def	1	2	A:2
+cmd_status_all	T	area	44	16708	16712	def	1	1	A:1
+_jsonl_tail	A	area	45	16717	16734	def	1	7	I:3,G:1,L:1,N:1,E:1
+_texts	A	area	45	16737	16742	def	1	2	G:1,L:1
+_checks_pending	A	area	45	16745	16753	def	1	1	N:1
+cmd_keep	A	area	45	16756	16785	def	1	1	T:1
+LOOKUPS_PATH	N	area	46	16796	16796	assign	1	0	
+LOOKUP_OFFERS_PATH	N	area	46	16797	16797	assign	1	0	
+LOOKUP_OFFER_AFTER	N	area	46	16798	16798	assign	1	0	
+LOOKUP_STEPS_WAIT	N	area	46	16799	16799	assign	1	0	
+CHANGED_MAX_AGE	N	area	46	16800	16800	assign	1	0	
+MCP_PATH	N	area	46	16801	16801	assign	1	0	
+HOOK_PICKUP_PATH	N	area	46	16802	16802	assign	1	0	
+FEED_SERVICES	N	area	46	16803	16803	assign	1	0	
+LOOKUP_TOOLS	N	area	46	16804	16804	assign	1	0	
+LOOKUP_LABEL	N	area	46	16805	16805	assign	1	0	
+LOOKUP_TOPIC	N	area	46	16806	16807	assign	1	0	
+LOOKUP_CHANGE	N	area	46	16810	16812	assign	1	0	
+FEED_TAB	N	area	46	16813	16813	assign	1	0	
+_GH_LOOKUPS	N	area	46	16814	16814	assign	1	0	
+LOOKUP_SUBCOMMANDS	N	area	46	16817	16823	assign	1	0	
+_SEG_RE	N	area	46	16824	16824	assign	1	2	Q:1,E:1
+HOOK_ID_RE	N	area	46	16825	16825	assign	1	0	
+LOOKUP_DO_NOTE	N	area	46	16826	16830	assign	1	0	
+_GH_API_VALUE_SHORT	N	area	46	16833	16833	assign	1	0	
+gh_api_writes	N	area	46	16836	16865	def	1	0	
+lookup_shape	N	area	46	16868	16900	def	1	2	Q:1,E:1
+_today	N	area	46	16903	16904	def	2	2	T:2
+read_lookups	N	area	46	16907	16911	def	1	0	
+count_lookup	N	area	46	16914	16923	def	1	0	
+lookup_totals	N	area	46	16926	16938	def	1	0	
+read_offers	N	area	46	16941	16943	def	1	0	
+set_offer	N	area	46	16946	16953	def	1	0	
+_hook_secret_path	N	area	46	16956	16957	def	1	0	
+_lookup_code_path	N	area	46	16960	16961	def	1	0	
+_steps_path	N	area	46	16964	16965	def	1	0	
+lookup_offer_line	N	area	46	16968	16994	def	1	1	T:1
+lookup_hint	N	area	46	16997	17002	def	1	0	
+_hint_text	N	area	46	17005	17012	def	1	0	
+_lookup_folders_path	N	area	46	17015	17016	def	1	0	
+_note_lookup_folder	N	area	46	17019	17030	def	1	0	
+lookup_folder_agent	N	area	46	17033	17042	def	1	0	
+lookup_hook	N	area	46	17045	17070	def	1	1	H:1
+FIRST_NOTE	N	area	47	17081	17081	assign	1	0	
+FIRST_LINES	N	area	47	17082	17092	assign	1	0	
+FIRST_SHEET_RE	N	area	47	17093	17093	assign	1	0	
+FIRST_ASK_RE	N	area	47	17094	17094	assign	1	0	
+FIRST_TOPIC_RE	N	area	47	17095	17095	assign	1	0	
+FIRST_FILE_RE	N	area	47	17096	17096	assign	1	0	
+FIRST_LIST_FILE_RE	N	area	47	17097	17097	assign	1	0	
+FIRST_SCRIPT_RE	N	area	47	17098	17099	assign	1	0	
+FIRST_EDIT_TOOLS	N	area	47	17100	17100	assign	1	0	
+FIRST_USE_TOOLS	N	area	47	17101	17102	assign	1	0	
+FIRST_USE_REST_RE	N	area	47	17103	17103	assign	1	0	
+FIRST_DAYS	N	area	47	17104	17104	assign	1	0	
+first_topic	N	area	47	17107	17139	def	1	0	
+_first_failed	N	area	47	17142	17144	def	1	0	
+first_use	N	area	47	17147	17155	def	1	0	
+_first_counts_path	N	area	47	17158	17159	def	1	0	
+_first_counts	N	area	47	17162	17167	def	1	0	
+first_counts_line	N	area	47	17170	17173	def	1	1	T:1
+first_hook	N	area	47	17176	17216	def	1	2	H:2
+lookup_do	N	area	47	17219	17240	def	1	1	T:1
+mcp_tool	N	area	47	17243	17259	def	1	21	I:5,T:5,C:3,E:3,A:2,Q:2,S:1
+_github_repos	N	area	47	17262	17269	def	1	0	
+_lookup_failed	N	area	47	17272	17274	def	1	0	
+_pickup_secret	N	area	47	17277	17282	def	1	0	
+lookup_setup	N	area	47	17285	17370	def	1	1	G:1
+_changed_ok	N	area	47	17373	17375	def	1	3	T:3
+changed_lines	N	area	47	17378	17385	def	1	1	T:1
+cmd_lookups	N	area	47	17388	17416	def	1	1	T:1
+WEEK_PATH	Q	area	48	17432	17432	assign	1	0	
+WEEK_ASK	Q	area	48	17433	17433	assign	1	0	
+WEEK_DAYS	Q	area	48	17434	17434	assign	1	0	
+WEEK_MIN_WAIT	Q	area	48	17435	17435	assign	1	0	
+WEEK_REPEAT_WINDOW	Q	area	48	17436	17436	assign	1	0	
+_week_now	Q	area	48	17439	17440	def	1	0	
+_week_ts	Q	area	48	17443	17453	def	1	4	E:4
+_week_text	Q	area	48	17456	17461	def	1	0	
+_week_hash	Q	area	48	17464	17466	def	1	0	
+_week_lookup_keys	Q	area	48	17469	17487	def	1	0	
+_week_overlap	Q	area	48	17490	17491	def	1	0	
+_week_files	Q	area	48	17494	17499	def	1	0	
+_week_file	Q	area	48	17502	17617	def	1	0	
+week_numbers	Q	area	48	17620	17655	def	1	0	
+_week_amount	Q	area	48	17658	17663	def	1	0	
+_week_count	Q	area	48	17666	17667	def	1	0	
+week_line	Q	area	48	17670	17683	def	1	0	
+cmd_week	Q	area	48	17686	17705	def	1	1	T:1
+ROWS_PATH	A	area	49	17719	17719	assign	1	5	T:2,E:2,I:1
+MAP_REFRESH_SECONDS	A	area	49	17720	17720	assign	1	0	
+MAP_MAX_FILE_BYTES	A	area	49	17721	17721	assign	1	0	
+MAP_MAX_TOTAL_BYTES	A	area	49	17722	17722	assign	1	0	
+MAP_MAX_FILES	A	area	49	17723	17723	assign	1	0	
+MAP_MAX_PER_FILE	A	area	49	17724	17724	assign	1	0	
+MAP_META_KEY	A	area	49	17725	17725	assign	1	0	
+MAP_KINDS	A	area	49	17726	17726	assign	1	0	
+MAP_FIELDS	A	area	49	17727	17727	assign	1	0	
+MAP_UPSERT_CHUNK	A	area	49	17728	17728	assign	1	0	
+MAP_DELETE_CHUNK	A	area	49	17729	17729	assign	1	0	
+MAP_PAGE	A	area	49	17730	17730	assign	1	0	
+MAP_MAX_LINE	A	area	49	17731	17731	assign	1	0	
+MAP_BATCH_BYTES	A	area	49	17732	17732	assign	1	0	
+MAP_BATCH_FILES	A	area	49	17733	17733	assign	1	0	
+MAP_BUILDING	A	area	49	17734	17735	assign	1	0	
+MAP_SKIP_DIRS	A	area	49	17736	17738	assign	1	0	
+MAP_SECRET_EXT	A	area	49	17739	17739	assign	1	0	
+MAP_SECRET_NAMES	A	area	49	17740	17740	assign	1	0	
+MAP_LOCK_FILES	A	area	49	17741	17742	assign	1	0	
+MAP_BINARY_EXT	A	area	49	17743	17748	assign	1	0	
+MAP_TEST_DIRS	A	area	49	17749	17749	assign	1	0	
+MAP_JS	A	area	49	17750	17750	assign	1	0	
+MAP_CLIENTS	A	area	49	17751	17753	assign	1	0	
+_MAP_DIRECTIVE	A	area	49	17754	17756	assign	1	0	
+_MAP_TOKEN	A	area	49	17757	17757	assign	1	0	
+_MAP_SENT	A	area	49	17758	17758	assign	1	0	
+_MAP_JS_EXPORT	A	area	49	17759	17760	assign	1	0	
+_MAP_CJS_EXPORT	A	area	49	17761	17761	assign	1	0	
+_MAP_PY_EXPORT	A	area	49	17762	17762	assign	1	0	
+_MAP_GO_EXPORT	A	area	49	17763	17763	assign	1	0	
+_MAP_RS_EXPORT	A	area	49	17764	17765	assign	1	0	
+_MAP_RB_EXPORT	A	area	49	17766	17766	assign	1	0	
+_MAP_OO_EXPORT	A	area	49	17767	17768	assign	1	0	
+_MAP_PHP_FUNC	A	area	49	17769	17769	assign	1	0	
+_MAP_JS_ROUTE	A	area	49	17770	17771	assign	1	0	
+_MAP_JS_ROUTE_OBJ	A	area	49	17772	17772	assign	1	0	
+_MAP_ROUTE_METHOD	A	area	49	17773	17773	assign	1	0	
+_MAP_ROUTE_URL	A	area	49	17774	17774	assign	1	0	
+_MAP_CONST_PATH	A	area	49	17775	17775	assign	1	0	
+_MAP_PY_ROUTE	A	area	49	17776	17776	assign	1	0	
+_MAP_PY_VERB	A	area	49	17777	17777	assign	1	0	
+_MAP_RB_ROUTE	A	area	49	17778	17778	assign	1	0	
+_MAP_RB_RES	A	area	49	17779	17779	assign	1	0	
+_MAP_RB_ROOT	A	area	49	17780	17780	assign	1	0	
+_MAP_NEXT_VERB	A	area	49	17781	17781	assign	1	0	
+_MAP_ENV	A	area	49	17782	17792	assign	1	0	
+_MAP_TOOL	A	area	49	17793	17795	assign	1	0	
+_MAP_TOOL_LIT	A	area	49	17796	17796	assign	1	0	
+_MAP_PY_TOOL	A	area	49	17797	17797	assign	1	0	
+map_skip	A	area	49	17800	17811	def	1	0	
+_map_is_test	A	area	49	17814	17817	def	1	0	
+_map_sentence	A	area	49	17820	17827	def	1	0	
+_map_comment_lines	A	area	49	17830	17874	def	1	0	
+_map_docstring	A	area	49	17877	17894	def	1	0	
+map_purpose	A	area	49	17897	17916	def	1	0	
+_map_doc_above	A	area	49	17919	17950	def	1	0	
+_map_next_route	A	area	49	17953	17964	def	1	0	
+_map_next_path	A	area	49	17967	17971	def	1	0	
+_map_migration_name	A	area	49	17974	17981	def	1	0	
+_map_file	A	area	49	17984	18126	def	1	0	
+_map_git	A	area	49	18129	18137	def	1	0	
+map_repo_name	A	area	49	18140	18143	def	1	0	
+map_build	A	area	49	18146	18193	def	1	0	
+_map_batches	A	area	49	18196	18206	def	1	0	
+map_key	A	area	49	18209	18210	def	1	0	
+map_row	A	area	49	18213	18214	def	1	0	
+_map_entry_of	A	area	49	18217	18229	def	1	0	
+_map_same	A	area	49	18232	18236	def	1	0	
+map_tab_name	A	area	49	18239	18240	def	1	0	
+map_local_path	A	area	49	18243	18245	def	1	1	I:1
+map_read_local	A	area	49	18248	18252	def	1	0	
+_map_save_local	A	area	49	18255	18257	def	1	0	
+_MapLock	A	area	49	18260	18284	class	1	0	
+map_root	A	area	49	18287	18289	def	1	0	
+map_read_tab	A	area	49	18292	18312	def	1	0	
+_map_tool	A	area	49	18315	18319	def	1	0	
+map_upload	A	area	49	18322	18338	def	1	0	
+_map_share_targets	A	area	49	18341	18353	def	1	0	
+_map_share	A	area	49	18356	18368	def	1	0	
+map_refresh	A	area	49	18371	18419	def	1	0	
+map_refresher	A	area	49	18422	18436	def	1	0	
+start_map_refresher	A	area	49	18439	18447	def	1	1	H:1
+_map_find_root	A	area	49	18450	18459	def	1	0	
+_map_head_fast	A	area	49	18462	18489	def	1	0	
+_map_for_here	A	area	49	18492	18504	def	1	0	
+cmd_map_refresh	A	area	49	18507	18517	def	1	1	T:1
+_MAP_STOP	A	area	49	18520	18521	assign	1	0	
+_MAP_KIND_RANK	A	area	49	18522	18522	assign	1	0	
+map_where	A	area	49	18525	18547	def	1	0	
+_map_line	A	area	49	18550	18552	def	1	0	
+_map_footer	A	area	49	18555	18560	def	1	0	
+cmd_where	A	area	49	18563	18583	def	1	1	T:1
+cmd_file	A	area	49	18586	18615	def	1	1	T:1
+FP_USAGE	N	area	50	18627	18628	assign	1	0	
+FP_CHUNK	N	area	50	18629	18629	assign	1	0	
+FP_REMOTE_RE	N	area	50	18630	18630	assign	1	0	
+_fp_git	N	area	50	18633	18642	def	1	3	E:3
+_fp_repo	N	area	50	18645	18653	def	1	1	E:1
+FP_OWN_SUBDIRS	N	area	50	18656	18656	assign	1	0	
+_fp_own_file	N	area	50	18659	18664	def	1	0	
+_fp_own_ids	N	area	50	18667	18691	def	1	0	
+_FpOwnFile	N	area	50	18694	18695	class	1	0	
+_fp_shown_path	N	area	50	18698	18704	def	1	0	
+_fp_sha256_stream	N	area	50	18707	18718	def	1	0	
+_fp_hash	N	area	50	18721	18745	def	1	0	
+_fp_expand	N	area	50	18748	18769	def	1	0	
+fingerprints	N	area	50	18772	18847	def	1	0	
+cmd_fingerprint	N	area	50	18850	18879	def	1	1	T:1
+RELEASE_REPO	P	area	51	18890	18890	assign	1	0	
+MARKETPLACE_NAME	P	area	51	18891	18891	assign	1	2	G:2
+PLUGIN_ID	P	area	51	18892	18892	assign	1	8	M:5,G:2,U:1
+SELF_UPDATE_EVERY	P	area	51	18893	18893	assign	1	1	G:1
+SELF_UPDATE_STALE	P	area	51	18894	18894	assign	1	2	G:2
+SELF_UPDATE_FILE	P	area	51	18895	18895	assign	1	3	G:2,T:1
+SELF_UPDATE_START_GAP	P	area	51	18899	18899	assign	1	3	G:3
+SELF_UPDATE_PIN_RETRY	P	area	51	18900	18900	assign	1	1	G:1
+SELF_UPDATE_TRIGGERS	P	area	51	18901	18901	assign	1	0	
+SELF_UPDATE_LOG	P	area	51	18904	18904	assign	1	0	
+SELF_UPDATE_LOG_MAX_BYTES	P	area	51	18905	18905	assign	1	0	
+SELF_UPDATE_LOG_KEEP	P	area	51	18906	18906	assign	1	0	
+VERSION_SEEN_FILE	P	area	51	18907	18907	assign	1	2	G:2
+UPDATED_LINE	P	area	51	18908	18908	assign	1	1	G:1
+RELEASE_TAG_RE	P	area	51	18909	18909	assign	1	0	
+CLAUDE_RUN_SECONDS	P	area	51	18910	18910	assign	1	0	
+newest_release	P	area	51	18913	18926	def	1	1	G:1
+catalog_pin	P	area	51	18929	18939	def	1	2	G:2
+installed_from_marketplace	P	area	51	18942	18946	def	1	2	G:1,M:1
+marketplace_catalog	P	area	51	18949	18957	def	1	2	G:2
+_ls_remote	P	area	51	18960	18973	def	1	1	G:1
+_run_claude	P	area	51	18976	18986	def	1	5	G:4,U:1
+SELF_UPDATE_NOTE	P	area	51	18992	18992	assign	1	0	
+SELF_UPDATE_PHRASES	P	area	51	18993	18996	assign	1	0	
+SELF_UPDATE_OFF_SAY	P	area	51	18997	18998	assign	1	1	G:1
+SELF_UPDATE_ON_SAY	P	area	51	18999	19000	assign	1	1	G:1
+self_update_on	P	area	51	19003	19007	def	1	1	G:1
+set_self_update	P	area	51	19010	19017	def	1	1	G:1
+self_update_phrase	P	area	51	19020	19025	def	1	3	H:2,G:1
+self_update_prompt_context	P	area	51	19028	19038	def	1	1	H:1
+SETTING_CHECK_AI	G	area	52	19043	19045	assign	1	0	
+SETTING_CALL_AI	G	area	52	19046	19048	assign	1	0	
+STANDING_OFF_SAY	G	area	52	19049	19049	assign	1	0	
+setting_check_ai	G	area	52	19052	19056	def	1	4	T:3,P:1
+_not_writable	G	area	52	19059	19060	def	1	0	
+_apply_standing_off	G	area	52	19063	19070	def	1	0	
+_apply_timers_off	G	area	52	19073	19081	def	1	0	
+_apply_self_update	G	area	52	19084	19092	def	1	0	
+_apply_chats_off	G	area	52	19095	19103	def	1	0	
+_apply_leave_off	G	area	52	19106	19118	def	1	0	
+CLI_OFF_RE	G	area	53	19125	19125	assign	1	0	
+TPC_OFF_RE	G	area	53	19126	19126	assign	1	0	
+LOGOUT_RE	G	area	53	19127	19127	assign	1	0	
+CLI_STEP_NOTE	G	area	53	19128	19128	assign	1	0	
+cli_step_phrase	G	area	53	19131	19143	def	1	2	H:2
+cli_step_prompt_context	G	area	53	19146	19160	def	1	1	H:1
+cli_person_here	G	area	53	19163	19179	def	1	3	H:1,S:1,E:1
+_apply_cli_off	G	area	53	19182	19188	def	1	0	
+_apply_tpc_off	G	area	53	19191	19196	def	1	0	
+_apply_logout	G	area	53	19199	19202	def	1	0	
+PERSON_SETTING_KINDS	G	area	53	19205	19208	assign	1	0	
+TYPED_WAIT_KINDS	G	area	53	19209	19209	assign	1	0	
+TIGHTEN_NOW_KINDS	G	area	53	19219	19220	assign	1	0	
+TIGHTEN_GRANTS	G	area	53	19221	19221	assign	1	0	
+TIGHTEN_UNDONE_LINE	G	area	53	19222	19223	assign	1	0	
+TIGHTEN_AI	G	area	53	19224	19225	assign	1	0	
+_tighten_path	G	area	53	19228	19229	def	1	0	
+_consent_part	G	area	53	19232	19234	def	1	0	
+tighten_now	G	area	53	19237	19261	def	1	2	T:2
+tighten_undo	G	area	53	19264	19286	def	1	0	
+tighten_reply	G	area	53	19289	19295	def	1	2	T:2
+_self_update_finished_at	G	area	53	19298	19304	def	1	1	P:1
+self_update_wait	G	area	53	19307	19326	def	1	3	P:3
+self_update	G	area	53	19329	19421	def	1	2	P:2
+updated_line	G	area	53	19424	19438	def	1	1	H:1
+SWITCH_BOUNDARY	P	area	54	19455	19455	assign	1	0	
+SWITCH_FOLLOW	P	area	54	19456	19456	assign	1	0	
+RELOAD_PARTS	P	area	54	19457	19459	assign	1	0	
+RELOAD_LINE	P	area	54	19460	19461	assign	1	0	
+RELOAD_AI	P	area	54	19462	19466	assign	1	0	
+LISTEN_SWITCH	P	area	54	19467	19467	assign	1	2	H:2
+LISTEN_RESTART	P	area	54	19468	19468	assign	1	3	H:3
+_SWITCH_FAILED	P	area	54	19469	19469	assign	1	0	
+_run_version_path	P	area	54	19472	19473	def	1	1	H:1
+_usable_copy	P	area	54	19476	19488	def	1	0	
+_switch_allowed	P	area	54	19491	19496	def	1	0	
+switch_target	P	area	54	19499	19510	def	1	0	
+read_run_version	P	area	54	19513	19515	def	1	0	
+follow_target	P	area	54	19518	19525	def	1	0	
+_part_digest	P	area	54	19528	19552	def	1	0	
+reload_parts	P	area	54	19555	19564	def	1	0	
+_parts_text	P	area	54	19567	19569	def	1	0	
+boundary_switch	P	area	54	19572	19586	def	1	0	
+_record_switch	P	area	54	19589	19607	def	1	0	
+REAL_START_SOURCES	P	area	54	19612	19612	assign	1	0	
+_STOP_SWITCH	P	area	54	19613	19613	assign	1	1	H:1
+_starts_a_turn	P	area	54	19616	19619	def	1	0	
+stop_switch_after	P	area	54	19622	19636	def	1	1	H:1
+_StopTee	P	area	54	19639	19659	class	1	1	H:1
+exec_into	P	area	54	19662	19679	def	1	0	
+_is_hook_call	P	area	54	19682	19684	def	1	0	
+switch_at_start	P	area	54	19687	19713	def	1	1	H:1
+_LISTENER_KICK_AT	P	area	54	19716	19716	assign	1	0	
+listener_self_update_tick	P	area	54	19719	19734	def	1	2	H:1,A:1
+listener_switch_due	P	area	54	19737	19742	def	1	1	H:1
+listener_switch	P	area	54	19745	19749	def	1	1	H:1
+reload_told	P	area	54	19752	19764	def	1	2	H:2
+_live_run_records	P	area	54	19767	19785	def	1	0	
+_session_label	P	area	54	19788	19795	def	1	0	
+reload_report_lines	P	area	54	19798	19816	def	1	1	T:1
+switched_doctor_lines	P	area	54	19819	19830	def	1	1	N:1
+self_update_now	P	area	54	19833	19866	def	1	0	
+cmd_self_update	P	area	54	19869	19894	def	1	1	T:1
+one_copy_kick	P	area	54	19897	19906	def	1	2	S:1,I:1
+SELF_UPDATE_LOG_RESULTS	P	area	54	19909	19910	assign	1	0	
+self_update_log_line	P	area	54	19913	19940	def	1	0	
+self_update_kick	P	area	54	19943	19960	def	1	1	H:1
+_hm	P	area	54	19963	19964	def	1	0	
+self_update_next	P	area	54	19967	19972	def	1	0	
+session_has_listener	P	area	54	19975	19985	def	1	0	
+self_update_when	P	area	54	19988	20000	def	1	0	
+cmd_version	P	area	54	20003	20046	def	1	1	T:1
+self_update_locked	P	area	54	20049	20074	def	1	0	
+VERSIONS_KEPT	P	area	54	20084	20084	assign	1	0	
+VERSIONS_TRASH	P	area	54	20085	20085	assign	1	0	
+_folder_in_use	P	area	54	20088	20099	def	1	0	
+_installed_versions	P	area	54	20102	20123	def	1	1	M:1
+tidy_old_versions	P	area	54	20126	20161	def	1	0	
+AUTOUPDATE_ON_LINE	P	area	55	20184	20184	assign	1	0	
+AUTOUPDATE_OFF_LINE	P	area	55	20185	20185	assign	1	0	
+AUTOUPDATE_ENV_LINE	P	area	55	20186	20186	assign	1	0	
+AUTOUPDATE_FOLDER_LINE	P	area	55	20187	20187	assign	1	0	
+AUTOUPDATE_FAILED_LINE	P	area	55	20188	20188	assign	1	0	
+AUTOUPDATE_ENV_OFF	P	area	55	20189	20189	assign	1	0	
+AUTOUPDATE_ENV_FORCE	P	area	55	20190	20190	assign	1	0	
+AUTOUPDATE_BACKUP	P	area	55	20191	20191	assign	1	0	
+_env_on	P	area	55	20194	20195	def	1	0	
+autoupdate_env_off	P	area	55	20198	20207	def	1	0	
+claude_plugins_dir	P	area	55	20210	20217	def	1	2	I:1,E:1
+_JSON_WS	P	area	55	20220	20220	assign	1	0	
+_json_members	P	area	55	20223	20248	def	1	0	
+_json_find	P	area	55	20251	20263	def	1	0	
+json_set	P	area	55	20266	20293	def	1	0	
+json_set_flag	P	area	55	20296	20297	def	1	0	
+write_claude_file	P	area	55	20300	20326	def	1	0	
+_autoupdate_files	P	area	55	20329	20333	def	1	0	
+_entry	P	area	55	20336	20340	def	1	0	
+marketplace_autoupdate	P	area	55	20343	20354	def	1	0	
+AUTOUPDATE_STATE	P	area	55	20360	20360	assign	1	0	
+AUTOUPDATE_ASIDE	P	area	55	20361	20361	assign	1	0	
+AUTOUPDATE_LEFT_LINE	P	area	55	20362	20362	assign	1	0	
+AUTOUPDATE_RESTORE_FAILED_LINE	P	area	55	20363	20363	assign	1	0	
+json_del	P	area	55	20366	20394	def	1	0	
+_set_entry_flag	P	area	55	20397	20412	def	1	0	
+_local_settings	P	area	55	20415	20416	def	1	0	
+_set_local_autoupdate	P	area	55	20419	20449	def	1	0	
+_au_record	P	area	55	20452	20461	def	1	0	
+_au_save	P	area	55	20464	20466	def	1	0	
+_au_change	P	area	55	20469	20487	def	1	0	
+set_marketplace_autoupdate	P	area	55	20490	20538	def	1	0	
+_au_aside	P	area	55	20541	20545	def	1	0	
+_au_undo	P	area	55	20548	20586	def	1	0	
+restore_marketplace_autoupdate	P	area	55	20589	20612	def	1	1	U:1
+autoupdate_install_line	P	area	55	20615	20623	def	1	1	I:1
+_AU_RESTORED	P	area	55	20626	20626	assign	1	0	
+autoupdate_uninstall_line	P	area	55	20629	20643	def	1	1	I:1
+AUTOUPDATE_SELF_NOTE	P	area	56	20658	20658	assign	1	0	
+AUTOUPDATE_SELF_ON_AI	P	area	56	20659	20660	assign	1	0	
+AUTOUPDATE_BLOCKED_AI	P	area	56	20661	20663	assign	1	0	
+_au_unwritable	P	area	56	20666	20672	def	1	0	
+autoupdate_blocked_why	P	area	56	20675	20684	def	1	0	
+autoupdate_state	P	area	56	20687	20705	def	1	2	I:1,T:1
+autoupdate_session_note	P	area	56	20708	20724	def	1	1	H:1
+autoupdate_doctor_line	P	area	56	20727	20740	def	1	1	N:1
+INSTALL_RE	I	area	57	20751	20752	assign	1	3	H:3
+UNINSTALL_RE	I	area	57	20753	20753	assign	1	4	H:3,P:1
+VISIBILITY_RE	I	area	57	20756	20756	assign	1	0	
+VIS_KINDS	I	area	57	20757	20757	assign	1	2	A:2
+CMD_TAG_RE	I	area	57	20762	20763	assign	1	0	
+CMD_MAX_AGE	I	area	57	20764	20764	assign	1	0	
+COLLECT_PATH	I	area	57	20765	20765	assign	1	0	
+UNINSTALL_SELF_PATH	I	area	57	20766	20766	assign	1	1	S:1
+UNINSTALL_CONFIRM_PATH	I	area	57	20767	20767	assign	1	0	
+NOTE_PROOF_LABEL	I	area	57	20768	20768	assign	1	0	
+NOTE_FIELD	I	area	57	20769	20769	assign	1	0	
+AGENT_ANSWER_RE	I	area	57	20770	20770	assign	1	0	
+CMD_TOOL_RE	I	area	57	20771	20771	assign	1	0	
+CMD_NOTE	I	area	57	20772	20772	assign	1	1	U:1
+NO_CONNECTOR_LINE	I	area	57	20773	20773	assign	1	0	
+MINT_LINE	I	area	57	20774	20774	assign	1	0	
+ON_HEAD	I	area	57	20775	20775	assign	1	0	
+REMOVE_LINE	I	area	57	20776	20776	assign	1	0	
+TPC_ON_LINE	I	area	57	20777	20777	assign	1	0	
+PRIVATE_LINE	I	area	57	20778	20778	assign	1	0	
+PUBLIC_LINE	I	area	57	20779	20779	assign	1	0	
+AFTER_INSTALL	I	area	57	20780	20780	assign	1	0	
+after_install	I	area	57	20783	20789	def	1	0	
+install_text	I	area	57	20792	20812	def	1	0	
+SYNC_TYPE_LINE	I	area	58	20823	20824	assign	1	0	
+SYNCED_LINE	I	area	58	20825	20825	assign	1	2	S:1,N:1
+FEATURES	I	area	58	20828	20860	assign	1	0	
+FEATURES_GATED	I	area	58	20865	20870	assign	1	0	
+FEATURES_LIVE	I	area	58	20871	20871	assign	1	0	
+features	I	area	58	20874	20884	def	1	0	
+features_post	I	area	58	20887	20889	def	1	1	T:1
+SESSIONS_ON_ONBOARD	I	area	58	20894	20895	assign	1	0	
+SESSIONS_ON_LINE	I	area	58	20896	20896	assign	1	1	N:1
+SESSIONS_OFF_LINE	I	area	58	20897	20897	assign	1	1	G:1
+FUNCTIONS_AGAIN_LINE	I	area	58	20898	20899	assign	1	0	
+FUNCTIONS_PHRASE_RE	I	area	58	20900	20900	assign	1	0	
+DDS_STATS_PHRASE_RE	I	area	58	20901	20901	assign	1	0	
+ASKS_PHRASE_RE	I	area	58	20902	20902	assign	1	0	
+HOURS_LINE	I	area	58	20903	20904	assign	1	0	
+SYNC_NOT_TYPED_LINE	I	area	58	20905	20905	assign	1	1	N:1
+TIMERS_NOT_TYPED_LINE	I	area	58	20906	20906	assign	1	1	N:1
+CHATS_NOT_TYPED_LINE	I	area	58	20907	20908	assign	1	1	N:1
+SYNC_WORDS	I	area	58	20910	20910	assign	1	2	S:2
+SYNC_PHRASE_RE	I	area	58	20911	20911	assign	1	0	
+CHATS_PHRASE_RE	I	area	58	20912	20912	assign	1	0	
+SESSIONS_OFF_RE	I	area	58	20913	20913	assign	1	0	
+ONBOARD_NOTE	I	area	58	20914	20914	assign	1	4	T:2,S:1,N:1
+ONBOARD_PAD	I	area	58	20915	20915	assign	1	0	
+GRANT_FRESH	I	area	58	20916	20916	assign	1	1	T:1
+HOURS_PATH	I	area	58	20917	20917	assign	1	0	
+HOURS_RUN_PATH	I	area	58	20918	20918	assign	1	0	
+HOURS_RUN_MAX	I	area	58	20919	20919	assign	1	0	
+HOURS_REUSE	I	area	58	20920	20920	assign	1	0	
+HOURS_SCRIPT	I	area	58	20921	20921	assign	1	0	
+SYNC_TYPED_AI	I	area	58	20922	20924	assign	1	1	T:1
+CHATS_TYPED_AI	I	area	58	20925	20927	assign	1	1	T:1
+SYNC_THEN_CHATS_AI	I	area	58	20928	20930	assign	1	1	N:1
+ONBOARD_RELAY_AI	I	area	58	20931	20933	assign	1	10	T:8,N:2
+ONBOARD_AFTER_STATUS_AI	I	area	58	20934	20935	assign	1	0	
+_plain_typed	I	area	58	20938	20942	def	1	32	G:10,S:6,H:5,T:4,U:2,A:2,L:1,N:1,E:1
+_onboard_path	I	area	58	20945	20946	def	1	0	
+onboard_state	I	area	58	20949	20951	def	1	1	N:1
+onboard_set	I	area	58	20954	20961	def	1	2	S:1,N:1
+sync_on	I	area	58	20964	20970	def	1	1	P:1
+sessions_on	I	area	58	20973	20977	def	1	4	S:2,P:1,N:1
+record_sessions	I	area	58	20980	20985	def	1	6	S:3,N:2,G:1
+record_sync_on	I	area	58	20988	20993	def	1	4	S:3,N:1
+onboard_install_lines	I	area	58	20996	20998	def	1	0	
+onboard_lines	I	area	58	21001	21008	def	1	2	S:2
+with_onboarding	I	area	58	21011	21015	def	1	1	A:1
+HOURS_ESTIMATE_SHOWN	I	area	59	21024	21024	assign	1	0	
+hours_kick	I	area	59	21027	21046	def	1	1	A:1
+_hours_done_since	I	area	59	21049	21053	def	1	0	
+hours_running	I	area	59	21056	21061	def	1	0	
+hours_wait	I	area	59	21064	21068	def	1	2	S:1,N:1
+hours_text	I	area	59	21071	21083	def	1	0	
+hours_status	I	area	59	21086	21090	def	1	0	
+_phrase_text	I	area	60	21095	21099	def	1	2	T:2
+onboard_phrase	I	area	60	21102	21128	def	1	7	H:2,G:2,A:2,T:1
+_dds_key	Q	area	61	21136	21146	def	1	1	T:1
+WAITS_LABELS	Q	area	62	21164	21164	assign	1	0	
+WAITS_LABEL_WORDS	Q	area	62	21165	21166	assign	1	0	
+WAITS_KEEP	Q	area	62	21167	21167	assign	1	0	
+WAITS_MIN_SECONDS	Q	area	62	21168	21168	assign	1	0	
+WAITS_SEND_EVERY	Q	area	62	21169	21169	assign	1	0	
+WAITS_FIRST_SEND	Q	area	62	21170	21170	assign	1	0	
+WAITS_SOON	Q	area	62	21171	21171	assign	1	0	
+WAITS_SOON_ROUNDS	Q	area	62	21172	21172	assign	1	0	
+WAITS_KICK_HOLD	Q	area	62	21173	21173	assign	1	0	
+WAITS_ACT_EVERY	Q	area	62	21174	21174	assign	1	0	
+WAITS_TIMELINE_PAGES	Q	area	62	21175	21175	assign	1	0	
+WAITS_SID_RECHECK	Q	area	62	21176	21176	assign	1	0	
+WAITS_TAB	Q	area	62	21177	21177	assign	1	0	
+WAITS_DAY_TAB	Q	area	62	21178	21178	assign	1	0	
+WAITS_PAGE	Q	area	62	21179	21179	assign	1	0	
+AGENT_EVENTS_PATH	Q	area	62	21180	21180	assign	1	1	S:1
+AB_PATH	Q	area	62	21181	21181	assign	1	0	
+AB_LENGTH	Q	area	62	21182	21182	assign	1	0	
+AB_RECHECK_SECONDS	Q	area	62	21183	21183	assign	1	1	H:1
+AB_KINDS	Q	area	62	21184	21184	assign	1	2	G:2
+AB_OFF_RE	Q	area	62	21185	21185	assign	1	1	G:1
+AB_ON_RE	Q	area	62	21186	21186	assign	1	1	G:1
+AB_OFF_SAYING	Q	area	62	21187	21187	assign	1	1	G:1
+AB_ON_SAYING	Q	area	62	21188	21188	assign	1	1	G:1
+AB_OFF_DONE	Q	area	62	21189	21190	assign	1	1	G:1
+AB_OFF_ALREADY	Q	area	62	21191	21191	assign	1	1	G:1
+AB_ON_DONE	Q	area	62	21192	21192	assign	1	1	G:1
+AB_ON_ALREADY	Q	area	62	21193	21193	assign	1	1	G:1
+AB_NO_AGENT	Q	area	62	21194	21194	assign	1	2	G:2
+AB_NOT_READ	Q	area	62	21195	21195	assign	1	1	G:1
+STATS_HEAD	Q	area	62	21196	21196	assign	1	0	
+STATS_NONE	Q	area	62	21197	21197	assign	1	0	
+STATS_NO_AB	Q	area	62	21198	21199	assign	1	0	
+STATS_FOOT	Q	area	62	21200	21201	assign	1	0	
+STATS_DAYS	Q	area	62	21202	21202	assign	1	0	
+_WAITS_SAW	Q	area	62	21203	21203	assign	1	0	
+_waits_path	Q	area	62	21206	21208	def	1	0	
+_waits_rows_path	Q	area	62	21211	21213	def	1	0	
+waits_rows	Q	area	62	21216	21225	def	1	0	
+_waits_read	Q	area	62	21228	21239	def	1	0	
+_waits_update	Q	area	62	21242	21267	def	1	0	
+_waits_kick_due	Q	area	62	21270	21282	def	1	0	
+_waits_kick	Q	area	62	21285	21290	def	1	0	
+cmd_waits_send	Q	area	62	21293	21328	def	1	1	T:1
+_waits_num	Q	area	62	21331	21332	def	1	0	
+ab_windows	Q	area	62	21335	21339	def	1	0	
+ab_off	Q	area	62	21342	21345	def	1	0	
+ab_off_until	Q	area	62	21348	21352	def	1	4	H:2,C:1,M:1
+ab_mode	Q	area	62	21355	21356	def	1	0	
+_ab_set	Q	area	62	21359	21387	def	1	1	G:1
+_waits_row	Q	area	62	21390	21396	def	1	0	
+_waits_add	Q	area	62	21399	21404	def	1	0	
+_waits_close_subs	Q	area	62	21407	21415	def	1	0	
+_waits_agent	Q	area	62	21418	21446	def	1	0	
+_person_prompt	Q	area	62	21449	21451	def	1	0	
+waits_hook	Q	area	62	21454	21464	def	1	4	H:2,L:1,E:1
+_waits_hook	Q	area	62	21467	21540	def	1	0	
+_waits_end_session	Q	area	62	21543	21565	def	1	0	
+waits_session_gone	Q	area	62	21568	21576	def	1	1	H:1
+waits_notice	Q	area	62	21579	21595	def	1	1	H:1
+_iso	Q	area	62	21598	21599	def	1	0	
+_union_seconds	Q	area	62	21602	21611	def	1	0	
+_waits_day	Q	area	62	21614	21615	def	1	0	
+waits_by_day	Q	area	62	21618	21633	def	1	0	
+_waited_in	Q	area	62	21636	21639	def	1	0	
+ab_results	Q	area	62	21642	21660	def	1	0	
+_hours	Q	area	62	21663	21667	def	1	0	
+_md	Q	area	62	21670	21671	def	1	0	
+_mdh	Q	area	62	21674	21675	def	1	2	G:1,S:1
+dds_stats_text	Q	area	62	21678	21714	def	1	1	T:1
+ab_kind	G	area	63	21719	21726	def	1	2	H:2
+ab_prompt_context	G	area	63	21729	21748	def	1	1	H:1
+ab_typed	G	area	63	21751	21772	def	1	0	
+waits_read_asks	Q	area	64	21777	21819	def	1	0	
+waits_send	Q	area	64	21822	21880	def	1	0	
+WAITS_COMPACT_BYTES	Q	area	64	21883	21883	assign	1	0	
+_waits_tab	Q	area	64	21886	21894	def	1	0	
+waits_compact	Q	area	64	21897	21923	def	1	0	
+waits_rows_from	Q	area	64	21926	21936	def	1	0	
+waits_sender	Q	area	64	21939	21960	def	1	0	
+start_waits_sender	Q	area	64	21963	21970	def	1	1	H:1
+ASKS_HEAD	T	area	65	21976	21976	assign	1	0	
+ASKS_NONE	T	area	65	21977	21977	assign	1	0	
+ASKS_TEXT_MAX	T	area	65	21978	21978	assign	1	0	
+ASKS_OLD_HEAD	T	area	65	21985	21985	assign	1	0	
+ASKS_CLEAR_LINE	T	area	65	21986	21986	assign	1	0	
+WELCOME_OLD_LINE	T	area	65	21987	21987	assign	1	0	
+_ask_age_s	T	area	65	21990	21993	def	1	0	
+ask_age	T	area	65	21996	22010	def	1	0	
+ask_old	T	area	65	22013	22016	def	1	0	
+ASK_STALLED_TAG	T	area	65	22027	22027	assign	1	0	
+ask_stalled	T	area	65	22030	22032	def	1	0	
+ask_for_person	T	area	65	22035	22046	def	1	0	
+ask_own	T	area	65	22049	22052	def	1	0	
+asks_for	T	area	65	22055	22060	def	1	0	
+ask_blocking	T	area	65	22063	22065	def	1	0	
+asks_item_line	T	area	65	22068	22079	def	1	0	
+_clearable	T	area	65	22082	22085	def	1	0	
+_asks_read	T	area	65	22088	22102	def	1	0	
+asks_text	T	area	65	22105	22125	def	1	0	
+DDS_UPDATE_PATH	T	area	66	22138	22138	assign	1	0	
+DDS_UPDATE_PHRASE_RE	T	area	66	22139	22139	assign	1	1	I:1
+DDS_UPDATE_HEAD	T	area	66	22140	22140	assign	1	0	
+DDS_UPDATE_ENDING	T	area	66	22141	22141	assign	1	0	
+DDS_UPDATE_SHOWN	T	area	66	22142	22142	assign	1	0	
+DDS_UPDATE_TIMEOUT	T	area	66	22143	22143	assign	1	0	
+DDS_WAKE_NOTE	T	area	66	22144	22145	assign	1	0	
+DDS_WAKE_ZONE	T	area	66	22146	22146	assign	1	0	
+DDS_DELIVER_QUESTION	T	area	66	22147	22148	assign	1	0	
+DDS_DELIVER_RE	T	area	66	22149	22149	assign	1	0	
+DDS_DELIVER_KINDS	T	area	66	22150	22150	assign	1	1	G:1
+DDS_DELIVER_SAYING	T	area	66	22151	22151	assign	1	0	
+DDS_DELIVER_NO_LOGIN	T	area	66	22152	22152	assign	1	0	
+DDS_DELIVER_FAILED	T	area	66	22153	22153	assign	1	0	
+DDS_DELIVER_SAVED	T	area	66	22154	22158	assign	1	0	
+_dds_week_path	T	area	66	22161	22162	def	1	0	
+_dds_update_agent	T	area	66	22165	22184	def	1	0	
+dds_update_read	T	area	66	22187	22199	def	1	0	
+_dds_row	T	area	66	22202	22218	def	1	0	
+_dds_list_lines	T	area	66	22221	22231	def	1	0	
+dds_update_text	T	area	66	22234	22272	def	1	0	
+dds_deliver_phrase	T	area	66	22275	22282	def	1	1	I:1
+send_dds_delivery	T	area	66	22285	22318	def	1	1	G:1
+dds_deliver_prompt_text	T	area	66	22321	22333	def	1	0	
+dds_prompt_text	T	area	66	22336	22342	def	1	0	
+_dds_timer_note_ok	T	area	66	22345	22346	def	1	0	
+dds_week_setup	T	area	66	22349	22377	def	1	0	
+start_dds_week	T	area	66	22380	22397	def	1	1	H:1
+_dds_stop_timer	T	area	66	22400	22413	def	1	0	
+cmd_dds_update	T	area	66	22416	22449	def	1	0	
+ASKS_ANSWER_LINE	T	area	67	22456	22456	assign	1	0	
+WELCOME_HEAD	T	area	67	22457	22457	assign	1	0	
+WELCOME_SHOWN	T	area	67	22458	22458	assign	1	0	
+WELCOME_GAP	T	area	67	22459	22459	assign	1	0	
+WELCOME_STAMP	T	area	67	22460	22460	assign	1	1	H:1
+WELCOME_SEEN_PATH	T	area	67	22461	22461	assign	1	0	
+WELCOME_SEEN_KEEP	T	area	67	22462	22462	assign	1	0	
+WELCOME_AI	T	area	67	22463	22465	assign	1	0	
+ASK_WAIT_LINE	T	area	67	22466	22467	assign	1	0	
+_answerable	T	area	67	22470	22473	def	1	0	
+asks_view	T	area	67	22476	22491	def	1	0	
+save_asks_view	T	area	67	22494	22497	def	1	0	
+welcome_items	T	area	67	22500	22509	def	1	0	
+welcome_text	T	area	67	22512	22528	def	1	0	
+welcome_asks	T	area	67	22531	22541	def	1	2	H:2
+welcome_scope	T	area	67	22544	22550	def	1	1	H:1
+welcome_shown	T	area	67	22553	22559	def	1	0	
+_welcome_last	T	area	67	22562	22572	def	1	0	
+welcome_seen_keep	T	area	67	22575	22589	def	1	1	H:1
+welcome_start_ok	T	area	67	22592	22602	def	1	1	H:1
+welcome_here	T	area	67	22605	22622	def	1	1	H:1
+welcome_due	T	area	67	22625	22632	def	1	1	H:1
+show_ask_answer_context	T	area	67	22635	22657	def	1	0	
+_grant_path	T	area	67	22660	22661	def	1	2	G:1,N:1
+grant_typed	T	area	67	22664	22668	def	1	4	G:4
+grant_ok	T	area	67	22671	22674	def	1	3	N:3
+grant_use	T	area	67	22677	22680	def	1	2	N:2
+onboard_prompt_context	T	area	67	22683	22714	def	1	1	H:1
+onboard_verified	T	area	67	22717	22723	def	1	1	G:1
+EMAIL_WAIT_PATH	S	area	68	22733	22733	assign	1	0	
+EMAIL_START_PATH	S	area	68	22734	22734	assign	1	0	
+EMAIL_CODE_PATH	S	area	68	22735	22735	assign	1	0	
+AGENTS_LIST_PATH	S	area	68	22736	22736	assign	1	1	A:1
+AGENTS_NOTE_PATH	S	area	68	22737	22737	assign	1	2	A:2
+EMAIL_LOGIN_FILE	S	area	68	22738	22738	assign	1	1	F:1
+EMAIL_RE	S	area	68	22739	22739	assign	1	1	E:1
+SYNC_EMAIL_RE	S	area	68	22740	22740	assign	1	2	H:2
+SYNC_CODE_RE	S	area	68	22741	22741	assign	1	2	H:2
+INSTALL_EMAIL_RE	S	area	68	22743	22744	assign	1	1	H:1
+ALREADY_SIGNED_IN_LINE	S	area	68	22745	22745	assign	1	2	I:2
+EXAMPLE_EMAILS	S	area	68	22746	22746	assign	1	2	I:1,A:1
+EXAMPLE_EMAIL_LINE	S	area	68	22747	22747	assign	1	2	I:1,A:1
+INSTALL_EMAIL_ONLY_LINE	S	area	68	22748	22748	assign	1	1	I:1
+EMAIL_CODE_LIFE	S	area	68	22749	22749	assign	1	1	A:1
+LOGIN_STEP_KINDS	S	area	68	22750	22757	assign	1	4	G:2,A:2
+LOGIN_STEP_WAIT	S	area	68	22758	22758	assign	1	1	A:1
+SIGN_IN_FIRST_LINE	S	area	68	22759	22759	assign	1	5	I:3,A:1,T:1
+MCP_NOTE_LINE	S	area	68	22763	22763	assign	1	0	
+with_mcp_note	S	area	68	22766	22767	def	1	7	I:3,H:2,A:2
+CHECK_EMAIL_LINE	S	area	68	22768	22768	assign	1	1	A:1
+DONE_LINE	S	area	68	22769	22769	assign	1	3	A:2,I:1
+NO_CODE_ASKED_LINE	S	area	68	22770	22770	assign	1	0	
+BAD_CODE_LINE	S	area	68	22771	22771	assign	1	0	
+SIGN_IN_FAILED_LINE	S	area	68	22772	22772	assign	1	2	A:2
+LOGIN_STEP_AI	S	area	68	22773	22780	assign	1	9	I:3,U:2,A:2,F:2
+CHECKING_CODE_LINE	S	area	68	22781	22781	assign	1	2	A:2
+ASKING_CODE_LINE	S	area	68	22783	22783	assign	1	3	I:2,A:1
+CODE_LIMIT_LINE	S	area	68	22784	22784	assign	1	0	
+LOGIN_SHOWN_AI	S	area	68	22786	22789	assign	1	8	I:4,A:4
+NOT_ERROR_HEAD	S	area	68	22793	22793	assign	1	2	H:2
+SIGNED_IN_HEAD	S	area	68	22794	22794	assign	1	0	
+SIGNED_IN_COMPUTER	S	area	68	22795	22795	assign	1	0	
+SIGNED_IN_AGENT	S	area	68	22796	22796	assign	1	0	
+SIGNED_IN_NO_AGENT	S	area	68	22797	22797	assign	1	0	
+CHECKING_LOGIN_LINE	S	area	68	22799	22799	assign	1	1	A:1
+ALREADY_AS_LINE	S	area	68	22800	22800	assign	1	0	
+ALREADY_ON_LINE	S	area	68	22801	22801	assign	1	0	
+ALREADY_SAME_TAIL	S	area	68	22802	22802	assign	1	0	
+SWITCH_OTHER_TAIL	S	area	68	22803	22804	assign	1	0	
+KEPT_TAIL	S	area	68	22805	22805	assign	1	0	
+SWITCH_UNKNOWN_TAIL	S	area	68	22805	22805	assign	1	0	
+SWITCH_RETRY_LINE	S	area	68	22807	22808	assign	1	0	
+SWITCH_WINDOW	S	area	68	22809	22809	assign	1	0	
+CHECK_FAILED_LINE	S	area	68	22812	22813	assign	1	0	
+EMAIL_SAME_PATH	S	area	68	22814	22814	assign	1	0	
+NOT_CONFIRMED_LINE	S	area	68	22816	22817	assign	1	1	A:1
+STILL_CHECKING_LINE	S	area	68	22818	22818	assign	1	1	L:1
+sync_email_of	S	area	68	22821	22824	def	1	2	H:1,A:1
+install_email_of	S	area	68	22827	22831	def	1	1	I:1
+sync_code_of	S	area	68	22834	22836	def	1	1	A:1
+BARE_EMAIL_RE	S	area	68	22839	22839	assign	1	2	H:1,A:1
+BARE_CODE_RE	S	area	68	22840	22840	assign	1	0	
+_switch_ask_file	S	area	68	22843	22844	def	1	0	
+_code_req_computer	S	area	68	22847	22848	def	1	0	
+SIGNIN_ASK_LIFE	S	area	68	22851	22851	assign	1	0	
+_signin_ask_path	S	area	68	22854	22855	def	1	0	
+open_signin_ask	S	area	68	22858	22868	def	1	5	I:2,A:2,H:1
+signin_asked	S	area	68	22871	22876	def	1	0	
+signin_ask_due	S	area	68	22879	22892	def	1	1	H:1
+DECLINE_RE	S	area	68	22895	22895	assign	1	0	
+DECLINED_LINE	S	area	68	22896	22896	assign	1	1	A:1
+decline_of	S	area	68	22899	22902	def	1	1	A:1
+close_signin_ask	S	area	68	22905	22907	def	1	1	A:1
+bare_email_of	S	area	68	22910	22917	def	1	2	H:1,A:1
+_open_code_req	S	area	68	22920	22928	def	1	2	A:2
+bare_code_of	S	area	68	22931	22936	def	1	1	A:1
+_email_digest	S	area	68	22939	22940	def	1	0	
+_login_email_matches	S	area	68	22943	22950	def	1	0	
+_same_account	S	area	68	22953	22980	def	1	0	
+_guard_head	S	area	68	22983	22991	def	1	0	
+signin_guard	S	area	68	22994	23038	def	1	0	
+email_login	S	area	68	23041	23043	def	1	5	A:2,H:1,I:1,P:1
+not_signed_in	S	area	68	23046	23051	def	1	4	I:2,A:1,T:1
+_os_user	S	area	68	23054	23059	def	1	0	
+_computer	S	area	68	23062	23063	def	1	1	F:1
+_code_req_path	S	area	68	23066	23067	def	1	0	
+_step_busy_path	S	area	68	23070	23071	def	1	4	A:3,G:1
+_post_json	S	area	68	23074	23077	def	1	1	F:1
+code_limit_line	S	area	68	23080	23096	def	1	0	
+email_sign_in_start	S	area	68	23099	23131	def	1	1	A:1
+_new_login_same_account	S	area	68	23134	23147	def	1	0	
+PENDING_SIGNOUT_ACCOUNT	S	area	68	23156	23156	assign	1	1	I:1
+PENDING_SIGNOUT_MAX	S	area	68	23157	23157	assign	1	0	
+PENDING_SIGNOUT_RE	S	area	68	23158	23158	assign	1	0	
+_pending_signout_file	S	area	68	23161	23162	def	1	0	
+_pending_signout_meta_file	S	area	68	23165	23166	def	1	0	
+_signout	S	area	68	23169	23177	def	1	0	
+_pending_signouts	S	area	68	23180	23191	def	1	0	
+_forget_pending_signouts	S	area	68	23194	23197	def	1	0	
+_keep_pending_signouts	S	area	68	23200	23213	def	1	0	
+finish_pending_signouts	S	area	68	23216	23228	def	1	1	U:1
+_grant_listed	S	area	68	23231	23240	def	1	0	
+_drop_new_grant	S	area	68	23243	23250	def	1	0	
+retry_pending_signouts	S	area	68	23253	23258	def	1	1	H:1
+_pick_up_login	S	area	68	23261	23314	def	1	0	
+LOGIN_SYNC_FAILED_LINE	S	area	68	23317	23317	assign	1	4	A:4
+login_sync	S	area	68	23320	23366	def	1	1	A:1
+login_typed_sync	S	area	68	23369	23383	def	1	1	F:1
+email_sign_in_code	S	area	68	23386	23417	def	1	1	A:1
+signed_in_block	S	area	68	23420	23441	def	1	0	
+_FolderSetupLock	S	area	68	23444	23474	class	1	1	P:1
+FOLDER_SETUP_WAIT	S	area	68	23477	23477	assign	1	0	
+_keyed_here	S	area	68	23480	23483	def	1	1	P:1
+login_install	S	area	68	23486	23506	def	1	1	A:1
+_login_install_locked	S	area	68	23509	23533	def	1	0	
+_auto_setup_stopped	S	area	68	23536	23538	def	1	0	
+_login_install	S	area	68	23541	23655	def	1	0	
+REKEY_RETRY	S	area	68	23658	23658	assign	1	0	
+_rekey_mark_path	S	area	68	23661	23662	def	1	0	
+rekey_why_not	S	area	68	23665	23684	def	1	0	
+rekey_possible	S	area	68	23687	23688	def	1	1	H:1
+REKEY_WHY	S	area	68	23691	23698	assign	1	0	
+_rekey_result	S	area	68	23701	23712	def	1	0	
+rekey_doctor_lines	S	area	68	23715	23764	def	1	1	N:1
+HEAL_REPLACE_CODES	S	area	69	23781	23781	assign	1	0	
+HEAL_WHY	S	area	69	23782	23791	assign	1	0	
+HEAL_RUN_REFUSED_LINE	S	area	69	23792	23792	assign	1	0	
+HEAL_TRIES	S	area	69	23793	23793	assign	1	0	
+HEAL_RETRY_WAIT	S	area	69	23794	23794	assign	1	0	
+_heal_mark_path	S	area	69	23797	23798	def	1	0	
+_replace_mark_path	S	area	69	23801	23802	def	1	0	
+_replace_marks	S	area	69	23805	23816	def	1	0	
+_heal_why	S	area	69	23819	23820	def	1	0	
+_heal_result	S	area	69	23823	23836	def	1	0	
+key_heal_kick	S	area	69	23839	23859	def	1	2	H:2
+heal_due	S	area	69	23862	23879	def	1	0	
+heal_claim	S	area	69	23882	23899	def	1	0	
+_listen_heal	S	area	69	23902	23919	def	1	1	H:1
+cmd_key_heal	S	area	69	23922	23938	def	1	1	T:1
+_SIGNIN_SERVES	S	area	69	23943	23943	assign	1	0	
+SIGNIN_SERVES_UNKNOWN_SECONDS	S	area	69	23944	23944	assign	1	0	
+SIGNIN_SERVES_LINE	S	area	69	23945	23945	assign	1	0	
+SIGNIN_UNKNOWN_LINE	S	area	69	23946	23946	assign	1	0	
+signin_serves	S	area	69	23949	23974	def	1	0	
+key_heal	S	area	69	23977	24023	def	1	0	
+_heal_told	S	area	69	24026	24033	def	1	0	
+_heal_ask	S	area	69	24036	24096	def	1	0	
+_own_folder	S	area	69	24099	24106	def	1	0	
+_replace_why_not	S	area	69	24109	24130	def	1	0	
+HEAL_AGAIN_STEPS	S	area	69	24135	24135	assign	1	0	
+_heal_replace	S	area	69	24138	24185	def	1	0	
+_move_status	S	area	69	24188	24200	def	1	0	
+own_rekey	S	area	69	24203	24233	def	1	1	H:1
+_rekey	S	area	69	24236	24287	def	1	0	
+SPARE_STATE_FILES	S	area	69	24290	24292	assign	1	0	
+spare_agents	S	area	69	24295	24303	def	1	0	
+_is_spare	S	area	69	24306	24321	def	1	0	
+_standby_names_of	S	area	69	24324	24331	def	1	0	
+_enrolled_names_of	S	area	69	24334	24346	def	1	0	
+INBOX_SENT_PATH	S	area	69	24349	24349	assign	1	0	
+SPARE_PAGES	S	area	69	24350	24350	assign	1	0	
+SPARE_CHECK_RETRY	S	area	69	24351	24351	assign	1	0	
+_spare_check_path	S	area	69	24354	24355	def	1	0	
+spare_unused_on_server	S	area	69	24358	24406	def	1	1	A:1
+spare_trash_dir	S	area	69	24409	24410	def	1	1	U:1
+_trash_agent_files	S	area	69	24413	24436	def	1	1	U:1
+_remove_spare	S	area	69	24439	24456	def	1	1	A:1
+_still_spare	S	area	69	24459	24462	def	1	0	
+drop_spares	S	area	69	24465	24499	def	1	2	H:1,A:1
+JUNK_EVERY	A	area	70	24512	24512	assign	1	0	
+_junk_mark_path	A	area	70	24515	24516	def	1	0	
+ssh_login	A	area	70	24519	24522	def	1	0	
+person_desktop	A	area	70	24525	24528	def	1	0	
+_home_agent_on_desktop	A	area	70	24531	24541	def	1	0	
+MEDIA_ROOTS	A	area	70	24544	24544	assign	1	0	
+folder_gone	A	area	70	24547	24569	def	1	0	
+_throwaway_agent	A	area	70	24572	24574	def	1	0	
+junk_kind	A	area	70	24577	24588	def	1	0	
+drop_junk	A	area	70	24591	24634	def	1	1	P:1
+_own_agent_record	A	area	70	24637	24650	def	1	5	S:4,H:1
+_login_done	A	area	70	24653	24655	def	1	3	S:3
+_login_list	A	area	70	24658	24662	def	1	2	S:2
+computer_login_live	A	area	70	24665	24672	def	1	1	I:1
+_folder_note_signer	A	area	70	24675	24684	def	1	0	
+folder_not_found_line	A	area	70	24687	24696	def	1	0	
+_send_folder_note	A	area	70	24699	24711	def	1	0	
+folder_install_note	A	area	70	24714	24729	def	1	1	S:1
+login_visibility	A	area	70	24732	24752	def	1	0	
+AGENT_NAME_PATH	A	area	70	24759	24759	assign	1	0	
+DDS_MAIN_ACTION	A	area	70	24760	24760	assign	1	0	
+AGENT_NAME_ACTION	A	area	70	24761	24761	assign	1	0	
+DDS_NAME_RE	A	area	70	24762	24762	assign	1	0	
+DDS_VIS_RE	A	area	70	24763	24763	assign	1	0	
+ALREADY_SET_UP_LINE	A	area	70	24764	24764	assign	1	2	I:2
+MAIN_FAILED_LINE	A	area	70	24765	24765	assign	1	0	
+NAME_DONE_LINE	A	area	70	24766	24766	assign	1	0	
+NAME_FAILED_LINE	A	area	70	24767	24767	assign	1	0	
+NO_FOLDER_AGENT_LINE	A	area	70	24768	24768	assign	1	0	
+FOLDER_SETTING_UP_LINE	A	area	70	24769	24769	assign	1	0	
+FOLDER_NOT_SET_UP_LINE	A	area	70	24770	24771	assign	1	0	
+FOLDER_AGENT_NOT_FOUND_LINE	A	area	70	24772	24773	assign	1	0	
+folder_step_prompt	A	area	70	24776	24798	def	1	1	I:1
+folder_typed_step	A	area	70	24801	24836	def	1	0	
+dds_main_mark	A	area	70	24839	24864	def	1	0	
+end_main_mark	A	area	70	24867	24875	def	1	1	H:1
+login_uninstall	A	area	70	24878	24940	def	1	0	
+login_step_prompt	A	area	70	24943	24985	def	1	1	I:1
+login_step_verify	A	area	70	24988	25099	def	1	1	G:1
+_gone_outcome_path	A	area	70	25102	25103	def	1	0	
+_gone_outcome	A	area	70	25106	25114	def	1	0	
+take_gone_outcome	A	area	70	25117	25127	def	1	1	L:1
+login_step_wait	A	area	70	25130	25147	def	1	1	L:1
+FLEET_CREATE_PATH	F	area	71	25157	25157	assign	1	0	
+FLEET_JOIN_PATH	F	area	71	25158	25158	assign	1	0	
+FLEET_LIST_PATH	F	area	71	25159	25159	assign	1	0	
+FLEET_REVOKE_PATH	F	area	71	25160	25160	assign	1	0	
+FLEET_KEY_FILE	F	area	71	25161	25161	assign	1	0	
+FLEET_MADE_FILE	F	area	71	25165	25165	assign	1	0	
+FLEET_IMPORTED_FILE	F	area	71	25166	25166	assign	1	0	
+FLEET_STAGE_DIRS	F	area	71	25167	25167	assign	1	0	
+FLEET_OUT_FILE	F	area	71	25168	25168	assign	1	1	H:1
+FLEET_IN_FILE	F	area	71	25169	25169	assign	1	1	H:1
+FLEET_LOGIN_FILE	F	area	71	25170	25170	assign	1	0	
+FLEET_KEY_RE	F	area	71	25171	25171	assign	1	0	
+FLEET_NAME_RE	F	area	71	25172	25172	assign	1	0	
+FLEET_ACTION	F	area	71	25173	25173	assign	1	0	
+FLEET_STEP_KINDS	F	area	71	25174	25174	assign	1	1	A:1
+FLEET_PROMPT_RE	F	area	71	25175	25175	assign	1	2	H:2
+FLEET_EXPIRES_RE	F	area	71	25176	25176	assign	1	0	
+FLEET_UNITS	F	area	71	25177	25177	assign	1	0	
+FLEET_USAGE_LINE	F	area	71	25178	25180	assign	1	0	
+FLEET_NO_LOGIN_LINE	F	area	71	25181	25181	assign	1	0	
+FLEET_NO_AGENT_LINE	F	area	71	25182	25182	assign	1	0	
+FLEET_FAILED_LINE	F	area	71	25183	25183	assign	1	0	
+FLEET_SAVED_LINE	F	area	71	25184	25184	assign	1	0	
+FLEET_FILE_THERE_LINE	F	area	71	25185	25185	assign	1	0	
+FLEET_SAVE_FAILED_LINE	F	area	71	25186	25187	assign	1	0	
+FLEET_HOLD_OFF_LINE	F	area	71	25188	25188	assign	1	0	
+FLEET_FORGET_LINE	F	area	71	25189	25189	assign	1	0	
+FLEET_JOINED_LINE	F	area	71	25190	25190	assign	1	0	
+FLEET_REFUSED_LINE	F	area	71	25191	25192	assign	1	0	
+FLEET_FILE_OPEN_LINE	F	area	71	25193	25194	assign	1	0	
+fleet_expires_of	F	area	71	25197	25203	def	1	0	
+fleet_prompt_of	F	area	71	25206	25227	def	1	0	
+fleet_action	F	area	71	25230	25231	def	1	0	
+fleet_key_held	F	area	71	25234	25253	def	1	0	
+fleet_key_save	F	area	71	25256	25284	def	1	0	
+fleet_made_here	F	area	71	25287	25290	def	1	0	
+fleet_login	F	area	71	25293	25299	def	1	7	U:6,S:1
+_FLEET_SAID	F	area	71	25302	25302	assign	1	0	
+_fleet_say	F	area	71	25305	25311	def	1	0	
+_fleet_log	F	area	71	25314	25317	def	1	0	
+_fleet_key_here	F	area	71	25320	25323	def	1	0	
+fleet_join	F	area	71	25326	25338	def	1	1	H:1
+_fleet_join	F	area	71	25341	25397	def	1	0	
+SETUP_RUN_MAX_AGE	F	area	71	25400	25400	assign	1	0	
+_setup_run_path	F	area	71	25403	25404	def	1	2	S:2
+take_setup_run	F	area	71	25407	25427	def	1	1	S:1
+cmd_computers	F	area	71	25430	25435	def	1	2	T:2
+cmd_remove	F	area	71	25438	25443	def	1	1	T:1
+cmd_fleet_key	F	area	71	25446	25462	def	1	1	T:1
+_fleet_signer	F	area	71	25465	25475	def	1	0	
+fleet_step	F	area	71	25478	25543	def	1	1	A:1
+fleet_list_lines	F	area	71	25546	25563	def	1	0	
+fleet_machine_name	F	area	71	25566	25567	def	1	0	
+fleet_step_prompt	F	area	71	25570	25596	def	1	1	I:1
+COMPUTERS_PATH	F	area	72	25604	25604	assign	1	2	S:2
+COMPUTER_REMOVE_PATH	F	area	72	25605	25605	assign	1	0	
+COMPUTER_REMOVE_ACTION	F	area	72	25606	25606	assign	1	0	
+COMPUTER_NAME_RE	F	area	72	25607	25607	assign	1	0	
+COMPUTER_STEP_KINDS	F	area	72	25608	25608	assign	1	1	A:1
+COMPUTERS_PROMPT_RE	F	area	72	25609	25609	assign	1	2	H:2
+COMPUTER_USAGE_LINE	F	area	72	25610	25611	assign	1	0	
+COMPUTER_FAILED_LINE	F	area	72	25612	25612	assign	1	0	
+SIGNED_OUT_WHY	F	area	72	25614	25616	assign	1	0	
+signed_out_why_text	F	area	72	25619	25620	def	1	1	S:1
+computers_prompt_of	F	area	72	25623	25631	def	1	0	
+computer_action	F	area	72	25634	25635	def	1	0	
+_plain_cell	F	area	72	25638	25639	def	1	2	S:2
+_day_of	F	area	72	25642	25643	def	1	2	S:2
+_ago_of	F	area	72	25646	25661	def	1	0	
+computers_lines	F	area	72	25664	25685	def	1	0	
+computer_step	F	area	72	25688	25727	def	1	1	A:1
+_plain_line	F	area	72	25730	25734	def	1	2	U:1,A:1
+computer_step_prompt	F	area	72	25737	25750	def	1	1	I:1
+UNINSTALL_QUESTION	U	area	73	25767	25768	assign	1	0	
+UNINSTALL_ALL_PATH	U	area	73	25769	25769	assign	1	0	
+UNINSTALL_ALL_RESUME_PATH	U	area	73	25770	25770	assign	1	0	
+UNINSTALL_ALL_STATUS_PATH	U	area	73	25771	25771	assign	1	0	
+UNINSTALL_ALL_STEP_PATH	U	area	73	25772	25772	assign	1	0	
+AGENT_REMOVE_PATH	U	area	73	25773	25773	assign	1	0	
+UNINSTALL_ALL_ACTION	U	area	73	25774	25774	assign	1	0	
+AGENT_REMOVE_ACTION	U	area	73	25775	25775	assign	1	0	
+uninstall_log_path	U	area	73	25778	25780	def	1	0	
+YES_RE	U	area	73	25783	25783	assign	1	0	
+NO_RE	U	area	73	25784	25784	assign	1	0	
+REMOVE_PROMPT_RE	U	area	73	25785	25785	assign	1	2	H:2
+UNINSTALL_STEPS	U	area	73	25786	25786	assign	1	0	
+UNINSTALL_STEP_NAMES	U	area	73	25787	25790	assign	1	0	
+NOTHING_DELETED_LINE	U	area	73	25791	25791	assign	1	0	
+NOTHING_DELETED_AI	U	area	73	25792	25794	assign	1	0	
+DELETING_LINE	U	area	73	25795	25795	assign	1	0	
+UNINSTALL_SIGN_IN_LINE	U	area	73	25796	25797	assign	1	1	H:1
+UNINSTALL_FLEET_LINE	U	area	73	25798	25799	assign	1	0	
+UNINSTALL_UNREACHABLE_LINE	U	area	73	25800	25801	assign	1	0	
+UNINSTALL_STOPPED_LINE	U	area	73	25802	25803	assign	1	0	
+UNINSTALL_SERVER_DONE	U	area	73	25804	25804	assign	1	0	
+UNINSTALL_ALL_DONE_LINE	U	area	73	25805	25806	assign	1	0	
+UNINSTALL_RESUME_LINE	U	area	73	25807	25807	assign	1	0	
+UNINSTALL_FINISHING_LINE	U	area	73	25811	25811	assign	1	0	
+UNINSTALL_AGAIN_LINE	U	area	73	25812	25813	assign	1	0	
+UNINSTALL_NOT_BEGUN_LINE	U	area	73	25814	25815	assign	1	0	
+UNINSTALL_RESUME_WAITS	U	area	73	25816	25816	assign	1	0	
+_un_sleep	U	area	73	25817	25817	assign	1	0	
+REMOVE_USAGE_LINE	U	area	73	25818	25818	assign	1	0	
+REMOVE_FAILED_LINE	U	area	73	25819	25819	assign	1	0	
+REMOVE_SIGN_IN_LINE	U	area	73	25820	25821	assign	1	0	
+REMOVE_DONE_LINE	U	area	73	25822	25822	assign	1	0	
+UNINSTALL_STEP_KINDS	U	area	73	25823	25823	assign	1	0	
+yes_answer	U	area	73	25826	25827	def	1	0	
+remove_name_of	U	area	73	25830	25842	def	1	0	
+uninstall_log	U	area	73	25845	25851	def	1	0	
+unfinished_uninstall	U	area	73	25854	25857	def	1	2	H:1,P:1
+_un_save	U	area	73	25860	25865	def	1	0	
+_un_report	U	area	73	25868	25878	def	1	0	
+_un_step	U	area	73	25881	25897	def	1	0	
+_un_counts	U	area	73	25900	25904	def	1	0	
+_un_so_far	U	area	73	25907	25915	def	1	0	
+_un_finish	U	area	73	25918	25949	def	1	0	
+_un_server	U	area	73	25952	26027	def	1	0	
+_un_stop_listeners	U	area	73	26030	26035	def	1	0	
+_un_autoupdate	U	area	73	26038	26042	def	1	0	
+_un_local_files	U	area	73	26045	26053	def	1	0	
+uninstall_plugin_copies	U	area	73	26056	26075	def	1	0	
+_un_count_text	U	area	73	26078	26079	def	1	0	
+_un_finishing_lines	U	area	73	26082	26085	def	1	0	
+uninstall_all_step	U	area	73	26088	26091	def	1	1	A:1
+_uninstall_all_run	U	area	73	26094	26138	def	1	0	
+_un_mausbot_lines	U	area	73	26141	26144	def	1	0	
+uninstall_doctor_line	U	area	73	26147	26164	def	1	1	N:1
+uninstall_ask	U	area	73	26167	26185	def	1	1	I:1
+uninstall_answer	U	area	73	26188	26201	def	1	1	I:1
+agent_remove_step	U	area	73	26204	26207	def	1	1	A:1
+_agent_remove	U	area	73	26210	26257	def	1	0	
+FOLDER_AGENT_LOCAL	U	area	73	26260	26263	assign	1	0	
+forget_folder_agents_here	U	area	73	26266	26294	def	1	0	
+remove_prompt	U	area	73	26297	26310	def	1	1	I:1
+SIGNED_OUT_FILE	S	area	74	26315	26315	assign	1	1	C:1
+SIGNED_OUT_SELF_LINE	S	area	74	26316	26317	assign	1	0	
+note_signed_out	S	area	74	26320	26331	def	1	1	C:1
+signed_out_self	S	area	74	26334	26341	def	1	0	
+signed_out_self_line	S	area	74	26344	26356	def	1	1	H:1
+CREDS_LOCKED_LINE	S	area	75	26362	26363	assign	1	0	
+creds_locked	S	area	75	26366	26373	def	1	0	
+creds_locked_line	S	area	75	26376	26387	def	1	1	H:1
+signed_out_setup_rows	S	area	75	26390	26421	def	1	1	I:1
+SYNC_TOOL_RE	N	area	76	26426	26426	assign	1	0	
+_sync_call	N	area	76	26429	26439	def	1	1	I:1
+TYPED_SYNC_LABEL	N	area	76	26450	26450	assign	1	0	
+TYPED_SYNC_ACTS	N	area	76	26451	26451	assign	1	0	
+typed_sync_proof	N	area	76	26454	26460	def	1	9	U:2,A:2,F:2,S:1,T:1,E:1
+sync_typed_input	N	area	76	26463	26495	def	1	0	
+onboard_tool	N	area	76	26498	26539	def	1	1	I:1
+ONBOARD_SEED_STATUS	I	area	77	26550	26551	assign	1	0	
+onboard_seed_status	I	area	77	26554	26570	def	1	1	T:1
+onboard_status_due	I	area	77	26573	26574	def	1	2	T:2
+onboard_after_status	I	area	77	26577	26595	def	1	1	H:1
+onboard_late_hours	I	area	77	26598	26608	def	1	1	H:1
+waiting_lines	I	area	77	26611	26625	def	1	0	
+LIST_HEAD	I	area	77	26626	26626	assign	1	1	A:1
+PICK_LINE	I	area	77	26627	26627	assign	1	1	A:1
+CONNECTOR_SAME_LINE	I	area	77	26628	26628	assign	1	0	
+UNINSTALL_DONE_LINE	I	area	77	26631	26631	assign	1	0	
+UNINSTALL_PART_LINE	I	area	77	26632	26632	assign	1	0	
+UNINSTALL_NONE_LINE	I	area	77	26633	26633	assign	1	0	
+NOT_REMOVED_LINE	I	area	77	26634	26634	assign	1	0	
+ELSEWHERE_LINE	I	area	77	26635	26635	assign	1	0	
+LOCAL_LEFT_LINE	I	area	77	26636	26637	assign	1	0	
+NOT_INSTALLED_LINE	I	area	77	26639	26639	assign	1	1	H:1
+INSTALL_DONE_LINE	I	area	77	26640	26640	assign	1	3	S:2,A:1
+WAITING_HEAD	I	area	77	26641	26641	assign	1	0	
+WAITING_ASK_LINE	I	area	77	26642	26642	assign	1	0	
+PICK_UNKNOWN_LINE	I	area	77	26643	26644	assign	1	0	
+ALL_HEAD	I	area	77	26647	26647	assign	1	0	
+ALL_CONFIRM_TEXT	I	area	77	26648	26648	assign	1	0	
+ALL_CONFIRM_LINE	I	area	77	26649	26649	assign	1	0	
+ALL_NOT_CONFIRMED_LINE	I	area	77	26650	26650	assign	1	0	
+OLD_STYLE_LINE	I	area	77	26651	26651	assign	1	0	
+ALL_CONFIRM_AI	I	area	77	26652	26653	assign	1	0	
+PICK_OLD_LINE	I	area	77	26654	26654	assign	1	0	
+VIS_OLD_LINE	I	area	77	26655	26655	assign	1	0	
+PICK_REFUSED_LINE	I	area	77	26656	26657	assign	1	0	
+REFUSED_LINE	I	area	77	26658	26658	assign	1	2	S:2
+NO_STEP_LINE	I	area	77	26660	26661	assign	1	2	A:2
+NO_OWN_AGENT_LINE	I	area	77	26662	26663	assign	1	0	
+NO_SIGNER_LINE	I	area	77	26667	26667	assign	1	1	A:1
+NOT_TYPED_LINE	I	area	77	26668	26669	assign	1	0	
+USED_LINE	I	area	77	26670	26670	assign	1	0	
+PLUGIN_ERROR_LINE	I	area	77	26671	26671	assign	1	1	H:1
+BRAKED_LINE	I	area	77	26672	26672	assign	1	3	S:2,A:1
+NO_ANSWER_KEY_LINE	I	area	77	26673	26673	assign	1	0	
+INSTALL_FAILED_LINE	I	area	77	26674	26674	assign	1	27	S:22,A:5
+OTHERS_FAILED_LINE	I	area	77	26675	26675	assign	1	2	A:2
+MAIN_HERE_LINE	I	area	77	26676	26676	assign	1	0	
+REMOVED_HERE_LINE	I	area	77	26677	26678	assign	1	0	
+_SAY	I	area	77	26679	26681	assign	1	0	
+RELAY_AI	I	area	77	26684	26686	assign	1	0	
+CONNECTOR_PREFIX	I	area	77	26689	26689	assign	1	0	
+load_tools_ai	I	area	77	26692	26696	def	1	0	
+LOAD_TOOLS_AI	I	area	77	26699	26699	assign	1	0	
+INSTALL_AI	I	area	77	26700	26703	assign	1	0	
+INSTALL_KEY_STEPS	I	area	77	26704	26705	assign	1	0	
+UNINSTALL_LIST_AI	I	area	77	26706	26708	assign	1	0	
+UNINSTALL_NOTE_AI	I	area	77	26709	26710	assign	1	0	
+PICK_REFUSED_AI	I	area	77	26711	26713	assign	1	0	
+VIS_AI	I	area	77	26714	26716	assign	1	0	
+VIS_NOTE_AI	I	area	77	26717	26718	assign	1	0	
+VIS_NOT_AGENT_AI	I	area	77	26719	26721	assign	1	0	
+VIS_PICK_LINE	I	area	77	26722	26723	assign	1	0	
+VIS_REFUSED_LINE	I	area	77	26724	26725	assign	1	0	
+VIS_REFUSED_AI	I	area	77	26726	26728	assign	1	0	
+VIS_BRAKED_LINE	I	area	77	26729	26729	assign	1	0	
+NOTE_INSTALL_AI	I	area	77	26730	26731	assign	1	0	
+AGENT_FILES	I	area	77	26735	26743	assign	1	1	S:1
+AGENT_STANDBY_RE	I	area	77	26748	26748	assign	1	1	S:1
+AGENT_KEYCHAIN	I	area	77	26749	26749	assign	1	1	S:1
+BOX_FILES	I	area	77	26750	26750	assign	1	0	
+BOX_KEYCHAIN	I	area	77	26751	26751	assign	1	0	
+BOX_DIRS	I	area	77	26752	26752	assign	1	0	
+_fill	I	area	77	26755	26756	def	1	6	S:4,U:1,N:1
+_kc	I	area	77	26759	26779	def	1	4	S:4
+server_refused	I	area	77	26782	26793	def	1	22	S:9,A:7,U:4,F:2
+_session_agent_path	I	area	77	26796	26797	def	1	1	S:1
+bind_session_agent	I	area	77	26800	26804	def	1	0	
+session_agent	I	area	77	26807	26826	def	1	1	T:1
+_drop_standby_locks	I	area	77	26829	26838	def	1	0	
+_last_names_path	I	area	77	26841	26845	def	1	2	P:2
+LAST_NAMES_MAX	I	area	77	26848	26848	assign	1	0	
+_remember_name	I	area	77	26851	26877	def	1	0	
+last_name	I	area	77	26880	26891	def	1	1	H:1
+user_name	I	area	77	26894	26901	def	1	10	A:7,H:3
+_drop_session_agents	I	area	77	26904	26915	def	1	0	
+_session_name	I	area	77	26918	26924	def	1	1	A:1
+save_agent_answer	I	area	77	26927	26933	def	1	3	S:3
+read_agent_answer	I	area	77	26936	26939	def	1	2	A:1,N:1
+_stop_listener	I	area	77	26942	26952	def	1	2	S:1,U:1
+remove_agent_here	I	area	77	26955	26990	def	1	3	U:2,S:1
+_drop_outbox	I	area	77	26993	27007	def	1	0	
+_gone_path	K	kset	77	27010	27013	def	1	0	I:2
+GONE_SECONDS	K	kset	77	27016	27016	assign	1	0	
+box_gone	K	kset	77	27019	27028	def	1	0	H:1,P:1,A:1,M:1
+installed_here	I	area	77	27031	27036	def	1	1	H:1
+_mark_gone	I	area	77	27039	27048	def	1	2	H:1,U:1
+remove_box	I	area	77	27051	27063	def	1	1	U:1
+_shown_full	I	area	77	27066	27070	def	1	0	
+show_name	I	area	77	27073	27075	def	1	3	U:1,A:1,N:1
+_LOOKALIKE	I	area	77	27078	27078	assign	1	0	
+fold_name	I	area	77	27081	27085	def	1	2	H:2
+norm_list	I	area	77	27088	27098	def	1	1	A:1
+list_lines	I	area	77	27101	27102	def	1	1	A:1
+_PICK_TOKEN_RE	I	area	77	27105	27105	assign	1	0	
+_RESERVED	I	area	77	27106	27106	assign	1	0	
+pick_tokens	I	area	77	27109	27123	def	1	0	
+_BLANK_LETTERS	I	area	77	27127	27127	assign	1	0	
+_listed_plain	I	area	77	27130	27134	def	1	0	
+_shape	I	area	77	27137	27147	def	1	0	
+_shape_hit	I	area	77	27150	27151	def	1	0	
+_subseq	I	area	77	27154	27156	def	1	0	
+_reads_as_words	I	area	77	27159	27164	def	1	0	
+_old_words	I	area	77	27167	27177	def	1	0	
+_old_typed	I	area	77	27180	27186	def	1	0	
+_PICK_SEP	I	area	77	27189	27189	assign	1	0	
+_old_edge	I	area	77	27192	27198	def	1	0	
+_pick_index	I	area	77	27201	27217	def	1	0	
+_pick_match	I	area	77	27220	27259	def	1	0	
+pick_check	I	area	77	27262	27315	def	1	0	
+resolve_picks	I	area	77	27318	27322	def	1	2	A:2
+all_confirm	I	area	77	27325	27327	def	1	1	A:1
+all_confirm_lines	I	area	77	27330	27334	def	1	1	A:1
+all_confirmed	I	area	77	27337	27345	def	1	0	
+pick_refused_why	I	area	77	27348	27396	def	1	0	
+_way_out	I	area	77	27399	27402	def	1	0	
+pick_refused_line	I	area	77	27405	27410	def	1	1	A:1
+PICK_CLOSED_LINE	I	area	77	27416	27416	assign	1	0	
+PICK_CLOSED_AI	I	area	77	27417	27419	assign	1	0	
+PICK_CANCEL_WORDS	I	area	77	27420	27421	assign	1	0	
+PICK_SENTENCE_WORDS	I	area	77	27422	27422	assign	1	0	
+NONE_HERE_LINE	I	area	77	27423	27423	assign	1	1	A:1
+SHOWN_AI	I	area	77	27424	27426	assign	1	0	
+SHOWN_MAX	I	area	77	27427	27427	assign	1	0	
+pick_cancel	I	area	77	27430	27432	def	1	0	
+names_line	I	area	77	27435	27458	def	1	0	
+here_list	I	area	77	27461	27465	def	1	1	A:1
+SECRET_SHAPES_RE	I	area	77	27471	27471	assign	1	0	
+_shown_path	I	area	77	27474	27475	def	1	0	
+shown_ai	I	area	77	27478	27482	def	1	0	
+remember_pick	I	area	77	27485	27496	def	1	1	A:1
+take_shown	I	area	77	27499	27509	def	1	3	H:3
+vis_refused_line	I	area	77	27512	27517	def	1	1	A:1
+_cmd_path	I	area	77	27520	27521	def	1	9	A:7,U:2
+load_cmd	I	area	77	27524	27527	def	1	2	P:1,A:1
+save_cmd	I	area	77	27530	27535	def	1	3	A:2,U:1
+_own	I	area	77	27538	27542	def	1	7	A:3,N:2,H:1,F:1
+command_prompt	I	area	77	27545	27651	def	1	1	H:1
+_pick_shown	I	area	77	27654	27661	def	1	0	
+_install_prompt	I	area	77	27664	27706	def	1	0	
+_login_uninstall_step	I	area	77	27709	27713	def	1	0	
+tool_answer	I	area	77	27716	27727	def	1	1	N:1
+_command_origin	I	area	77	27730	27738	def	1	0	
+_typed_entry	I	area	77	27741	27763	def	1	1	A:1
+note_proof	I	area	77	27766	27776	def	1	2	A:2
+_deny	I	area	77	27779	27781	def	1	1	H:1
+_post	I	area	77	27784	27786	def	1	2	N:2
+_final	I	area	77	27789	27796	def	1	0	
+_join_names	I	area	77	27799	27801	def	1	0	
+uninstall_line	I	area	77	27804	27817	def	1	1	S:1
+note_signers	I	area	77	27820	27833	def	1	1	A:1
+note_signer	I	area	77	27836	27839	def	1	0	
+NOTE_SIGNER_TRIES	I	area	77	27842	27842	assign	1	1	A:1
+_key_refused	I	area	77	27845	27850	def	1	0	
+_signer_of	I	area	77	27853	27863	def	1	0	
+note_input	I	area	77	27866	27906	def	1	0	
+uninstall_self	I	area	77	27909	27922	def	1	0	
+collect_key	I	area	77	27925	27934	def	1	0	
+collect_after_mint	I	area	77	27937	27959	def	1	0	
+_note_ok	I	area	77	27962	27966	def	1	0	
+_notes_seen_path	I	area	77	27969	27970	def	1	0	
+result_notes	I	area	77	27973	28014	def	1	0	
+_own_agent	I	area	77	28017	28021	def	1	20	E:11,H:3,N:3,G:1,T:1,Q:1
+install_note_ai	I	area	77	28024	28046	def	1	2	H:1,L:1
+FRESH_TAKEN_LINE	I	area	77	28049	28050	assign	1	0	
+FRESH_TAKEN_AI	I	area	77	28051	28054	assign	1	0	
+fresh_name_taken	I	area	77	28057	28069	def	1	0	
+command_tool	I	area	77	28072	28196	def	1	1	H:1
+RUN_PATH_RE	I	area	77	28199	28199	assign	1	0	
+_run_waiting	I	area	77	28202	28214	def	1	0	
+note_result	I	area	77	28217	28247	def	1	1	A:1
+remove_local_targets	I	area	77	28250	28278	def	1	0	
+_vis_line_ok	I	area	77	28281	28290	def	1	0	
+vis_line	I	area	77	28293	28303	def	1	0	
+visibility_result	I	area	77	28306	28325	def	1	2	A:2
+agent_removed	I	area	77	28328	28336	def	1	1	H:1
+CHATSTASH_PATH	N	area	78	28345	28345	assign	1	0	
+CHATSTASH_NOTE	N	area	78	28346	28346	assign	1	0	
+CHATSTASH_ON	N	area	78	28347	28349	assign	1	0	
+CHATSTASH_OFF	N	area	78	28350	28351	assign	1	0	
+CHATSTASH_WHO	N	area	78	28352	28352	assign	1	0	
+CHATSTASH_WHO_BY	N	area	78	28353	28353	assign	1	0	
+CHATSTASH_WHO_AT	N	area	78	28354	28354	assign	1	0	
+CHATSTASH_WHO_NONE	N	area	78	28355	28355	assign	1	0	
+CHATSTASH_EVERY	N	area	78	28356	28356	assign	1	1	H:1
+CHATSTASH_FIRST	N	area	78	28357	28357	assign	1	1	H:1
+CHAT_KEY_RE	N	area	78	28358	28358	assign	1	0	
+CHAT_KEY_HIDDEN	N	area	78	28359	28359	assign	1	0	
+CHAT_KEY_RETIRED	N	area	78	28363	28364	assign	1	0	
+CHAT_SAVE_RE	N	area	78	28365	28365	assign	1	0	
+CHATS_KEEP	N	area	78	28366	28366	assign	1	0	
+_WHEN_RE	N	area	78	28367	28367	assign	1	0	
+chatkey_path	N	area	78	28370	28371	def	1	0	
+_chat_sessions	N	area	78	28374	28377	def	1	0	
+_chat_put	N	area	78	28380	28388	def	1	0	
+held_chat_key	N	area	78	28391	28393	def	1	0	
+_when_text	N	area	78	28396	28398	def	1	0	
+chatstash_setting	N	area	78	28401	28408	def	1	0	
+chatstash_line	N	area	78	28411	28416	def	1	0	
+_chat_sig	N	area	78	28419	28420	def	1	0	
+chatstash_fetch	N	area	78	28423	28435	def	1	0	
+chatstash_note	N	area	78	28438	28453	def	1	2	H:2
+chat_told	N	area	78	28456	28461	def	1	3	H:3
+_datastash_call	N	area	78	28464	28465	def	1	0	
+chat_key_binding	N	area	78	28468	28490	def	1	1	H:1
+_swap	N	area	78	28493	28500	def	1	0	
+chat_key_hidden	N	area	78	28503	28513	def	1	1	H:1
+chat_key_failed	N	area	78	28516	28535	def	1	1	H:1
+chatstash_meta_note	N	area	78	28538	28550	def	1	1	H:1
+CHAT_SAVE_TOOL	N	area	79	28564	28564	assign	1	0	
+CHAT_AUTO_LINE	N	area	79	28565	28565	assign	1	0	
+CHAT_SAVE_BY_PLUGIN	N	area	79	28566	28567	assign	1	0	
+CHAT_AUTO_WAIT	N	area	79	28568	28568	assign	1	0	
+CHAT_AUTO_READ	N	area	79	28569	28569	assign	1	0	
+CHAT_AUTO_KEEP	N	area	79	28570	28570	assign	1	0	
+_NOT_CHAT_RE	N	area	79	28571	28572	assign	1	0	
+last_exchange	N	area	79	28575	28618	def	1	0	
+_chat_folder_sess	N	area	79	28621	28624	def	1	0	
+_chat_own	N	area	79	28627	28630	def	1	0	
+_chat_cred	N	area	79	28633	28636	def	1	0	
+chat_auto_on	N	area	79	28639	28650	def	1	0	
+_chat_turn	N	area	79	28653	28669	def	1	0	
+_chat_saved	N	area	79	28672	28679	def	1	0	
+_chat_key_for	N	area	79	28682	28694	def	1	0	
+chat_save_body	N	area	79	28697	28699	def	1	0	
+MCP_ACCEPT	N	area	79	28702	28702	assign	1	0	
+_chat_job_agent	N	area	79	28705	28713	def	1	0	
+_chat_failed	N	area	79	28716	28722	def	1	0	
+chat_auto_save	N	area	79	28725	28781	def	1	0	
+_mcp_refusal	N	area	79	28784	28799	def	1	0	
+conf_agent	N	area	79	28802	28807	def	1	0	
+cmd_chat_save	N	area	79	28810	28820	def	1	1	T:1
+chat_auto_start	N	area	79	28823	28839	def	1	2	H:1,L:1
+chat_save_refused	N	area	79	28842	28855	def	1	1	H:1
+CI_USAGE	E	area	80	28879	28881	assign	1	0	
+CI_FAILURES	E	area	80	28882	28882	assign	1	0	
+CI_RUNS	E	area	80	28882	28882	assign	1	0	
+CI_TESTS	E	area	80	28882	28882	assign	1	0	
+CI_WEEKS	E	area	80	28882	28882	assign	1	0	
+CI_PAGE	E	area	80	28883	28883	assign	1	0	
+_ci_env_seconds	E	area	80	28886	28893	def	1	0	
+CI_WAIT_SECONDS	E	area	80	28896	28896	assign	1	0	
+CI_CALL_SECONDS	E	area	80	28897	28897	assign	1	0	
+CI_HANG_SECONDS	E	area	80	28898	28898	assign	1	0	
+CI_RETRIES	E	area	80	28899	28899	assign	1	0	
+CI_RETRY_SECONDS	E	area	80	28900	28900	assign	1	0	
+CI_IDS_CHARS	E	area	80	28901	28901	assign	1	0	
+CI_PASS_HASH	E	area	80	28902	28902	assign	1	0	
+CI_RUNS_KEEP_DAYS	E	area	80	28903	28903	assign	1	0	
+CI_CAS_TRIES	E	area	80	28904	28904	assign	1	0	
+CI_READ_CHUNK	E	area	80	28905	28905	assign	1	0	
+CI_REPO_RE	E	area	80	28906	28906	assign	1	0	
+CI_SHA_RE	E	area	80	28907	28907	assign	1	0	
+CI_WB_RE	E	area	80	28908	28908	assign	1	0	
+CI_CLASS_RE	E	area	80	28909	28909	assign	1	0	
+CI_HASH_STRIP	E	area	80	28910	28915	assign	1	0	
+CiProblem	E	area	80	28918	28919	class	1	0	
+_CiWait	E	area	80	28922	28925	class	1	0	
+ci_clean	E	area	80	28928	28930	def	1	0	
+ci_error_hash	E	area	80	28933	28938	def	1	0	
+ci_error_class	E	area	80	28941	28945	def	1	0	
+ci_test_id	E	area	80	28948	28954	def	1	0	
+ci_parse	E	area	80	28957	29033	def	1	0	
+ci_iso_week	E	area	80	29036	29040	def	1	0	
+ci_instant	E	area	80	29043	29049	def	1	0	
+CiClient	E	area	80	29052	29165	class	1	0	
+_ci_num	E	area	80	29168	29172	def	1	0	
+_ci_ids_text	E	area	80	29175	29183	def	1	0	
+ci_pass_hash	E	area	80	29186	29187	def	1	0	
+ci_report	E	area	80	29190	29306	def	1	0	
+_ci_args	E	area	80	29309	29352	def	1	0	
+cmd_ci_report	E	area	80	29355	29377	def	1	1	T:1
+EV_USAGE	E	area	81	29393	29395	assign	1	0	
+EV_EVALS	E	area	81	29396	29396	assign	1	0	
+EV_VERSIONS	E	area	81	29396	29396	assign	1	0	
+EV_INSPECT_PASS	E	area	81	29397	29397	assign	1	0	
+_ev_num	E	area	81	29400	29404	def	1	0	
+_ev_hash	E	area	81	29407	29411	def	1	0	
+_ev_record	E	area	81	29414	29416	def	1	0	
+_ev_promptfoo	E	area	81	29419	29436	def	1	0	
+_ev_inspect	E	area	81	29439	29461	def	1	0	
+ev_parse	E	area	81	29464	29504	def	1	0	
+eval_report	E	area	81	29507	29567	def	1	0	
+_ev_args	E	area	81	29570	29603	def	1	0	
+cmd_eval_report	E	area	81	29606	29627	def	1	1	T:1
+XT_USAGE	E	area	82	29644	29647	assign	1	0	
+XT_EXPECTED	E	area	82	29648	29648	assign	1	0	
+XT_RUNS	E	area	82	29648	29648	assign	1	0	
+XT_ENGINE_ORIGIN	E	area	82	29649	29649	assign	1	0	
+XT_CHUNK	E	area	82	29650	29650	assign	1	0	
+XT_EVAL_ITEMS	E	area	82	29651	29651	assign	1	0	
+XT_FORMULA_CHARS	E	area	82	29652	29652	assign	1	0	
+XT_CELL_RE	E	area	82	29653	29653	assign	1	0	
+XT_DATE_RE	E	area	82	29654	29654	assign	1	0	
+XT_MIN_WAIT	E	area	82	29655	29655	assign	1	0	
+XT_NO_ENGINE_KEY	E	area	82	29659	29660	assign	1	0	
+XT_ENGINE_CONFIG_MAX	E	area	82	29661	29661	assign	1	0	
+xt_engine_config_path	E	area	82	29664	29666	def	1	0	
+xt_engine_key	E	area	82	29669	29683	def	1	0	
+xt_engine	E	area	82	29686	29734	def	1	0	
+xt_upload	E	area	82	29737	29756	def	1	0	
+xt_stale	E	area	82	29759	29765	def	1	0	
+xt_eval	E	area	82	29768	29779	def	1	0	
+xt_ref	E	area	82	29782	29787	def	1	0	
+xt_number_text	E	area	82	29790	29798	def	1	0	
+xt_compare	E	area	82	29801	29818	def	1	0	
+xt_value_text	E	area	82	29821	29832	def	1	0	
+xt_parse_cells	E	area	82	29835	29851	def	1	0	
+xlsx_test	E	area	82	29854	29934	def	1	0	
+_xt_args	E	area	82	29937	29974	def	1	0	
+cmd_xlsx_test	E	area	82	29977	30025	def	1	1	T:1
+TPC_USAGE	E	area	83	30057	30057	assign	1	0	
+TPC_PATH	E	area	83	30060	30060	assign	1	0	
+TPC_BURN	E	area	83	30064	30064	assign	1	0	
+TPC_CARDS	E	area	83	30064	30064	assign	1	0	
+TPC_PROGRESS	E	area	83	30065	30065	assign	1	0	
+TPC_WAIT_SECONDS	E	area	83	30066	30066	assign	1	0	
+TPC_LOCK_SECONDS	E	area	83	30067	30067	assign	1	0	
+TPC_STEP	E	area	83	30068	30068	assign	1	0	
+TPC_CARD_RE	E	area	83	30069	30069	assign	1	0	
+TPC_NOT_CARD	E	area	83	30070	30072	assign	1	0	
+TPC_EDIT_TOOLS	E	area	83	30073	30073	assign	1	0	
+TPC_READ_TOOLS	E	area	83	30074	30074	assign	1	0	
+TPC_WAKE_TOOLS	E	area	83	30075	30075	assign	1	0	
+TPC_AGENT_TOOLS	E	area	83	30076	30076	assign	1	0	
+TPC_PERSON_TOOLS	E	area	83	30081	30081	assign	1	0	
+TPC_PAUSE_SECONDS	E	area	83	30082	30082	assign	1	0	
+TPC_FOLDED	E	area	83	30083	30083	assign	1	0	
+TPC_BURN_COUNTS	E	area	83	30084	30084	assign	1	0	
+TPC_TEST_RE	E	area	83	30085	30088	assign	1	0	
+TPC_LAND_RE	E	area	83	30089	30090	assign	1	0	
+TPC_WAKE_RE	E	area	83	30091	30091	assign	1	0	
+TPC_EDIT_RE	E	area	83	30092	30093	assign	1	0	
+TPC_READ_RE	E	area	83	30094	30097	assign	1	0	
+TPC_NEUTRAL_RE	E	area	83	30098	30099	assign	1	0	
+tpc_card	E	area	83	30102	30108	def	1	4	T:4
+_tpc_hash	E	area	83	30111	30112	def	1	0	
+tpc_bash_kind	E	area	83	30115	30129	def	1	0	
+tpc_tool_kind	E	area	83	30132	30148	def	1	0	
+TpcReader	E	area	83	30153	30303	class	1	0	
+tpc_read	E	area	83	30306	30329	def	1	0	
+_tpc_iso	E	area	83	30332	30333	def	1	0	
+_tpc_projects_root	E	area	83	30336	30337	def	1	0	
+tpc_files	E	area	83	30340	30367	def	1	0	
+tpc_rows	E	area	83	30370	30424	def	1	0	
+_tpc_state_path	E	area	83	30427	30428	def	1	0	
+_tpc_card_tab	E	area	83	30431	30434	def	1	0	
+_tpc_card_tab_ok	E	area	83	30437	30438	def	1	0	
+_tpc_cards	E	area	83	30441	30442	def	1	0	
+_tpc_fold_ready	E	area	83	30445	30450	def	1	0	
+tpc_fold	E	area	83	30453	30473	def	1	0	
+_tpc_fold_apply	E	area	83	30476	30505	def	1	0	
+tpc_run	E	area	83	30508	30575	def	1	0	
+_tpc_finish_pending	E	area	83	30578	30585	def	1	0	
+tpc_retry_pending	E	area	83	30588	30623	def	1	0	
+_tpc_send	E	area	83	30626	30639	def	1	0	
+TpcUnreadable	E	area	83	30642	30644	class	1	0	
+_TPC_UNREADABLE	E	area	83	30647	30647	assign	1	0	
+_tpc_read	E	area	83	30650	30669	def	1	0	
+_tpc_settings	E	area	83	30672	30678	def	1	0	
+tpc_unreadable_line	E	area	83	30681	30686	def	1	0	
+tpc_choice	E	area	83	30689	30698	def	1	1	I:1
+tpc_is_on	E	area	83	30701	30703	def	1	1	P:1
+_tpc_update	E	area	83	30706	30722	def	1	0	
+_tpc_setup	E	area	83	30725	30734	def	1	0	
+_tpc_save_tab	E	area	83	30737	30741	def	1	0	
+TPC_DEFAULT_RETRY	E	area	83	30744	30744	assign	1	0	
+tpc_default_due	E	area	83	30747	30753	def	1	0	
+tpc_default_on	E	area	83	30756	30785	def	1	0	
+tpc_install_kick	E	area	83	30788	30798	def	1	2	I:2
+cmd_time_per_card	E	area	83	30801	30857	def	1	1	T:1
+tpc_off_lines	E	area	83	30860	30875	def	1	1	G:1
+_tpc_hook	E	area	83	30878	30904	def	1	0	
+_tpc_bg	E	area	83	30907	30945	def	1	0	
+_tpc_bg_setup	E	area	83	30948	30968	def	1	0	
+STEP_TOUCH_PATH	E	area	84	30979	30979	assign	1	0	
+STEP_CONF	E	area	84	30980	30980	assign	1	0	
+STEP_TOUCH_SECONDS	E	area	84	30981	30981	assign	1	0	
+STEP_TAB_DEFAULT	E	area	84	30982	30982	assign	1	0	
+STEP_USAGE	E	area	84	30983	30984	assign	1	0	
+STEP_NAME_RE	E	area	84	30985	30985	assign	1	0	
+_step_settings	E	area	84	30988	30990	def	1	0	
+step_for	E	area	84	30993	31003	def	1	0	
+step_touch_hook	E	area	84	31006	31031	def	1	1	H:1
+step_touch	E	area	84	31034	31043	def	1	0	
+_step_bg	E	area	84	31046	31071	def	1	0	
+JOBS_OLD_TAB	E	area	85	31097	31097	assign	1	0	
+JOBS_SAY_MAX	E	area	85	31098	31098	assign	1	0	
+JOBS_GONE	E	area	85	31099	31099	assign	1	0	
+JOBS_PHONE_RE	E	area	85	31100	31100	assign	1	0	
+JOBS_EMAIL_RE	E	area	85	31101	31101	assign	1	0	
+JOBS_KEYISH_RE	E	area	85	31102	31105	assign	1	0	
+JOBS_SEEN_SECONDS	E	area	85	31106	31106	assign	1	0	
+JOBS_QUIET_SECONDS	E	area	85	31107	31107	assign	1	0	
+JOBS_DROP_SECONDS	E	area	85	31108	31108	assign	1	0	
+JOBS_CLEAN_HOLD	E	area	85	31109	31109	assign	1	0	
+JOBS_STEP_TAIL	E	area	85	31110	31110	assign	1	0	
+JOBS_ID_RE	E	area	85	31111	31111	assign	1	0	
+JOBS_OUT_RE	E	area	85	31112	31112	assign	1	0	
+JOBS_KIND_WORDS	E	area	85	31113	31113	assign	1	0	
+JOBS_SLUG_RE	E	area	85	31114	31114	assign	1	0	
+JOBS_LEGACY_JOB	E	area	85	31115	31115	assign	1	0	
+JOBS_LEGACY_ST	E	area	85	31116	31116	assign	1	0	
+JOBS_USAGE	E	area	85	31117	31118	assign	1	0	
+JOBS_NOTE	E	area	85	31119	31120	assign	1	0	
+_jobs_path	E	area	85	31123	31124	def	1	0	
+_jobs_read	E	area	85	31127	31131	def	1	0	
+_jobs_paths_path	E	area	85	31134	31135	def	1	0	
+_jobs_old_paths_path	E	area	85	31138	31139	def	1	0	
+_jobs_paths_shaped	E	area	85	31142	31144	def	1	0	
+_jobs_old_paths_move	E	area	85	31147	31169	def	1	0	
+_jobs_old_paths_here	E	area	85	31172	31177	def	1	2	S:1,I:1
+_jobs_paths	E	area	85	31180	31183	def	1	0	
+_jobs_update	E	area	85	31186	31221	def	1	0	
+_jobs_iso	E	area	85	31224	31225	def	1	0	
+_jobs_num	E	area	85	31228	31229	def	1	0	
+_jobs_text	E	area	85	31232	31234	def	1	0	
+_jobs_say	E	area	85	31237	31243	def	1	0	
+_jobs_q	E	area	85	31246	31248	def	1	0	
+_jobs_file_ok	E	area	85	31251	31259	def	1	0	
+_jobs_who	E	area	85	31262	31272	def	1	0	
+_jobs_proc	E	area	85	31275	31277	def	1	0	
+_jobs_change	E	area	85	31280	31282	def	1	0	
+_jobs_net_off	E	area	85	31285	31286	def	1	0	
+_jobs_new	E	area	85	31289	31293	def	1	0	
+_jobs_sub_paths	E	area	85	31296	31302	def	1	0	
+_jobs_step	E	area	85	31305	31319	def	1	0	
+_jobs_last_step_of	E	area	85	31322	31344	def	1	0	
+_jobs_sub_start	E	area	85	31347	31361	def	1	0	
+_jobs_sub_stop	E	area	85	31364	31384	def	1	0	
+_jobs_in_flight	E	area	85	31387	31424	def	1	0	
+_jobs_out_path	E	area	85	31427	31445	def	1	0	
+jobs_tool_hook	E	area	85	31448	31499	def	1	1	H:1
+jobs_board	E	area	85	31502	31554	def	1	0	
+_jobs_ago	E	area	85	31557	31561	def	1	0	
+_jobs_line	E	area	85	31564	31577	def	1	0	
+jobs_board_text	E	area	85	31580	31601	def	1	0	
+_jobs_old_tab	E	area	85	31604	31613	def	1	0	
+_jobs_clean_due	E	area	85	31616	31629	def	1	0	
+_jobs_start	E	area	85	31632	31644	def	1	0	
+_jobs_tidy	E	area	85	31647	31655	def	1	0	
+_jobs_clean_tab	E	area	85	31658	31695	def	1	0	
+jobs_hook	E	area	85	31698	31714	def	1	0	
+cmd_jobs	E	area	85	31717	31742	def	1	1	T:1
+EST_TZ_LINE	E	area	86	31768	31768	assign	1	1	N:1
+EST_USAGE	E	area	86	31769	31773	assign	1	0	
+EST_HALF_LIFE_DAYS	E	area	86	31774	31774	assign	1	0	
+EST_STAGE_GAP_HOURS	E	area	86	31775	31775	assign	1	0	
+EST_PRECLAIM_MINUTES	E	area	86	31776	31776	assign	1	0	
+EST_MIN_STAGE_MINUTES	E	area	86	31777	31777	assign	1	0	
+EST_ACTIVE_HOURS	E	area	86	31778	31778	assign	1	0	
+EST_MIN_CARDS	E	area	86	31779	31779	assign	1	0	
+EST_WIDE	E	area	86	31780	31780	assign	1	0	
+EST_V2_AT	E	area	86	31781	31781	assign	1	0	
+EST_CACHE_VERSION	E	area	86	31783	31783	assign	1	0	
+EST_PARTS	E	area	86	31784	31784	assign	1	0	
+EST_LOOKBACK_PATH	E	area	86	31785	31785	assign	1	0	
+EST_DONE_PATH	E	area	86	31786	31786	assign	1	0	
+EST_TABS_PATH	E	area	86	31787	31787	assign	1	0	
+EST_ASKED_DIR	E	area	86	31788	31788	assign	1	0	
+EST_TAB_RECHECK	E	area	86	31789	31789	assign	1	0	
+EST_PATH	E	area	86	31790	31790	assign	1	0	
+EST_COMMENT_TITLE	E	area	86	31791	31791	assign	1	0	
+EST_ASK	E	area	86	31792	31792	assign	1	0	
+EST_ONOFF_RE	E	area	86	31793	31793	assign	1	0	
+EST_ONOFF_KINDS	E	area	86	31794	31794	assign	1	1	G:1
+EST_ON_SAYING	E	area	86	31795	31795	assign	1	1	H:1
+EST_OFF_SAYING	E	area	86	31796	31796	assign	1	1	H:1
+EST_ON_DONE	E	area	86	31797	31797	assign	1	0	
+EST_OFF_DONE	E	area	86	31798	31798	assign	1	0	
+EST_ONOFF_NO_LOGIN	E	area	86	31799	31799	assign	1	0	
+EST_ONOFF_FAILED	E	area	86	31800	31800	assign	1	0	
+EST_OFF_LINE	E	area	86	31803	31803	assign	1	1	H:1
+EST_STATE_PATH	E	area	86	31804	31804	assign	1	1	T:1
+EST_OFF_ITEMS	E	area	86	31805	31805	assign	1	4	T:3,R:1
+EST_OFF_RULE	E	area	86	31806	31807	assign	1	1	H:1
+EST_TYPED_RE	E	area	86	31808	31809	assign	1	3	H:3
+EST_HOW_LONG_RE	E	area	86	31810	31811	assign	1	2	H:2
+EST_LIST_RE	E	area	86	31812	31813	assign	1	2	H:2
+EST_PROMPT_ID_RE	E	area	86	31815	31815	assign	1	0	
+EST_NOT_PREFIX	E	area	86	31816	31818	assign	1	0	
+EST_RULE	E	area	86	31819	31824	assign	1	1	H:1
+EST_PARTS_PATH	E	area	86	31826	31826	assign	1	0	
+EST_RECALC_PATH	E	area	87	31827	31827	assign	1	0	
+EST_RECALC_DAYS	E	area	87	31828	31828	assign	1	0	
+EST_RECALC_OLD_WEIGHT	E	area	87	31829	31829	assign	1	0	
+EST_RECALC_KIND	E	area	87	31830	31830	assign	1	2	H:1,G:1
+EST_RECALC_RE	E	area	87	31831	31831	assign	1	0	
+EST_RECALC_SAYING	E	area	87	31832	31832	assign	1	1	H:1
+EST_RECALC_DONE	E	area	87	31833	31833	assign	1	0	
+EST_RECALC_BAD_DATE	E	area	87	31834	31835	assign	1	1	H:1
+EST_RECALC_FAILED	E	area	87	31836	31836	assign	1	0	
+EST_SETUP_CHANGED	E	area	87	31837	31837	assign	1	1	H:1
+EST_SETUP_KEYS	E	area	87	31838	31838	assign	1	0	
+EST_DEFAULT_ZONE	E	area	87	31839	31839	assign	1	0	
+EST_UTC_NAMES	E	area	87	31840	31840	assign	1	0	
+_EstReader	E	area	87	31843	31853	class	1	0	
+est_prompt_card	E	area	87	31856	31884	def	1	0	
+_est_part	E	area	87	31887	31894	def	1	0	
+_est_parts_label	E	area	87	31897	31898	def	1	0	
+_est_file	E	area	87	31901	31940	def	1	0	
+_est_transcripts	E	area	87	31943	31963	def	1	0	
+_est_folder_on	E	area	87	31966	31973	def	1	0	
+est_lookback	E	area	87	31976	32005	def	1	0	
+est_cached_lookback	E	area	87	32008	32011	def	1	0	
+est_usable	E	area	87	32014	32017	def	1	0	
+est_spans	E	area	87	32020	32039	def	1	0	
+est_stages	E	area	87	32042	32058	def	1	0	
+est_history	E	area	87	32061	32083	def	1	0	
+_est_num	E	area	87	32086	32087	def	1	0	
+est_shape	E	area	87	32090	32097	def	1	0	
+_est_total	E	area	87	32100	32104	def	1	0	
+_est_last	E	area	87	32107	32110	def	1	0	
+_est_card_shape	E	area	87	32113	32115	def	1	0	
+_est_quantile	E	area	87	32118	32125	def	1	0	
+est_figure	E	area	87	32128	32180	def	1	0	
+_est_prefix	E	area	87	32183	32187	def	1	0	
+est_estimate	E	area	87	32190	32193	def	1	0	
+est_in_progress	E	area	87	32196	32201	def	1	0	
+est_hours	E	area	87	32204	32205	def	1	0	
+est_span	E	area	87	32208	32210	def	1	0	
+_est_what	E	area	87	32213	32228	def	1	0	
+est_line	E	area	87	32231	32247	def	1	0	
+est_comment_body	E	area	87	32250	32262	def	1	0	
+est_saved_parts	E	area	88	32267	32269	def	1	0	
+est_card_parts	E	area	88	32272	32291	def	1	0	
+est_zone	E	area	88	32294	32320	def	1	0	
+_est_local	E	area	88	32323	32326	def	1	0	
+est_when	E	area	88	32329	32334	def	1	0	
+est_day_start	E	area	88	32337	32342	def	1	0	
+est_recalc_date	E	area	88	32345	32374	def	1	0	
+est_recalc_kind	E	area	88	32377	32385	def	1	3	H:3
+_est_recalc_key	E	area	88	32388	32389	def	1	0	
+_est_recalc_update	E	area	88	32392	32413	def	1	0	
+est_recalc_since	E	area	88	32416	32430	def	1	0	
+est_recalc_set	E	area	88	32433	32443	def	1	0	
+_est_names	E	area	88	32446	32450	def	1	0	
+est_setup	E	area	88	32453	32478	def	1	1	H:1
+est_setup_root	E	area	88	32481	32505	def	1	1	H:1
+est_setup_changed	E	area	88	32508	32522	def	1	1	H:1
+est_tab	E	area	89	32527	32548	def	1	0	
+est_account	E	area	89	32551	32559	def	1	0	
+est_rows	E	area	89	32562	32565	def	1	0	
+est_done_cards	E	area	89	32568	32570	def	1	0	
+est_record	E	area	89	32573	32615	def	1	0	
+est_choice	E	area	90	32620	32626	def	1	0	
+est_fetch	E	area	90	32629	32645	def	1	2	T:2
+est_off	E	area	90	32648	32653	def	1	5	T:3,H:1,R:1
+est_ask_once	E	area	90	32656	32664	def	1	0	
+est_onoff_kind	E	area	90	32667	32671	def	1	3	H:3
+send_estimates_choice	E	area	90	32674	32706	def	1	1	G:1
+est_recalc_typed	E	area	90	32709	32724	def	1	1	G:1
+TRK_GH_RE	E	area	91	32730	32730	assign	1	0	
+TRK_LINEAR_URL	E	area	91	32731	32731	assign	1	0	
+_trk_json	E	area	91	32734	32741	def	1	0	
+_trk_gh	E	area	91	32744	32751	def	1	0	
+_trk_repo	E	area	91	32754	32763	def	1	0	
+_trk_linear	E	area	91	32766	32773	def	1	0	
+_trk_jira	E	area	91	32776	32781	def	1	0	
+TRK_ERRORS	E	area	91	32784	32785	assign	1	0	
+trk_upsert	E	area	91	32788	32798	def	1	0	
+_trk_github	E	area	91	32801	32819	def	1	0	
+_trk_linear_card	E	area	91	32822	32838	def	1	0	
+_trk_jira_card	E	area	91	32841	32855	def	1	0	
+trk_card	E	area	91	32858	32869	def	1	0	
+trk_comment	E	area	91	32872	32894	def	1	0	
+trk_lists	E	area	91	32897	32929	def	1	0	
+est_after_send	E	area	92	32934	32961	def	1	0	
+estimate_prompt_context	H	area	93	32967	33018	def	1	0	
+_est_setup_note	H	area	93	33021	33034	def	1	0	
+_est_prompt_note	H	area	93	33037	33042	def	1	0	
+_est_card_arg	E	area	94	33047	33051	def	1	0	
+est_total_line	E	area	94	33054	33079	def	1	0	
+_est_server_off	E	area	94	33082	33093	def	1	0	
+cmd_estimate	E	area	94	33096	33230	def	1	2	T:2
+cmd_heartbeat	E	area	94	33233	33273	def	1	1	T:1
+SETUP_NOTE	P	area	95	33293	33293	assign	2	1	R:1
+SETUP_TAB	P	area	95	33294	33294	assign	1	5	I:5
+SETUP_COLUMNS	P	area	95	33295	33296	assign	1	5	I:3,S:2
+SETUP_AGENT_ID	P	area	95	33297	33297	assign	1	14	I:11,S:3
+SETUP_IDENTITY	P	area	95	33298	33298	assign	1	1	I:1
+_connector_ok_path	P	area	95	33299	33300	def	1	0	
+CONNECTOR_OK_DAYS	P	area	95	33303	33303	assign	1	0	
+_signin_check_path	P	area	95	33304	33305	def	1	0	
+SIGNIN_CHECK_FRESH	P	area	95	33308	33308	assign	1	0	
+SETUP_ROW_TIMEOUT	P	area	95	33309	33309	assign	1	8	I:7,S:1
+SETUP_ROW_TRIES	P	area	95	33310	33310	assign	1	1	I:1
+SETUP_ROW_RETRY_SECONDS	P	area	95	33311	33311	assign	1	1	I:1
+WHO_TIMEOUT	P	area	95	33312	33312	assign	1	1	A:1
+SETUP_CACHE_MAX	P	area	95	33313	33313	assign	1	1	I:1
+NOT_SIGNED_IN_LINE	P	area	95	33318	33318	assign	1	3	H:2,A:1
+NOT_SIGNED_IN_AI	P	area	95	33319	33323	assign	1	2	H:2
+SIGNIN_ASK_AI	P	area	95	33324	33327	assign	1	1	H:1
+LOGIN_SETTING_UP_AI	P	area	95	33328	33331	assign	1	1	H:1
+FULL_DDS	P	area	95	33335	33381	assign	1	3	R:2,T:1
+WHATS_NEW	P	area	95	33383	33689	assign	1	1	R:1
+WHO_SELF_RE	P	area	95	33690	33690	assign	1	1	T:1
+WHO_ALL_RE	P	area	95	33691	33691	assign	1	1	T:1
+WHO_NAMED_RE	P	area	95	33692	33692	assign	1	1	T:1
+CONNECTOR_SIGNIN_DENY	P	area	95	33699	33704	assign	1	0	
+_connector_signin_tool	P	area	95	33707	33711	def	1	0	
+connector_signin_deny	P	area	95	33714	33720	def	1	1	H:1
+note_connector_answer	P	area	95	33723	33739	def	1	1	H:1
+_note_signin	P	area	95	33742	33747	def	1	0	
+_connector_seen	P	area	95	33750	33752	def	1	0	
+signin_known	P	area	95	33755	33765	def	1	1	S:1
+_mcp_list_signed_in	P	area	95	33768	33783	def	1	0	
+computer_signed_in	P	area	95	33786	33793	def	1	1	S:1
+_folder_uninstalled	P	area	95	33796	33801	def	1	2	S:2
+_name_gone_elsewhere	P	area	95	33804	33816	def	1	2	S:2
+_auto_mark_path	P	area	95	33819	33820	def	1	0	
+_made_path	P	area	95	33826	33827	def	1	7	S:6,I:1
+_linked_exactly	P	area	95	33830	33832	def	1	1	S:1
+SETUP_IN_FLIGHT_SECONDS	P	area	95	33835	33835	assign	1	0	
+setup_in_flight	P	area	95	33838	33865	def	1	2	H:2
+SYSTEM_ROOTS	P	area	95	33868	33870	assign	1	0	
+_temp_roots	P	area	95	33873	33877	def	1	0	
+_roots_real	P	area	95	33880	33884	def	1	0	
+temp_or_system	P	area	95	33887	33899	def	1	0	
+WORKTREE_DIR_RE	P	area	95	33906	33906	assign	1	1	A:1
+worktree_parent	P	area	95	33909	33912	def	1	1	A:1
+worktree_split	P	area	95	33915	33956	def	1	1	H:1
+throwaway_folder	P	area	95	33959	33968	def	1	2	S:1,A:1
+auto_setup_name	P	area	95	33971	34010	def	1	0	
+no_agent_setup_note	P	area	95	34013	34021	def	1	1	H:1
+_keyed_agents	P	area	95	34024	34025	def	1	2	S:1,F:1
+_check_item	P	area	95	34029	34054	def	1	4	I:2,R:1,T:1
+self_check	R	area	96	34057	34064	def	1	1	I:1
+missing_items	R	area	96	34067	34068	def	1	1	I:1
+self_check_lines	R	area	96	34071	34080	def	1	0	
+checklist_text	R	area	96	34083	34095	def	1	1	I:1
+_checklist_mark	R	area	96	34098	34099	def	1	0	
+checklist_due	R	area	96	34102	34103	def	1	0	
+checklist_note	R	area	96	34106	34119	def	1	2	H:1,I:1
+_utc_minute	R	area	96	34123	34124	def	1	1	I:1
+_installed_version	I	area	97	34127	34144	def	1	1	T:1
+_tmux_name	I	area	97	34147	34155	def	1	0	
+HABITS	I	area	97	34162	34163	assign	1	0	
+HABIT_TIMER_SETS	I	area	97	34164	34164	assign	1	0	
+_habits_path	I	area	97	34167	34168	def	1	0	
+habit_check	I	area	97	34171	34211	def	1	0	
+habits_missing	I	area	97	34214	34225	def	1	0	
+setup_row_cells	I	area	97	34228	34266	def	1	2	A:2
+_short	I	area	97	34269	34271	def	1	0	
+merge_setup_row	I	area	97	34274	34285	def	1	2	A:2
+setup_cache_path	I	area	97	34288	34289	def	1	0	
+_TAB_PAGES	I	area	97	34292	34292	assign	1	0	
+_tab_pages	I	area	97	34295	34307	def	1	0	
+all_tab_rows	I	area	97	34310	34339	def	1	2	T:2
+_NoTab	I	area	97	34342	34343	class	1	0	
+read_setup_rows	I	area	97	34346	34363	def	1	1	A:1
+read_setup_cache	I	area	97	34366	34370	def	1	1	A:1
+_ensure_setup_tab	I	area	97	34373	34381	def	1	0	
+_share_setup_tab	I	area	97	34384	34408	def	1	0	
+write_setup_row	I	area	97	34411	34462	def	1	0	
+setup_row_kick	I	area	97	34465	34474	def	1	3	H:2,S:1
+_agent_here	I	area	97	34477	34483	def	1	5	T:5
+cmd_setup_row	I	area	97	34486	34512	def	1	1	T:1
+cmd_self_check	I	area	97	34515	34519	def	1	1	T:1
+DDS_TAB	T	area	98	34530	34530	assign	1	0	
+DDS_TAB_KEY	T	area	98	34531	34531	assign	1	0	
+DDS_REQUIRED	T	area	98	34532	34532	assign	1	0	
+DDS_SECTIONS	T	area	98	34533	34533	assign	1	0	
+DDS_NOTE	T	area	98	34534	34534	assign	1	0	
+DDS_TIMEOUT	T	area	98	34535	34535	assign	2	0	
+DDS_UNDECIDED	T	area	98	34536	34536	assign	1	0	
+DDS_HELP	T	area	98	34537	34543	assign	1	0	
+dds_items	T	area	98	34546	34549	def	1	0	
+_dds_reported	T	area	98	34552	34564	def	1	0	
+_dds_newest	T	area	98	34567	34573	def	1	0	
+dds_rows	T	area	98	34576	34593	def	1	0	
+_dds_cache_path	T	area	98	34596	34597	def	1	0	
+_ensure_dds_tab	T	area	98	34600	34608	def	1	0	
+read_dds_rows	T	area	98	34611	34626	def	1	0	
+dds_key	T	area	98	34629	34634	def	1	1	I:1
+dds_folder_agent	T	area	98	34637	34648	def	1	1	I:1
+_dds_names	T	area	98	34651	34659	def	1	0	
+write_dds_rows	T	area	98	34662	34686	def	1	0	
+dds_rows_kick	T	area	98	34689	34697	def	1	1	H:1
+_dds_open	T	area	98	34700	34715	def	1	0	
+dds_note	T	area	98	34718	34746	def	1	1	H:1
+_dds_line	T	area	98	34749	34758	def	1	0	
+cmd_dds	T	area	98	34761	34845	def	1	0	
+_dds_seen_path	T	area	98	34848	34849	def	1	0	
+dds_new_since	T	area	98	34852	34874	def	1	0	
+IMPLEMENT_PHRASE_RE	T	area	99	34885	34885	assign	1	1	I:1
+IMPLEMENT_KIND	T	area	99	34886	34886	assign	1	6	G:3,H:2,I:1
+IMPLEMENT_WAIT	T	area	99	34887	34887	assign	1	0	
+IMPLEMENT_NOTE	T	area	99	34888	34888	assign	1	0	
+IMPLEMENT_HEAD	T	area	99	34889	34889	assign	1	0	
+IMPLEMENT_NO_AGENT_LINE	T	area	99	34890	34890	assign	1	0	
+IMPLEMENT_NOT_TYPED_LINE	T	area	99	34891	34892	assign	1	1	G:1
+IMPLEMENT_NOTHING_LINE	T	area	99	34893	34893	assign	1	0	
+IMPLEMENT_FAILED_LINE	T	area	99	34894	34894	assign	1	0	
+IMPLEMENT_KEY_LINE	T	area	99	34895	34896	assign	1	0	
+IMPLEMENT_SHORT	T	area	99	34900	34905	assign	1	0	
+IMPLEMENT_GROUPS	T	area	99	34906	34906	assign	1	0	
+_implement_name	T	area	99	34909	34910	def	1	0	
+_implement_cmd	T	area	99	34913	34916	def	1	0	
+_implement_sid	T	area	99	34919	34921	def	1	0	
+_implement_path	T	area	99	34924	34925	def	1	0	
+_dds_order	T	area	99	34928	34929	def	1	0	
+_dds_undecided	T	area	99	34932	34943	def	1	0	
+headless_host_seen	T	area	99	34946	34958	def	1	0	
+implement_prompt_context	T	area	99	34961	34996	def	1	0	
+_implement_granted	T	area	99	34999	35007	def	1	0	
+_implement_pending	T	area	99	35010	35022	def	1	0	
+_person_only_reason	T	area	99	35025	35028	def	1	0	
+_person_only_default	T	area	99	35031	35037	def	1	0	
+_implement_item_line	T	area	99	35040	35060	def	1	0	
+_person_steps	T	area	99	35063	35076	def	1	0	
+implement_summary_text	T	area	99	35079	35108	def	1	0	
+cmd_dds_implement	T	area	99	35111	35178	def	1	0	
+DDS_AUTO_LINE	T	area	100	35189	35189	assign	1	0	
+_dds_auto_path	T	area	100	35192	35193	def	1	0	
+dds_auto_marked	T	area	100	35196	35200	def	1	0	
+_dds_auto_decision	T	area	100	35203	35209	def	1	0	
+dds_auto_implement	T	area	100	35212	35241	def	1	0	
+dds_auto_at_sync	T	area	100	35244	35257	def	1	1	S:1
+cmd_dds_auto	T	area	100	35260	35272	def	1	0	
+dds_auto_kick	T	area	100	35275	35283	def	1	1	H:1
+who_phrase	T	area	100	35287	35299	def	1	1	A:1
+_fold_words	A	area	101	35302	35303	def	1	0	
+_row_names	A	area	101	35306	35310	def	1	0	
+_who_rows	A	area	101	35313	35323	def	1	0	
+_who_block	A	area	101	35326	35336	def	1	0	
+who_text	A	area	101	35339	35362	def	1	0	
+who_prompt_context	A	area	101	35365	35379	def	1	1	H:1
+HELD_CHECK_SECONDS	T	area	102	35397	35397	assign	1	0	
+HELD_TIMEOUT	T	area	102	35398	35398	assign	1	1	H:1
+EDIT_TOOLS	T	area	102	35399	35399	assign	1	0	
+SPAWN_TOOLS	T	area	102	35400	35400	assign	1	0	
+JOB_PATH	T	area	102	35401	35401	assign	1	0	
+TEAM_TAB	T	area	102	35402	35402	assign	1	0	
+SKILLS_MCP_PATH	T	area	102	35403	35403	assign	1	0	
+SKILLS_DIR	T	area	102	35404	35404	assign	1	0	
+SKILLS_SYNC_PATH	T	area	102	35405	35405	assign	1	0	
+SKILLS_SYNC_EVERY	T	area	102	35406	35406	assign	1	0	
+SKILL_BUILT_IN_OWNER	T	area	102	35407	35407	assign	1	0	
+FACTS_NOTE	T	area	102	35408	35408	assign	1	0	
+REMEMBER_USAGE	T	area	102	35409	35410	assign	1	0	
+card_of_session	T	area	102	35413	35418	def	1	4	E:4
+held_by_other	T	area	102	35421	35428	def	1	0	
+held_line	T	area	102	35431	35433	def	1	0	
+_held_cache_path	T	area	102	35436	35437	def	1	0	
+held_cached	T	area	102	35440	35460	def	1	0	
+_held_agent	T	area	102	35463	35485	def	1	0	
+_held_card_asked	T	area	102	35488	35494	def	1	0	
+held_card_deny	T	area	102	35497	35524	def	1	1	H:1
+load_facts	T	area	102	35527	35543	def	1	1	I:1
+facts_line	T	area	102	35546	35553	def	1	0	
+session_extras	T	area	102	35556	35576	def	1	2	H:2
+skills_sync_kick	T	area	102	35579	35587	def	1	1	H:1
+_skill_dir_name	T	area	102	35590	35592	def	1	0	
+_sha	T	area	102	35595	35596	def	1	0	
+skill_file_text	T	area	102	35599	35605	def	1	0	
+sync_skills	T	area	102	35608	35664	def	1	0	
+cmd_skills_sync	T	area	102	35667	35690	def	1	0	
+cmd_remember	T	area	102	35693	35717	def	1	0	
+take_agent_flag	T	area	102	35720	35734	def	1	1	H:1
+HELP_WORDS	T	area	102	35737	35737	assign	1	0	
+OWN_USAGE	T	area	102	35739	35742	assign	1	0	
+HELP_SAME	T	area	102	35743	35743	assign	1	0	
+HOOK_COMMANDS	T	area	102	35744	35745	assign	1	0	
+asks_help	T	area	102	35748	35756	def	1	1	H:1
+command_usage	T	area	102	35759	35781	def	1	2	H:2
+command_table	T	area	102	35784	35802	def	1	1	H:1
+TYPED_COMMANDS	H	area	103	35810	35853	assign	1	0	
+typed_command_kind	H	area	103	35856	35903	def	1	0	
+run_refusing	H	area	103	35906	35912	def	1	0	
+main	H	area	103	35915	35953	def	1	9	A:4,E:4,T:1
