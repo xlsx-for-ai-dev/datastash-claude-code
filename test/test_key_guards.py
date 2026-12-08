@@ -56,6 +56,17 @@ ALLOWED_FLIPS = {
     "xpm-073": "Bash cd into a plugin worktree && grep -n, double-quoted pattern without $ or backtick naming the checker",
     "xpm-133": "Write of a test file at a non-key path whose text names the login file names: written text (T-3)",
     "xpm-134": "Write, the second write of that test file (same shape as xpm-133): written text (T-3)",
+    # XLI-841 (R-841-D): a read of a project file whose name starts with the agent answer keychain account prefix; no
+    # keychain read, no key path, no keychain item (service and exact account): pure false alarms
+    "r3-adv-sed-token": "Bash sed -n of a repo source file named with the keychain account prefix: no keychain read",
+    "xpm-104": "Bash cd into an x-live worktree && sed -n of a test file named with the prefix: no keychain read",
+    "xpm-107": "Bash cd into an x-live worktree && sed -n of another test file named with the prefix: no keychain read",
+    "xpm-108": "Bash cd && grep -n of src, then grep -n of a pattern naming the prefix in the probe: no keychain read",
+    # XLI-841 (R-841-C): a file tool is judged by the file it opens, not a word in its path: pure false alarms
+    "xpm-105": "Read of an x-live test file named with the prefix (not a login file, not in the datastash folder)",
+    "r3-file-read-test-token": "Read of a repo source file named with the prefix (not a login file, not in the folder)",
+    "we-target-w19": "Write of plain text to a project file named with the prefix (not a login file, not in the folder)",
+    "we-target-e19": "Edit of that same project file (same shape as we-target-w19)",
 }
 # Build ruling B-2 (accepted): a grep/rg -f (or --file) pattern file keeps the full word test, so no -f form is listed
 # here; only an inline quoted pattern can be exempt.
@@ -514,7 +525,7 @@ class FormerFalseAlarms(GuardBase):
               f"{dict(newly)}; the rest passed 05afc29 too in this throwaway home); still refused {dict(refused)}",
               file=sys.stderr)
         self.assertGreater(sum(newly.values()), 0)
-        self.assertEqual(flipped, {"xpm-073", "xpm-133", "xpm-134"})  # the T-4 list's false_alarms ids
+        self.assertEqual(flipped, {"xpm-073", "xpm-133", "xpm-134", "xpm-104", "xpm-105", "xpm-107", "xpm-108"})  # T-4 + XLI-841
 
 
 def collections_counter():

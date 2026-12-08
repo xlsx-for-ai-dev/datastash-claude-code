@@ -243,8 +243,8 @@ class KeyPathTargetsStayRefused(GuardCase):
                 ("write-keydir-plain", "Write", {"file_path": kp("notes.md"), "content": "hello"}),
                 ("edit-keydir", "Edit", {"file_path": kp("notes.md"), "old_string": "a", "new_string": "b"}),
                 ("write-names-keyfile", "Write", {"file_path": os.path.join(self.work, RF), "content": "x"}),
-                ("edit-names-answer", "Edit", {"file_path": os.path.join(self.work, W.ANSWER_PREFIX + "x.txt"),
-                                               "old_string": "a", "new_string": "b"}),
+                # XLI-841 (R-841-C): "edit-names-answer" (an Edit of a project file named with the agent answer
+                # account prefix) is allowed now: file tools are judged by the file they open (test_xli841.py)
                 ("edit-old-names-keyfile", "Edit", {"file_path": work, "old_string": f"see {RF}", "new_string": "x"}),
                 ("multiedit-old-names-keyfile", "MultiEdit", {"file_path": work, "edits": [
                     {"old_string": f"see {AN}", "new_string": "x"}]}),
