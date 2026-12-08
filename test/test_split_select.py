@@ -15,10 +15,13 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -117,6 +120,16 @@ PASSING = [HEAD, "== function set: 2 files, 2 passed, 0 skipped of 2 collected",
 FAILING = [HEAD, "FAIL test/test_b.py (exit 1): 1 failed",
            "== function set: 2 files, 1 passed, 0 skipped of 2 collected", "FAILED: function set"]
 
+# XLI-845: the shadow picker's time limit (SELECT_TIMEOUT) and its python3 wrapper
+SLEEP_CMDLINE = b"sleep\x0030\x00"
+SLOW = "select (shadow, nothing skipped): function set: picked 0 of 2 files; 0 failed; 0 escapes (slow)"
+FAST = "select (shadow, nothing skipped): function set: picked 0 of 2 files; 0 failed; 0 escapes (fast)"
+TIMEOUT_NOTE = "shadow: SELECT_TIMEOUT is not a positive number of seconds up to 300; using 60"
+NO_PYTHON3 = [HEAD, "FAIL test/test_a.py (exit 127): the run ended before its summary line",
+              "FAIL test/test_b.py (exit 127): the run ended before its summary line",
+              "== function set: 2 files, 0 passed, 0 skipped of 0 collected", "FAILED: function set"]
+BAD_TIMEOUTS = ["0", "", "-1", "abc", "301", "1" * 400]
+
 
 def outcome(lines):
     out = []
@@ -149,6 +162,57 @@ def _tool(*args):
 def _log_lines(path):
     with open(path, encoding="utf-8") as f:
         return f.read().splitlines()
+
+
+def _hang_picker(pid_file):
+    return (
+        "import subprocess\n"
+        "import time\n"
+        "\n"
+        "child = subprocess.Popen([\"sleep\", \"30\"])\n"
+        "with open(%r, \"w\") as f:\n"
+        "    f.write(str(child.pid))\n"
+        "print(\"select (shadow, nothing skipped): function set: picked 0 of 2 files; 0 failed; 0 escapes (hang)\",\n"
+        "      flush=True)\n"
+        "time.sleep(10)\n"
+    ) % (pid_file,)
+
+
+def _slow_picker():
+    return "import time\n\ntime.sleep(3)\nprint(%r)\n" % (SLOW,)
+
+
+def _cmdline_picker(out):
+    return (
+        "import os\n"
+        "\n"
+        "with open(\"/proc/%%d/cmdline\" %% os.getppid(), \"rb\") as f:\n"
+        "    data = f.read()\n"
+        "with open(%r, \"wb\") as f:\n"
+        "    f.write(data)\n"
+        "print(%r)\n"
+    ) % (out, FAST)
+
+
+def _path_without(folder, left_out):
+    """A new PATH folder: a symlink to every executable on PATH (first wins) except the one named left_out."""
+    os.makedirs(folder)
+    seen = set()
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        if not d or not os.path.isdir(d):
+            continue
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for name in names:
+            full = os.path.join(d, name)
+            if name in seen or name == left_out:
+                continue
+            if os.path.isfile(full) and os.access(full, os.X_OK):
+                seen.add(name)
+                os.symlink(full, os.path.join(folder, name))
+    return folder
 
 
 class Select(unittest.TestCase):
@@ -395,6 +459,131 @@ class Select(unittest.TestCase):
         self.broken(True, self.bad_data,
                     "shadow: cannot check (select.py exit 4: select: cannot check: "
                     "not enough values to unpack (expected 2, got 1))")
+
+    # XLI-845 helpers
+
+    def runsets_unset(self, base):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("SELECT_TIMEOUT", None)
+            return self.runsets(base)
+
+    def child_gone(self, pid):
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                with open("/proc/%d/stat" % pid, encoding="utf-8") as f:
+                    state = f.read().rsplit(")", 1)[1].split()[0]
+            except (OSError, IndexError):
+                return True
+            if state == "Z":
+                return True
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.1)
+
+    def kill_sleep_child(self, pid_file):
+        # only by its own PID, and only if it is still exactly the test's `sleep 30`
+        try:
+            with open(pid_file, encoding="utf-8") as f:
+                pid = int(f.read().strip())
+            with open("/proc/%d/cmdline" % pid, "rb") as f:
+                cmd = f.read()
+        except (OSError, ValueError):
+            return
+        if cmd == SLEEP_CMDLINE:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+    def hang(self, failing):
+        base = self.make_repo()
+        if failing:
+            self.write(MAIN, SCRIPT.replace("return 2", "return 22"))
+        want = (1, FAILING) if failing else (0, PASSING)
+        rc, control = self.runsets_unset(base)
+        self.assertEqual((rc, outcome(control)), want, control)
+        pid_file = os.path.join(self.tmp, "hang-child.pid")
+        self.addCleanup(self.kill_sleep_child, pid_file)
+        self.write("tools/split/select.py", _hang_picker(pid_file))
+        with mock.patch.dict(os.environ, {"SELECT_TIMEOUT": "2"}):
+            rc, run = self.runsets(base)
+        self.assertEqual((rc, outcome(run)), want, run)
+        self.assertEqual([x for x in run if x.startswith("shadow: ")], ["shadow: cannot check (timeout)"], run)
+        self.assertEqual([x for x in run if "select (shadow" in x or "escapes" in x], [], run)
+        self.assertEqual(len(self.index_rows()), 1)
+        with open(pid_file, encoding="utf-8") as f:
+            pid = int(f.read().strip())
+        self.assertTrue(self.child_gone(pid), "the hung picker's child %d is still running" % pid)
+
+    # S17
+    def test_hanging_picker_leaves_a_passing_run(self):
+        self.hang(False)
+
+    # S18
+    def test_hanging_picker_leaves_a_failing_run(self):
+        self.hang(True)
+
+    # S19
+    def test_slow_picker_inside_the_default_limit_is_shown(self):
+        base = self.make_repo()
+        self.write("tools/split/select.py", _slow_picker())
+        rc, run = self.runsets_unset(base)
+        self.assertEqual((rc, outcome(run)), (0, PASSING), run)
+        self.assertEqual([x for x in run if x.startswith("shadow: ")], [], run)
+        self.assertEqual([x for x in run if "select (shadow" in x], [SLOW], run)
+
+    # S20
+    def test_no_python3_cannot_check(self):
+        base = self.make_repo()
+        path = _path_without(os.path.join(self.tmp, "bin-no-python3"), "python3")
+        with mock.patch.dict(os.environ, {"PATH": path}):
+            os.environ.pop("SELECT_TIMEOUT", None)
+            rc, run = self.runsets(base)
+            self.assertEqual((rc, outcome(run)), (1, NO_PYTHON3), run)
+            self.assertEqual([x for x in run if x.startswith("shadow: ")], ["shadow: cannot check (no python3)"], run)
+            self.assertEqual([x for x in run if "select (shadow" in x or "escapes" in x], [], run)
+            self.no_picker()
+            rc, run = self.runsets(base)
+            self.assertEqual((rc, outcome(run)), (1, NO_PYTHON3), run)
+        self.assertFalse(os.path.exists(os.path.join(self.log, "index.tsv")))
+
+    # S21
+    def test_no_timeout_command_still_checks(self):
+        base = self.make_repo()
+        path = _path_without(os.path.join(self.tmp, "bin-no-timeout"), "timeout")
+        with mock.patch.dict(os.environ, {"PATH": path}):
+            os.environ.pop("SELECT_TIMEOUT", None)
+            rc, run = self.runsets(base)
+        self.assertEqual((rc, outcome(run)), (0, PASSING), run)
+        self.assertEqual([x for x in run if x.startswith("shadow: ")], [], run)
+        self.assertEqual(len([x for x in run if x.startswith("select (shadow, nothing skipped): function set: ")]), 1,
+                         run)
+        self.assertEqual(len(self.index_rows()), 1)
+
+    # S22
+    def test_bad_timeout_setting_falls_back_to_60_with_a_note(self):
+        base = self.make_repo()
+        for i, value in enumerate(BAD_TIMEOUTS + ["300"]):
+            out = os.path.join(self.tmp, "cmdline-%d" % i)
+            self.write("tools/split/select.py", _cmdline_picker(out))
+            with mock.patch.dict(os.environ, {"SELECT_TIMEOUT": value}):
+                rc, run = self.runsets(base)
+            msg = "SELECT_TIMEOUT=%r: %r" % (value, run)
+            self.assertEqual((rc, outcome(run)), (0, PASSING), msg)
+            shown = [x for x in run if x.startswith("shadow: ") or "select (shadow" in x]
+            if value == "300":
+                self.assertEqual(shown, [FAST], msg)
+                limit = "300"
+            else:
+                self.assertEqual(shown, [TIMEOUT_NOTE, FAST], msg)
+                limit = "60"
+            with open(out, "rb") as f:
+                items = f.read().decode("utf-8", "replace").split("\0")
+            self.assertIn("tools/split/select.py", items, "SELECT_TIMEOUT=%r: %r" % (value, items))
+            at = items.index("tools/split/select.py")
+            self.assertEqual(items[max(at - 3, 0):at], [limit, "python3", "-I"],
+                             "SELECT_TIMEOUT=%r: %r" % (value, items))
 
 
 if __name__ == "__main__":
