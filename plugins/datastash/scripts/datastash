@@ -360,6 +360,7 @@ REFRESH_RE = r"dsrt_[A-Za-z0-9_\-]{20,100}"
 # OS keychain (account ANSWER_KEY_ACCOUNT), else the mode-600 file login.answer; login.answer.json says where and holds the
 # grant id (not a secret). Never printed, never in a header or the token helper, never given to a tool call.
 ANSWER_KEY_ACCOUNT = "answer-key"
+AGENT_ANSWER_ACCOUNT = "agent-answer-"  # XLI-390: an agent's answer key's keychain account is this plus the agent's slug
 ANSWER_KEY_RE = r"dsak_[A-Za-z0-9_\-]{43}"
 GRANT_ID_RE = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 ACCESS_RE = r"dsat_[A-Za-z0-9_\-]{20,100}"
@@ -10183,7 +10184,7 @@ TOKEN_DENY = ("datastash: this computer's login token goes only to the datastash
               "connector or the other datastash commands.")
 TOKEN_FILE_NAMES = ("login.access.json", "login.refresh", "login.answer")  # where this computer keeps the login's tokens
 # XLI-310 item 2: the answer key's keychain account and the typed checker's command (plain forms only, like the rest)
-TOKEN_DENY_WORDS = (ANSWER_KEY_ACCOUNT, "status-verify", "agent-answer-")  # XLI-390: agents' answer keys too
+TOKEN_DENY_WORDS = (ANSWER_KEY_ACCOUNT, "status-verify", AGENT_ANSWER_ACCOUNT)  # XLI-390: agents' answer keys too
 TOKEN_HELPER_RE = re.compile(r"(?:datastash|(?<![\w.-])dds)[\"']?\s+[\"']?token(?![\w.-])")  # the helper's script, then its subcommand
 
 
@@ -27213,7 +27214,7 @@ AGENT_FILES = (
 # Plus its offline outbox folder (XLI-408): {st}/outbox-{s}/ with its kept writes (<16 digits>.json) and next.json (_drop_outbox).
 # Plus each session's standby lock for the agent (XLI-374): {st}/agent-{s}.standby-<16 hex>.listener.lock (standby_path).
 AGENT_STANDBY_RE = r"agent-{s}\.standby-[0-9a-f]{{16}}\.listener\.lock"
-AGENT_KEYCHAIN = ("agent-answer-{s}",)
+AGENT_KEYCHAIN = (AGENT_ANSWER_ACCOUNT + "{s}",)
 BOX_FILES = ("{m}/" + MAIN_MARKER,)  # outside the config folder: only the main folder's marker
 BOX_KEYCHAIN = (KEYCHAIN_ACCOUNT, ANSWER_KEY_ACCOUNT, PENDING_SIGNOUT_ACCOUNT)  # the login's refresh token and answer key; XLI-530: sign-outs still to do
 BOX_DIRS = ("{c}",)  # the plugin's own folder, whole: every file README's table lists (login, state/, pending/, off/, ...)
@@ -27403,7 +27404,7 @@ def _session_name(inp):
 
 def save_agent_answer(s, key):
     """The agent's answer key (for typed proofs): the keychain, else a mode-600 file. Never printed."""
-    if _kc("put", f"agent-answer-{s}", key):
+    if _kc("put", f"{AGENT_ANSWER_ACCOUNT}{s}", key):
         _drop(_fill("{c}/agent-{s}.answer", s))
         return "keychain"
     write_private(_fill("{c}/agent-{s}.answer", s), key + "\n")
@@ -27411,7 +27412,7 @@ def save_agent_answer(s, key):
 
 
 def read_agent_answer(s):
-    got = _kc("get", f"agent-answer-{s}") if read_json(conf_path(s), {}).get("answer_store") == "keychain" else \
+    got = _kc("get", f"{AGENT_ANSWER_ACCOUNT}{s}") if read_json(conf_path(s), {}).get("answer_store") == "keychain" else \
         _read_key_file(_fill("{c}/agent-{s}.answer", s), AGENT_ANSWER_RE, s)
     return got if isinstance(got, str) and re.fullmatch(AGENT_ANSWER_RE, got) else None
 
