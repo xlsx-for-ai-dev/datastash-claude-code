@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.134**: The DDS update and show asks now say plainly when datastash refused the read, instead of saying it didn't answer. During the emailed-code sign-in the AI is now told never to use the connector's own sign-in tools, and the release test fails if it does. The key guard no longer stops ordinary commands and file reads that only name a work file whose name holds an agent key's account word; reading a real key, a sign-in file or the keychain item is still refused.
 - **1.0.133**: dds sync in a folder with no agent of its own now says it is not synced and sends nothing. The key guard now lets through a few common commands that only mention a key or sign-in word as quoted text: echo and printf, gh and linear-card comments, git commit -m, a plain one-word grep, a quoted heredoc to cat or tee, and the text of a file edit. Other commands that name the word are still stopped, and running, reading, printing or sending a real key or sign-in file is always refused.
 - **1.0.132**: An agent can now wait for its next message with no AI turns: run `datastash watch --once` as a background command; it prints one line when a new message lands and exits, so the agent reads its inbox and starts it again. Works on the computer sign-in.
 - **1.0.131**: Old approval-wait code is gone: on an older sign-in, a folder waiting for an OK now says to type /datastash:install instead of waiting. A folder kept private stays private. Nothing changes on the computer sign-in.
