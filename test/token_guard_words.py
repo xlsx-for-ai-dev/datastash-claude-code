@@ -9,6 +9,7 @@ never put on a shell command line. Only trigger words live here: no credential p
 - ACCOUNT: the keychain account constant of the login's answer key.
 - ANSWER_PREFIX: the start of an agent answer file's name.
 - ACCESS_FILE, REFRESH_FILE, ANSWER_FILE: the names of the computer login's access, refresh and answer files.
+- SIGNIN_ACCOUNT: the keychain account constant of the login's sign-in (refresh token) item (XLI-843).
 If XLI-730 is rolled back, this file goes with it."""
 import base64
 
@@ -21,6 +22,7 @@ ENCODED = {
     "ACCESS_FILE": "bm9zai5zc2VjY2Eubmlnb2w=",
     "REFRESH_FILE": "aHNlcmZlci5uaWdvbA==",
     "ANSWER_FILE": "cmV3c25hLm5pZ29s",
+    "SIGNIN_ACCOUNT": "bmVrb3QtaHNlcmZlcg==",
 }
 
 
@@ -38,3 +40,4 @@ ACCESS_FILE = word("ACCESS_FILE")
 REFRESH_FILE = word("REFRESH_FILE")
 ANSWER_FILE = word("ANSWER_FILE")
 LOGIN_FILES = (ACCESS_FILE, REFRESH_FILE, ANSWER_FILE)
+SIGNIN_ACCOUNT = word("SIGNIN_ACCOUNT")
