@@ -10187,6 +10187,291 @@ TOKEN_DENY_WORDS = (ANSWER_KEY_ACCOUNT, "status-verify", "agent-answer-")  # XLI
 TOKEN_HELPER_RE = re.compile(r"(?:datastash|(?<![\w.-])dds)[\"']?\s+[\"']?token(?![\w.-])")  # the helper's script, then its subcommand
 
 
+def _token_word_hit(text):
+    """The token guard's word test: a login file name or a protected word anywhere in the text."""
+    return any(n in text for n in TOKEN_FILE_NAMES + TOKEN_DENY_WORDS)
+
+
+TOKEN_ADVICE = ("If you only mention these words, write them in a file with Edit or Write, or as quoted text of echo, "
+                "printf or a comment; describe folder paths in words.")
+
+
+# ---- XLI-730: the mention mask ---------------------------------------------------------------------------------------
+# _mention_mask(command) is the Bash command with its mention text blanked, or None (no exemption: the caller keeps the
+# word-anywhere test on the full text). Only the two word tests read the masked text (token_tool_deny's word test and
+# key_path_deny's file-name text test for the Bash command); the helper test and every path check read the full text.
+# A span is mention text only when it is
+#   (a) a single-quoted argument, or a double-quoted one with no $ or backtick, of a SINK: echo, printf, gh pr/issue
+#       comment and gh pr review (--body/-b value), linear-card comment/create/update, git commit -m, grep pattern
+#       (-e values, else the first plain argument, only with flag-only options and never recursive; rg: none); or
+#   (b) the body of a quoted-delimiter heredoc (<<'X' or <<"X") on cat or tee, or on a sink with a > or >> redirect;
+# and only when every command word of the line is a SINK or PLAIN, with no | after a sink or heredoc line, no <<<, <( >(
+# or ( ) grouping, no $( or backtick outside the blanked spans, and no form that stores text for later or runs it (T-1:
+# printf with an option such as -v, grep/rg --pre or a pattern file). Single pass, no recursion. Fails closed: over
+# 64 KiB, over 256 spans, an unbalanced quote, a missing heredoc terminator or any exception -> None.
+MENTION_SINKS = ("echo", "printf", "gh", "linear-card", "git", "grep", "rg")
+MENTION_PLAIN = ("cat", "tee", "mv", "mkdir", "cd", "ls", "wc", "true")
+MENTION_MAX_LEN, MENTION_MAX_SPANS = 65536, 256
+
+
+def _mention_mask(command):
+    """XLI-730: the command with its mention spans blanked, or None (no exemption). Never raises."""
+    try:
+        return _mention_mask_scan(command)
+    except Exception:  # noqa: BLE001  can't read the line: no exemption (fails closed)
+        return None
+
+
+def _mention_split(c):
+    """The simple commands of a line: [{"words", "redir", "docs", "end"}], or None when the line can't be read safely.
+    A word is {"text" (unquoted), "spans" [(start, end, plain)], "target" (a redirect's file)}; docs are heredoc bodies
+    [(start, end, quoted_delimiter)]; end is the operator after the command."""
+    n, i = len(c), 0
+    cmds, pending = [], []
+    cur = {"words": [], "redir": False, "docs": [], "end": ""}
+    word, target = None, False
+
+    def end_word():
+        nonlocal word, target
+        if word is not None:
+            word["target"] = target
+            cur["words"].append(word)
+            target = False
+        word = None
+
+    def add(start):
+        nonlocal word
+        if word is None:
+            word = {"text": "", "spans": [], "start": start}
+        return word
+    while i < n:
+        ch = c[i]
+        if ch == "\\":
+            add(i)["text"] += c[i + 1:i + 2]
+            i += 2
+            continue
+        if ch == "'":
+            j = c.find("'", i + 1)
+            if j < 0:
+                return None  # unbalanced quote
+            w = add(i)
+            w["spans"].append((i, j + 1, True))
+            w["text"] += c[i + 1:j]
+            i = j + 1
+            continue
+        if ch == '"':
+            j, plain = i + 1, True
+            while j < n and c[j] != '"':
+                if c[j] == "\\":
+                    j += 2
+                    continue
+                if c[j] in "$`":
+                    plain = False  # expands: never mention text
+                j += 1
+            if j >= n or "$(" in c[i:j] or "`" in c[i:j]:
+                return None  # unbalanced quote, or a substitution runs here
+            w = add(i)
+            w["spans"].append((i, j + 1, plain))
+            w["text"] += c[i + 1:j]
+            i = j + 1
+            continue
+        if ch == "`" or c.startswith("$(", i) or ch in "()":
+            return None
+        if ch in " \t":
+            end_word()
+            i += 1
+            continue
+        if c.startswith("&>", i):
+            end_word()
+            cur["redir"], target = True, True
+            i += 3 if c.startswith("&>>", i) else 2
+            continue
+        if ch in "\n;&|":
+            end_word()
+            op = c[i:i + 2] if c[i:i + 2] in ("&&", "||", ";;") else ch
+            cur["end"] = op
+            cmds.append(cur)
+            cur = {"words": [], "redir": False, "docs": [], "end": ""}
+            i += len(op)
+            if ch == "\n" and pending:  # the heredoc bodies this line opened start here, in order
+                for owner, delim, quoted, strip in pending:
+                    start, found = i, False
+                    while i <= n:
+                        e = c.find("\n", i)
+                        e = n if e < 0 else e
+                        line = c[i:e]
+                        if (line.lstrip("\t") if strip else line) == delim:
+                            owner["docs"].append((start, i, quoted))
+                            i, found = min(e + 1, n), True
+                            break
+                        if e >= n:
+                            break
+                        i = e + 1
+                    if not found:
+                        return None  # unterminated heredoc
+                pending = []
+            continue
+        if ch == "<":
+            end_word()
+            if c.startswith("<<<", i) or c.startswith("<(", i):
+                return None
+            if c.startswith("<<", i):
+                j = i + 2
+                strip = j < n and c[j] == "-"
+                j += 1 if strip else 0
+                while j < n and c[j] in " \t":
+                    j += 1
+                m = re.match(r"'(\w+)'|\"(\w+)\"|(\\)?(\w+)", c[j:])
+                if not m:
+                    return None
+                delim = m.group(1) or m.group(2) or m.group(4)
+                pending.append((cur, delim, m.group(4) is None or m.group(3) is not None, strip))
+                i = j + m.end()
+                continue
+            target = True
+            i += 1
+            continue
+        if ch == ">":
+            if word is not None and word["text"].isdigit() and not word["spans"]:
+                word = None  # the fd number of 2> and the like
+            end_word()
+            if c.startswith(">(", i):
+                return None
+            cur["redir"], target = True, True
+            i += 2 if c.startswith(">>", i) else 1
+            if i < n and c[i] in "&|":
+                i += 1
+                if i < n and c[i].isdigit():
+                    i += 1
+                    target = False
+            continue
+        add(i)["text"] += ch
+        i += 1
+    end_word()
+    if pending:
+        return None  # a heredoc with no body line at all
+    cmds.append(cur)
+    return cmds
+
+
+def _mention_exempt_words(base, words, texts):
+    """The words of one sink command whose quoted text is mention text (the sink's message or pattern)."""
+    if base in ("echo", "printf"):
+        return words[1:]
+    if base == "linear-card":
+        return words[2:] if len(words) > 1 and texts[1] in ("comment", "create", "update") else []
+    if base == "gh":
+        if len(words) > 2 and ((texts[1] in ("pr", "issue") and texts[2] == "comment") or texts[1:3] == ["pr", "review"]):
+            got = [words[k + 1] for k in range(3, len(words) - 1) if texts[k] in ("--body", "-b")]
+            return got + [w for w in words[3:] if w["text"].startswith("--body=")]
+        return []
+    if base == "git":
+        if len(words) > 1 and texts[1] == "commit":
+            return [words[k + 1] for k in range(2, len(words) - 1) if texts[k] in ("-m", "--message")]
+        return []
+    if base == "grep":
+        return _mention_grep_pattern(words, texts)
+    return []  # rg searches folders by default: recursive, so the full word test (strike 1)
+
+
+GREP_FLAG_CHARS = set("abcEFGhHilLnoPqsTUuvVwxyzZ0123456789")
+GREP_FLAG_LONG = ("--count", "--ignore-case", "--no-ignore-case", "--line-number", "--files-with-matches",
+                  "--files-without-match", "--word-regexp", "--line-regexp", "--invert-match", "--fixed-strings",
+                  "--extended-regexp", "--basic-regexp", "--perl-regexp", "--only-matching", "--quiet", "--silent",
+                  "--no-messages", "--with-filename", "--no-filename", "--byte-offset", "--text", "--null",
+                  "--null-data", "--initial-tab")
+
+
+def _mention_grep_pattern(words, texts):
+    """Strike 1: grep's exempt words are the -e / --regexp values, or else the first non-option argument, and only when
+    every other option is in the flag-only list (any option taking a value, or a recursive one such as -r, -R,
+    --recursive or -d recurse, means no exempt word: the full word test)."""
+    ev, args, k, n = [], [], 1, len(words)
+    while k < n:
+        t = texts[k]
+        if t == "--":
+            args += words[k + 1:]
+            break
+        if t.startswith("--"):
+            if t.startswith("--regexp="):
+                ev.append(words[k])
+            elif t == "--regexp" and k + 1 < n:
+                ev.append(words[k + 1])
+                k += 1
+            elif t not in GREP_FLAG_LONG:
+                return []
+        elif t.startswith("-") and t != "-":
+            for j, ch in enumerate(t[1:], 1):
+                if ch == "e":
+                    if j + 1 < len(t):
+                        ev.append(words[k])
+                    elif k + 1 < n:
+                        ev.append(words[k + 1])
+                        k += 1
+                    else:
+                        return []
+                    break
+                if ch not in GREP_FLAG_CHARS:
+                    return []
+        else:
+            args.append(words[k])
+        k += 1
+    return ev or args[:1]
+
+
+def _mention_stores_or_runs(base, texts):
+    """T-1: a sink form that keeps its text for later use or runs something (printf -v, grep/rg --pre, a pattern file)."""
+    if base == "printf":
+        return len(texts) > 1 and texts[1].startswith("-") and texts[1] != "--"
+    if base in ("grep", "rg"):
+        return any(t.startswith(("--pre", "--file")) or (re.match(r"-[^-]", t) and "f" in t) for t in texts[1:])
+    return False
+
+
+def _mention_mask_scan(c):
+    if not isinstance(c, str) or len(c) > MENTION_MAX_LEN:
+        return None
+    cmds = _mention_split(c)
+    if cmds is None:
+        return None
+    spans = []
+    for cm in cmds:
+        words = [w for w in cm["words"] if not w["target"]]
+        if not words:
+            if cm["docs"]:
+                return None
+            continue
+        first = words[0]
+        if first["spans"] or "=" in first["text"]:
+            return None  # a quoted or VAR= command word
+        base = os.path.basename(first["text"])
+        if base not in MENTION_SINKS and base not in MENTION_PLAIN:
+            return None
+        if cm["end"] == "|" and (base in MENTION_SINKS or cm["docs"]):
+            return None  # a sink's text or a heredoc piped on to the next command
+        texts = [w["text"] for w in words]
+        if _mention_stores_or_runs(base, texts):
+            return None
+        exempt = _mention_exempt_words(base, words, texts) if base in MENTION_SINKS else []
+        for w in exempt:
+            spans += [(a, b) for a, b, plain in w["spans"] if plain]
+        for a, b, quoted in cm["docs"]:
+            if quoted and (base in ("cat", "tee") or (base in MENTION_SINKS and cm["redir"])):
+                spans.append((a, b))
+    if len(spans) > MENTION_MAX_SPANS:
+        return None
+    out = list(c)
+    for a, b in spans:
+        for k in range(a, b):
+            if out[k] != "\n":
+                out[k] = " "
+    masked = "".join(out)
+    if "$(" in masked or "`" in masked:
+        return None
+    return masked
+# ---- end of the mention mask -----------------------------------------------------------------------------------------
+
+
 FILE_TOOL_PATH_KEYS = ("file_path", "path", "notebook_path", "glob")
 
 
@@ -10209,18 +10494,23 @@ def token_tool_deny(inp):
         return None
     name, args = inp.get("tool_name"), inp.get("tool_input")
     args = args if isinstance(args, dict) else {}
+    advice = False
     if name == "Bash":
         text = args.get("command") if isinstance(args.get("command"), str) else ""
-        hit = TOKEN_HELPER_RE.search(text) is not None
+        helper = TOKEN_HELPER_RE.search(text) is not None  # XLI-730: the helper test reads the full text, quotes too
+        masked = _mention_mask(text)  # XLI-730: the word test skips mention text (None: the full text)
+        words = _token_word_hit(text if masked is None else masked)
+        hit = helper or words
+        advice = not helper and masked is not None and masked != text and words  # Amendment 2: all four hold
     elif name in FILE_TOOLS:
-        text, hit = _file_tool_paths(name, args), False  # XLI-435 #15: what the tool opens, never the text it writes
+        text = _file_tool_paths(name, args)  # XLI-435 #15: what the tool opens, never the text it writes
+        hit = _token_word_hit(text)
     else:
         return None
-    hit = hit or any(n in text for n in TOKEN_FILE_NAMES + TOKEN_DENY_WORDS)
     if not hit:
         return None
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                   "permissionDecisionReason": TOKEN_DENY}}
+                                   "permissionDecisionReason": TOKEN_DENY + (" " + TOKEN_ADVICE if advice else "")}}
 
 
 # XLI-351: each agent's own proof on its datastash connector calls (the XLI-349 binding). The server acts as a bound agent
@@ -10617,7 +10907,12 @@ def _key_squash(text):
     return re.sub(r"['\"\\`]|\$\(|[()]", "", t).lower()
 
 
-def _key_text_deny(text, cwd, roots, recurse_tool=False, ancestors=True, why=None):
+def _key_name_hit(text):
+    """The key guard's file-name text test (squashed and plain)."""
+    return KEY_NAME_RE.search(_key_squash(text)) is not None or KEY_NAME_RE.search(_key_norm(text).lower()) is not None
+
+
+def _key_text_deny(text, cwd, roots, recurse_tool=False, ancestors=True, why=None, name_text=None):
     """True when a command (or any tool's text) names a datastash key file or folder, or searches a folder holding one.
     With ancestors False (Bash and Monitor) only a literal name of the folder or a key file counts: a search of a folder
     above it, or of where the command runs, is not refused (a shell can get past a text check anyway, so that check
@@ -10632,7 +10927,7 @@ def _key_text_deny(text, cwd, roots, recurse_tool=False, ancestors=True, why=Non
     low = t.lower()
     shell = not ancestors  # XLI-422: Bash and Monitor: globs as the shell expands them
     squashed = _key_squash(text)
-    if KEY_NAME_RE.search(squashed) or KEY_NAME_RE.search(low):
+    if _key_name_hit(text if name_text is None else name_text):  # XLI-730: name_text, the masked command
         return deny("name")
     for r in list(roots[0]) + list(roots[1]) + ["/.config/datastash", "/" + KEY_ENGINE_DIR]:
         if squashed.count(r) > re.sub(r"\s", "", low).count(r):
@@ -10692,6 +10987,7 @@ KEY_PARENT_FLAG_RE = {
 # never "/" itself); the command inside `bash -c '...'`, `sh -c "..."` or `eval '...'`; and a variable set in the same
 # command line (`H=~; find $H`). The 1.0.36 rules stay: only words of the command line count.
 KEY_CMD_POS = r"(?:^|[;&|(\n{]|\bthen\b|\bdo\b|\belse\b)\s*"
+KEY_HEREDOC_RE = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?(?:\n\s*\2\s*(?:\n|$)|$)", re.S)
 KEY_SHELL_C_RE = re.compile(
     KEY_CMD_POS + r"(?:(?:sudo|command|nice|nohup|time|env|exec|xargs)\s+(?:-\S+\s+)*)*"
     r"(?:(?:\S*/)?(?:ba|z|da|k|fi)?sh\s+(?:-[a-zA-Z]+\s+)*-[a-zA-Z]*c|eval)\s+('[^']*'|\"(?:[^\"\\\\]|\\\\.)*\")")
@@ -10737,7 +11033,7 @@ def _key_parent_search(command, cwd=None, _depth=0):
     """True when a Bash or Monitor command copies or searches the home folder or ~/.config by name (exposure #4)."""
     if not isinstance(command, str) or not command or _depth > 3:
         return False
-    t = re.sub(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?(?:\n\s*\2\s*(?:\n|$)|$)", "\n", command, flags=re.S)  # here-docs
+    t = KEY_HEREDOC_RE.sub("\n", command)  # here-docs
     for m in KEY_SHELL_C_RE.finditer(t):  # XLI-441: the command a shell -c or an eval runs is a command line too
         inner = m.group(1)[1:-1]
         if m.group(1)[0] == '"':
@@ -10833,7 +11129,13 @@ def key_path_deny(inp):
             advice = KEY_ADVICE_STAGE  # only the staging folders were named
         hit = hit or stage_hit
         path_hit = hit
-        hit = hit or KEY_NAME_RE.search(json.dumps(args)) is not None
+        # XLI-730 (T-3): the file-name test reads all but the text written (an Edit's old text is still read); the
+        # paths above and the folder-text test below are unchanged
+        unwritten = {k: v for k, v in args.items() if k not in ("content", "new_string", "new_source")}
+        if isinstance(args.get("edits"), list):
+            unwritten["edits"] = [{k: v for k, v in e.items() if k != "new_string"} if isinstance(e, dict) else e
+                                  for e in args["edits"]]
+        hit = hit or KEY_NAME_RE.search(json.dumps(unwritten)) is not None
         written = [v for k, v in args.items() if k in ("content", "new_string", "new_source") and isinstance(v, str)]
         written += [e.get("new_string") for e in args.get("edits") or [] if isinstance(e, dict)
                     and isinstance(e.get("new_string"), str)] if isinstance(args.get("edits"), list) else []
@@ -10845,7 +11147,11 @@ def key_path_deny(inp):
     else:
         ancestors = name not in ("Bash", "Monitor")  # those two: a literal name only (see _key_text_deny)
         why = []
-        hit = any(_key_text_deny(x, cwd, roots, ancestors=ancestors, why=why) for x in _strings(args, []))
+        cmd = args.get("command")  # XLI-730: only the Bash command's file-name test skips its mention text
+        masked = _mention_mask(cmd) if name == "Bash" and isinstance(cmd, str) else None
+        hit = any(_key_text_deny(x, cwd, roots, ancestors=ancestors, why=why,
+                                 name_text=masked if masked is not None and x is cmd else None)
+                  for x in _strings(args, []))
         # XLI-530 (1.0.94): chosen after the decision, from the check that refused: the line only when the command
         # really names a protected path (not a keychain read, a key function, a wildcard or the word cap)
         advice = KEY_ADVICE_NAMES if not ancestors and why and why[-1] in KEY_PATH_REASONS else None
@@ -10886,18 +11192,18 @@ def cmd_agent_tool(_args):
         return 0
     try:
         tdeny = token_tool_deny(inp)  # XLI-310: the login token never reaches a tool call
-    except Exception:  # noqa: BLE001 (can't read the call: nothing to deny on)
-        tdeny = None
+    except Exception:  # noqa: BLE001  XLI-730: can't tell, so the call is refused (fails closed)
+        tdeny = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                        "permissionDecisionReason": TOKEN_DENY}} \
+            if isinstance(inp, dict) and inp.get("hook_event_name") == "PreToolUse" else None
     try:
         tdeny = tdeny or proof_file_deny(inp)  # XLI-351: nor an agent's proof
     except Exception:  # noqa: BLE001
         pass
     try:
         tdeny = tdeny or key_path_deny(inp)  # XLI-399: nor any datastash key file, in any form, in any session
-    except Exception:  # noqa: BLE001  can't tell: a call that names datastash at all is refused (fails closed)
-        ti = inp.get("tool_input") if isinstance(inp, dict) else None
-        if tdeny is None and isinstance(inp, dict) and inp.get("hook_event_name") == "PreToolUse" \
-                and inp.get("tool_name") not in KEY_PROSE_TOOLS and _touches_datastash_text(json.dumps(ti, default=str)):
+    except Exception:  # noqa: BLE001  XLI-730 B-1: can't tell, so the call is refused (fails closed, as the token guard)
+        if tdeny is None and isinstance(inp, dict) and inp.get("hook_event_name") == "PreToolUse":
             tdeny = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                             "permissionDecisionReason": KEY_DENY}}
     if tdeny is not None:
@@ -23431,6 +23737,8 @@ def _pick_up_login(waiting, email=None, switch=None):
 
 
 LOGIN_SYNC_FAILED_LINE = "Not done: datastash could not be reached. Type **dds sync** again in a minute."
+NO_AGENT_SYNC_LINE = ("Not synced here: this folder has no datastash agent of its own, so nothing was sent. Type **dds sync** "
+                      "in a folder whose agent is already set up.")
 
 
 def login_sync(sid, here, typed, folder=False):
@@ -23439,8 +23747,9 @@ def login_sync(sid, here, typed, folder=False):
     itself, on this computer's login, with the typed proof the connector call would carry (x-live #519: door
     grant:<grant id>, signed with the login's answer key, for this folder's agent): keeping, timers and sync on here,
     session saving as datastash answers, then the Synced line and the onboarding's next step in the same session. With
-    no agent of this folder here, the login's own sign-in already counted as the typed sync at datastash (x-live #531):
-    keeping and sync turn on here only. typed: {pid, prompt, typed_at (ms)}. Lines for the person."""
+    no agent of this folder here (XLI-700): nothing is sent, keeping and timers turn on here only, sync and session
+    saving are not recorded on, and the plain Not synced line says so. typed: {pid, prompt, typed_at (ms)}. Lines for
+    the person."""
     failed = _plain_typed(LOGIN_SYNC_FAILED_LINE)
     record_keep_all(True, "typed")
     set_timers(True, "sync")  # owner 11-25: "the timers should be turned on with datastash sync"
@@ -23474,9 +23783,7 @@ def login_sync(sid, here, typed, folder=False):
         if body.get("sessions") == "on":  # x-live #519: the typed start turned session saving on too
             record_sessions(True)
     else:
-        record_sync_on()
-        if sessions_on() is None:
-            record_sessions(True)
+        return [_plain_typed(NO_AGENT_SYNC_LINE)]  # XLI-700: no agent of this folder, nothing reached datastash
     hours_wait()  # owner 11-25: up to 15 s, less when the counter is done; never longer
     onboard_set(sid, "status")
     return [_plain_typed(SYNCED_LINE)]

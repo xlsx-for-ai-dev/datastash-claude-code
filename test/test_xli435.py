@@ -381,6 +381,8 @@ class GuardReadsPaths(OffBase):
                 out = self.tool(name, tool_input=ti)
                 self.assertFalse(self.denied(out) and out["hookSpecificOutput"]["permissionDecisionReason"] in (
                     ds.TOKEN_DENY, ds.PROOF_DENY), out)
+                if name != "Grep":  # XLI-730 (T-3): the report's text goes to a file that is not a key path: allowed
+                    self.assertFalse(self.denied(out), out)
 
     def test_real_reads_and_runs_are_still_refused(self):
         for name, ti in (("Read", {"file_path": os.path.join(ds.CONF, "login.refresh")}),

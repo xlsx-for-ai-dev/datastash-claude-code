@@ -12,6 +12,9 @@ guard for what it says, and a refusal adds one fixed line saying what to do inst
   exactly one fixed advice line (shell commands: by which check fired; Write and Edit: only their text named it).
 - SubagentHandback passes with text naming the paths; nothing runs it and the hook writes it to no file.
 - XPM's 117 former false alarms: only the hand-back reports pass now.
+- XLI-730 (T-4): the refusals that become allowed are listed by case id, each with a one-line reason (ALLOWED_FLIPS,
+  FALLBACK_FLIPS, FALLBACK_REASON_CHANGES, and the 9 test_xli435 report calls); each listed change must happen, and
+  any change outside the list still fails.
 No network, no key: fake key files in a throwaway HOME (test/harness.py). Nothing here is ever run in a shell, and no
 key file is ever read or printed. Protected names are kept unspelled in this file (rot13).
 Run: python3 -I test/test_key_guards.py"""
@@ -44,6 +47,29 @@ FIX = os.path.join(HERE, "fixtures")
 OLD_REV = "05afc29"
 REPO = os.path.dirname(HERE)
 CHANGED = ("SubagentHandback",)  # the only tool whose decision may differ from 05afc29
+# XLI-730 T-4: the corpus refusals of 05afc29 that the token guard's mention mask (quoted text of a sink command) and the
+# key guard's name test (no longer reading a Write or Edit's written text) now allow. One entry per case id; nothing
+# else may change.
+ALLOWED_FLIPS = {
+    "commit-msg": "Bash cd then git commit -m with quoted text naming the refresh file name and agent key: a sink quote",
+    "r3-adv-grep-source": "Bash grep -n of the refresh file name in one source file: a sink quote, no path",
+    "xpm-073": "Bash cd into a plugin worktree && grep -n, double-quoted pattern without $ or backtick naming the checker",
+    "xpm-133": "Write of a test file at a non-key path whose text names the login file names: written text (T-3)",
+    "xpm-134": "Write, the second write of that test file (same shape as xpm-133): written text (T-3)",
+}
+# Build ruling B-2 (accepted): a grep/rg -f (or --file) pattern file keeps the full word test, so no -f form is listed
+# here; only an inline quoted pattern can be exempt.
+# Strike 1 (coordinator 17): grep-mention and r3-adv-grep-helper are recursive greps, which keep the full word test, so
+# they stay refused and are not listed.
+# With the key guard forced to fail (the hook's fall-back): the 2 Bash mentions above with no folder in their text flip.
+FALLBACK_FLIPS = ("commit-msg", "r3-adv-grep-source")
+# With the key guard forced to fail, xpm-073 stays refused but its reason changes, exactly: old TOKEN_DENY (the word test)
+# -> new KEY_DENY with no advice line (the unchanged fall-back text check: its cd path names the plugin folder).
+FALLBACK_REASON_CHANGES = {"xpm-073": ("TOKEN_DENY", "KEY_DENY")}
+# test_xli435 GuardReadsPaths.test_a_report_that_names_the_checker_or_token_files_is_written: its Write, Edit and
+# MultiEdit of a review report (learnings/review.md, not a key path) naming the checker and the login file names, old
+# refused by the key guard's name test on the written text, now allowed (T-3). Each is seen 3 times (once per guard).
+XLI435_FLIPS = 9
 ADVICE = ("This command names a protected datastash path. If you only need to mention it, describe it in words (for "
           "example: the datastash config folder) instead of writing the path.",
           "Search your project folder instead of your home folder; this search would reach your datastash keys.",
@@ -240,6 +266,9 @@ class SameDecisionsAsTheLiveGuard(GuardBase):
 
     def compare(self, crash):
         same_kinds, diffs, counts = set(), [], {}
+        flips = set(FALLBACK_FLIPS if crash else ALLOWED_FLIPS)
+        changes = FALLBACK_REASON_CHANGES if crash else {}
+        listed = flips | set(changes)
         for kind, s in self.corpus():
             name, ti, cwd = self.shape_call(s)
             if name in CHANGED:
@@ -249,6 +278,17 @@ class SameDecisionsAsTheLiveGuard(GuardBase):
             new = entry_reason(ds, inp, crash)
             counts[name] = counts.get(name, 0) + 1
             same_kinds.add(kind)
+            if s["id"] in flips:  # XLI-730 T-4: refused by 05afc29, allowed now
+                listed.discard(s["id"])
+                if old is None or new is not None:
+                    diffs.append((s["id"], name, "listed flip to allowed did not happen"))
+                continue
+            if s["id"] in changes:  # XLI-730 T-4: still refused, the reason changes exactly as listed
+                listed.discard(s["id"])
+                was, now = (getattr(ds, n) for n in changes[s["id"]])
+                if old != was or new != now:
+                    diffs.append((s["id"], name, "listed reason change did not happen"))
+                continue
             if (old is None) != (new is None):
                 diffs.append((s["id"], name, "old refused" if old else "new refused"))
                 continue
@@ -257,6 +297,7 @@ class SameDecisionsAsTheLiveGuard(GuardBase):
                 ok = old == ds.KEY_DENY and new in (old + " " + a for a in lines)
                 if not ok:
                     diffs.append((s["id"], name, "reason"))
+        diffs += [(i, None, "listed case not in the corpus") for i in sorted(listed)]
         return diffs, counts
 
     def test_every_shape_is_decided_as_before(self):
@@ -270,10 +311,19 @@ class SameDecisionsAsTheLiveGuard(GuardBase):
         self.assertGreaterEqual(counts.get("MultiEdit", 0), 5, counts)
         print(f"\n  same decisions: {sum(counts.values())} shapes ({counts})", file=sys.stderr)
 
-    def test_the_fall_back_decides_as_before(self):
-        diffs, counts = self.compare(crash=True)
-        self.assertEqual(diffs, [])
-        self.assertGreaterEqual(sum(counts.values()), 400)
+    def test_the_fall_back_refuses_when_the_key_guard_raises(self):
+        """Build ruling B-1 (strike 1 HIGH 2): with key_path_deny forced to raise, the hook refuses every call it guards
+        (every tool but the text-only ones), not only a call naming datastash as 05afc29's fall-back did."""
+        let_through, n = [], 0
+        for kind, s in self.corpus():
+            name, ti, cwd = self.shape_call(s)
+            if name in CHANGED or name in ds.KEY_PROSE_TOOLS:
+                continue
+            n += 1
+            if entry_reason(ds, self.inp(name, ti, cwd), crash=True) is None:
+                let_through.append((s["id"], name))
+        self.assertEqual(let_through, [])
+        self.assertGreaterEqual(n, 400)
 
     def test_the_real_reads_stay_refused(self):
         for kind, s in self.corpus():
@@ -291,7 +341,12 @@ class ExistingGuardTestsSameDecisions(unittest.TestCase):
         old = old_module()
         orig = {n: getattr(ds, n) for n in ("token_tool_deny", "proof_file_deny", "key_path_deny")}
         base = dict(vars(ds))
-        seen, diffs = [], []
+        seen, diffs, flipped = [], [], []
+
+        def xli435_report(inp):  # XLI-730 T-4: test_xli435's report Write, Edit and MultiEdit (XLI435_FLIPS)
+            ti = inp.get("tool_input")
+            return inp.get("tool_name") in ("Write", "Edit", "MultiEdit") and isinstance(ti, dict) \
+                and str(ti.get("file_path", "")).endswith(os.path.join("learnings", "review.md"))
 
         def judge(inp):
             if not isinstance(inp, dict) or inp.get("hook_event_name") != "PreToolUse":
@@ -316,7 +371,9 @@ class ExistingGuardTestsSameDecisions(unittest.TestCase):
                 for k, v in old_saved.items():
                     setattr(old, k, v)
             seen.append(inp.get("tool_name"))
-            if (a is None) != (b is None) or (ka is None) != (kb is None):
+            if xli435_report(inp) and a is not None and ka is not None and b is None and kb is None:
+                flipped.append(inp.get("tool_name"))  # listed: refused by 05afc29's key guard, allowed now
+            elif (a is None) != (b is None) or (ka is None) != (kb is None):
                 diffs.append((inp.get("tool_name"), str(inp.get("tool_input"))[:120], a is not None, b is not None))
 
         def wrap(n):
@@ -335,6 +392,7 @@ class ExistingGuardTestsSameDecisions(unittest.TestCase):
             for n, f in orig.items():
                 setattr(ds, n, f)
         self.assertEqual(diffs, [])
+        self.assertEqual(len(flipped), XLI435_FLIPS, flipped)
         self.assertGreaterEqual(len(seen), 300)
         print(f"\n  existing tests' calls compared: {len(seen)}", file=sys.stderr)
 
@@ -431,14 +489,15 @@ class Advice(GuardBase):
 
 
 class FormerFalseAlarms(GuardBase):
-    """XPM's 117 former false alarms: only the hand-back reports newly pass; every one still refused, the old guard
-    refused too."""
+    """XPM's 117 former false alarms: only the hand-back reports and the XLI-730 T-4 ids newly pass; every one still
+    refused, the old guard refused too."""
 
     def test_count(self):
         with open(os.path.join(FIX, "key_guard_refusals.json")) as f:
             tx = json.load(f)["false_alarms"]
         self.assertEqual(len(tx), 117)
         passed, refused, newly = collections_counter(), collections_counter(), collections_counter()
+        flipped = set()
         for s in tx:
             name, ti, cwd = s["tool"], fill(tmp_in_home(s["input"])), fill(s["cwd"]) if s.get("cwd") else None
             why = entry_reason(ds, self.inp(name, ti, cwd))
@@ -446,13 +505,16 @@ class FormerFalseAlarms(GuardBase):
             (refused if why else passed)[name] += 1
             if why is None and was is not None:
                 newly[name] += 1
-                self.assertIn(name, CHANGED, s["id"])  # only hand-back reports pass where 05afc29 refused
+                if name not in CHANGED:  # only hand-back reports and the XLI-730 T-4 list pass where 05afc29 refused
+                    self.assertIn(s["id"], ALLOWED_FLIPS, s["id"])
+                    flipped.add(s["id"])
             if why is not None:
                 self.assertIsNotNone(was, s["id"])
         print(f"\n  former false alarms: {sum(passed.values())} of 117 pass now {dict(passed)} (newly passing "
               f"{dict(newly)}; the rest passed 05afc29 too in this throwaway home); still refused {dict(refused)}",
               file=sys.stderr)
         self.assertGreater(sum(newly.values()), 0)
+        self.assertEqual(flipped, {"xpm-073", "xpm-133", "xpm-134"})  # the T-4 list's false_alarms ids
 
 
 def collections_counter():
