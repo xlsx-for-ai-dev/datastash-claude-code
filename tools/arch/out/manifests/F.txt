@@ -1,0 +1,10 @@
+component: F
+job: multi-machine
+areas: 71, 72
+names: 73
+lines: 603
+door: 22 names, 36 refs in
+uses: S 17, A 10, C 9, W 8, I 3, T 3, G 2, N 2, H 1, P 1, R 1
+may use (v7 A): K, W, C
+promises: none yet
+tables: none yet

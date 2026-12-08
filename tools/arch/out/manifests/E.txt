@@ -1,0 +1,10 @@
+component: E
+job: developer feeds, estimates
+areas: 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 94
+names: 339
+lines: 4337
+door: 40 names, 63 refs in
+uses: H 51, A 22, W 15, C 14, I 12, T 12, N 10, S 5, Q 5, G 2, R 2, P 1
+may use (v7 A): K, W, C, A, H output helpers
+promises: none yet
+tables: none yet

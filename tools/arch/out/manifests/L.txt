@@ -1,0 +1,10 @@
+component: L
+job: listener, turn end
+areas: 30, 34, 41
+names: 48
+lines: 675
+door: 11 names, 24 refs in
+uses: T 22, A 14, P 7, H 5, G 3, I 2, N 2, C 1, W 1, S 1, Q 1
+may use (v7 A): K, W, C, A, T
+promises: none yet
+tables: none yet

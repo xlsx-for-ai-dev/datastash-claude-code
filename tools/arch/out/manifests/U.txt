@@ -1,0 +1,10 @@
+component: U
+job: uninstall
+areas: 73
+names: 62
+lines: 560
+door: 9 names, 11 refs in
+uses: I 17, W 12, C 11, S 9, F 7, T 6, G 5, A 5, M 5, P 4, H 2, N 2
+may use (v7 A): K, W, C, M, P, F
+promises: none yet
+tables: none yet

@@ -1,0 +1,10 @@
+component: K
+job: kernel: paths, file and state I/O, log, registries, token slot
+areas: 0, 1, 10
+names: 65
+lines: 557
+door: 0 names, 0 refs in
+uses: none
+may use (v7 A): nothing outside K
+promises: none yet
+tables: none yet

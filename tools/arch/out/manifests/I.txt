@@ -1,0 +1,10 @@
+component: I
+job: install, setup row, self-check
+areas: 22, 57, 58, 59, 60, 77, 97
+names: 300
+lines: 2829
+door: 113 names, 322 refs in
+uses: A 84, H 58, P 49, S 41, T 39, C 37, G 21, W 19, N 10, R 5, E 4, U 3, F 2, L 1, M 1
+may use (v7 A): K, W, C, A, P, N, T
+promises: none yet
+tables: none yet
