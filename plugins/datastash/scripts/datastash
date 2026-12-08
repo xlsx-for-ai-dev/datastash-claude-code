@@ -24342,10 +24342,22 @@ def key_heal_kick(inp):
     if not email_login():
         return False
     project, me = project_of(inp), this_session(inp)
-    if not project or is_off(project) or is_private(project) or main_root(project) is not None or is_main_session(me):
+    if not _heal_folder_ok(project) or is_main_session(me):
         return False
-    agent = agent_for(project, me=me)
-    if agent is None or is_person(agent) or agent_private(agent) or not heal_claim(agent, _sid(inp) or ""):
+    return _heal_kick(agent_for(project, me=me), project, _sid(inp) or "")
+
+
+def _heal_folder_ok(project):
+    """XLI-516 review M2: a folder the key repair may ask in: on this computer's own login, never a private, off or main
+    folder."""
+    return bool(project) and email_login() and not is_off(project) and not is_private(project) \
+        and main_root(project) is None
+
+
+def _heal_kick(agent, project, sid):
+    """XLI-516: this folder's agent asks for a new key in the background (one key-heal run), when heal_claim gives this
+    process the ask. Never for a private agent or the person's own record."""
+    if agent is None or is_person(agent) or agent_private(agent) or not heal_claim(agent, sid):
         return False  # XLI-516 review M2: never an ask in a private folder or for a private agent
     run = secrets.token_hex(16)
     try:
@@ -24403,8 +24415,7 @@ def _listen_heal(agent, project, sid, parent):
     """XLI-516 (owner: an agent losing its key while it works heals on its own): the listener's refused call asks at
     once, a second time after HEAL_RETRY_WAIT when the first failure may pass, then parks (the next session start asks
     again). "fixed", "replaced" or None."""
-    if not project or not email_login() or is_off(project) or is_private(project) or main_root(project) is not None \
-            or agent_private(agent):
+    if not _heal_folder_ok(project) or agent_private(agent):
         return None  # XLI-516 review M2: never an ask in a private folder or for a private agent
     out = None
     for i in range(HEAL_TRIES):
