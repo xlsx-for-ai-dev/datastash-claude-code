@@ -23192,9 +23192,12 @@ DONE_LINE = "Done."
 NO_CODE_ASKED_LINE = ("Not done: no code was asked for on this computer in the last 10 minutes. Type **dds sync you@email.com** first.")
 BAD_CODE_LINE = "Not done: that code is wrong or expired. Type **dds sync you@email.com** for a new one."
 SIGN_IN_FAILED_LINE = "Not done: datastash could not be reached. Type **dds sync you@email.com** again in a minute."
+SIGNIN_TOOLS_AI = ("Never call the datastash connector's authenticate or complete_authentication tool: that is Claude "
+                   "Code's browser sign-in, which datastash does not use.")  # XLI-513
 LOGIN_STEP_AI = (f"{ONBOARD_NOTE}: the plugin does this step itself once it has checked the person typed it, and shows "
                  "the person its own lines itself, the result included (\"Done.\" or what went wrong). Make no datastash "
-                 "calls and run no command for it; never repeat an email or a code. Never ask the person for /mcp, "
+                 f"calls and run no command for it; never repeat an email or a code. {SIGNIN_TOOLS_AI} Never ask the "
+                 "person for /mcp, "
                  "Authenticate or a reconnect, and never say the connector needs signing in: the datastash command works "
                  "as soon as the plugin says Done., this session's connector tools come with the next session, and new "
                  "and resumed sessions connect by themselves. If you were in the middle of "
