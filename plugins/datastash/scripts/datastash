@@ -360,6 +360,7 @@ REFRESH_RE = r"dsrt_[A-Za-z0-9_\-]{20,100}"
 # OS keychain (account ANSWER_KEY_ACCOUNT), else the mode-600 file login.answer; login.answer.json says where and holds the
 # grant id (not a secret). Never printed, never in a header or the token helper, never given to a tool call.
 ANSWER_KEY_ACCOUNT = "answer-key"
+AGENT_ANSWER_ACCOUNT = "agent-answer-"  # XLI-390: an agent's answer key's keychain account is this plus the agent's slug
 ANSWER_KEY_RE = r"dsak_[A-Za-z0-9_\-]{43}"
 GRANT_ID_RE = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 ACCESS_RE = r"dsat_[A-Za-z0-9_\-]{20,100}"
@@ -10182,14 +10183,45 @@ TOKEN_DENY = ("datastash: this computer's login token goes only to the datastash
               "Don't run the token helper or read the login's files, and don't work around it: use the datastash "
               "connector or the other datastash commands.")
 TOKEN_FILE_NAMES = ("login.access.json", "login.refresh", "login.answer")  # where this computer keeps the login's tokens
-# XLI-310 item 2: the answer key's keychain account and the typed checker's command (plain forms only, like the rest)
-TOKEN_DENY_WORDS = (ANSWER_KEY_ACCOUNT, "status-verify", "agent-answer-")  # XLI-390: agents' answer keys too
+# XLI-310 item 2: the typed checker's command (plain form, a word anywhere, like the login file names)
+TOKEN_DENY_WORDS = ("status-verify",)
+# XLI-310 item 2, XLI-390: the keychain accounts of the answer keys (the login's; an agent's is the prefix plus its slug).
+# XLI-841: they name keychain items, not files, so a Bash command counts them only beside a keychain read
+# (KEYCHAIN_READ_RE), or as the exact item anywhere: the service's name with an exact account (TOKEN_ITEM_RES). A file
+# tool is judged by the file it opens (_token_path_hit), never by a word in its path.
+TOKEN_KEYCHAIN_WORDS = (ANSWER_KEY_ACCOUNT, AGENT_ANSWER_ACCOUNT)
+TOKEN_ITEM_RES = (re.compile(r"(?<![\w.@-])" + re.escape(KEYCHAIN_SERVICE) + r"(?![\w.@-])", re.I),
+                  re.compile(r"(?<![\w.@-])(?:" + re.escape(ANSWER_KEY_ACCOUNT) + "|" + re.escape(AGENT_ANSWER_ACCOUNT)
+                             + r"[a-z0-9@-]*)(?![\w.@-])", re.I))
 TOKEN_HELPER_RE = re.compile(r"(?:datastash|(?<![\w.-])dds)[\"']?\s+[\"']?token(?![\w.-])")  # the helper's script, then its subcommand
 
 
-def _token_word_hit(text):
-    """The token guard's word test: a login file name or a protected word anywhere in the text."""
-    return any(n in text for n in TOKEN_FILE_NAMES + TOKEN_DENY_WORDS)
+def _token_word_hit(text, keychain=False):
+    """The token guard's Bash word test (XLI-841): a login file name or the checker's word anywhere in the text; an
+    answer key's keychain account only when keychain is true (the full command holds a keychain read); the exact keychain
+    item (the service's name and an exact account, both whole words) anywhere. The two account tests also read the text
+    with its quotes and backslashes dropped, so an account split by them still counts."""
+    if any(n in text for n in TOKEN_FILE_NAMES + TOKEN_DENY_WORDS):
+        return True
+    for t in (text, re.sub(r"['\"\\]", "", text)):
+        if keychain and any(w in t.lower() for w in TOKEN_KEYCHAIN_WORDS):
+            return True
+        if all(r.search(t) for r in TOKEN_ITEM_RES):
+            return True
+    return False
+
+
+def _token_path_hit(name, args, cwd):
+    """The token guard's file tool test (XLI-841): a path the tool opens or searches (_file_tool_paths), as written and
+    real (symlinks followed), whose file name is a login file's (TOKEN_FILE_NAMES, alone or with more extensions)."""
+    for p in json.loads(_file_tool_paths(name, args)):
+        p = _key_expand(_key_norm(p).strip())
+        full = p if os.path.isabs(p) else os.path.join(cwd, p)
+        for f in (p, os.path.normpath(full), os.path.realpath(full)):
+            base = os.path.basename(f.rstrip("/\\")).lower()
+            if any(base == n or base.startswith(n + ".") for n in TOKEN_FILE_NAMES):
+                return True
+    return False
 
 
 TOKEN_ADVICE = ("If you only mention these words, write them in a file with Edit or Write, or as quoted text of echo, "
@@ -10499,12 +10531,13 @@ def token_tool_deny(inp):
         text = args.get("command") if isinstance(args.get("command"), str) else ""
         helper = TOKEN_HELPER_RE.search(text) is not None  # XLI-730: the helper test reads the full text, quotes too
         masked = _mention_mask(text)  # XLI-730: the word test skips mention text (None: the full text)
-        words = _token_word_hit(text if masked is None else masked)
+        keychain = KEYCHAIN_READ_RE.search(text) is not None  # XLI-841: the keychain read test reads the full text
+        words = _token_word_hit(text if masked is None else masked, keychain=keychain)
         hit = helper or words
         advice = not helper and masked is not None and masked != text and words  # Amendment 2: all four hold
     elif name in FILE_TOOLS:
-        text = _file_tool_paths(name, args)  # XLI-435 #15: what the tool opens, never the text it writes
-        hit = _token_word_hit(text)
+        cwd = inp.get("cwd") if isinstance(inp.get("cwd"), str) and os.path.isabs(inp["cwd"]) else os.getcwd()
+        hit = _token_path_hit(name, args, cwd)  # XLI-841: by the file it opens, never the text it writes (XLI-435 #15)
     else:
         return None
     if not hit:
@@ -27213,7 +27246,7 @@ AGENT_FILES = (
 # Plus its offline outbox folder (XLI-408): {st}/outbox-{s}/ with its kept writes (<16 digits>.json) and next.json (_drop_outbox).
 # Plus each session's standby lock for the agent (XLI-374): {st}/agent-{s}.standby-<16 hex>.listener.lock (standby_path).
 AGENT_STANDBY_RE = r"agent-{s}\.standby-[0-9a-f]{{16}}\.listener\.lock"
-AGENT_KEYCHAIN = ("agent-answer-{s}",)
+AGENT_KEYCHAIN = (AGENT_ANSWER_ACCOUNT + "{s}",)
 BOX_FILES = ("{m}/" + MAIN_MARKER,)  # outside the config folder: only the main folder's marker
 BOX_KEYCHAIN = (KEYCHAIN_ACCOUNT, ANSWER_KEY_ACCOUNT, PENDING_SIGNOUT_ACCOUNT)  # the login's refresh token and answer key; XLI-530: sign-outs still to do
 BOX_DIRS = ("{c}",)  # the plugin's own folder, whole: every file README's table lists (login, state/, pending/, off/, ...)
@@ -27403,7 +27436,7 @@ def _session_name(inp):
 
 def save_agent_answer(s, key):
     """The agent's answer key (for typed proofs): the keychain, else a mode-600 file. Never printed."""
-    if _kc("put", f"agent-answer-{s}", key):
+    if _kc("put", f"{AGENT_ANSWER_ACCOUNT}{s}", key):
         _drop(_fill("{c}/agent-{s}.answer", s))
         return "keychain"
     write_private(_fill("{c}/agent-{s}.answer", s), key + "\n")
@@ -27411,7 +27444,7 @@ def save_agent_answer(s, key):
 
 
 def read_agent_answer(s):
-    got = _kc("get", f"agent-answer-{s}") if read_json(conf_path(s), {}).get("answer_store") == "keychain" else \
+    got = _kc("get", f"{AGENT_ANSWER_ACCOUNT}{s}") if read_json(conf_path(s), {}).get("answer_store") == "keychain" else \
         _read_key_file(_fill("{c}/agent-{s}.answer", s), AGENT_ANSWER_RE, s)
     return got if isinstance(got, str) and re.fullmatch(AGENT_ANSWER_RE, got) else None
 
