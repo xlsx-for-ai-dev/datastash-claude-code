@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""plugin-release: XPM's only route for the plugin release checklist's steps 3, 10, 13 and 15 (XLI-759).
+Run it in the release worktree. Each step runs tools/release-gate first and moves nothing when the gate refuses.
+  plugin-release start V           step 3: fetch REMOTE, then a new branch release-V at REMOTE/main (never a tag);
+                                   refused when the tree is not clean
+  plugin-release land CARD HEAD    step 3, once per card in card order: release-gate land CARD HEAD, then
+                                   git merge --no-ff HEAD -m "Merge CARD (HEAD) into release-V"; a merge that is not
+                                   clean is aborted and refused (rebase the card, review the new head, land again)
+  plugin-release tag               step 10: release-gate tag, then git push REMOTE vV (V from plugin.json); when vV
+                                   already exists here (a re-run after a failed push): release-gate tag --again
+                                   (vV must tag HEAD), then the same push; never a second tag
+  plugin-release pin V             step 13: release-gate pin vV, commit .claude-plugin/marketplace.json only
+                                   ("Pin the marketplace to vV"), then git push REMOTE HEAD:refs/heads/release-V, so
+                                   the backstop records the pin commit before step 15; when HEAD already is that pin
+                                   commit (a re-run after a failed push): the gate, then the same push; never a second
+                                   pin commit
+  plugin-release main              step 15: release-gate main, then git push REMOTE HEAD:refs/heads/main (a plain push:
+                                   git refuses anything but a fast-forward; never force); safe to re-run
+Options, passed on to release-gate: --records DIR (repeatable), --backstop DIR, --remote NAME (default deploy).
+Exit 0 on success, 1 when refused or a git step fails (with the reason), 2 on a usage error (this text)."""
+import json
+import os
+import re
+import subprocess
+import sys
+
+GATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "release-gate")
+PLUGIN_JSON = "plugins/datastash/.claude-plugin/plugin.json"
+CATALOG = ".claude-plugin/marketplace.json"
+USAGE = {"start": 1, "land": 2, "tag": 0, "pin": 1, "main": 0}
+
+
+class Stop(Exception):
+    pass
+
+
+def run(*argv):
+    r = subprocess.run(list(argv), capture_output=True, text=True)
+    if r.returncode != 0:
+        raise Stop(r.stderr.strip() or f"{' '.join(argv[:3])} exited {r.returncode}")
+    return r.stdout.strip()
+
+
+def gate(opts, *args, echo=True):
+    out = run(sys.executable, "-I", GATE, *args, *opts)
+    if out and echo:
+        print(out)
+
+
+def main(argv):
+    if not argv or argv[0] not in USAGE:
+        print(__doc__, file=sys.stderr)
+        return 2
+    cmd, rest, opts, remote, done = argv[0], [], [], "deploy", ""
+    it = iter(argv[1:])
+    for a in it:
+        if a == "--remote":
+            remote = next(it, "")
+        elif a in ("--records", "--backstop"):
+            opts += [a, os.path.abspath(next(it, ""))]
+        else:
+            rest.append(a)
+    opts += ["--remote", remote]
+    if len(rest) != USAGE[cmd] or (cmd in ("start", "pin") and not re.fullmatch(r"\d+\.\d+\.\d+", rest[0])):
+        print(__doc__, file=sys.stderr)
+        return 2
+    try:
+        os.chdir(run("git", "rev-parse", "--show-toplevel"))
+        if cmd == "start":
+            if run("git", "status", "--porcelain"):
+                raise Stop("the working tree is not clean")
+            run("git", "fetch", "--quiet", remote)
+            run("git", "switch", "--quiet", "--no-track", "-c", "release-" + rest[0], f"{remote}/main")
+        elif cmd == "land":
+            card, head = rest[0], run("git", "rev-parse", rest[1] + "^{commit}")
+            gate(opts, "land", card, head)
+            branch = run("git", "branch", "--show-current")
+            r = subprocess.run(["git", "merge", "--no-ff", "-m", f"Merge {card} ({head}) into {branch}", head],
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                subprocess.run(["git", "merge", "--abort"], capture_output=True)
+                raise Stop(f"{card} does not merge cleanly; merge aborted: {r.stdout.strip()[-300:]}")
+        elif cmd == "tag":
+            with open(PLUGIN_JSON) as f:
+                tag = "v" + json.load(f)["version"]
+            gate(opts, "tag", *(["--again"] if run("git", "tag", "--list", tag) else []))
+            run("git", "push", "--quiet", remote, tag)
+        elif cmd == "pin":
+            subject = f"Pin the marketplace to v{rest[0]}"
+            gate(opts, "pin", "v" + rest[0], echo=False)
+            if run("git", "status", "--porcelain", "--", CATALOG):
+                run("git", "commit", "--quiet", "-m", subject, "--", CATALOG)
+            elif run("git", "log", "-1", "--format=%s") != subject:
+                raise Stop(f"the catalog already pins v{rest[0]} but HEAD is not its pin commit ('{subject}')")
+            run("git", "push", "--quiet", remote, "HEAD:refs/heads/release-" + rest[0])
+            done = (f": pin commit {run('git', 'rev-parse', 'HEAD')[:12]} pushed to {remote} release-{rest[0]}; "
+                    "get it reviewed, then run plugin-release main")
+        else:
+            gate(opts, "main")
+            run("git", "push", "--quiet", remote, "HEAD:refs/heads/main")
+    except Stop as e:
+        print(f"plugin-release: stopped: {e}", file=sys.stderr)
+        return 1
+    print(f"plugin-release: {cmd} done{done}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
