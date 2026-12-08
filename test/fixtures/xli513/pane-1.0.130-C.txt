@@ -1,0 +1,11 @@
+❯ /datastash:install <test email>
+  ⎿  UserPromptSubmit says: Asking datastash for a code.
+  Did not run 2 calls (ctrl+o to expand)
+  ⎿  plugin:datastash:datastash - authenticate (MCP)
+  ⎿  2 actions not run · permission denied
+● Bash(true)
+  ⎿  PreToolUse:Bash says: datastash: Check your email for a 6-digit code. Then type just the code here.
+  ⎿  (No output)
+● I've ended the turn without a reply, as the datastash note says.
+✻ Cooked for 10s · done 1:31 PM
+❯ 
