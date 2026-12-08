@@ -10189,18 +10189,21 @@ TOKEN_DENY_WORDS = ("status-verify",)
 # XLI-841: they name keychain items, not files, so a Bash command counts them only beside a keychain read
 # (KEYCHAIN_READ_RE), or as the exact item anywhere: the service's name with an exact account (TOKEN_ITEM_RES). A file
 # tool is judged by the file it opens (_token_path_hit), never by a word in its path.
-TOKEN_KEYCHAIN_WORDS = (ANSWER_KEY_ACCOUNT, AGENT_ANSWER_ACCOUNT)
+# XLI-843: the login's sign-in (refresh token) account too, so a keychain read of it that does not name the service is
+# refused; as a substring and as the start of an exact account it also covers the pending sign-outs' account (XLI-530).
+TOKEN_KEYCHAIN_WORDS = (ANSWER_KEY_ACCOUNT, AGENT_ANSWER_ACCOUNT, KEYCHAIN_ACCOUNT)
 TOKEN_ITEM_RES = (re.compile(r"(?<![\w.@-])" + re.escape(KEYCHAIN_SERVICE) + r"(?![\w.@-])", re.I),
                   re.compile(r"(?<![\w.@-])(?:" + re.escape(ANSWER_KEY_ACCOUNT) + "|" + re.escape(AGENT_ANSWER_ACCOUNT)
-                             + r"[a-z0-9@-]*)(?![\w.@-])", re.I))
+                             + r"[a-z0-9@-]*|" + re.escape(KEYCHAIN_ACCOUNT) + r"[a-z0-9@-]*)(?![\w.@-])", re.I))
 TOKEN_HELPER_RE = re.compile(r"(?:datastash|(?<![\w.-])dds)[\"']?\s+[\"']?token(?![\w.-])")  # the helper's script, then its subcommand
 
 
 def _token_word_hit(text, keychain=False):
     """The token guard's Bash word test (XLI-841): a login file name or the checker's word anywhere in the text; an
-    answer key's keychain account only when keychain is true (the full command holds a keychain read); the exact keychain
-    item (the service's name and an exact account, both whole words) anywhere. The two account tests also read the text
-    with its quotes and backslashes dropped, so an account split by them still counts."""
+    answer key's keychain account, or the login's sign-in one (XLI-843), only when keychain is true (the full command
+    holds a keychain read); the exact keychain item (the service's name and an exact account, both whole words)
+    anywhere. The two account tests also read the text with its quotes and backslashes dropped, so an account split by
+    them still counts."""
     if any(n in text for n in TOKEN_FILE_NAMES + TOKEN_DENY_WORDS):
         return True
     for t in (text, re.sub(r"['\"\\]", "", text)):
