@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Offline tests for XLI-762 (REFACTOR P1-15, R0): the launchers know scripts/parts/MANIFEST before any part ships.
-- parts_whole(scripts, uid=None): a copy with no parts entry, or a parts folder with no MANIFEST, is judged as before
-  (True). Else parts/ must be a real folder, MANIFEST a plain file of part names ([A-Za-z0-9_-]+, each once; blank and
-  # lines skipped), and every listed parts/<name>.py a plain file, none a link; with uid, each owned by uid. Anything
-  else, or an error reading them: False, never an exception.
+- parts_whole(scripts, uid=None): a copy with no parts entry is judged as before (True). Else parts/ must be a real
+  folder, MANIFEST a plain file of part names ([A-Za-z0-9_-]+, each once; blank and # lines skipped), and every listed
+  parts/<name>.py a plain file, none a link; with uid, each owned by uid. A parts folder with no MANIFEST is broken
+  (XPM ruling N4 (b), 12-09). Anything else, or an error reading them: False, never an exception.
 - The dds launcher (FIXED_LAUNCHER_TEXT) holds the same parts_whole text word for word, and its _whole uses it, so
   pick() never runs a copy with a listed part missing and falls back to the newest whole copy.
 - The in-session switch (_usable_copy, through switch_target and follow_target) uses it with this user's uid.
@@ -76,12 +76,17 @@ class Base(unittest.TestCase):
 
 
 class PartsWhole(Base):
-    def test_no_parts_entry_and_no_manifest_are_todays_rule(self):
+    def test_no_parts_entry_is_todays_rule(self):
         self.assertIs(pw(self.s), True)
         self.assertIs(pw(self.s, os.getuid()), True)
-        os.makedirs(os.path.join(self.s, "parts", "__pycache__"))
-        self.assertIs(pw(self.s), True)
         self.assertIs(pw(os.path.join(self.top, "no-such-folder")), True)
+
+    def test_a_parts_folder_with_no_manifest_fails(self):
+        os.makedirs(os.path.join(self.s, "parts", "__pycache__"))
+        self.assertIs(pw(self.s), False)
+        self.assertIs(pw(self.s, os.getuid()), False)
+        wr(os.path.join(self.s, "parts", "fp.py"), "x = 1\n")
+        self.assertIs(pw(self.s), False, "a part file but no MANIFEST")
 
     def test_an_empty_or_comment_only_manifest_is_zero_parts(self):
         for text in ("", "\n\n", "# parts of the datastash script\n\n  # none yet\n"):
@@ -160,7 +165,8 @@ class Launcher(Base):
         plain = copy(cache, "1.0.1")
         good = copy(cache, "1.0.2", manifest="fp\n", parts=["fp"])
         bad = copy(cache, "1.0.3", manifest="fp\nweek\n", parts=["fp"])
-        self.assertEqual([ns["_whole"](r) for r in (plain, good, bad)], [True, True, False])
+        nolist = copy(cache, "1.0.4", parts=["fp"])
+        self.assertEqual([ns["_whole"](r) for r in (plain, good, bad, nolist)], [True, True, False, False])
 
     def test_no_parts_entry_is_judged_as_before(self):
         ns = launcher()
@@ -254,6 +260,8 @@ class Switch(unittest.TestCase):
         self.assertEqual(self.both(), (("1.0.74", self.new),) * 2)
 
     def test_a_missing_or_linked_part_never_runs(self):
+        os.makedirs(os.path.join(self.new, "scripts", "parts"))
+        self.assertEqual(self.both(), (None, None), "parts folder with no MANIFEST")
         wr(os.path.join(self.new, "scripts", "parts", "MANIFEST"), "fp\n")
         self.assertEqual(self.both(), (None, None), "missing part")
         real = os.path.join(self.top, "fp.py")
