@@ -20,9 +20,12 @@ import shutil
 import subprocess
 import tempfile
 import time
+import sys
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from plugin_source import plugin_source  # noqa: E402  (the script's text with its parts, never a by-path read)
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
 PLUGIN = os.path.join(ROOT, "plugins", "datastash")
 CODEX = os.path.join(PLUGIN, "codex")
@@ -129,7 +132,7 @@ class Home:
         self.env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.home, "PLUGIN_ROOT": PLUGIN,
                     "PLUGIN_DATA": os.path.join(self.out, "data"), "CLAUDE_PLUGIN_ROOT": PLUGIN,
                     "CLAUDE_PLUGIN_DATA": os.path.join(self.out, "data"), "DATASTASH_NO_NETWORK": "1",
-                    "TMPDIR": self.out}
+                    "DATASTASH_CONFIG_DIR": os.path.join(self.home, ".config", "datastash"), "TMPDIR": self.out}
         if inherited:
             self.env.update(INHERITED)
         self.before = tree(self.home)
@@ -337,7 +340,7 @@ class Door(unittest.TestCase):
 
     def test_other_argument_lists_still_take_the_claude_path(self):
         """Only the two exact argument lists are the Codex door (`check` with any other argument is the Claude one)."""
-        tree_ = ast.parse(read(SCRIPT))
+        tree_ = ast.parse(plugin_source())
         consts = [n for n in tree_.body if isinstance(n, ast.Assign) and any(
             isinstance(t, ast.Name) and t.id == "CODEX_HOOK_ARGS" for t in n.targets)]
         self.assertEqual(len(consts), 1)
@@ -363,7 +366,7 @@ class NoSecret(unittest.TestCase):
                 self.assertNotIn(word, text, path)
 
     def test_the_door_calls_nothing_that_reads_a_key_file_env_or_network(self):
-        mod = ast.parse(read(SCRIPT))
+        mod = ast.parse(plugin_source())
         funcs = {n.name: n for n in mod.body if isinstance(n, ast.FunctionDef)}
         for fn in ("codex_hook", "codex_agent_name"):
             self.assertTrue(fn in funcs, "the script defines no %s()" % fn)
