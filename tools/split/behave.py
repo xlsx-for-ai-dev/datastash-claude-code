@@ -103,7 +103,8 @@ def dump(path):
                 "code": repr(norm(code)) if code else None, "code_raw": code.co_code.hex() if code else None,
                 "defaults": repr(v.__defaults__) if code and plain(v.__defaults__ or ()) else None,
                 "closure": len(v.__closure__ or ()) if code else None, "wrapped": hasattr(v, "__wrapped__"),
-                "file": None if fn is None else ("main" if fn == here else "part")}
+                "file": None if fn is None else ("main" if fn == here else "part" if fn.startswith(
+                    os.path.join(os.path.dirname(here), "parts", "")) else "other")}
         elif plain(v) and not k.startswith("__"):
             out["plain"][k] = srepr(v)
         elif isinstance(v, (dict, list, tuple)):
@@ -173,7 +174,7 @@ def main(argv):
         return 3
     home = tempfile.mkdtemp(prefix="behave-")
     try:
-        return compare(child(argv[0], home), child(argv[1], home))
+        return compare(child(os.path.abspath(argv[0]), home), child(os.path.abspath(argv[1]), home))
     finally:
         shutil.rmtree(home, True)
 
