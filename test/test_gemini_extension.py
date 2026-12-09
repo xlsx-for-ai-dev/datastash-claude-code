@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """XLI-853 (trial tests): the datastash extension for Gemini CLI. The REPO ROOT is the extension: Gemini reads
-gemini-extension.json there, the fixed hooks file hooks/hooks.json (two hooks, SessionStart and BeforeAgent, that run the
-plugin script's own front door `check --host gemini` / `prompt --host gemini` through ${extensionPath}) and the context
+gemini-extension.json there, the fixed hooks file hooks/hooks.json (one hook, SessionStart only, that runs the plugin
+script's own front door `check --host gemini` through ${extensionPath}; no BeforeAgent hook, Plan v1.2) and the context
 file plugins/datastash/gemini/GEMINI.md; the connector is Gemini's own (`/mcp auth datastash`). The door is the same one
 Codex uses (HOST_HOOK_ARGS): it prints the folder's agent name ("gemini-<folder>") and the server's one-call check-in
 rule, and never reaches the Claude session state, a key, a file or the network, even with a Claude Code env and a Gemini
@@ -31,14 +31,14 @@ SCRIPT = os.path.join(PLUGIN, "scripts", "datastash")
 # THE FROZEN PIN. Change it only under a card that rules the change (the card id goes in HOOKS_RULED_BY): a changed
 # handler line makes `gemini extensions update` ask the person to consent again (plan G6).
 HOOKS_RULED_BY = "XLI-853"
-HOOKS_SHA256 = "36fc7810d032d7769bb1d2853d846a9febf9917f7290f758a68ab695de810185"
+HOOKS_SHA256 = "4612ffc463557868cf4fac9ef38a345481bfe7cdffaf8797fce76d3254076267"
 
-# Gemini CLI 0.73.0 event names (plan G3): UserPromptSubmit is not one of them.
-HOOK_VERBS = {"SessionStart": "check", "BeforeAgent": "prompt"}
+# Gemini CLI 0.73.0 event names (plan G3): UserPromptSubmit is not one of them. SessionStart ONLY: no BeforeAgent hook
+# (XPM ruling 12-09, owner via 852, Plan v1.2: one start hook, not one reminder per prompt).
+HOOK_VERBS = {"SessionStart": "check"}
 # `python3 -B`: running the hooks writes no bytecode into the installed extension (XPM ruling L1, Plan v1.1).
 COMMANDS = {
-    "SessionStart": 'python3 -B "${extensionPath}/plugins/datastash/scripts/datastash" check --host gemini || true',
-    "BeforeAgent": 'python3 -B "${extensionPath}/plugins/datastash/scripts/datastash" prompt --host gemini || true'}
+    "SessionStart": 'python3 -B "${extensionPath}/plugins/datastash/scripts/datastash" check --host gemini || true'}
 # The manifest's exact key set (XPM ruling L3, Plan v1.1): no excludeTools, settings or any other key.
 MANIFEST_KEYS = {"name", "version", "description", "contextFileName", "mcpServers"}
 # What Gemini passes a hook on stdin (look-first facts, section 3).
@@ -139,7 +139,8 @@ class Manifest(unittest.TestCase):
 
 
 class HookFile(unittest.TestCase):
-    """the frozen root hooks file: exactly two handlers, the script's own commands, a failure never blocks"""
+    """the frozen root hooks file: exactly one handler (SessionStart), the script's own command, a failure never
+    blocks"""
 
     def test_the_frozen_pin(self):
         need(HOOKS_FILE)
@@ -160,7 +161,8 @@ class HookFile(unittest.TestCase):
             for h in groups[0]["hooks"]:
                 handlers.append(h)
                 self.assertEqual(h, {"type": "command", "timeout": 10000, "command": COMMANDS[ev]})
-        self.assertEqual(len(handlers), 2)
+        self.assertEqual(len(handlers), 1)
+        self.assertNotIn("BeforeAgent", read(HOOKS_FILE))  # no BeforeAgent anywhere (Plan v1.2)
         self.assertTrue(os.path.isfile(SCRIPT))  # what "${extensionPath}/plugins/datastash/scripts/datastash" names
 
     def test_the_hook_commands_run_through_bash_as_gemini_runs_them(self):
@@ -192,13 +194,6 @@ class Door(unittest.TestCase):
         self.assertEqual(parsed(p), expected("SessionStart", "gemini-my-proj"))
         self.assertLess(took, 5)
 
-    def test_before_agent_hands_the_rule_again(self):
-        h = gemini_home(self)
-        p, took = self.door(h, "prompt", hook_input("/home/a/my-proj", "BeforeAgent"))
-        self.assertEqual((p.returncode, p.stderr), (0, b""))
-        self.assertEqual(parsed(p), expected("BeforeAgent", "gemini-my-proj"))
-        self.assertLess(took, 5)
-
     def test_agent_names_follow_the_codex_rule_with_the_host_word(self):
         cases = {"/home/a/My Proj!": "gemini-My-Proj", "/": "gemini", "relative/x": "gemini", "/home/a/...": "gemini",
                  "/home/a/" + "x" * 80: "gemini-" + "x" * 33, "/home/a/café": "gemini-caf", "/home/a/p/": "gemini-p"}
@@ -209,12 +204,9 @@ class Door(unittest.TestCase):
                 self.assertEqual(parsed(p), expected("SessionStart", name))
 
     def test_wrong_event_or_bad_input_prints_nothing(self):
-        good = hook_input("/home/a/p")
         cases = {"bad json": ("check", "{not json"), "empty": ("check", ""), "list": ("check", "[1]"),
                  "no event name": ("check", json.dumps({"cwd": "/home/a/p"})),
-                 "start input to the prompt door": ("prompt", good),
-                 "prompt input to the start door": ("check", hook_input("/home/a/p", "BeforeAgent")),
-                 "a codex event name": ("prompt", hook_input("/home/a/p", "UserPromptSubmit"))}
+                 "prompt input to the start door": ("check", hook_input("/home/a/p", "BeforeAgent"))}
         h = gemini_home(self)
         for name, (verb, stdin) in cases.items():
             with self.subTest(name):
@@ -228,12 +220,10 @@ class Door(unittest.TestCase):
         p0, _ = self.door(plain, "check", hook_input("/home/a/my-proj"))
         h = gemini_home(self)
         p1, _ = self.door(h, "check", hook_input("/home/a/my-proj"))
-        p2, _ = self.door(h, "prompt", hook_input("/home/a/my-proj", "BeforeAgent"))
         self.assertEqual(h.env["GEMINI_API_KEY"], "dummy853")  # a dummy value only, never the real key
         self.assertEqual(p1.stdout, p0.stdout)
         self.assertEqual(parsed(p1), expected("SessionStart", "gemini-my-proj"))
-        self.assertEqual(parsed(p2), expected("BeforeAgent", "gemini-my-proj"))
-        self.assertNotIn(b"dummy853", p1.stdout + p1.stderr + p2.stdout + p2.stderr)
+        self.assertNotIn(b"dummy853", p1.stdout + p1.stderr)
         self.assertEqual(tree(h.home), h.before)
         self.assertEqual(tree(plain.home), plain.before)
 
@@ -246,7 +236,7 @@ class Door(unittest.TestCase):
         return p, load(record)
 
     def test_the_claude_path_is_never_reached_and_no_claude_or_gemini_env_is_read(self):
-        for verb, ev in (("check", "SessionStart"), ("prompt", "BeforeAgent")):
+        for verb, ev in (("check", "SessionStart"),):
             with self.subTest(verb):
                 h = gemini_home(self)
                 p, seen = self.run_spy(h, "go", verb, "--host", "gemini", stdin=hook_input("/home/a/my-proj", ev))
@@ -255,15 +245,16 @@ class Door(unittest.TestCase):
                 self.assertEqual(tree(h.home), h.before)
 
     def test_other_argument_lists_take_the_claude_path(self):
-        """Only the exact argument lists are the door: an extra word or the --host=gemini form is the Claude path."""
+        """Only the exact argument list is the door: an extra word, the --host=gemini form or `prompt --host gemini`
+        (no longer a door form, Plan v1.2) is the Claude path."""
         for argv in (("check", "--host", "gemini", "x"), ("check", "--host=gemini"), ("prompt", "--host", "gemini", "x"),
-                     ("prompt", "--host=gemini")):
+                     ("prompt", "--host=gemini"), ("prompt", "--host", "gemini")):
             with self.subTest(argv):
                 h = gemini_home(self)
                 _p, seen = self.run_spy(h, "stop", *argv, stdin=hook_input("/home/a/p"))
                 self.assertEqual(seen["reached"], ["take_agent_flag"])
 
-    def test_one_table_with_the_two_codex_rows_and_the_two_gemini_rows(self):
+    def test_one_table_with_the_two_codex_rows_and_the_one_gemini_row(self):
         mod = ast.parse(plugin_source())
         consts = [n for n in mod.body if isinstance(n, ast.Assign) and any(
             isinstance(t, ast.Name) and t.id == "HOST_HOOK_ARGS" for t in n.targets)]
@@ -271,8 +262,7 @@ class Door(unittest.TestCase):
         self.assertEqual(ast.literal_eval(consts[0].value), {
             ("check", "--host", "codex"): ("codex", "SessionStart"),
             ("prompt", "--host", "codex"): ("codex", "UserPromptSubmit"),
-            ("check", "--host", "gemini"): ("gemini", "SessionStart"),
-            ("prompt", "--host", "gemini"): ("gemini", "BeforeAgent")})
+            ("check", "--host", "gemini"): ("gemini", "SessionStart")})
         names = {n.name for n in mod.body if isinstance(n, ast.FunctionDef)}
         self.assertTrue({"app_hook", "app_agent_name"} <= names, "missing app_hook / app_agent_name")
         self.assertEqual(names & {"codex_hook", "codex_agent_name"}, set())  # no second door, no leftover old names
