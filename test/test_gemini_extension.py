@@ -31,11 +31,16 @@ SCRIPT = os.path.join(PLUGIN, "scripts", "datastash")
 # THE FROZEN PIN. Change it only under a card that rules the change (the card id goes in HOOKS_RULED_BY): a changed
 # handler line makes `gemini extensions update` ask the person to consent again (plan G6).
 HOOKS_RULED_BY = "XLI-853"
-HOOKS_SHA256 = "98bf944a6f1f549064a7e1c8b7c9f6601ed5aea0c20a9c4105f89951c5cc500b"
+HOOKS_SHA256 = "36fc7810d032d7769bb1d2853d846a9febf9917f7290f758a68ab695de810185"
 
 # Gemini CLI 0.73.0 event names (plan G3): UserPromptSubmit is not one of them.
 HOOK_VERBS = {"SessionStart": "check", "BeforeAgent": "prompt"}
-COMMAND = 'python3 "${extensionPath}/plugins/datastash/scripts/datastash" %s --host gemini || true'
+# `python3 -B`: running the hooks writes no bytecode into the installed extension (XPM ruling L1, Plan v1.1).
+COMMANDS = {
+    "SessionStart": 'python3 -B "${extensionPath}/plugins/datastash/scripts/datastash" check --host gemini || true',
+    "BeforeAgent": 'python3 -B "${extensionPath}/plugins/datastash/scripts/datastash" prompt --host gemini || true'}
+# The manifest's exact key set (XPM ruling L3, Plan v1.1): no excludeTools, settings or any other key.
+MANIFEST_KEYS = {"name", "version", "description", "contextFileName", "mcpServers"}
 # What Gemini passes a hook on stdin (look-first facts, section 3).
 GEMINI_ENV = {"CLAUDE_CODE_SESSION_ID": "11111111-2222-3333-4444-555555555555", "CLAUDE_PROJECT_DIR": "/home/a/other",
               "CLAUDECODE": "1", "GEMINI_API_KEY": "dummy853", "GEMINI_SESSION_ID": "47a244cf", "GEMINI_CWD": "/home/a/p",
@@ -110,6 +115,7 @@ class Manifest(unittest.TestCase):
 
     def test_keys_and_version(self):
         man = load(MANIFEST)
+        self.assertEqual(set(man), MANIFEST_KEYS)
         self.assertEqual(man["name"], "datastash")
         self.assertEqual(man["version"], load(os.path.join(PLUGIN, ".claude-plugin", "plugin.json"))["version"])
         self.assertEqual(man["contextFileName"], "plugins/datastash/gemini/GEMINI.md")
@@ -153,7 +159,7 @@ class HookFile(unittest.TestCase):
             self.assertEqual(set(groups[0]), {"hooks"})  # no matcher
             for h in groups[0]["hooks"]:
                 handlers.append(h)
-                self.assertEqual(h, {"type": "command", "timeout": 10000, "command": COMMAND % HOOK_VERBS[ev]})
+                self.assertEqual(h, {"type": "command", "timeout": 10000, "command": COMMANDS[ev]})
         self.assertEqual(len(handlers), 2)
         self.assertTrue(os.path.isfile(SCRIPT))  # what "${extensionPath}/plugins/datastash/scripts/datastash" names
 
