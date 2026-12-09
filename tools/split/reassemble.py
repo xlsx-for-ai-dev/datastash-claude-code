@@ -98,6 +98,34 @@ def program(main, manifest, read_part):
     return b"".join(by.get(i, line) for i, line in enumerate(lines)), names
 
 
+def line_map(main, manifest, read_part):
+    """(program bytes, part names, at) by program()'s rule: at(file, n) is the program line of line n of file ("" =
+    the main file, else a part name; a _part line maps to its part's first line), or None outside that file."""
+    cache = {}
+
+    def read(name):
+        if name not in cache:
+            cache[name] = read_part(name)
+        return cache[name]
+    data, names = program(main, manifest, read)
+    lines = nl_lines(main)
+    at_line = {i: n for n, i in part_lines(lines, names).items()}
+    mains, first, size, n = [], {}, {}, 1
+    for i in range(len(lines)):
+        mains.append(n)
+        if i in at_line:
+            first[at_line[i]], size[at_line[i]] = n, len(nl_lines(cache[at_line[i]]))
+            n += size[at_line[i]]
+        else:
+            n += 1
+
+    def at(file, k):
+        if file == "":
+            return mains[k - 1] if 1 <= k <= len(mains) else None
+        return first[file] + k - 1 if file in first and 1 <= k <= size[file] else None
+    return data, names, at
+
+
 def on_disk(main):
     """(main bytes, MANIFEST text or None, part reader, parts folder) of the main file at path main."""
     data = read(main)

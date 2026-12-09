@@ -12,7 +12,8 @@
 #      gets the one short line and installs nothing; the example address (install and sync forms) gets "That's the
 #      example address" and asks for no code; "/datastash:install <test email>" shows "Asking datastash for a code.",
 #      then "Check your email for a 6-digit code" and no "datastash did not answer" line (XLI-488); the code signs the computer in and shows "datastash: Signed in. Nothing more to do."; no line sends the person to /mcp or
-#      Authenticate or asks for a name; XLI-556: no per-agent key file, the email sign-in and the computer sign-in are
+#      Authenticate or asks for a name; XLI-513: no session of the computer called the connector's own authenticate or
+#      complete_authentication tool (read from the transcripts and the pane); XLI-556: no per-agent key file, the email sign-in and the computer sign-in are
 #      recorded and this folder is its folder agent (the plugin's own status and doctor words).
 #   O  the install onboarding (owner 11-25), right after C's Done line: the sync line while sync is off, question 1
 #      alone, question 2 only after the person answers. A hard check (XLI-492 shipped the email-code install's
@@ -500,6 +501,13 @@ signin_typed() {  # signin_typed <id> <step>: "/datastash:install <test email>",
   if pane | grep -E "says:|^[[:space:]]*●" | grep -qiE "/mcp|Authenticate|what name|which name|name for"; then
     fail "$tag: a line sends the person to /mcp or Authenticate, or asks for a name"; pane | grep -E "says:|^[[:space:]]*●" | grep -iE "/mcp|Authenticate|name" | sed 's/^/    | /'
   else pass "$tag: no line asks for /mcp, Authenticate or a name"; fi
+  # XLI-513: the model never calls the connector's own sign-in tools (authenticate, complete_authentication) in this
+  # computer's sessions so far: the transcripts (every call, refused or not) and the pane (the refused-call line)
+  local seen=0 got
+  got="$(pane | python3 -I "$HERE/e2e_signin_calls.py" pane)" || seen=1
+  got="$got"$'\n'"$(python3 -I "$HERE/e2e_signin_calls.py" transcripts "$h/.claude/projects")" || seen=1
+  if [[ $seen == 0 ]]; then pass "$tag: the model called no connector sign-in tool (XLI-513)"
+  else fail "$tag: the model called the connector's own sign-in tool (XLI-513)"; grep -v '^none$' <<<"$got" | grep -v '^$' | mask | sed 's/^/    | /'; fi
 }
 
 step_C() {

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Pins test/plugin_source.py (XLI-736, split step H0), the one way a test reads the plugin script's text or AST.
 - This repository, when there is no MANIFEST: plugin_source() is the script's own text byte for byte, plugin_files() is
-  the script alone, and plugin_trees() is its one tree (top-level defs include "main").
+  the script alone, and plugin_trees() is its one tree (top-level defs include "main"). With parts (XLI-865), the same
+  three checks against the program this test builds itself from the layout rule (never skipped).
 - A made-up plugin folder (root=<temp folder>) with a MANIFEST and part files: files follow MANIFEST order, each part is
   pasted back in place of its _part("<name>") line, each file gets its own tree, and every mismatch raises: a listed
   part with no _part line, a _part line not listed, a name listed twice, a _part line twice, a listed part file missing.
@@ -37,27 +38,48 @@ def top_level_defs(tree):
     return {n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
 
 
+def layout():
+    """(part names in MANIFEST order, {name: part text}) of the real script, by the layout rule itself (XLI-865): one
+    name per non-blank, non-# MANIFEST line; parts/<name>.py beside it. No MANIFEST: no parts."""
+    if not os.path.exists(MANIFEST):
+        return [], {}
+    with open(MANIFEST, encoding="utf-8") as f:
+        names = [x.strip() for x in f if x.strip() and not x.strip().startswith("#")]
+    texts = {}
+    for n in names:
+        with open(os.path.join(os.path.dirname(MANIFEST), n + ".py"), encoding="utf-8") as f:
+            texts[n] = f.read()
+    return names, texts
+
+
 class ThisRepo(unittest.TestCase):
-    """The real script, read through the helper with root=None, from a working folder that is not the repository."""
+    """The real script, read through the helper with root=None, from a working folder that is not the repository.
+    With no MANIFEST part: the script itself. With parts (XLI-865): the program the layout rule gives, built here."""
     def setUp(self):
-        if os.path.exists(MANIFEST):
-            self.skipTest("the script has parts now (split step P0 changes these checks openly)")
         here = os.getcwd()
         self.addCleanup(os.chdir, here)
         os.chdir(os.path.dirname(os.path.dirname(HERE)))
+        self.names, self.parts = layout()
 
     def test_source_is_the_script_byte_for_byte_when_there_is_no_manifest(self):
         with open(SCRIPT, encoding="utf-8") as f:
-            self.assertEqual(ps.plugin_source(), f.read())
+            want = f.read()
+        lines = [x + "\n" for x in want.split("\n")]  # \n lines (the layout rule), each terminator kept
+        lines[-1] = lines[-1][:-1]
+        for n in self.names:
+            lines = [self.parts[n] if x.strip() == '_part("%s")' % n else x for x in lines]
+        self.assertEqual(ps.plugin_source(), "".join(lines))
 
     def test_files_is_the_script_alone_when_there_is_no_manifest(self):
-        self.assertEqual(ps.plugin_files(), [SCRIPT])
+        self.assertEqual(ps.plugin_files(), [SCRIPT] + [os.path.join(os.path.dirname(MANIFEST), n + ".py")
+                                                        for n in self.names])
 
     def test_trees_is_one_tree_of_the_script(self):
         trees = ps.plugin_trees()
-        self.assertEqual([path for path, _tree in trees], [SCRIPT])
-        self.assertIsInstance(trees[0][1], ast.Module)
-        self.assertIn("main", top_level_defs(trees[0][1]))
+        self.assertEqual([path for path, _tree in trees], ps.plugin_files())
+        self.assertEqual(len(trees), 1 + len(self.names))
+        self.assertTrue(all(isinstance(t, ast.Module) for _p, t in trees))
+        self.assertIn("main", set().union(*(top_level_defs(t) for _p, t in trees)))
 
 
 class MadeUpParts(unittest.TestCase):

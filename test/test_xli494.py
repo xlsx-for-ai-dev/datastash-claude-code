@@ -122,14 +122,16 @@ class SyncAfterEmailSignIn(EmailInstallOnboarding):
         self.assertTrue(ds.sync_on())
         self.assertIs(ds.sessions_on(), False)
 
-    def test_no_agent_here_yet_turns_it_on_here_only(self):
+    def test_no_agent_here_yet_says_not_synced(self):
         ds.record_keep_all(False, "typed")
         self.answers[ds.AGENT_REGISTER_PATH] = (409, {"code": "agent_name_taken"})
         self.install_by_email()  # signed in, no agent of this folder
         _v, _pid, stop = self.typed_sync()
         self.assertEqual(self.sync_calls(), [])
-        self.assertEqual(stop["systemMessage"], "datastash: " + SYNCED_PLAIN)
-        self.assertTrue(ds.sync_on())
+        self.assertNotIn(SYNCED_PLAIN, stop["systemMessage"])  # XLI-700
+        self.assertEqual(stop["systemMessage"], "datastash: Not synced here: this folder has no datastash agent of its own, "
+                         'so nothing was sent. Type "dds sync" in a folder whose agent is already set up.')  # plan A2-2
+        self.assertFalse(ds.sync_on())
 
     def test_a_connector_computer_still_uses_the_connector(self):
         ds.computer_signed_in = lambda deep=False: True  # signed in through the connector, no emailed-code login

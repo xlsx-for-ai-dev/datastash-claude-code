@@ -1,0 +1,10 @@
+component: T
+job: status and asks
+areas: 25, 26, 33, 35, 37, 38, 39, 40, 44, 65, 66, 67, 98, 99, 100, 102
+names: 411
+lines: 4127
+door: 123 names, 362 refs in
+uses: A 121, H 66, C 61, W 41, G 41, I 37, E 21, P 19, N 19, L 11, S 7, Q 4, F 4, R 1, M 1
+may use (v7 A): K, W, C, A, G, I, E
+promises: none yet
+tables: none yet

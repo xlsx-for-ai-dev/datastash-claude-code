@@ -1,0 +1,10 @@
+component: A
+job: agents, sessions, folders
+areas: 7, 8, 9, 12, 13, 16, 27, 28, 29, 36, 45, 49, 70, 101
+names: 340
+lines: 3813
+door: 147 names, 796 refs in
+uses: H 91, T 91, I 79, S 62, C 53, W 33, G 20, P 7, F 5, N 4, L 2, U 2, R 2, M 2
+may use (v7 A): K, W, C, T, I, S, H doors
+promises: none yet
+tables: none yet

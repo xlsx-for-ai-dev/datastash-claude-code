@@ -81,6 +81,7 @@ printf '%s\n' "${files[@]}" | xargs -P "${JOBS:-8}" -I{} sh -c \
   'python3 -m pytest -q -p no:cacheprovider "$1" > "$2/$(basename "$1").log" 2>&1; echo $? > "$2/$(basename "$1").rc"' \
   _ {} "$logs"
 bad=0; passed=0; skipped=0
+: > "$logs/failed"
 for f in "${files[@]}"; do
   b="$(basename "$f")"; rc="$(cat "$logs/$b.rc" 2>/dev/null || echo none)"
   sum="$( (grep -E '(passed|failed|error|skipped|no tests ran).* in [0-9.]+s' "$logs/$b.log" || true) | tail -1 | tr -d '=' | sed 's/^ *//')"
@@ -88,7 +89,7 @@ for f in "${files[@]}"; do
   s=$(grep -oE '[0-9]+ skipped' <<<"$sum" | grep -oE '^[0-9]+' || echo 0)
   passed=$((passed + p)); skipped=$((skipped + s))
   if [ "$rc" != 0 ] || [ -z "$sum" ]; then
-    bad=1; echo "FAIL $f (exit $rc): ${sum:-the run ended before its summary line}"
+    bad=1; echo "$f" >> "$logs/failed"; echo "FAIL $f (exit $rc): ${sum:-the run ended before its summary line}"
     tail -n 40 "$logs/$b.log" | sed 's/^/    /'
   fi
 done
@@ -96,5 +97,37 @@ want=$(collected "${files[@]}")
 echo "== $set_name set: ${#files[@]} files, $passed passed, $skipped skipped of $want collected, $(( $(date +%s) - start ))s"
 if [ "$bad" = 0 ] && [ $((passed + skipped)) -ne "$want" ]; then
   echo "run-sets: $((want - passed - skipped)) collected tests did not run" >&2; bad=1
+fi
+# XLI-757: the test picker in shadow beside every full set run (no extra files). It never skips a test, and nothing it
+# does changes this run's exit code or summary: its own output shows only when it exits 0, else one "cannot check" line.
+# XLI-845: it gets SELECT_TIMEOUT seconds (a positive number up to 300; unset = 60; else 60 and one note line)
+# through the python3 wrapper below (no coreutils `timeout`: macOS has none); past that the wrapper kills the picker's
+# process group by the picker's own PID and exits 124.
+if [ $# -eq 0 ]; then
+  if [ -f tools/split/select.py ] && ! command -v python3 > /dev/null; then
+    echo "shadow: cannot check (no python3)"
+  elif [ -f tools/split/select.py ]; then
+    printf '%s\n' "${files[@]}" > "$logs/files"; src=0; limit=${SELECT_TIMEOUT-60}
+    case $limit in *[!0-9.]* | *.*.*) limit= ;; esac
+    whole=${limit%%.*}; whole=${whole#"${whole%%[!0]*}"}; frac=${limit#"${limit%%.*}"}
+    case ${#whole}:$whole:$frac in 3:300:*[1-9]*) limit= ;; [0-2]:* | 3:[12]??:* | 3:300:*) ;; *) limit= ;; esac
+    case $limit in *[1-9]*) ;; *) limit=60
+      echo "shadow: SELECT_TIMEOUT is not a positive number of seconds up to 300; using 60" ;; esac
+    bound='import os, signal, subprocess, sys
+t = float(sys.argv[1])
+p = subprocess.Popen(sys.argv[2:], start_new_session=True)
+try:
+    rc = p.wait(t)
+except subprocess.TimeoutExpired:
+    os.killpg(p.pid, signal.SIGKILL); p.wait(); rc = 124
+sys.exit(rc if rc >= 0 else 128 - rc)'
+    python3 -I -c "$bound" "$limit" python3 -I tools/split/select.py record --repo . --set "$set_name" \
+      --files "$logs/files" --failed "$logs/failed" --rc "$bad" > "$logs/select.out" 2> "$logs/select.err" || src=$?
+    if [ "$src" = 0 ]; then cat "$logs/select.out"
+    elif [ "$src" = 124 ]; then echo "shadow: cannot check (timeout)"
+    else echo "shadow: cannot check (select.py exit $src: $(tail -n 1 "$logs/select.err"))"; fi
+  else
+    echo "shadow: cannot check (tools/split/select.py not found)"
+  fi
 fi
 [ "$bad" = 0 ] && echo "ok: $set_name set passed" || { echo "FAILED: $set_name set (each file's log: $logs)" >&2; exit 1; }

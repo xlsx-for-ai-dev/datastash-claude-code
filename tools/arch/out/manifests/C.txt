@@ -1,0 +1,10 @@
+component: C
+job: key core and entry (main file, D1)
+areas: 2, 3, 4
+names: 139
+lines: 1293
+door: 77 names, 418 refs in
+uses: A 35, H 21, S 13, T 10, W 7, N 4, L 1, Q 1, M 1
+may use (v7 A): K
+promises: none yet
+tables: none yet

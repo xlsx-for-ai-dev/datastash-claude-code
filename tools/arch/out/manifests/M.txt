@@ -1,0 +1,10 @@
+component: M
+job: MausBot wake
+areas: 5
+names: 46
+lines: 656
+door: 9 names, 13 refs in
+uses: C 17, H 11, A 8, P 7, T 2, W 1, Q 1
+may use (v7 A): K, W, C
+promises: none yet
+tables: none yet

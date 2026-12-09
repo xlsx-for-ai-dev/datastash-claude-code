@@ -1,0 +1,10 @@
+component: P
+job: self-update, launcher, versions, checklist
+areas: 19, 51, 54, 55, 56, 95
+names: 241
+lines: 3271
+door: 115 names, 263 refs in
+uses: A 55, H 34, C 17, T 16, R 15, G 9, I 6, S 5, W 3, N 2, U 1, E 1
+may use (v7 A): K, W, C, A
+promises: none yet
+tables: none yet

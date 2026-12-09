@@ -135,8 +135,29 @@ fi
 TARGET_VERSION="$(version_at "$TARGET_SHA")"
 # the target's own datastash script, copied once: the harness reads and writes the plugin's local facts through its code
 # (its own path names), also on a computer the plugin was uninstalled from
-PLUGIN_COPY="$WORK/plugin-target"
-git -C "$REPO" show "$TARGET_SHA:plugins/datastash/scripts/datastash" > "$PLUGIN_COPY" || { echo "CAN'T RUN: no datastash script at $TARGET_SHA"; exit 2; }
+copy_target() {  # copy_target <sha> <dir> (XLI-872): the target's whole program, laid out as its loader reads it: the main
+  # script as <dir>/datastash and, when the target has scripts/parts/MANIFEST, that MANIFEST and every part it lists (the
+  # loader's name rule) in <dir>/parts; nothing else. Any error stops the run.
+  local sha="$1" dir="$2" src="plugins/datastash/scripts" names n
+  mkdir -p "$dir" && git -C "$REPO" show "$sha:$src/datastash" > "$dir/datastash" || { echo "CAN'T RUN: no datastash script at $sha"; exit 2; }
+  git -C "$REPO" cat-file -e "$sha:$src/parts/MANIFEST" 2>/dev/null || return 0
+  mkdir -p "$dir/parts" && git -C "$REPO" show "$sha:$src/parts/MANIFEST" > "$dir/parts/MANIFEST" \
+    || { echo "CAN'T RUN: parts/MANIFEST at $sha can't be copied"; exit 2; }
+  names="$(python3 -I -c 'import re, sys
+names = []
+for x in open(sys.argv[1], encoding="utf-8").read().splitlines():
+    x = x.strip()
+    if x and not x.startswith("#"):
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", x) or x in names:
+            sys.exit("bad part name %r" % x)
+        names.append(x)
+print("\n".join(names))' "$dir/parts/MANIFEST")" || { echo "CAN'T RUN: a bad parts/MANIFEST at $sha"; exit 2; }
+  for n in $names; do
+    git -C "$REPO" show "$sha:$src/parts/$n.py" > "$dir/parts/$n.py" || { echo "CAN'T RUN: part $n is listed in parts/MANIFEST but missing at $sha"; exit 2; }
+  done
+}
+PLUGIN_COPY="$WORK/plugin-target/datastash"
+copy_target "$TARGET_SHA" "$WORK/plugin-target"
 say "target: $TARGET_REF at ${TARGET_SHA:0:7} (plugin $TARGET_VERSION), installed from $([[ $FROM == published ]] && echo "the published marketplace $MARKET" || echo "a local catalog pinned to it")"
 say "run: folder ~/code/$FOLDER; the delete on the throwaway test account \"$DEL_ACCOUNT\" (deleted by the run; uses up one of the server's selftest labels); the fresh install after it on the shared test account \"$ACCOUNT\""
 

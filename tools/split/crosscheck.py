@@ -10,6 +10,9 @@ Gate X0's check, the map side by name: every runtime call edge of the trace must
   static, else when (caller, callee) is a map-edges row (a row that is both counts as static).
 - --trace-hash: sha256sum format; the line whose path ends "/scripts/datastash" names the traced script's sha256. When
   it is not the reassembled program's: "crosscheck: stale trace: trace base <12 hex> != map base <12 hex>", rc 1.
+  When MAIN has parts (XLI-865), main and each MANIFEST part, in that order, need their own line (ending
+  "/scripts/datastash", "/scripts/parts/<p>.py") naming that file's sha256; each that differs or is missing prints
+  "crosscheck: stale trace: <scripts/datastash | scripts/parts/<p>.py> trace <12 hex | none> != map <12 hex>", rc 1.
 Output: unresolved rows (caller or callee not a top-level name) fail closed, rc 4; each missing row "crosscheck:
 missing <caller> -> <callee> (trace row <n>)"; then rc 0 "crosscheck: ok: <T> trace edges, all in the map (<s> static,
 <m> from map edges)" or rc 1 "crosscheck: FAILED: <M> of <T> trace edges missing from the map[; the trace is not at
@@ -18,6 +21,7 @@ import argparse
 import ast
 import hashlib
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -92,19 +96,30 @@ def read_tsv(path, cols, what):
     return out
 
 
-def traced_sha(path):
+def traced_shas(path):
+    """{file: sha256} of a sha256sum file: "scripts/datastash" for the first line ending "/scripts/datastash",
+    "scripts/parts/<p>.py" for the first line ending "/scripts/parts/<p>.py"."""
+    out = {}
     with open(path, "rb") as f:
         for line in f.read().decode("utf-8", "replace").splitlines():
             got = line.strip().split(None, 1)
-            if len(got) == 2 and got[1].lstrip("*").endswith("/scripts/datastash"):
-                return got[0].lower()
-    raise CannotCheck("--trace-hash names no scripts/datastash")
+            if len(got) == 2:
+                tail = re.search(r"/(scripts/datastash|scripts/parts/[A-Za-z0-9_-]+\.py)$", got[1].lstrip("*"))
+                if tail:
+                    out.setdefault(tail[1], got[0].lower())
+    if "scripts/datastash" not in out:
+        raise CannotCheck("--trace-hash names no scripts/datastash")
+    return out
+
+
+def traced_sha(path):
+    return traced_shas(path)["scripts/datastash"]
 
 
 def check(args):
     try:
-        data, manifest, reader, _parts = ra.on_disk(args.script)
-        prog, _names = ra.program(data, manifest, reader)
+        main_bytes, manifest, reader, _parts = ra.on_disk(args.script)
+        prog, _names = ra.program(main_bytes, manifest, reader)
     except (ra.LayoutError, OSError) as e:
         raise CannotCheck(f"layout: {e}")
     try:
@@ -121,11 +136,18 @@ def check(args):
                 raise CannotCheck(f"--map-edges row {n}: source '{r['source']}' is not one of {', '.join(SOURCES)}")
             mapped.add((r["caller"], r["callee"]))
     stale = False
-    if args.trace_hash:
+    if args.trace_hash and not _names:
         traced, ours = traced_sha(args.trace_hash), hashlib.sha256(prog).hexdigest()
         if traced != ours:
             stale = True
             print(f"crosscheck: stale trace: trace base {traced[:12]} != map base {ours[:12]}")
+    elif args.trace_hash:
+        traced = traced_shas(args.trace_hash)
+        for file, data in [("scripts/datastash", main_bytes)] + [(f"scripts/parts/{n}.py", reader(n)) for n in _names]:
+            ours = hashlib.sha256(data).hexdigest()
+            if traced.get(file) != ours:
+                stale = True
+                print(f"crosscheck: stale trace: {file} trace {traced.get(file, 'none')[:12]} != map {ours[:12]}")
     top, edges = static_map(tree)
     bad = [(n, r) for n, r in calls if r["caller"] not in top or r["callee"] not in top]
     if bad:
