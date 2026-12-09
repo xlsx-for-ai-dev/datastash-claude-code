@@ -11,18 +11,27 @@ commit is a builder commit. Refused (exit 1) unless all three gates pass:
      commit adds a skip or xfail line to a test/*.py file. (A later card's commit that changes an earlier card's test
      is that later card's own change, reviewed with it.)
   3. assert-fail: each test/**/test_*.py file a test-writer commit added or changed is run with pytest (one process per
-     file, at that commit, in a shared clone under TMPDIR, left in place) and every failure there is an AssertionError
-     (or pytest.fail): no other exception, no collection error, no run that collects nothing or times out (1800 s);
-     and each card has at least one test that fails that way at its own test-writer commit.
+     file, at that commit, in a shared clone TMPDIR/cardflow-clone-*) and every failure there is an AssertionError
+     (or pytest.fail): no other exception, no collection error, no run that collects nothing or times out (1800 s),
+     no run that ends without its pytest session end; and each card has at least one test that fails that way at its
+     own test-writer commit.
+The clone (and the per-run out file inside it) is made only when there are test runs. A run that exits 0 deletes it;
+any refusal, git failure, other exception or timeout keeps it and prints "cardflow: kept <dir> for debugging" on
+stderr. At the start of every run but a usage error, kept clones are cleaned up: only real directories (lstat: a
+symlink is never followed or deleted) directly in TMPDIR named cardflow-clone-* that contain a .git and whose folder
+mtime is more than 3 days (259200 s) old are deleted; nothing else is touched.
 Commits in the range that are ancestors of (or are) the commit that added tools/cardflow.py at HEAD are not checked:
 the gates hold for cards built after they exist. Only XPM runs it. Accidental builder test edits only: a commit given
 a test-writer subject on purpose is out of scope.
 Exit 0 all gates pass (one "ok:" line per card); 1 refused (each reason on stderr) or a git failure; 2 usage."""
 import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 CARD_RE = re.compile(r"^(XLI-\d+)\b")
 T_RE = re.compile(r"^XLI-\d+ (?:fix \d+ )?T(?:\d+|-[0-9A-Z]+)?:")
@@ -30,6 +39,8 @@ TEST_RE = re.compile(r"^test/(?:.+/)?test_[^/]+\.py$")
 SKIP_RE = re.compile(r"^\+.*(?:pytest\.mark\.(?:skip|skipif|xfail)\b|unittest\.(?:skip|skipIf|skipUnless|"
                      r"expectedFailure)\b|\.skipTest\(|pytest\.(?:skip|xfail)\()")
 TIMEOUT = 1800
+CLONE_PREFIX = "cardflow-clone-"
+KEEP_FOR = 259200  # 3 days
 
 
 class Refused(Exception):
@@ -49,7 +60,7 @@ def blob(rev, path):
 
 
 def run_file(clone, sha, path, out):
-    """Run one test file at sha in the clone; [(kind, test id, phase, exception)] and a reason when the run is bad."""
+    """Run one test file at sha in the clone; [(kind, test id, phase, exception)] and the reasons the run is bad."""
     git("checkout", "--quiet", "--force", "--detach", sha, cwd=clone)
     open(out, "w").close()
     env = dict(os.environ, CARDFLOW_OUT=out, PYTHONPATH=os.path.dirname(os.path.abspath(__file__)))
@@ -57,14 +68,30 @@ def run_file(clone, sha, path, out):
         r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "cardflow", path],
                            cwd=clone, capture_output=True, text=True, env=env, timeout=TIMEOUT)
     except subprocess.TimeoutExpired:
-        return [], f"{path} at {sha[:12]}: no result in {TIMEOUT} s"
+        return [], [f"{path} at {sha[:12]}: no result in {TIMEOUT} s"]
     with open(out) as f:
         rows = [line.rstrip("\n").split("\t") for line in f if line.strip()]
-    bad = None if r.returncode in (0, 1) else f"{path} at {sha[:12]}: pytest exited {r.returncode}"
+    bad = [] if r.returncode in (0, 1) else [f"{path} at {sha[:12]}: pytest exited {r.returncode}"]
+    if not any(row[0] == "end" for row in rows):
+        bad.append(f"{path}: pytest ended without its session end")
     return rows, bad
 
 
-def check(head, base):
+def cleanup():
+    """Delete kept clones older than 3 days: real directories directly in TMPDIR named cardflow-clone-* with a .git."""
+    tmp, now = tempfile.gettempdir(), time.time()
+    for name in sorted(os.listdir(tmp)):
+        if not name.startswith(CLONE_PREFIX):
+            continue
+        path = os.path.join(tmp, name)
+        st = os.lstat(path)
+        if (stat.S_ISDIR(st.st_mode) and os.path.lexists(os.path.join(path, ".git"))
+                and st.st_mtime < now - KEEP_FOR):
+            shutil.rmtree(path)
+
+
+def check(head, base, made):
+    """The three gates; a clone it makes is appended to made (the caller deletes or keeps it)."""
     head, base = git("rev-parse", head + "^{commit}").strip(), git("rev-parse", base + "^{commit}").strip()
     log = git("log", "--reverse", "--format=%H%x00%P%x00%s", f"{base}..{head}").splitlines()
     if not log:
@@ -101,12 +128,13 @@ def check(head, base):
         if blob(t, path) != blob(tip, path):
             later = git("log", "--format=%h %s", f"{t}..{tip}", "--", path).strip().replace("\n", "; ")
             why.append(f"{path}: {card}'s test writer's {t[:12]} is not what {card} lands (changed by: {later})")
-    clone = tempfile.mkdtemp(prefix="cardflow-")
     if runs:
+        clone = tempfile.mkdtemp(prefix=CLONE_PREFIX)
+        made.append(clone)
         git("clone", "--quiet", "--shared", "--no-checkout", git("rev-parse", "--show-toplevel").strip(), clone)
     for card, sha, path in runs:
-        rows, bad = run_file(clone, sha, path, clone + "-out.tsv")
-        why += [bad] if bad else []
+        rows, bad = run_file(clone, sha, path, os.path.join(clone, ".git", "cardflow-out.tsv"))
+        why += bad
         why += [f"{path} at {sha[:12]}: {r[1]} ({r[2]}) raised {r[3]}, not an assertion"
                 for r in rows if r[0] == "other"]
         cards[card]["asserts"] += sum(1 for r in rows if r[0] == "assert")
@@ -118,8 +146,7 @@ def check(head, base):
     for card, c in cards.items():
         print(f"ok: {card}: {c['t']} test-writer commits, {c['asserts']} tests fail by assertion there, "
               "none changed after")
-    print(f"ok: card-flow {base[:12]}..{head[:12]} ({len(before)} commits from before tools/cardflow.py not checked;"
-          f" runs kept in {clone})")
+    print(f"ok: card-flow {base[:12]}..{head[:12]} ({len(before)} commits from before tools/cardflow.py not checked)")
 
 
 def pytest_runtest_makereport(item, call):
@@ -139,6 +166,12 @@ def pytest_collectreport(report):
             f.write(f"other\t{report.nodeid or '(the file)'}\tcollect\ta collection error\n")
 
 
+def pytest_sessionfinish(session, exitstatus):
+    """The end-of-session row: a run whose out file lacks it never reached its session end."""
+    with open(os.environ["CARDFLOW_OUT"], "a") as f:
+        f.write(f"end\t(session)\tfinish\t{int(exitstatus)}\n")
+
+
 def main(argv):
     rest, base = [], "HEAD"
     it = iter(argv)
@@ -150,13 +183,22 @@ def main(argv):
     if len(rest) != 1 or not base:
         print(__doc__, file=sys.stderr)
         return 2
+    made, rc = [], None
     try:
+        cleanup()
         os.chdir(git("rev-parse", "--show-toplevel").strip())
-        check(rest[0], base)
+        check(rest[0], base, made)
+        rc = 0
     except Refused as e:
         print(f"cardflow: refused: {e}", file=sys.stderr)
-        return 1
-    return 0
+        rc = 1
+    finally:
+        for clone in made:
+            if rc == 0:
+                shutil.rmtree(clone)
+            else:
+                print(f"cardflow: kept {clone} for debugging", file=sys.stderr)
+    return rc
 
 
 if __name__ == "__main__":
