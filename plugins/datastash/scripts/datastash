@@ -23572,87 +23572,7 @@ def login_step_wait(sid, limit=LOGIN_STEP_WAIT):
 
 
 # --- XLI-419 (plugin 1.0.40): the fleet key. The person, in their own signed-in session, types
-# `datastash fleet-key create <name> [--expires <time>]`: the plugin checks it was typed by the person (the checker), signs
-# the typed proof with this computer's login answer key (bound to the name and the expiry) and shows the key ONCE, to the
-# person only (the Stop hook's line, never the model). A machine holding the key (DATASTASH_FLEET_KEY, or the mode-600 file
-# ~/.config/datastash/fleet.key) joins by itself at session start: its OWN computer login, with no typing and no email,
-# and then this folder's agent is set up on that login the normal way (in the background). `datastash fleet-key list` and
-# `datastash fleet-key revoke <name>` (typed by the person too) show and stop keys; a revoke signs every machine out.
-FLEET_CREATE_PATH = "/api/v1/device/fleet-key/create"
-FLEET_JOIN_PATH = "/api/v1/device/fleet-key/join"
-FLEET_LIST_PATH = "/api/v1/device/fleet-keys"
-FLEET_REVOKE_PATH = "/api/v1/device/fleet-key/revoke"
-FLEET_KEY_FILE = os.path.join(CONF, "fleet.key")
-# XLI-697: the typed create saves the key, never shown: here, and as the outgoing copy an agent carries by name to the
-# other logins' incoming spot (both outside the config folder). The made-here marker (a hash only) holds this computer
-# from joining with its own key until `datastash fleet-key hold-off`.
-FLEET_MADE_FILE = os.path.join(STATE, "fleet-made.json")
-FLEET_IMPORTED_FILE = os.path.join(STATE, "fleet-imported.json")  # {"k": hash}: the key here came in through the incoming spot
-FLEET_STAGE_DIRS = (".datastash-outgoing", ".datastash-incoming")
-FLEET_OUT_FILE = os.path.join(HOME, FLEET_STAGE_DIRS[0], "fleet.key")
-FLEET_IN_FILE = os.path.join(HOME, FLEET_STAGE_DIRS[1], "fleet.key")
-FLEET_LOGIN_FILE = os.path.join(CONF, "login.fleet.json")  # {"fleet", "at"}: this computer's login joined with a fleet key
-FLEET_KEY_RE = r"dsfk_[A-Za-z0-9_\-]{43}"
-FLEET_NAME_RE = r"[a-z0-9][a-z0-9-]{0,39}"
-FLEET_ACTION = "fleet_key_create"
-FLEET_STEP_KINDS = ("fleet_create", "fleet_list", "fleet_revoke")
-FLEET_PROMPT_RE = re.compile(r"\s*(?:datastash|dds)\s+fleet-key\s+(create|list|revoke)(?:\s+(.*?))?\s*", re.I | re.S)
-FLEET_EXPIRES_RE = re.compile(r"(\d{1,5})\s*(m|min|mins|minutes?|h|hours?|d|days?|w|weeks?)", re.I)
-FLEET_UNITS = {"m": 60, "h": 3600, "d": 86400, "w": 7 * 86400}
-FLEET_USAGE_LINE = ("Not done. Type **dds fleet-key create NAME** (optional **--expires 1d**), "
-                    "**dds fleet-key list** or **dds fleet-key revoke NAME**. A name is lower-case letters, "
-                    "digits or dashes.")
-FLEET_NO_LOGIN_LINE = "Not done: this computer is not signed in. Type **dds sync you@email.com** first."
-FLEET_NO_AGENT_LINE = "Not done: this computer has no datastash agent to sign with yet. Type **/datastash:install** first."
-FLEET_FAILED_LINE = "Not done: datastash could not be reached. Try again in a minute."
-FLEET_SAVED_LINE = "Fleet key saved on this computer."
-FLEET_FILE_THERE_LINE = "Not done: a fleet key is already on this computer. Nothing was made."
-FLEET_SAVE_FAILED_LINE = ("Not done: the fleet key could not be saved on this computer. Type **dds fleet-key revoke "
-                          "{name}**.")
-FLEET_HOLD_OFF_LINE = "Hold lifted: this computer joins at its next session start."
-FLEET_FORGET_LINE = "Fleet key removed from this computer."
-FLEET_JOINED_LINE = "This machine joined the fleet **{fleet}** and is signed in to datastash."
-FLEET_REFUSED_LINE = ("This machine's fleet key did not sign it in (wrong, revoked or expired). Ask for a new one, or "
-                      "type **dds sync you@email.com**.")
-FLEET_FILE_OPEN_LINE = ("The fleet key file ~/.config/datastash/fleet.key can be read by others, so it was not used. "
-                        "Run: chmod 600 ~/.config/datastash/fleet.key")
-
-
-def fleet_expires_of(text):
-    """Seconds for an --expires value (30m, 12h, 1d, 2w), else None; 'bad' for anything else."""
-    m = FLEET_EXPIRES_RE.fullmatch(text.strip()) if isinstance(text, str) else None
-    if not m:
-        return "bad"
-    n = int(m.group(1)) * FLEET_UNITS[m.group(2)[0].lower()]
-    return n if 60 <= n <= 10 * 365 * 86400 else "bad"
-
-
-def fleet_prompt_of(text):
-    """The person's whole prompt `datastash fleet-key ...`: ("create", name, seconds|None), ("list",), ("revoke", name),
-    "usage" for a malformed one, else None (any other prompt)."""
-    m = FLEET_PROMPT_RE.fullmatch(text) if isinstance(text, str) and len(text) <= 200 else None
-    if not m:
-        return None
-    verb, rest = m.group(1).lower(), (m.group(2) or "").strip()
-    if verb == "list":
-        return ("list",) if not rest else "usage"
-    parts = rest.split()
-    if not parts or not re.fullmatch(FLEET_NAME_RE, parts[0]):
-        return "usage"
-    if verb == "revoke":
-        return ("revoke", parts[0]) if len(parts) == 1 else "usage"
-    exp = None
-    if len(parts) > 1:
-        tail = " ".join(parts[1:])
-        em = re.fullmatch(r"--expires(?:=|\s+)(.+)", tail)
-        exp = fleet_expires_of(em.group(1)) if em else "bad"
-        if exp == "bad":
-            return "usage"
-    return ("create", parts[0], exp)
-
-
-def fleet_action(name, seconds):
-    return f"{FLEET_ACTION}:{name}:{seconds or 0}"
+_part("comp_f")
 
 
 def fleet_key_held():
@@ -23677,53 +23597,7 @@ def fleet_key_held():
     return (text, None) if re.fullmatch(FLEET_KEY_RE, text) else (None, FLEET_REFUSED_LINE)
 
 
-def fleet_key_save(path, key):
-    """XLI-697: save the fleet key at path (mode 600, folder 700), atomically, never over a file already there: a temp
-    file in the same folder, then a hard link to the name (fails if the name exists). True when saved. Never logged."""
-    tmp = None
-    try:
-        d = os.path.dirname(path)
-        if os.path.normpath(d) == os.path.normpath(CONF):
-            ensure_dirs()
-        else:
-            os.makedirs(d, mode=0o700, exist_ok=True)
-            st = os.lstat(d)
-            if not stat.S_ISDIR(st.st_mode) or (hasattr(os, "getuid") and st.st_uid != os.getuid()):
-                return False
-            os.chmod(d, 0o700)
-        tmp = os.path.join(d, f".fleet.key.{os.getpid()}.{secrets.token_hex(6)}.tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
-        try:
-            os.fchmod(fd, 0o600)  # whatever the umask
-            os.write(fd, (key + "\n").encode())
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        os.link(tmp, path)
-        return True
-    except OSError:
-        return False
-    finally:
-        if tmp is not None:
-            _drop(tmp)
-
-
-def fleet_made_here(key):
-    """XLI-697: True when this computer made this key (its made-here marker names the key's hash): it waits."""
-    rec = read_json(FLEET_MADE_FILE, {})
-    return isinstance(rec, dict) and rec.get("k") == hashlib.sha256(key.encode()).hexdigest()[:16]
-
-
-def fleet_login():
-    """The fleet name when this computer's login joined with a fleet key, else None."""
-    if not login_present():
-        return None
-    rec = read_json(FLEET_LOGIN_FILE, {})
-    f = rec.get("fleet") if isinstance(rec, dict) else None
-    return f if isinstance(f, str) and re.fullmatch(FLEET_NAME_RE, f) else None
-
-
-_FLEET_SAID = threading.local()  # XLI-715: this join's one line (per join call, per thread)
+_part("comp_f_2")
 
 
 def _fleet_say(reason):
@@ -23851,39 +23725,7 @@ def take_setup_run(run, kind=None):
     return name, folder
 
 
-def cmd_computers(_args):
-    """`datastash computers` / `datastash computer remove NAME` in a terminal: only the person's own typed line in their
-    Claude Code session does this."""
-    print("datastash: type dds computers, or dds computer remove NAME, in your own Claude Code session; the "
-          "plugin checks you typed it. Nothing was done.")
-    return 2
-
-
-def cmd_remove(_args):
-    """XLI-511: `datastash remove NAME` in a terminal: only the person's own typed line in their Claude Code session does
-    this."""
-    print("datastash: type dds remove NAME in your own Claude Code session; the plugin checks you typed it. "
-          "Nothing was done.")
-    return 2
-
-
-def cmd_fleet_key(args):
-    """`datastash fleet-key` in a terminal: only the person's own typed line in their Claude Code session does create,
-    list and revoke. XLI-697: two local steps an agent may run, which touch no key text and print none: `hold-off` lifts
-    the made-here hold (this computer joins at its next session start); `forget` removes this computer's fleet key, its
-    outgoing and incoming copies and the hold marker (never a revoke)."""
-    if list(args or []) == ["hold-off"]:
-        _drop(FLEET_MADE_FILE)
-        print(FLEET_HOLD_OFF_LINE)
-        return 0
-    if list(args or []) == ["forget"]:
-        for p in (FLEET_KEY_FILE, FLEET_OUT_FILE, FLEET_IN_FILE, FLEET_MADE_FILE, FLEET_IMPORTED_FILE):
-            _drop(p)
-        print(FLEET_FORGET_LINE)
-        return 0
-    print("datastash: type dds fleet-key create NAME, list or revoke NAME in your own Claude Code session; the "
-          "plugin checks you typed it. Nothing was done.")
-    return 2
+_part("comp_f_3")
 
 
 def _fleet_signer(data):
@@ -23967,146 +23809,7 @@ def fleet_step(rec, kind, typed_ms):
     return [FLEET_SAVED_LINE]
 
 
-def fleet_list_lines(keys):
-    if not isinstance(keys, list):
-        return FLEET_FAILED_LINE
-    if not keys:
-        return "No fleet keys yet. Type **dds fleet-key create NAME** to make one."
-    out = ["Fleet keys:"]
-    for k in keys[:50]:
-        if not isinstance(k, dict) or not isinstance(k.get("name"), str):
-            continue
-        state = ("revoked" if k.get("revoked_at") else "expired" if k.get("expired")
-                 else f"adds machines until {k['expires_at']}" if k.get("expires_at") else "no expiry")
-        ms = [m for m in k.get("machines") or [] if isinstance(m, dict)]
-        live = sum(1 for m in ms if m.get("signed_in") is True)
-        out.append(f"- {k['name']}: {state}; {live} of {len(ms)} machine{'' if len(ms) == 1 else 's'} signed in")
-        for m in ms[:20]:
-            nm = fleet_machine_name(m.get("device_name"))
-            out.append(f"    {nm}: {'signed in' if m.get('signed_in') is True else 'signed out'}")
-    return "\n".join(out)
-
-
-def fleet_machine_name(v, max_len=60):
-    return re.sub(r"[^\w .:/@()-]", "", v)[:max_len] if isinstance(v, str) and v else "a machine"
-
-
-def fleet_step_prompt(inp, shape, prompt):
-    """UserPromptSubmit: the person's whole prompt `datastash fleet-key ...`, handed to the checker. (line, AI, block)."""
-    got = fleet_prompt_of(prompt)
-    if got is None:
-        return None
-    if got == "usage":
-        return FLEET_USAGE_LINE, None, True
-    if not login_present() or fleet_login() is not None:
-        return FLEET_NO_LOGIN_LINE, None, True
-    data = {}
-    if got[0] == "create":
-        own = _own(inp)
-        aid = own.get("agent_id") if isinstance(own, dict) else None
-        fa = folder_agent_here(project_of(inp), this_session(inp)) if own is None else None
-        if not isinstance(aid, str) and fa is None:
-            keyed = _keyed_agents()
-            aid = keyed[0].get("agent_id") if keyed else None
-        if not isinstance(aid, str) and fa is None:
-            return FLEET_NO_AGENT_LINE, None, True
-        # XLI-576: on the computer's sign-in this folder's agent signs (its id is asked for by the checker)
-        data = {"name": got[1], "expires": got[2]}
-        data.update({"folder": fa["computer"], "sid": shape[0]} if fa is not None else {"agent_id": aid})
-    elif got[0] == "revoke":
-        data = {"name": got[1]}
-    if not start_check(shape, "fleet_" + got[0], prompt, data):
-        return FLEET_FAILED_LINE, None, True
-    return None, LOGIN_STEP_AI.format(line="Checking."), False
-
-
-# --- XLI-419 sign-in batch (plugin 1.0.40): the person's computers. `datastash computers` lists the account's computer
-# sign-ins (name, OS, last seen, agents, how each signed in, signed in or out with when and why); `datastash computer
-# remove NAME` signs one out for good and frees its agent names. Both are the person's own typed lines, checked by the
-# checker; the remove is signed with this computer's login answer key (agent id = the login's own grant id, so a
-# computer with no agent can still free a name). Never this computer itself (the server refuses it).
-COMPUTERS_PATH = "/api/v1/device/computers"
-COMPUTER_REMOVE_PATH = "/api/v1/device/computer/remove"
-COMPUTER_REMOVE_ACTION = "computer_remove"
-COMPUTER_NAME_RE = r"[A-Za-z0-9][A-Za-z0-9._@-]{0,59}"
-COMPUTER_STEP_KINDS = ("computers_list", "computer_remove")
-COMPUTERS_PROMPT_RE = re.compile(r"\s*(?:datastash|dds)\s+(computers|computer\s+list|computer\s+remove)(?:\s+(.*?))?\s*", re.I | re.S)
-COMPUTER_USAGE_LINE = ("Not done. Type **dds computers** to see this account's computers, or "
-                       "**dds computer remove NAME** to remove one.")
-COMPUTER_FAILED_LINE = "Not done: datastash could not be reached. Try again in a minute."
-# Why a sign-in ended, as the person reads it (the server's x.device_grants.revoked_why; src/agents/computers.ts).
-SIGNED_OUT_WHY = {"copied": "its sign-in was copied", "logout": "signed out with datastash logout",
-                  "sign_out": "signed out on the datastash site", "fleet_key_revoked": "its fleet key was revoked",
-                  "computer_remove": "removed", "stop_all": "every computer was signed out"}
-
-
-def signed_out_why_text(why):
-    return SIGNED_OUT_WHY.get(why, "signed out") if isinstance(why, str) else "signed out"
-
-
-def computers_prompt_of(text):
-    """The person's whole prompt: ("list",), ("remove", name), "usage" for a malformed one, else None."""
-    m = COMPUTERS_PROMPT_RE.fullmatch(text) if isinstance(text, str) and len(text) <= 200 else None
-    if not m:
-        return None
-    verb, rest = ("remove" if m.group(1).lower().endswith("remove") else "list"), (m.group(2) or "").strip()
-    if verb == "list":
-        return ("list",) if not rest else "usage"
-    return ("remove", rest) if re.fullmatch(COMPUTER_NAME_RE, rest) else "usage"
-
-
-def computer_action(name):
-    return f"{COMPUTER_REMOVE_ACTION}:{name.lower()}"
-
-
-def _plain_cell(v, max_len=60):
-    return re.sub(r"[^\w .:/@()-]", "", v)[:max_len] if isinstance(v, str) else ""
-
-
-def _day_of(iso):
-    return iso[:10] if isinstance(iso, str) and re.match(r"\d{4}-\d{2}-\d{2}", iso) else ""
-
-
-def _ago_of(iso, now=None):
-    """'12 days ago', '3 hours ago', 'just now' (as the server's agoText), or 'never'."""
-    try:
-        import calendar
-        t = calendar.timegm(time.strptime(iso[:19], "%Y-%m-%dT%H:%M:%S"))
-    except (TypeError, ValueError):
-        return "never"
-    s = max(0, int((now or time.time()) - t))
-    unit = lambda n, w: f"{n} {w}{'' if n == 1 else 's'} ago"  # noqa: E731
-    if s < 120:
-        return "just now"
-    if s < 7200:
-        return unit(s // 60, "minute")
-    if s < 2 * 86400:
-        return unit(s // 3600, "hour")
-    return unit(s // 86400, "day")
-
-
-def computers_lines(items):
-    if not isinstance(items, list):
-        return COMPUTER_FAILED_LINE
-    items = [c for c in items if isinstance(c, dict) and isinstance(c.get("name"), str)]
-    if not items:
-        return "No computers are signed in to this account."
-    out = ["Computers:"]
-    for c in items[:50]:
-        name, cid = _plain_cell(c["name"]) or "a computer", _plain_cell(c.get("id"), 8)
-        os_ = _plain_cell(c.get("os"), 30)
-        agents = [_plain_cell(a, 40) for a in (c.get("agents") or []) if isinstance(a, str)][:10]
-        how = c.get("how") if c.get("how") in ("email code", "fleet key") else None
-        if c.get("state") == "signed out":
-            state = f"signed out {_day_of(c.get('signed_out_at'))} ({_plain_cell(c.get('why'), 60) or 'signed out'})"
-        else:
-            state = "signed in" + (f" by {how}" if how else "")
-        bits = [state, f"last seen {_ago_of(c.get('last_seen'))}",
-                ("agents: " + ", ".join(agents)) if agents else "no agents"]
-        head = f"- **{name}**" + (f" ({os_}" + (f", id {cid}" if cid else "") + ")" if os_ or cid else "")
-        out.append(head + ": " + "; ".join(bits) + (" (this computer)" if c.get("this_computer") is True else ""))
-    out.append("To remove one, type **dds computer remove NAME**.")
-    return "\n".join(out)
+_part("comp_f_4")
 
 
 def computer_step(rec, kind, typed_ms):
@@ -24151,27 +23854,7 @@ def computer_step(rec, kind, typed_ms):
     return [f"**{nm}** is removed: it is signed out for good.{tail}"]
 
 
-def _plain_line(msg, max_len=300):
-    msg = re.sub(r"\s+", " ", "".join(ch for ch in msg if unicodedata.category(ch)[0] != "C")).strip()
-    msg = re.sub(r"(datastash computer remove [A-Za-z0-9._@-]+|datastash computers|datastash logout|datastash sync)",
-                 r"**\1**", msg[:max_len])
-    return msg
-
-
-def computer_step_prompt(inp, shape, prompt):
-    """UserPromptSubmit: the person's whole prompt `datastash computers` / `datastash computer remove NAME`, handed to the
-    checker. (line, AI, block) or None."""
-    got = computers_prompt_of(prompt)
-    if got is None:
-        return None
-    if got == "usage":
-        return COMPUTER_USAGE_LINE, None, True
-    if not login_present() or fleet_login() is not None:
-        return FLEET_NO_LOGIN_LINE, None, True
-    kind, data = ("computers_list", {}) if got[0] == "list" else ("computer_remove", {"name": got[1]})
-    if not start_check(shape, kind, prompt, data):
-        return COMPUTER_FAILED_LINE, None, True
-    return None, LOGIN_STEP_AI.format(line="Checking."), False
+_part("comp_f_5")
 
 
 # --- XLI-511 (owner 11-30, plugin 1.0.79): the uninstall deletes everything; `datastash remove NAME` takes one agent out.
