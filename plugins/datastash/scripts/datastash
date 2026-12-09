@@ -6654,6 +6654,48 @@ def put_on_path():
 DS_COMMAND_NAMES = ("datastash", "dds")
 RUN_ROOT_ENV = "DATASTASH_RUN_ROOT"
 FIXED_BIN_NAME = "bin"
+# XLI-762 (R0): a copy is whole only with every part its scripts/parts/MANIFEST lists. Defined from this text here (the
+# in-session switch's _usable_copy) and the same text is copied into the dds launcher (FIXED_LAUNCHER_TEXT's _whole), so
+# both judge a copy by one rule. A copy with no parts/MANIFEST (every release before the first part) is judged as before.
+PARTS_CHECK_SRC = '''def parts_whole(scripts, uid=None):
+    """XLI-762: True when the copy's scripts folder holds every part its parts/MANIFEST lists. No parts entry, or a parts
+    folder with no MANIFEST: True (zero parts, today's rule). Else parts/ is a real folder, MANIFEST a plain file whose
+    names (blank and # lines skipped) are part names listed once, and each parts/<name>.py a plain file, none a link
+    (with uid: each of them owned by uid). Anything else, or any error reading them: False. Never raises."""
+    parts = os.path.join(scripts, "parts")
+    try:
+        try:
+            st = os.lstat(parts)
+        except FileNotFoundError:
+            return True
+        if not stat.S_ISDIR(st.st_mode) or (uid is not None and st.st_uid != uid):
+            return False
+        manifest = os.path.join(parts, "MANIFEST")
+        try:
+            st = os.lstat(manifest)
+        except FileNotFoundError:
+            return True
+        if not stat.S_ISREG(st.st_mode) or (uid is not None and st.st_uid != uid):
+            return False
+        with open(manifest, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        names = []
+        for line in lines:
+            name = line.strip()
+            if not name or name.startswith("#"):
+                continue
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", name) or name in names:
+                return False
+            names.append(name)
+        for name in names:
+            st = os.lstat(os.path.join(parts, name + ".py"))
+            if not stat.S_ISREG(st.st_mode) or (uid is not None and st.st_uid != uid):
+                return False
+        return True
+    except (OSError, ValueError):
+        return False
+'''
+exec(PARTS_CHECK_SRC)
 FIXED_LAUNCHER_TEXT = r'''#!/usr/bin/env python3
 """The datastash command (and dds, the same program) at one fixed path (XLI-545). Written by the datastash plugin; the
 same text for every version. It runs the plugin copy this session loaded while that copy is there, else the copy
@@ -6663,6 +6705,7 @@ import importlib.util
 import json
 import os
 import re
+import stat
 import sys
 
 
@@ -6671,10 +6714,16 @@ def _vt(v):
     return tuple(int(x) for x in m.groups()) if m else None
 
 
+# @parts_whole@
+
+
 def _whole(root):
-    """A plugin copy that can run: its script is a plain file and its plugin.json names datastash."""
+    """A plugin copy that can run: its script is a plain file, every part its parts/MANIFEST lists is there
+    (parts_whole, XLI-762) and its plugin.json names datastash."""
     try:
         if not isinstance(root, str) or not os.path.isabs(root) or not os.path.isfile(os.path.join(root, "scripts", "datastash")):
+            return False
+        if not parts_whole(os.path.join(root, "scripts")):
             return False
         with open(os.path.join(root, ".claude-plugin", "plugin.json")) as f:
             return json.load(f).get("name") == "datastash"
@@ -6757,7 +6806,7 @@ if __name__ == "__main__":
         sys.exit(main())
     except KeyboardInterrupt:
         sys.exit(130)
-'''.replace("# @claude_folder@\n", CLAUDE_FOLDER_SRC)  # XLI-645: the one claude_folder text, word for word
+'''.replace("# @claude_folder@\n", CLAUDE_FOLDER_SRC).replace("# @parts_whole@\n", PARTS_CHECK_SRC)  # XLI-645, XLI-762
 
 
 def fixed_command_dir():
@@ -19933,7 +19982,8 @@ def _run_version_path(sid):
 
 def _usable_copy(version, here):
     """The cache folder of `version` beside this copy (<plugins>/cache/datastash/datastash/<version>) when it is a whole
-    copy of that version this user owns (its plugin.json says it, its script is a plain file of this user), else None."""
+    copy of that version this user owns (its plugin.json says it, its script is a plain file of this user, and every part
+    its parts/MANIFEST lists is a plain file of this user: parts_whole, XLI-762), else None."""
     root = os.path.join(os.path.dirname(here), version)
     try:
         if os.path.realpath(root) != root or os.path.islink(os.path.join(root, "scripts")):
@@ -19942,6 +19992,8 @@ def _usable_copy(version, here):
     except OSError:
         return None
     if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or plugin_version(root) != version:
+        return None
+    if not parts_whole(os.path.join(root, "scripts"), os.getuid()):
         return None
     return root
 
