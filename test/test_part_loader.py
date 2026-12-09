@@ -38,13 +38,18 @@ ROOTS = os.path.join(TOOLS, "roots.py")
 NOT_LISTED = "is not listed in scripts/parts/MANIFEST"
 PINNED = "4fab9cda837e25b456c2a266e7b860b5d7facbf1"  # XLI-871 B1: the stack head before Freeze 1 (XLI-764 on it)
 # XLI-871 batch 1 delta P1: MANIFEST's names at Freeze 1's latest batch end (plan section 3); later batches extend it.
-FREEZE1_PARTS = ["comp_m", "comp_r", "comp_n", "comp_n_2", "comp_l", "comp_l_2", "comp_g", "comp_l_3", "comp_l_4",
-                 "comp_g_2", "comp_n_3", "comp_n_4", "comp_n_5", "comp_n_6", "comp_n_7", "comp_q", "comp_n_8",
-                 "comp_g_3", "comp_q_2", "comp_q_3", "comp_g_4", "comp_q_4", "comp_f", "comp_f_2", "comp_f_3",
-                 "comp_f_4", "comp_f_5", "comp_u", "comp_u_2", "comp_u_3", "comp_n_9", "comp_n_10", "comp_n_11",
-                 "comp_n_12", "comp_n_13", "comp_n_14", "comp_n_15", "comp_e", "comp_e_2", "comp_e_3", "comp_e_4",
-                 "comp_e_5", "comp_e_6", "comp_e_7", "comp_e_8", "comp_e_9", "comp_e_10", "comp_e_11", "comp_e_12",
-                 "comp_e_13", "comp_r_2"]
+FREEZE1_PARTS = ["comp_m", "comp_r", "comp_s", "comp_s_2", "comp_s_3", "comp_s_4", "comp_s_5", "comp_p", "comp_p_2",
+                 "comp_p_3", "comp_p_4", "comp_n", "comp_n_2", "comp_i", "comp_i_2", "comp_s_6", "comp_s_7", "comp_l",
+                 "comp_l_2", "comp_g", "comp_l_3", "comp_l_4", "comp_g_2", "comp_n_3", "comp_n_4", "comp_n_5",
+                 "comp_n_6", "comp_n_7", "comp_q", "comp_n_8", "comp_p_5", "comp_g_3", "comp_p_6", "comp_p_7",
+                 "comp_i_3", "comp_i_4", "comp_q_2", "comp_q_3", "comp_g_4", "comp_q_4", "comp_s_8", "comp_s_9",
+                 "comp_s_10", "comp_s_11", "comp_s_12", "comp_s_13", "comp_s_14", "comp_s_15", "comp_s_16", "comp_f",
+                 "comp_f_2", "comp_f_3", "comp_f_4", "comp_f_5", "comp_u", "comp_u_2", "comp_u_3", "comp_s_17",
+                 "comp_n_9", "comp_n_10", "comp_i_5", "comp_i_6", "comp_i_7", "comp_i_8", "comp_i_9", "comp_i_10",
+                 "comp_i_11", "comp_i_12", "comp_i_13", "comp_i_14", "comp_i_15", "comp_n_11", "comp_n_12",
+                 "comp_n_13", "comp_n_14", "comp_n_15", "comp_e", "comp_e_2", "comp_e_3", "comp_e_4", "comp_e_5",
+                 "comp_e_6", "comp_e_7", "comp_e_8", "comp_e_9", "comp_e_10", "comp_e_11", "comp_e_12", "comp_e_13",
+                 "comp_p_8", "comp_p_9", "comp_r_2", "comp_i_16", "comp_i_17"]
 sys.path.insert(0, HERE)  # -I leaves the test folder off the path
 from plugin_source import PluginSourceError, plugin_files, plugin_source, plugin_trees  # noqa: E402
 
@@ -279,7 +284,7 @@ class RealScript(unittest.TestCase):
             self.fail("plugin_source refuses the parts layout: %s" % e)
         manifest = [os.path.basename(p)[:-len(".py")] for p in files[1:]]
         self.assertEqual(manifest, FREEZE1_PARTS,
-                         "MANIFEST's names vs XLI-871 batch 2's end part list (plan section 3); later batch writers "
+                         "MANIFEST's names vs XLI-871 batch 3's end part list (plan section 3); later batch writers "
                          "extend FREEZE1_PARTS in their own test commit")
 
     def test_part_has_one_row_in_place_tsv(self):
