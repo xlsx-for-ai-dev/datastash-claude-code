@@ -1,0 +1,26 @@
+{
+  "name": "datastash",
+  "version": "1.0.131",
+  "description": "datastash for Codex: this folder's Codex sessions check in as one datastash agent and see their inbox.",
+  "author": {
+    "name": "datastash",
+    "url": "https://getdatastash.com"
+  },
+  "homepage": "https://getdatastash.com",
+  "license": "MIT",
+  "keywords": [
+    "datastash",
+    "agents",
+    "inbox",
+    "workbook"
+  ],
+  "hooks": "./codex/hooks/hooks.json",
+  "skills": "./codex/skills/",
+  "mcpServers": "./codex/.mcp.json",
+  "commands": "./codex/commands/",
+  "extensions": {
+    "com.openai": {
+      "onboardingSkill": "./codex/onboarding/SKILL.md"
+    }
+  }
+}
