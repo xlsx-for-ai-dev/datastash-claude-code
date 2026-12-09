@@ -5400,29 +5400,7 @@ WATCH_FALLBACK = "Until then, `datastash watch` under a Monitor still delivers m
 SETUP_NOTE = "datastash setup check (local; information only)"
 
 
-SIGN_IN_NOTE = "datastash note (local sign-in check; information only)"
-
-
-LOGIN_HINT = "A datastash page opened in your browser. Type the code shown there and press Approve."
-# 0.2.0: the plugin starts the sign-in itself and shows the person the link and code (SessionStart systemMessage); once
-# approved, a session that started signed out needs one reconnect of the connector (Claude Code 2.1.329 never redials a
-# connector that failed at its start on its own; /mcp reconnect re-runs the headersHelper). New sessions connect alone.
-# XLI-427 (owner 11-28, no /mcp step ever): after a sign-in the person sees only "Done."; the AI is told the datastash
-# command works now and new sessions connect by themselves, and never to send the person to /mcp.
-RESTART_LINE = "Done."
-CONNECT_LINE = RESTART_LINE
-NO_MCP_AI = ("The datastash command works now, and new sessions connect the datastash connector by themselves. Never ask "
-             "the person for /mcp, Authenticate or a reconnect; until the connector's tools are here, use the datastash "
-             "command.")
-AI_SHOWN_NOTE = (f"{SIGN_IN_NOTE}: this computer is not signed in to datastash yet, so the datastash connector is not "
-                 "connected. The plugin itself has shown the person a sign-in link and code; there is nothing for you to "
-                 "start. Run datastash login only if the person asks for the code again (it shows the same code, never a "
-                 "second sign-in). Never ask the person for the code or any token. Once they approve, the datastash "
-                 "command works at once and new sessions connect the datastash connector by themselves. Never ask the "
-                 "person for /mcp, Authenticate or a reconnect.")
-AI_FALLBACK_NOTE = (f"{SIGN_IN_NOTE}: this computer is not signed in to datastash and the plugin could not start the "
-                    "sign-in just now. Before the first datastash use, run datastash login and tell the person, in plain "
-                    "words, what it says to do. Never ask the person for the code or any token.")
+_part("comp_r")
 AI_LEGACY_NOTE = (f"{SIGN_IN_NOTE}: this computer's datastash connector still uses its older sign-in, which keeps "
                   "working for now. The plugin itself has shown the person a link and code for the new sign-in; there is "
                   "nothing for you to start or repeat. Never ask the person for the code or any token, and never open or "
@@ -34081,74 +34059,7 @@ def _check_item(kind, agent, here):
     return None
 
 
-def self_check(agent, here):
-    """[(id, what, state, step, who)] for every item the plugin can check (state True / False / None)."""
-    out = []
-    for _head, items in FULL_DDS:
-        for iid, what, kind, step, who in items:
-            if kind is not None:
-                out.append((iid, what, _check_item(kind, agent, here), step, who))
-    return out
-
-
-def missing_items(checks):
-    return [c for c in checks if c[2] is False]
-
-
-def self_check_lines(checks):
-    miss = missing_items(checks)
-    if not miss:
-        return ["Self-check: nothing missing that the plugin can check."]
-    lines = ["Self-check, missing:"]
-    lines += [f"  - {iid}: {_sentence(what)} Step: {step} ({who})." for iid, what, _s, step, who in miss]
-    person = [f"{iid}: {step}" for iid, _w, _s, step, who in miss if who == "the person"]
-    if person:
-        lines.append("For the person to type: " + "; ".join(person) + ".")
-    return lines
-
-
-def checklist_text(agent, here, version=None):
-    version = version or plugin_version()
-    lines = [f"Full datastash (DDS) checklist, plugin {version}:"]
-    hide = EST_OFF_ITEMS if est_off() else ()  # XLI-497: no C23 while estimates are off
-    for head, items in FULL_DDS:
-        lines.append(head)
-        lines += [f"  - {iid}: {what}" for iid, what, _k, _s, _w in items if iid not in hide]
-    lines += self_check_lines(self_check(agent, here))
-    new = WHATS_NEW.get(version)
-    if new:
-        lines.append(f"What's new for your agent in {version}:")
-        lines += [f"  - {x}" for x in new]
-    return "\n".join(lines)
-
-
-def _checklist_mark(s):
-    return os.path.join(STATE, f"checklist-{s}.json")
-
-
-def checklist_due(agent):
-    return read_json(_checklist_mark(agent["slug"]), {}).get("version") != plugin_version()
-
-
-def checklist_note(agent, here, force=False):
-    """The checklist note for this agent once per plugin version (install, update), or None. Marks it given."""
-    if agent is None or is_person(agent) or (not force and not checklist_due(agent)):
-        return None
-    try:
-        text = checklist_text(agent, here)
-        ensure_dirs()
-        write_private(_checklist_mark(agent["slug"]), json.dumps({"version": plugin_version(), "at": int(time.time())}))
-    except Exception as e:  # noqa: BLE001
-        log(agent["slug"], f"checklist: {type(e).__name__}")
-        return None
-    return (f"{SETUP_NOTE}: the full-DDS checklist for this agent (install or a new plugin version). Read it; adopt what "
-            "you need; for each missing item do its one step if it is yours, and tell the person once, in one short "
-            "line, the steps that are theirs (never do a person's step yourself).\n" + text)
-
-
-# --- the Setup tab row
-def _utc_minute(t=None):
-    return time.strftime("%Y-%m-%d %H:%MZ", time.gmtime(t or time.time()))
+_part("comp_r_2")
 
 
 def _installed_version():
