@@ -7,7 +7,7 @@ test (test_arch_place.py); its out folder O comes from running the committed too
 the temp git repo (F plus two commits), the card-1-shaped data folder and areas-rank.tsv of Appendix A2.
 - One run prints the 3 summary lines and writes rank.tsv (5 ties, sorted, ranked).
 - Two runs give byte-equal files.
-- A usage error is argparse's own (rc 2); rank.py imports only the stdlib modules the Contracts name.
+- A usage error is argparse's own (rc 2); rank.py imports only the stdlib plus our reassemble.py (XLI-865).
 On the base (no tool) every test fails in setUp by AssertionError "tools/arch/rank.py not found".
 Run: python3 -B -m pytest -q -p no:cacheprovider test/test_arch_rank.py"""
 import ast
