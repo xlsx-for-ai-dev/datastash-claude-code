@@ -6690,13 +6690,21 @@ PARTS_CHECK_SRC = '''def parts_whole(scripts, uid=None):
     """XLI-762: True when the copy's scripts folder holds every part its parts/MANIFEST lists. No parts entry: True
     (zero parts, today's rule). Else parts/ is a real folder, MANIFEST a plain file (a parts folder with no MANIFEST is
     broken) whose names (blank and # lines skipped) are part names listed once, and each parts/<name>.py a plain file,
-    none a link (with uid: each of them owned by uid). Anything else, or any error reading them: False. Never raises."""
+    none a link (with uid: each of them owned by uid). XLI-873: every part the main script calls (a line that is exactly
+    _part("<name>") once stripped, reassemble.py's rule) must be listed, so a copy that would stop at start is never
+    whole; no main script: no calls. Anything else, or any error reading them: False. Never raises."""
     parts = os.path.join(scripts, "parts")
     try:
         try:
+            with open(os.path.join(scripts, "datastash"), encoding="utf-8", errors="replace") as f:
+                calls = [x.strip()[7:-2] for x in f.read().split("\\n") if "_part(" in x and re.fullmatch(
+                    r'_part[(]"[A-Za-z0-9_-]+"[)]', x.strip())]
+        except FileNotFoundError:
+            calls = []
+        try:
             st = os.lstat(parts)
         except FileNotFoundError:
-            return True
+            return not calls
         if not stat.S_ISDIR(st.st_mode) or (uid is not None and st.st_uid != uid):
             return False
         manifest = os.path.join(parts, "MANIFEST")
@@ -6717,7 +6725,7 @@ PARTS_CHECK_SRC = '''def parts_whole(scripts, uid=None):
             st = os.lstat(os.path.join(parts, name + ".py"))
             if not stat.S_ISREG(st.st_mode) or (uid is not None and st.st_uid != uid):
                 return False
-        return True
+        return all(name in names for name in calls)
     except (OSError, ValueError):
         return False
 '''
