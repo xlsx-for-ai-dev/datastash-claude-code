@@ -576,6 +576,8 @@ put_on_path	S	area	18	6608	6631	def	1	1	H:1
 DS_COMMAND_NAMES	P	area	19	6642	6642	assign	1	2	L:2
 RUN_ROOT_ENV	P	area	19	6643	6643	assign	1	1	S:1
 FIXED_BIN_NAME	P	area	19	6644	6644	assign	1	0	
+PARTS_CHECK_SRC	P	area	19	6660	6694	assign	1	0	
+parts_whole	P	area	19	6695	6695	exec	1	0	
 FIXED_LAUNCHER_TEXT	P	area	19	6645	6748	assign	1	0	
 fixed_command_dir	P	area	19	6751	6753	def	1	1	L:1
 fixed_command_files	P	area	19	6756	6763	def	1	3	L:2,H:1
