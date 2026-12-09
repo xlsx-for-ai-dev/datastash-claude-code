@@ -21,7 +21,7 @@ Tell the person these steps in plain words, one line each, and stop:
 
        enter confirm · esc skip
 
-   Pick "2. Trust all and continue" (Down, then Enter). Codex asks again only if the datastash hooks change.
+   Pick "2. Trust all and continue" (Down, then Enter). Codex asks again only if the datastash hooks change (unchecked).
    "Trust all" also trusts any other plugin's hooks that are waiting for review, not only datastash's.
 3. Start a new Codex session in the folder you work in, and type **dds sync** there.
 
