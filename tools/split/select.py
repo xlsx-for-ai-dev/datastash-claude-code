@@ -5,19 +5,24 @@ skips a test). Exit: 0 ok, 3 refused (bad arguments or inputs), 4 cannot check.
     From a trace folder (DIR/sets/*.json test-run records), the traced repo's main script FILE and the map's areas.tsv,
     writes OUT/sets.tsv and OUT/names.tsv. sets.tsv: "area<TAB>test_file", first one "*" row per test file of FILE's
     repo (test/test_*.py) whose records never reach the main script (sorted), then one row per (area, file) a file's
-    records reach (by area, int, then file). A record row counts when its file ends /scripts/datastash with no /test/
-    part and not /cli/datastash; its key (or the record's "test") is the test id, the file is the part before "::";
-    empty keys and "sweep::" keys are skipped; a line's area is the areas.tsv row whose start..end holds it.
-    names.tsv: "name<TAB>areas" per name bound by a top-level statement of FILE (sorted), areas = every area whose
-    lines meet a statement binding it (comma-joined, sorted as ints).
+    records reach (by area, int, then file). FILE is read as the whole program (its parts pasted back, reassemble.py's
+    rule). A record row counts when its file ends /scripts/datastash (not /cli/datastash) or /scripts/parts/<p>.py
+    with p a part of FILE's program, with no /test/ part; its line is taken to the program's line; its key (or the
+    record's "test") is the test id, the file is the part before "::"; empty keys and "sweep::" keys are skipped; a
+    line's area is the areas.tsv row whose start..end holds it.
+    names.tsv: "name<TAB>areas" per name bound by a top-level statement of the program (sorted), areas = every area
+    whose lines meet a statement binding it (comma-joined, sorted as ints).
   select.py pick --repo ROOT --base REV [--data DIR]
     Prints the picked test files of ROOT's working tree against REV, one per line, sorted. DIR defaults to
     ROOT/tools/split/select. Picked = the "*" files + test files of ROOT not named in sets.tsv (new since the trace) +
-    changed or new test/test_*.py files + the sets of the areas the change reaches in the main script. A main-script
+    changed or new test/test_*.py files + the sets of the areas the change reaches in the program (the main script,
+    parts/MANIFEST and the parts listed on either side; each side read whole, reassemble.py's rule, and each changed
+    line taken to its side's program line). A program
     change reaches the areas of each top-level statement that holds a changed line (base side and working-tree side;
     a line between statements reaches the statements on both sides), by the names the statement binds (names.tsv), so
     code that moved since the trace keeps its area; a statement with no known name takes its nearest known neighbours'.
-    Any other changed path (or a script that does not parse) picks every test file.
+    Any other changed path (a parts/ file listed on neither side included), or a program that does not parse or
+    whose layout is broken, picks every test file.
   select.py record --repo ROOT --set NAME --files LIST --failed LIST --rc N [--log DIR]
     Writes one record for a full set run: LIST files hold one test file per line (the set's files; the failing ones).
     The base is $SELECT_BASE, else `git merge-base HEAD refs/remotes/deploy/main`, else none (every file picked).
@@ -37,7 +42,12 @@ import re
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import reassemble as ra  # noqa: E402
+
 MAIN = "plugins/datastash/scripts/datastash"
+PARTS = "plugins/datastash/scripts/parts/"
+PART_ROW = re.compile(r"/scripts/parts/([A-Za-z0-9_-]+)\.py")
 TEST = re.compile(r"test/test_[^/]*\.py")
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 INDEX = ["time", "set", "head", "dirty", "base", "base_from", "rc", "mode", "files", "picked", "failed", "escapes",
@@ -96,6 +106,8 @@ def build(a):
         i = bisect.bisect_right(starts, line) - 1
         return areas[i][2] if i >= 0 and areas[i][1] >= line else None
 
+    data, manifest, reader, _parts = ra.on_disk(a.script)
+    prog, parts, at = ra.line_map(data, manifest, reader)
     sets = collections.defaultdict(set)
     for p in sorted(glob.glob(os.path.join(a.traces, "sets", "*.json"))):
         with open(p, encoding="utf-8") as f:
@@ -106,19 +118,26 @@ def build(a):
                 continue
             for fn, _q, line in rows:
                 fn = os.path.normpath(fn)
-                if fn.endswith("/scripts/datastash") and "/test/" not in fn and not fn.endswith("/cli/datastash"):
-                    ar = area_of(line)
-                    if ar is not None:
-                        sets[ar].add(k.split("::")[0])
+                if "/test/" in fn:
+                    continue
+                part = PART_ROW.search(fn)
+                if fn.endswith("/scripts/datastash") and not fn.endswith("/cli/datastash"):
+                    pl = at("", line) if parts else line
+                elif part and fn.endswith(part[0]) and part[1] in parts:
+                    pl = at(part[1], line)
+                else:
+                    continue
+                ar = area_of(pl) if pl is not None else None
+                if ar is not None:
+                    sets[ar].add(k.split("::")[0])
     repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(a.script)))))
     seen = {t for v in sets.values() for t in v}
     always = [t for t in sorted(os.path.relpath(p, repo) for p in glob.glob(os.path.join(repo, "test", "test_*.py")))
               if t not in seen]
     names = collections.defaultdict(set)
-    with open(a.script, encoding="utf-8") as f:
-        for s, e, ns in units(f.read()):
-            for n in ns:
-                names[n].update(k for st, en, k in areas if st <= e and en >= s)
+    for s, e, ns in units(prog.decode("utf-8")):
+        for n in ns:
+            names[n].update(k for st, en, k in areas if st <= e and en >= s)
     os.makedirs(a.out, exist_ok=True)
     with open(os.path.join(a.out, "sets.tsv"), "w", encoding="utf-8", newline="") as f:
         f.write("area\ttest_file\n")
@@ -146,21 +165,43 @@ def load(data):
     return sets, names
 
 
-def script_areas(root, base, names):
-    """Areas a main-script change reaches, or None when the script does not parse."""
-    try:
-        sides = [units(git(root, "show", f"{base}:{MAIN}")), units(open(os.path.join(root, MAIN), encoding="utf-8").read())]
-    except (SyntaxError, OSError, Refused):
-        return None
-    hit = [set(), set()]
-    for line in git(root, "diff", "-U0", base, "--", MAIN).splitlines():
+def show(root, rev, path):
+    """path's bytes at rev, or None."""
+    r = subprocess.run(["git", "-C", root, "show", f"{rev}:{path}"], capture_output=True)
+    return r.stdout if r.returncode == 0 else None
+
+
+def side(root, rev):
+    """(units, line map, part names) of the whole program at rev, or in the working tree (rev None)."""
+    if rev is None:
+        data, manifest, reader, _parts = ra.on_disk(os.path.join(root, MAIN))
+    else:
+        data, manifest = show(root, rev, MAIN), show(root, rev, PARTS + "MANIFEST")
+        if data is None:
+            raise OSError(f"no {MAIN} at {rev}")
+        manifest = None if manifest is None else manifest.decode("utf-8")
+
+        def reader(name):
+            return show(root, rev, PARTS + name + ".py")
+    prog, parts, at = ra.line_map(data, manifest, reader)
+    return units(prog.decode("utf-8")), at, parts
+
+
+def script_areas(root, base, names, sides):
+    """Areas a change of the program's files reaches (each side's lines mapped to its program's lines)."""
+    hit, key = [set(), set()], None
+    for line in git(root, "diff", "--no-renames", "-U0", base, "--", MAIN, PARTS).splitlines():
+        if line.startswith("diff --git a/"):
+            p = line[len("diff --git a/"):].split(" b/")[0]
+            key = "" if p == MAIN else p[len(PARTS):-3] if p.startswith(PARTS) and p.endswith(".py") else None
         m = HUNK.match(line)
-        if m:
-            for side, (a, n) in enumerate([(m[1], m[2]), (m[3], m[4])]):
+        if m and key is not None:
+            for s, (a, n) in enumerate([(m[1], m[2]), (m[3], m[4])]):
                 a, n = int(a), 1 if n is None else int(n)
-                hit[side].update(range(a, a + n) if n else [a, a + 1])
+                at = sides[s][1]
+                hit[s].update(x for x in (at(key, k) for k in (range(a, a + n) if n else [a, a + 1])) if x is not None)
     out = set()
-    for us, lines in zip(sides, hit):
+    for us, lines in zip((s[0] for s in sides), hit):
         known = [i for i, u in enumerate(us) if any(n in names for n in u[2])]
         for ln in lines:
             i = bisect.bisect_right([u[0] for u in us], ln) - 1
@@ -186,12 +227,23 @@ def pick(root, base, data):
     for line in git(root, "diff", "--name-status", "-M", base).splitlines():
         paths.extend(line.split("\t")[1:])
     paths += git(root, "ls-files", "--others", "--exclude-standard").splitlines()
+    sides, prog = None, set()
+    if any(p == MAIN or p.startswith(PARTS) for p in paths):
+        try:
+            sides = [side(root, base), side(root, None)]
+            prog = {MAIN, PARTS + "MANIFEST"} | {PARTS + n + ".py" for s in sides for n in s[2]}
+        except (SyntaxError, OSError, ValueError, ra.LayoutError):
+            prog = {MAIN, PARTS + "MANIFEST"}
+    done = False
     for p in sorted(set(paths)):
-        if p == MAIN:
-            ks = script_areas(root, base, names)
-            if ks is None:
+        if p in prog:
+            if done:
+                continue
+            done = True  # the program is read once, at its first changed file
+            if sides is None:
                 why.append("script does not parse")
             else:
+                ks = script_areas(root, base, names, sides)
                 why.extend(f"area {k}" for k in sorted(ks, key=int))
                 picked |= set().union(*(sets.get(k, set()) for k in ks))
         elif TEST.fullmatch(p):
@@ -280,7 +332,7 @@ def main():
     except Refused as e:
         print(f"select: refused: {e}", file=sys.stderr)
         return 3
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, ra.LayoutError) as e:
         print(f"select: cannot check: {e}", file=sys.stderr)
         return 4
     return 0

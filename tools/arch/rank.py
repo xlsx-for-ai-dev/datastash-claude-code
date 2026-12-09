@@ -5,15 +5,21 @@ Inputs:
   --place   PLACE's out folder (tools/arch/out): place.tsv (name -> component, area), ties.tsv (a_names, b_names, refs).
   --data    card 1's data folder: main_pushes.tsv, commits.tsv, verdicts.tsv.
   --window  START END (UTC, YYYY-MM-DDTHH:MM:SSZ): the cohort = cards whose first land push is in [START, END).
-  --repo    the plugin git repo; each cohort card's code commits are diffed against their first parent on the script.
+  --repo    the plugin git repo; each cohort card's code commits are diffed against their first parent on the whole
+            program (the script with its parts pasted back, reassemble.py's rule; XLI-865): a commit that leaves the
+            program byte-equal (a move into parts) is not read; with no parts on either side git's own diff of the
+            script is used, else the two programs' lines are compared (difflib).
   --areas   areas table with an edited_by column (open cards per area), for the blocked count.
 Output: --out FILE (tab-separated): rank from to fail_rounds cards cards_with_fail collisions blocked main_red_hours refs,
   one row per tie, sorted by fail_rounds, cards, cards_with_fail, collisions, blocked, refs (desc), then table order.
   It writes FILE only (no folders). stdout: card 1 figures, commits read and ties, then "rank: ok: wrote FILE".
 Bad input fails with argparse's usage (rc 2) or Python's own error (report tool; plan rulings R-832-3, R-832-5).
 """
-import argparse, ast, calendar, collections, csv, re, subprocess, time
+import argparse, ast, calendar, collections, csv, difflib, os, re, subprocess, sys, time
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'split'))
+import reassemble as ra  # noqa: E402  (XLI-865: the whole program, main plus its parts, at each revision)
 SCRIPT = 'plugins/datastash/scripts/datastash'
+PARTS = 'plugins/datastash/scripts/parts/'
 ORDER = 'K C W H G L S I P U R A N T Q E M F'.split()
 REL = {'pin', 'release', 'mainmerge'}
 ap = argparse.ArgumentParser()
@@ -51,9 +57,23 @@ print(f"rank: card 1 figures: {len(cohort)} cards, {sum(v[0] for v in cost.value
       f"{sum(v[1] for v in cost.values())} FAIL rounds ({sum(1 for v in cost.values() if v[1])} cards), "
       f"{sum(v[2] for v in cost.values())} collision pairs")
 def git(*x): return subprocess.run(['git', '-C', a.repo] + list(x), capture_output=True, text=True, check=True).stdout
-memo = {}
+memo, blobs, progs = {}, {}, {}
+def cat(oid):
+    if oid not in blobs:
+        blobs[oid] = subprocess.run(['git', '-C', a.repo, 'cat-file', 'blob', oid], capture_output=True, check=True).stdout
+    return blobs[oid]
+def program(rev):
+    """(key, program bytes, part names): the whole program at rev (reassemble.py's rule, from git objects)."""
+    t = {p: b.split()[2] for b, p in (x.split('\t', 1) for x in git('ls-tree', '-r', rev, '--', SCRIPT, PARTS).splitlines())}
+    key = tuple(sorted(t.items()))
+    if SCRIPT not in t: progs[key] = (b'', [])
+    if key not in progs:
+        m = t.get(PARTS + 'MANIFEST')
+        progs[key] = ra.program(cat(t[SCRIPT]), None if m is None else cat(m).decode('utf-8'),
+                                lambda n: cat(t[PARTS + n + '.py']) if PARTS + n + '.py' in t else None)
+    return (key,) + progs[key]
 def name_spans(rev):
-    blob = git('rev-parse', f'{rev}:{SCRIPT}').strip()
+    blob, src, _names = program(rev)
     if blob not in memo:
         out = []
         def walk(body):
@@ -68,7 +88,7 @@ def name_spans(rev):
                     for h in getattr(st, 'handlers', []) or []: walk(h.body)
                     continue
                 out.extend((st.lineno, st.end_lineno, n) for n in ns)
-        walk(ast.parse(git('cat-file', 'blob', blob)).body)
+        walk(ast.parse(src).body)
         memo[blob] = out
     return memo[blob]
 HUNK = re.compile(r'^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@', re.M)
@@ -77,11 +97,21 @@ for c in commits:
     mine = [x for x in ids(c['card_ids']) if x in cost]
     if c['kind'] != 'code' or not mine: continue
     parent = c['parents'].split()[0]
-    d = git('diff', '-U0', '--no-color', parent, c['sha'], '--', SCRIPT)
-    if not d: continue
+    (_k0, p0, n0), (_k1, p1, n1) = program(parent), program(c['sha'])
+    if p0 == p1: continue  # no program change (a byte-equal move of code into parts is no churn)
     nread += 1
-    new = [(int(m[3]), int(m[3]) + int(m[4] or 1) - 1) for m in HUNK.finditer(d) if int(m[4] or 1)]
-    old = [(int(m[1]), int(m[1]) + int(m[2] or 1) - 1) for m in HUNK.finditer(d) if int(m[2] or 1)]
+    if not n0 and not n1:  # no parts on either side: the program is the main file, read by git's own diff
+        d = git('diff', '-U0', '--no-color', parent, c['sha'], '--', SCRIPT)
+        new = [(int(m[3]), int(m[3]) + int(m[4] or 1) - 1) for m in HUNK.finditer(d) if int(m[4] or 1)]
+        old = [(int(m[1]), int(m[1]) + int(m[2] or 1) - 1) for m in HUNK.finditer(d) if int(m[2] or 1)]
+    else:  # the two programs' changed line ranges (common head and tail first, then difflib)
+        x, y = p0.split(b'\n'), p1.split(b'\n')
+        i = next((k for k in range(min(len(x), len(y))) if x[k] != y[k]), min(len(x), len(y)))
+        j = next((k for k in range(min(len(x), len(y)) - i) if x[-1 - k] != y[-1 - k]), min(len(x), len(y)) - i)
+        ops = [o for o in difflib.SequenceMatcher(None, x[i:len(x) - j], y[i:len(y) - j], autojunk=False).get_opcodes()
+               if o[0] != 'equal']
+        old = [(i + o[1] + 1, i + o[2]) for o in ops if o[2] > o[1]]
+        new = [(i + o[3] + 1, i + o[4]) for o in ops if o[4] > o[3]]
     got = set()
     for rev, rs in ((c['sha'], new), (parent, old)):
         if rs: got |= {n for l, e, n in name_spans(rev) if any(l <= y and x <= e for x, y in rs)}
