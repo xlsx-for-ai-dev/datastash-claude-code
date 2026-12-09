@@ -38,6 +38,8 @@ FIX_FILE = "plugin-1.0.0-1-fix-line.md"
 STEPS = ("land", "tag", "pin", "main")
 IA, IB = "test/test_x.py::T::test_a", "test/test_x.py::T::test_b"  # pytest ids in a full-run record's failed_ids
 A, B, C, D = ("a" * 40, "b" * 40, "c" * 40, "d" * 40)
+CARD_TEST = ("import os\nimport unittest\n\n\nclass T(unittest.TestCase):\n    def test_it(self):\n"
+             "        self.assertTrue(os.path.exists(os.path.join(os.path.dirname(__file__), '..', 'card-{n}.txt')))\n")
 GIT_ID = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t",
           "GIT_COMMITTER_EMAIL": "t@example.invalid", "GIT_CONFIG_NOSYSTEM": "1"}
 
@@ -525,12 +527,23 @@ class GateBase(Base):
         self.note(line, name)
         return line
 
-    def card(self, subject, reviewed=True, files=None, base=None):
-        """A card head on its own branch from base (default M); HEAD's branch is left as it was."""
+    def card(self, subject, reviewed=True, files=None, base=None, tests=True):
+        """A card head on its own branch from base (default M); HEAD's branch is left as it was. With tests (XLI-761,
+        the card-flow gates): first the card's test-writer commit "<card> T: ..." adds test/test_card_<n>.py, red by
+        assertion until card-<n>.txt exists; the card's own commit then writes card-<n>.txt with its files."""
         self.ncards += 1
+        n = self.ncards
         here = git(self.repo, "rev-parse", "--abbrev-ref", "HEAD")
-        git(self.repo, "checkout", "-q", "-b", f"card-{self.ncards}", base or self.main)
-        for name, text in (files or {f"card-{self.ncards}.txt": subject + "\n"}).items():
+        git(self.repo, "checkout", "-q", "-b", f"card-{n}", base or self.main)
+        files = dict(files or {})
+        if tests:
+            os.makedirs(os.path.join(self.repo, "test"), exist_ok=True)
+            with open(os.path.join(self.repo, "test", f"test_card_{n}.py"), "w") as f:
+                f.write(CARD_TEST.format(n=n))
+            git(self.repo, "add", "-A")
+            git(self.repo, "commit", "-q", "-m", f"{subject.split()[0]} T: card {n}'s test (red until card-{n}.txt)")
+        files.setdefault(f"card-{n}.txt", subject + "\n")
+        for name, text in files.items():
             path = os.path.join(self.repo, name)
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w") as f:
@@ -1084,6 +1097,28 @@ class PluginRelease(GateBase):
         rc, out = self.pr("main")
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.remote_ref("refs/heads/main"), p)
+
+    def test_w22_a_builder_edit_of_the_writer_s_test_stops_the_land(self):
+        """XLI-761 Done-test: a planted builder test edit makes the script refuse that card's merge."""
+        weak = CARD_TEST.format(n=1).replace("self.assertTrue(os.path", "self.assertTrue(True or os.path")
+        c7 = self.card("XLI-7 B: the fix and a weaker test", files={"test/test_card_1.py": weak})
+        self.assertEqual(self.pr("start", "1.0.0")[0], 0)
+        h = self.head()
+        rc, out = self.pr("land", "XLI-7", c7)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("test/test_card_1.py: XLI-7's test writer's", out)
+        self.assertNotIn("ok: land", out)
+        self.assertEqual(self.head(), h)
+        self.assertEqual(self.porcelain(), "")
+
+    def test_w23_a_card_with_no_test_writer_commit_stops_the_land(self):
+        c7 = self.card("XLI-7 B: the fix", tests=False)
+        self.assertEqual(self.pr("start", "1.0.0")[0], 0)
+        h = self.head()
+        rc, out = self.pr("land", "XLI-7", c7)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("XLI-7 has no test-writer commit", out)
+        self.assertEqual(self.head(), h)
 
 
 if __name__ == "__main__":
