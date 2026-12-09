@@ -3,9 +3,11 @@
   partlist.py --git REPO      files = `git -C REPO ls-files plugins/datastash/scripts/parts`
   partlist.py --dir SCRIPTS   files = the files under SCRIPTS/parts (a scratch copy; __pycache__ left out)
 Rule: the files minus MANIFEST must be exactly {<name>.py for each MANIFEST name} (MANIFEST names: non-blank, non-#
-lines, reassemble.py's rule). Prints "partlist: ok: <n> listed, <n> files" rc 0, or one line per stray file / missing
-listed part and "partlist: FAIL: ..." rc 1. Reads only."""
+lines, reassemble.py's rule), and MANIFEST's names in order must equal the main file's _part("<name>") lines in order
+(a line whose text, stripped, is exactly that: reassemble.py's rule). Prints "partlist: ok: <n> listed, <n> files"
+rc 0, or one line per stray file / missing listed part / order mismatch and "partlist: FAIL: ..." rc 1. Reads only."""
 import os
+import re
 import subprocess
 import sys
 
@@ -36,6 +38,14 @@ for f in sorted(have - want):
     bad += 1
 for f in sorted(want - have):
     print(f"partlist: MANIFEST lists a part with no file: parts/{f}")
+    bad += 1
+main = os.path.join(os.path.dirname(man), os.pardir, "datastash")
+calls = [m.group(1) for m in (re.fullmatch(r'_part\("([A-Za-z0-9_-]+)"\)', ln.strip())
+                              for ln in open(main, encoding="utf-8").read().split("\n")) if m]
+if calls != names:
+    i = next((i for i, (a, b) in enumerate(zip(names, calls)) if a != b), min(len(names), len(calls)))
+    print(f"partlist: MANIFEST order differs from main's _part lines at {i + 1}: MANIFEST {names[i:i + 1]}, "
+          f"main {calls[i:i + 1]}")
     bad += 1
 if bad:
     print(f"partlist: FAIL: {bad} problems ({len(names)} listed, {len(have)} files)")
