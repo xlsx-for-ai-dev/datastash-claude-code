@@ -43,7 +43,7 @@ SELF_RUN = ("_heal_kick _jobs_start _map_for_here _spawn_poller _spawn_starter _
             "save_own_status self_update_kick setup_row_kick skills_sync_kick start_check step_touch_hook "
             "tpc_install_kick").split()
 STARTS = sorted([("self-run", f, 1) for f in SELF_RUN] + [("os.execve", "exec_into", 1), ("load", "_tab_pages", 3),
-                                                          ("launcher text", "<module>", 1)])
+                                                          ("load", "_part", 1), ("launcher text", "<module>", 1)])
 SCRIPTS = ["cli", "datastash", "hours_count.py", "tab_pages.py"]
 CLI = ["datastash"]
 NOT_SITES = {"thread", "subprocess", "-c child"}
