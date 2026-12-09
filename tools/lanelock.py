@@ -2,13 +2,15 @@
 """lanelock.py: the plugin lane lock by map area (XLI-760, REFACTOR P1-13; stdlib only; ops tooling, moves no code).
 It never fetches, pushes or writes inside the repo; its only writes are under STATE, under the flock STATE/lock.
   claim CARD (--head REV | --names N1,N2,...) [--lane L]: REF = `git merge-base REV MAIN` (--head), else MAIN. The map
-    is rebuilt in memory from REF's plugins/datastash/scripts/datastash (git show; never a saved table): rows = top-level
-    statements, each from the line after the previous one's end to its own end; a row's area = the number of "# ---"
-    lines (column 0) at or before its first line (decorators included); in_areas of an area = the distinct other areas
-    holding a row that loads a name first bound in it; HUBS = the areas with in_areas >= 25. CARD's names: --head: of
-    every REF row holding a changed line on REF's side of `git diff -U0 REF REV` (a pure insertion after line a: rows
-    a and a+1; a row binding no name gives the nearest named row, before it first); its paths: every other path the
-    diff modifies or deletes; --names: the names given (each bound at REF). Every other claim's names are placed on
+    is rebuilt in memory from REF's whole program: plugins/datastash/scripts/datastash with its parts pasted back
+    (reassemble.py's rule, from git objects; never a saved table): rows = top-level statements, each from the line
+    after the previous one's end to its own end; a row's area = the number of "# ---" lines (column 0) at or before its
+    first line (decorators included); in_areas of an area = the distinct other areas holding a row that loads a name
+    first bound in it; HUBS = the areas with in_areas >= 25. CARD's names: --head: of every REF row holding a changed
+    line on REF's side of `git diff -U0 REF REV` in the main file or a part listed at REF, at its program line (a pure
+    insertion after line a: rows a and a+1; a row binding no name gives the nearest named row, before it first); its
+    paths: every other path the diff modifies or deletes, and every changed scripts/parts/ path that is not a part
+    listed at REF (MANIFEST included); --names: the names given (each bound at REF). Every other claim's names are placed on
     the SAME map. HELD (rc 1, no claim written) when another claim shares an area or a path, CARD reaches a hub and
     another claim exists, another claim reaches a hub, or another claim names a name REF does not bind. Else
     STATE/claims/CARD.json is written with MAIN's sha (a re-claim by the same card replaces its own) and rc 0.
@@ -19,9 +21,8 @@ It never fetches, pushes or writes inside the repo; its only writes are under ST
 One shared MAIN: claim and show stop (rc 4) when any claim's stored MAIN is not an ancestor of (or is) this run's MAIN.
 Then, before claim and show, a claim whose head is not its base and is in MAIN (landed) moves to released/.
 Exit: 0 done; 1 held; 3 refused (usage, unknown card or name, no STATE); 4 cannot check, fail closed, no claim written
-(git fails; at REF no script, a parts/MANIFEST listing a part or malformed (reassemble.py's rule), a script that does
-not parse, a diff that lists the script but has no hunk; an unreadable claim file; a claim under another MAIN; any
-other error)."""
+(git fails; at REF no script, a layout error (reassemble.py's rule), a program that does not parse, a diff that lists
+the script or a listed part but has no hunk; an unreadable claim file; a claim under another MAIN; any other error)."""
 import argparse
 import ast
 import bisect
@@ -38,7 +39,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "spl
 import reassemble as ra  # noqa: E402
 
 MAIN = "plugins/datastash/scripts/datastash"
-MANIFEST = "plugins/datastash/scripts/parts/MANIFEST"
+PARTS = "plugins/datastash/scripts/parts/"
+MANIFEST = PARTS + "MANIFEST"
 HUB_MIN = 25
 STALE_DAYS = 3
 CARD = re.compile(r"[A-Z]+-[0-9]+")
@@ -64,6 +66,14 @@ def git(root, *args):
     r = subprocess.run(["git", "-C", root, "-c", "color.ui=never", *args], capture_output=True, text=True)
     if r.returncode:
         raise Stop(4, f"lanelock: cannot check: git {args[0]}: {(r.stderr.strip().splitlines() or ['failed'])[0]}")
+    return r.stdout
+
+
+def blob(root, oid):
+    """A git blob's bytes; a git error stops the run."""
+    r = subprocess.run(["git", "-C", root, "cat-file", "blob", oid], capture_output=True)
+    if r.returncode:
+        raise Stop(4, f"lanelock: cannot check: git cat-file blob {oid[:12]}")
     return r.stdout
 
 
@@ -96,16 +106,20 @@ class Map:
     """The area map of the main script at one sha, rebuilt from git objects."""
     def __init__(self, root, sha):
         self.sha = sha
-        if git(root, "ls-tree", sha, "--", MANIFEST).strip():
-            try:
-                parts = ra.manifest_names(git(root, "show", f"{sha}:{MANIFEST}"))
-            except ra.LayoutError as e:
-                raise Stop(4, f"lanelock: cannot check: MANIFEST at {sha[:12]}: {e}")
-            if parts:
-                raise Stop(4, f"lanelock: cannot check: a split program ({len(parts)} parts) at {sha[:12]}")
-        if not git(root, "ls-tree", sha, "--", MAIN).strip():
+        blobs = {p: b.split(" ")[2] for b, p in (row.split("\t", 1) for row in
+                                                  git(root, "ls-tree", "-r", sha, "--", MAIN, PARTS).splitlines())}
+        if MAIN not in blobs:
             raise Stop(4, f"lanelock: cannot check: no {MAIN} at {sha[:12]}")
-        src = git(root, "show", f"{sha}:{MAIN}")
+
+        def read(path):
+            return blob(root, blobs[path]) if path in blobs else None
+        try:
+            manifest = read(MANIFEST)
+            prog, self.parts, self.at = ra.line_map(read(MAIN), None if manifest is None else manifest.decode("utf-8"),
+                                                    lambda name: read(PARTS + name + ".py"))
+        except (ra.LayoutError, UnicodeDecodeError) as e:
+            raise Stop(4, f"lanelock: cannot check: layout at {sha[:12]}: {e}")
+        src = prog.decode("utf-8")
         try:
             tree = ast.parse(src)
         except SyntaxError as e:
@@ -149,19 +163,25 @@ class Map:
 
 
 def diff_keys(root, m, head):
-    names, paths, lines, listed = set(), set(), set(), False
+    names, paths, lines, listed, hunks = set(), set(), set(), [], False
+    prog = {MAIN: ""} | {PARTS + n + ".py": n for n in m.parts}  # the program's files at REF: path -> line_map file
     for row in git(root, *DIFF, "--name-status", "--no-renames", m.sha, head).splitlines():
         st, p = row.split("\t", 1)
-        listed |= p == MAIN
-        if p != MAIN and st[0] in "MDT":
+        if p in prog:
+            listed.append(p)
+        elif st[0] in "MDT" or p.startswith(PARTS):
             paths.add(p)
-    for row in git(root, *DIFF, "-U0", m.sha, head, "--", MAIN).splitlines():
+    file = None
+    for row in git(root, *DIFF, "-U0", m.sha, head, "--", MAIN, PARTS).splitlines():
+        if row.startswith("diff --git a/"):
+            file = prog.get(row[len("diff --git a/"):].split(" b/")[0])
         h = HUNK.match(row)
-        if h:
+        if h and file is not None:
+            hunks = True
             a, n = int(h[1]), 1 if h[2] is None else int(h[2])
-            lines.update(range(a, a + n) if n else (a, a + 1))
-    if listed and not lines:
-        raise Stop(4, f"lanelock: cannot check: the diff lists {MAIN} but no hunk parses")
+            lines.update(x for x in (m.at(file, k) for k in (range(a, a + n) if n else (a, a + 1))) if x)
+    if listed and not hunks:
+        raise Stop(4, f"lanelock: cannot check: the diff lists {listed[0]} but no hunk parses")
     for ln in lines:
         names |= m.keys_at(ln)
     return names, paths
