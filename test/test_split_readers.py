@@ -9,7 +9,7 @@ likewise) in parts/p_a.py (MANIFEST "p_b", "p_a"): main keeps lines 1-174, `_par
 191-417 (main 176-402), `_part("p_a")` (main 403), program 452- (main 404-). So b30 (program 270) is main 255, b48
 (program 432) is p_a line 15, b20 (program 180) is p_b line 6.
 Every expected value below follows from that layout and the tools' documented rules, never from running the tools.
-- R: reassemble.line_map(main, manifest, read_part) -> (program, names, at); at("", n) / at(part, n) = program line.
+- R: reassemble.line_map is pinned in test_split_units.Reassemble.test_line_map (its Reach check needs it there).
 - L: lanelock claim/show/hubs on a temp git repo (base = PROGRAM, split = SPLIT on main), as a lane runs it.
 - S: select.py record (as test/run-sets.sh calls it, SELECT_BASE set) and select.py build on a part trace row.
 - C: crosscheck.py --trace-hash with one sha256sum line per file (main plus each listed part), as test_x0_gate runs it.
@@ -30,9 +30,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(ROOT, "tools", "split"))
 import plugin_source as ps  # noqa: E402
-import reassemble as ra  # noqa: E402
 import test_plugin_source as tps  # noqa: E402
 
 LANELOCK = os.path.join(ROOT, "tools", "lanelock.py")
@@ -146,21 +144,6 @@ class Fixture(unittest.TestCase):
         p = subprocess.run([sys.executable, "-I", tool, *args], env=env(extra), capture_output=True, text=True,
                            timeout=300, cwd=self.tmp)
         return p.returncode, (p.stdout + p.stderr).strip()
-
-
-class LineMap(unittest.TestCase):
-    def test_r1_line_map_gives_program_lines(self):
-        self.assertTrue(hasattr(ra, "line_map"), "reassemble.line_map not found")
-        parts = {"x": b"x1\nx2\n", "y": b"y1\n"}
-        prog, names, at = ra.line_map(b'A\n_part("x")\nB\n_part("y")\nC\n', "x\ny\n", parts.get)
-        self.assertEqual((prog, names), (b"A\nx1\nx2\nB\ny1\nC\n", ["x", "y"]))
-        self.assertEqual([at("", n) for n in range(0, 7)], [None, 1, 2, 4, 5, 6, None])
-        self.assertEqual([at("x", n) for n in range(0, 4)], [None, 2, 3, None])
-        self.assertEqual([at("y", 1), at("y", 2), at("z", 1)], [5, None, None])
-        prog, names, at = ra.line_map(b"A\nB\n", None, parts.get)
-        self.assertEqual((prog, names, at("", 2), at("", 3)), (b"A\nB\n", [], 2, None))
-        with self.assertRaises(ra.LayoutError):
-            ra.line_map(b'A\n_part("x")\n', "x\n", {}.get)
 
 
 class LaneLock(Fixture):

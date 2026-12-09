@@ -85,6 +85,19 @@ class Reassemble(T):
             with self.assertRaises(ra.LayoutError):
                 ra.part_lines(lines, names)
 
+    def test_line_map(self):  # XLI-865: at(file, n) = the program line of line n of file ("" = main)
+        self.assertTrue(hasattr(ra, "line_map"), "reassemble.line_map not found")
+        parts = {"x": b"x1\nx2\n", "y": b"y1\n"}
+        prog, names, at = ra.line_map(b'A\n_part("x")\nB\n_part("y")\nC\n', "x\ny\n", parts.get)
+        self.assertEqual((prog, names), (b"A\nx1\nx2\nB\ny1\nC\n", ["x", "y"]))
+        self.assertEqual([at("", n) for n in range(0, 7)], [None, 1, 2, 4, 5, 6, None])
+        self.assertEqual([at("x", n) for n in range(0, 4)], [None, 2, 3, None])
+        self.assertEqual([at("y", 1), at("y", 2), at("z", 1)], [5, None, None])
+        prog, names, at = ra.line_map(b"A\nB\n", None, parts.get)
+        self.assertEqual((prog, names, at("", 2), at("", 3)), (b"A\nB\n", [], 2, None))
+        with self.assertRaises(ra.LayoutError):
+            ra.line_map(b'A\n_part("x")\n', "x\n", {}.get)
+
     def test_program_and_disk(self):
         self.assertEqual(ra.program(b"a\n", None, None), (b"a\n", []))
         self.assertEqual(ra.program(b'a\n_part("x")\nc', "x\n", lambda n: b"X\r\n"), (b"a\nX\r\nc", ["x"]))
