@@ -44,7 +44,8 @@ RANK_TSV = "\n".join("\t".join(r.split(" ")) for r in [
     "4 A C 0 0 0 0 1 - 1",
     "5 A W 0 0 0 0 0 - 1",
 ]) + "\n"
-IMPORTS = {"argparse", "ast", "calendar", "collections", "csv", "re", "subprocess", "time"}
+IMPORTS = {"argparse", "ast", "calendar", "collections", "csv", "re", "subprocess", "time",
+           "difflib", "os", "sys", "reassemble"}  # XLI-865 ruling 3 (b): the whole program via tools/split/reassemble.py
 
 
 def _write(path, text):

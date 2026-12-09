@@ -234,6 +234,7 @@ class Select(unittest.TestCase):
         shutil.copy(RUNSETS, os.path.join(fx, "test", "run-sets.sh"))
         os.makedirs(os.path.join(fx, "tools", "split"), exist_ok=True)
         shutil.copy(TOOL, os.path.join(fx, "tools", "split", "select.py"))
+        shutil.copy(os.path.join(os.path.dirname(TOOL), "reassemble.py"), os.path.join(fx, "tools", "split"))  # XLI-865
         if data:
             _put(fx, "tools/split/select/sets.tsv", SETS)
             _put(fx, "tools/split/select/names.tsv", NAMES)
