@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""XLI-852 (card A, Plan v2, owner option (a)): the datastash plugin for Codex. Codex reads
+"""XLI-852 (card A, Plan v2, owner option (b)): the datastash plugin for Codex. Codex reads
 .agents/plugins/marketplace.json, installs plugins/datastash by its .codex-plugin/plugin.json, and loads only the Codex
-files under plugins/datastash/codex/: two hooks (SessionStart, UserPromptSubmit) that run the plugin script's own Codex
-front door (`check --host codex`, `prompt --host codex`), the Codex skill and the connector (Codex's own sign-in). The
+files under plugins/datastash/codex/: one hook (SessionStart; Codex also fires it on resume, clear, compact and fork)
+that runs the plugin script's own Codex front door (`check --host codex`), the Codex skill and the connector (Codex's
+own sign-in). The
 door prints the folder's agent name ("codex-<folder>") and the server's one-call check-in rule, and never reaches the
 Claude session state, the sign-in decision, a key, a file or the network, even with a Claude Code env inherited.
 The hooks file is FROZEN (owner 12-09 via XPM: any byte change makes Codex ask the person to trust every hook again):
@@ -36,15 +37,15 @@ SCRIPT = os.path.join(PLUGIN, "scripts", "datastash")
 CODEX_BIN = os.environ.get("CODEX_BIN") or shutil.which("codex")
 
 # THE FROZEN PIN. Change it only under a card that rules the change (the card id goes in HOOKS_RULED_BY): every byte
-# change re-asks the person to trust both hooks on Codex 0.175 (ops/plans/xli-852-codex-screens-0175.md).
+# change re-asks the person to trust the hook on Codex 0.175 (ops/plans/xli-852-codex-screens-0175.md).
 HOOKS_RULED_BY = "XLI-852"
-HOOKS_SHA256 = "8d84d1e3837ee5397a4ac1c569e982a7714bc92f87a2f3ecbf5a542efe61ccdd"
+HOOKS_SHA256 = "7247ec2e7daed467e4fc75797b4bda6352c3288ae251eaa0c867491007f24c3a"
 
 CODEX_EVENTS = {"PreToolUse", "PermissionRequest", "PostToolUse", "PreCompact", "PostCompact", "UserPromptSubmit",
                 "SubagentStop", "Stop", "PreModelRequest", "PostModelRequest", "Interrupt", "SessionStart",
                 "SubagentStart", "SessionEnd"}
-# Owner option (a): both hooks, each the script's own command with the Codex host flag.
-HOOK_VERBS = {"SessionStart": "check", "UserPromptSubmit": "prompt"}
+# Owner option (b): one hook
+HOOK_VERBS = {"SessionStart": "check"}
 # Word for word from the server: x-live src/mcp/tool-text.ts APP_ONE_CALL_INSTRUCTION (XLI-535).
 INSTRUCTION = (
     "Before every reply, make one datastash call to check in, with your agent name and the chat key datastash last "
@@ -227,14 +228,14 @@ class Manifests(unittest.TestCase):
 
 
 class HookFile(unittest.TestCase):
-    """C3: the frozen Codex hooks file: exactly two handlers, the script's own commands, a failure never blocks"""
+    """C3: the frozen Codex hooks file: exactly one handler, the script's own command, a failure never blocks"""
 
     def test_the_frozen_pin(self):
         need(HOOKS_FILE)
         with open(HOOKS_FILE, "rb") as f:
             got = hashlib.sha256(f.read()).hexdigest()
-        self.assertEqual(got, HOOKS_SHA256, "codex/hooks/hooks.json changed: every Codex user is asked to trust both "
-                         "hooks again. Only a card that rules it re-pins (ruled so far by %s)." % HOOKS_RULED_BY)
+        self.assertEqual(got, HOOKS_SHA256, "codex/hooks/hooks.json changed: every Codex user is asked to trust the "
+                         "hook again. Only a card that rules it re-pins (ruled so far by %s)." % HOOKS_RULED_BY)
 
     def test_events_and_commands(self):
         cfg = load(HOOKS_FILE)
@@ -250,7 +251,7 @@ class HookFile(unittest.TestCase):
                 self.assertEqual(h, {"type": "command", "timeout": 10,
                                      "command": f'python3 "$PLUGIN_ROOT/scripts/datastash" {HOOK_VERBS[ev]} --host codex '
                                                 '|| true'})
-        self.assertEqual(len(handlers), 2)
+        self.assertEqual(len(handlers), 1)
         self.assertTrue(os.path.isfile(SCRIPT))  # what "$PLUGIN_ROOT/scripts/datastash" names in the installed copy
 
     def test_the_hook_commands_run_through_a_shell_as_codex_runs_them(self):
@@ -279,12 +280,15 @@ class Door(unittest.TestCase):
         self.assertEqual(parsed(p), expected("SessionStart", "codex-my-proj"))
         self.assertLess(took, 5)
 
-    def test_prompt_hands_the_rule_again(self):
-        h = Home(self)
-        p, took = h.door("prompt", hook_input("/home/a/my-proj", "UserPromptSubmit"))
-        self.assertEqual((p.returncode, p.stderr), (0, b""))
-        self.assertEqual(parsed(p), expected("UserPromptSubmit", "codex-my-proj"))
-        self.assertLess(took, 5)
+    def test_no_per_prompt_hook(self):
+        """Owner option (b): no UserPromptSubmit hook; SessionStart is the only hook and no handler runs `prompt`."""
+        cfg = load(HOOKS_FILE)
+        self.assertNotIn("UserPromptSubmit", cfg["hooks"])
+        self.assertEqual(list(cfg["hooks"]), ["SessionStart"])
+        for groups in cfg["hooks"].values():
+            for g in groups:
+                for h in g["hooks"]:
+                    self.assertNotIn(" prompt ", h["command"])
 
     def test_agent_names_are_plain_server_names(self):
         cases = {"/home/a/My Proj!": "codex-My-Proj", "/": "codex", "relative/x": "codex", "/home/a/...": "codex",
@@ -297,10 +301,8 @@ class Door(unittest.TestCase):
                 self.assertRegex(name, r"^[A-Za-z0-9._-]{1,40}$")
 
     def test_wrong_event_or_bad_input_prints_nothing(self):
-        good = hook_input("/home/a/p")
-        cases = {"bad json": ("check", "{not json"), "empty": ("check", ""), "list": ("check", "[1]"),
+        cases ={"bad json": ("check", "{not json"), "empty": ("check", ""), "list": ("check", "[1]"),
                  "no event name": ("check", json.dumps({"cwd": "/home/a/p"})),
-                 "start input to the prompt door": ("prompt", good),
                  "prompt input to the start door": ("check", hook_input("/home/a/p", "UserPromptSubmit"))}
         h = Home(self)
         for name, (verb, stdin) in cases.items():
@@ -315,17 +317,15 @@ class Door(unittest.TestCase):
         p0, _ = plain.door("check", hook_input("/home/a/my-proj"))
         h = Home(self)
         p1, _ = h.door("check", hook_input("/home/a/my-proj"))
-        p2, _ = h.door("prompt", hook_input("/home/a/my-proj", "UserPromptSubmit"))
         self.assertEqual(p1.stdout, p0.stdout)
         self.assertEqual(parsed(p1), expected("SessionStart", "codex-my-proj"))
-        self.assertEqual(parsed(p2), expected("UserPromptSubmit", "codex-my-proj"))
         self.assertEqual(tree(h.home), h.before)
         self.assertEqual(tree(plain.home), plain.before)
 
     def test_the_claude_path_is_never_reached(self):
         """With the inherited Claude session and its installed-copy record present: no switch_at_start, no
         signin_state, no command table, no CLAUDE* env read."""
-        for verb, ev in (("check", "SessionStart"), ("prompt", "UserPromptSubmit")):
+        for verb, ev in (("check", "SessionStart"),):
             with self.subTest(verb):
                 h = Home(self)
                 spy = os.path.join(h.out, "spy.py")
@@ -339,27 +339,28 @@ class Door(unittest.TestCase):
                 self.assertEqual(tree(h.home), h.before)
 
     def test_other_argument_lists_still_take_the_claude_path(self):
-        """Only the two exact argument lists are the Codex door (`check` with any other argument is the Claude one)."""
+        """Only the one exact argument list is the Codex door (`check` with any other argument is the Claude one)."""
         tree_ = ast.parse(plugin_source())
         consts = [n for n in tree_.body if isinstance(n, ast.Assign) and any(
             isinstance(t, ast.Name) and t.id == "CODEX_HOOK_ARGS" for t in n.targets)]
         self.assertEqual(len(consts), 1)
         self.assertEqual(ast.literal_eval(consts[0].value),
-                         {("check", "--host", "codex"): "SessionStart", ("prompt", "--host", "codex"): "UserPromptSubmit"})
+                         {("check", "--host", "codex"): "SessionStart"})
 
     def test_near_miss_argument_lists_take_the_claude_path_by_behaviour(self):
         """XLI-852 L2: `check --host codex x` and `check --host=codex`, fed a Codex SessionStart stdin, run main()'s
         Claude path (take_agent_flag first) and print none of the Codex door's text (the Claude check prints its own
         hookSpecificOutput). No inherited Claude session here, so switch_at_start has no installed-copy record to
-        follow."""
-        for args in (["check", "--host", "codex", "x"], ["check", "--host=codex"]):
+        follow. Owner option (b): `prompt --host codex`, fed a Codex UserPromptSubmit stdin, is no door now either."""
+        for args, ev in ((["check", "--host", "codex", "x"], "SessionStart"), (["check", "--host=codex"], "SessionStart"),
+                         (["prompt", "--host", "codex"], "UserPromptSubmit")):
             with self.subTest(" ".join(args)):
                 h = Home(self, inherited=False)
                 spy = os.path.join(h.out, "spy.py")
                 record = os.path.join(h.out, "seen.json")
                 with open(spy, "w") as f:
                     f.write(SPY)
-                p, _ = h.run(["python3", "-I", spy, SCRIPT, record] + args, hook_input("/home/a/my-proj"))
+                p, _ = h.run(["python3", "-I", spy, SCRIPT, record] + args, hook_input("/home/a/my-proj", ev))
                 reached = load(record)["reached"]
                 self.assertEqual(reached[:1], ["take_agent_flag"], reached)
                 self.assertIn("command_table", reached)
@@ -425,20 +426,23 @@ class Skill(unittest.TestCase):
 
     def test_onboarding_quotes_the_trust_screen_word_for_word(self):
         onb = read(os.path.join(CODEX, "onboarding", "SKILL.md"))
-        for line in ("Hooks need review", "2 hooks are new or changed.",
+        for line in ("Hooks need review", "1 hook is new or changed.",
                      "Hooks can run outside the sandbox after you trust them.", "› 1. Review hooks",
                      "2. Trust all and continue", "3. Continue without trusting (hooks won't run)",
                      "enter confirm · esc skip"):
             self.assertIn(line, onb)
         self.assertIn("also trusts any other plugin's hooks", onb)
+        self.assertIn("Codex asks again after each datastash update; pick Trust all and continue again.", onb)
+        self.assertNotIn("(unchecked)", onb)
+        self.assertNotIn("2 hooks", onb)
         self.assertNotIn("/hooks", onb)
 
 
 @unittest.skipUnless(CODEX_BIN, "the codex CLI is not installed here")
 class RealCodex(unittest.TestCase):
     """C1/C7: the real codex CLI installs the plugin from a copy of this repo's catalog and plugin folder (in which the
-    Claude connector file names a server Codex must not load), lists exactly the two Codex hooks, only the Codex skill and
-    only the Codex connector, and runs both hooks through the script's door once trusted (no login, no model)"""
+    Claude connector file names a server Codex must not load), lists exactly the one Codex hook, only the Codex skill and
+    only the Codex connector, and runs the hook through the script's door once trusted (no login, no model)"""
 
     DEAD_MODEL = ['-c', 'model_provider="dead"', '-c', 'model_providers.dead.name="dead"',
                   '-c', 'model_providers.dead.base_url="http://127.0.0.1:9/v1"', '-c',
@@ -524,13 +528,13 @@ class RealCodex(unittest.TestCase):
                   "codex/skills/datastash/SKILL.md", "codex/onboarding/SKILL.md"):
             self.assertTrue(os.path.isfile(os.path.join(cache, f)), f)
 
-    def test_c7_exactly_the_two_codex_hooks_untrusted(self):
+    def test_c7_exactly_the_one_codex_hook_untrusted(self):
         got = self.rpc([{"id": 1, "method": "hooks/list", "params": {"cwds": [self.work]}}], 15)
         answers = [o for o in got if o.get("id") == 1 and "result" in o]
         self.assertEqual(len(answers), 1, got[-3:])
         data = answers[0]["result"]["data"][0]
         hooks = [h for h in data["hooks"] if h.get("pluginId") == "datastash@datastash"]
-        self.assertEqual(sorted(h["eventName"] for h in hooks), ["sessionStart", "userPromptSubmit"])
+        self.assertEqual(sorted(h["eventName"] for h in hooks), ["sessionStart"])
         for h in hooks:
             self.assertTrue(h["key"].startswith("datastash@datastash:codex/hooks/hooks.json:"), h["key"])
         self.assertEqual({h["trustStatus"] for h in hooks}, {"untrusted"})
@@ -557,7 +561,7 @@ class RealCodex(unittest.TestCase):
                  "params": {"cwd": self.work, "ephemeral": True, "config": {"bypass_hook_trust": True}}}
         got = self.rpc([start], 20)
         runs = [o["params"]["run"] for o in got if o.get("method") == "hook/completed"]
-        self.assertEqual(sorted(r["eventName"] for r in runs), ["sessionStart", "userPromptSubmit"])
+        self.assertEqual(sorted(r["eventName"] for r in runs), ["sessionStart"])
         for r in runs:
             self.assertEqual(r["status"], "completed", r)
             self.assertEqual(len(r["entries"]), 1, r)
