@@ -9,9 +9,14 @@ SourceFileLoader.get_code (ruling 2). `__file__` is never rebound. This card shi
 folder and no MANIFEST (ruling 4) and gives `_part` one row in tools/arch/out/place.tsv (ruling 5).
 - Fixture tests: a made-up main = a docstring, the real script's `_part` source (cut by ast), then made-up lines; run
   as `python3 <main>` in a child (HOME and TMPDIR in a temp folder). Every edge case of the plan's "Edge cases".
-- Real move: a copy of plugins/datastash with component M moved by tools/split/planner.py plan + tools/split/move.py
-  area (the landed tools, unchanged); the copy's `version` equals the original's, a moved function is bound from
-  parts/comp_m.py, and the committed tools/split/behave.py (B1-B5, ruling 3) and tools/split/roots.py (K1-K8) pass.
+- Real move: a copy of plugins/datastash (no parts folder) whose main script is the one at PINNED (`git show`, never
+  read by path; XLI-871 B1), with its `_part` def swapped for the live one, and component M moved by
+  tools/split/planner.py plan + tools/split/move.py area (the landed tools, unchanged); the copy's `version` equals the
+  original's, a moved function is bound from parts/comp_m.py, and the committed tools/split/behave.py (B1-B5, ruling 3)
+  and tools/split/roots.py (K1-K8) pass. So it proves the live loader on a real move however far the split has gone.
+  One more test asserts PINNED's `_part` def text equals the live one, so a loader change is seen (XLI-871 ruling 1).
+- Parts layout (XLI-871 ruling 2): MANIFEST's names == main's `_part("...")` calls in order == the part files
+  `git ls-files` lists (MANIFEST aside), read through plugin_source's doors; all three empty before Freeze 1.
 Missing names are red by existence asserts (step 4: the land check freezes this file, so no stubs). No network."""
 import ast
 import json
@@ -31,8 +36,31 @@ TOOLS = os.path.join(REPO, "tools", "split")
 BEHAVE = os.path.join(TOOLS, "behave.py")
 ROOTS = os.path.join(TOOLS, "roots.py")
 NOT_LISTED = "is not listed in scripts/parts/MANIFEST"
+PINNED = "4fab9cda837e25b456c2a266e7b860b5d7facbf1"  # XLI-871 B1: the stack head before Freeze 1 (XLI-764 on it)
+# XLI-871 batch 1 delta P1: MANIFEST's names at Freeze 1's latest batch end (plan section 3); later batches extend it.
+FREEZE1_PARTS = ["comp_h", "comp_m", "comp_a", "comp_a_2", "comp_a_3", "comp_a_4", "comp_h_2", "comp_h_3", "comp_h_4",
+                 "comp_h_5", "comp_h_6", "comp_a_5", "comp_a_6", "comp_a_7", "comp_a_8", "comp_a_9", "comp_h_7",
+                 "comp_h_8", "comp_h_9", "comp_h_10", "comp_a_10", "comp_r", "comp_s", "comp_s_2", "comp_s_3",
+                 "comp_s_4", "comp_s_5", "comp_p", "comp_p_2", "comp_p_3", "comp_p_4", "comp_n", "comp_n_2", "comp_i",
+                 "comp_i_2", "comp_h_11", "comp_h_12", "comp_h_13", "comp_h_14", "comp_h_15", "comp_h_16", "comp_h_17",
+                 "comp_h_18", "comp_h_19", "comp_h_20", "comp_h_21", "comp_h_22", "comp_h_23", "comp_s_6", "comp_s_7",
+                 "comp_t", "comp_t_2", "comp_t_3", "comp_a_11", "comp_a_12", "comp_a_13", "comp_l", "comp_l_2",
+                 "comp_g", "comp_t_4", "comp_l_3", "comp_t_5", "comp_t_6", "comp_a_14", "comp_a_15", "comp_t_7",
+                 "comp_t_8", "comp_t_9", "comp_l_4", "comp_g_2", "comp_t_10", "comp_t_11", "comp_a_16", "comp_n_3",
+                 "comp_n_4", "comp_n_5", "comp_n_6", "comp_n_7", "comp_q", "comp_a_17", "comp_a_18", "comp_a_19",
+                 "comp_a_20", "comp_n_8", "comp_p_5", "comp_g_3", "comp_p_6", "comp_p_7", "comp_i_3", "comp_i_4",
+                 "comp_q_2", "comp_q_3", "comp_g_4", "comp_q_4", "comp_t_12", "comp_t_13", "comp_t_14", "comp_t_15",
+                 "comp_t_16", "comp_s_8", "comp_s_9", "comp_s_10", "comp_s_11", "comp_s_12", "comp_s_13", "comp_s_14",
+                 "comp_s_15", "comp_s_16", "comp_a_21", "comp_a_22", "comp_a_23", "comp_f", "comp_f_2", "comp_f_3",
+                 "comp_f_4", "comp_f_5", "comp_u", "comp_u_2", "comp_u_3", "comp_s_17", "comp_n_9", "comp_n_10",
+                 "comp_i_5", "comp_i_6", "comp_i_7", "comp_i_8", "comp_i_9", "comp_i_10", "comp_i_11", "comp_i_12",
+                 "comp_i_13", "comp_i_14", "comp_i_15", "comp_n_11", "comp_n_12", "comp_n_13", "comp_n_14",
+                 "comp_n_15", "comp_e", "comp_e_2", "comp_e_3", "comp_e_4", "comp_e_5", "comp_e_6", "comp_e_7",
+                 "comp_e_8", "comp_e_9", "comp_e_10", "comp_e_11", "comp_h_24", "comp_e_12", "comp_e_13", "comp_p_8",
+                 "comp_p_9", "comp_r_2", "comp_i_16", "comp_i_17", "comp_t_17", "comp_t_18", "comp_t_19", "comp_a_24",
+                 "comp_t_20", "comp_t_21", "comp_t_22", "comp_h_25"]
 sys.path.insert(0, HERE)  # -I leaves the test folder off the path
-from plugin_source import plugin_source  # noqa: E402
+from plugin_source import PluginSourceError, plugin_files, plugin_source, plugin_trees  # noqa: E402
 
 
 def real_tree():
@@ -47,6 +75,22 @@ def loader_source():
         if isinstance(st, ast.FunctionDef) and st.name == "_part":
             return "".join(text.splitlines(True)[st.lineno - 1:st.end_lineno])
     return None
+
+
+def pinned_main():
+    """(text, error, old): the main script at PINNED from git in this repo, its `_part` def swapped for the live one;
+    old is PINNED's own `_part` def text."""
+    p = subprocess.run(["git", "-C", REPO, "show", PINNED + ":plugins/datastash/scripts/datastash"],
+                       capture_output=True, timeout=120)
+    if p.returncode != 0:
+        return None, "git show %s failed: %s" % (PINNED, p.stderr.decode("utf-8", "replace")), None
+    text, live = p.stdout.decode("utf-8"), loader_source()
+    st = next((s for s in ast.parse(text).body if isinstance(s, ast.FunctionDef) and s.name == "_part"), None)
+    if st is None or live is None:
+        return None, "no top-level _part at %s or in the live script" % PINNED, None
+    lines = text.splitlines(True)
+    old = "".join(lines[st.lineno - 1:st.end_lineno])
+    return "".join(lines[:st.lineno - 1]) + live + "".join(lines[st.end_lineno:]), "", old
 
 
 class Fixture(unittest.TestCase):
@@ -222,12 +266,35 @@ class RealScript(unittest.TestCase):
         self.assertIsInstance(tree.body[1], ast.FunctionDef, "statement 2 is not a def")
         self.assertEqual(tree.body[1].name, "_part")
 
-    def test_this_card_ships_no_part_line_folder_or_manifest(self):
-        _text, tree = real_tree()
-        calls = [st.lineno for st in tree.body if isinstance(st, ast.Expr) and isinstance(st.value, ast.Call)
-                 and getattr(st.value.func, "id", None) == "_part"]
-        self.assertEqual(calls, [])
-        self.assertFalse(os.path.lexists(os.path.join(PLUGIN, "scripts", "parts")))
+    def test_manifest_part_calls_and_git_listed_part_files_agree(self):
+        try:
+            files, trees = plugin_files(), plugin_trees()
+        except PluginSourceError as e:
+            self.fail("plugin_source refuses the parts layout: %s" % e)
+        manifest = [os.path.basename(p)[:-len(".py")] for p in files[1:]]
+        found = sorted((n for n in ast.walk(trees[0][1]) if isinstance(n, ast.Call)
+                        and getattr(n.func, "id", None) == "_part"), key=lambda n: (n.lineno, n.col_offset))
+        calls = [getattr(n.args[0], "value", None) if n.args else None for n in found]
+        p = subprocess.run(["git", "-C", REPO, "ls-files", "-z", "--", "plugins/datastash/scripts/parts"],
+                           capture_output=True, timeout=120)
+        self.assertEqual(p.returncode, 0, p.stderr.decode("utf-8", "replace"))
+        rel = [f[len("plugins/datastash/scripts/parts/"):] for f in p.stdout.decode("utf-8").split("\0") if f]
+        py = sorted(f[:-len(".py")] for f in rel if f.endswith(".py") and "/" not in f)
+        self.assertEqual(calls, manifest, "main's _part(...) calls in order vs MANIFEST's names")
+        self.assertEqual(py, sorted(manifest), "git-listed scripts/parts/*.py vs MANIFEST's names")
+        self.assertEqual(sorted(f for f in rel if f != "MANIFEST" and not (f.endswith(".py") and "/" not in f)), [],
+                         "git-listed files in scripts/parts that are neither MANIFEST nor a part")
+        self.assertEqual("MANIFEST" in rel, bool(manifest), "MANIFEST is git-listed exactly when parts exist")
+
+    def test_freeze1_batch_end_part_list(self):
+        try:
+            files = plugin_files()
+        except PluginSourceError as e:
+            self.fail("plugin_source refuses the parts layout: %s" % e)
+        manifest = [os.path.basename(p)[:-len(".py")] for p in files[1:]]
+        self.assertEqual(manifest, FREEZE1_PARTS,
+                         "MANIFEST's names vs XLI-871 batch 4's end part list (plan section 3); later batch writers "
+                         "extend FREEZE1_PARTS in their own test commit")
 
     def test_part_has_one_row_in_place_tsv(self):
         with open(os.path.join(REPO, "tools", "arch", "out", "place.tsv"), encoding="utf-8") as f:
@@ -265,26 +332,31 @@ class Behave(Fixture):
 
 
 class RealMove(unittest.TestCase):
-    """Component M moved by the landed planner and move.py in a temp copy of the plugin, with this card's loader."""
+    """Component M moved by the landed planner and move.py in a temp copy of the plugin whose main script is PINNED's
+    with the live loader (XLI-871 B1: the live script has no M run left once Freeze 1 batch 1 lands)."""
 
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp(prefix="part-move-")
         cls.base = os.path.join(cls.tmp, "base", "datastash")
         cls.head = os.path.join(cls.tmp, "head", "datastash")
+        cls.pinned, cls.pin_error, cls.pinned_loader = pinned_main()
         for d in (cls.base, cls.head):
-            shutil.copytree(PLUGIN, d, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            shutil.copytree(PLUGIN, d, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "parts"))
+            if cls.pinned is not None:
+                with open(os.path.join(d, "scripts", "datastash"), "w", encoding="utf-8") as f:
+                    f.write(cls.pinned)
         cls.env = dict(os.environ, TMPDIR=cls.tmp, HOME=os.path.join(cls.tmp, "home"))
         os.makedirs(cls.env["HOME"])
         main = os.path.join(cls.head, "scripts", "datastash")
         plan = os.path.join(cls.tmp, "M.json")
-        cls.plan = subprocess.run(
+        cls.plan = None if cls.pinned is None else subprocess.run(
             [sys.executable, "-I", os.path.join(TOOLS, "planner.py"), "plan", "--script", main, "--place",
              os.path.join(REPO, "tools", "arch", "out", "place.tsv"), "--baseline",
              os.path.join(REPO, "test", "old_key_ratchet_baseline.json"), "--component", "M", "--name", "comp_m",
              "--out", plan], capture_output=True, text=True, env=cls.env, timeout=600)
         cls.moves = []
-        if cls.plan.returncode == 0:
+        if cls.plan is not None and cls.plan.returncode == 0:
             with open(plan, encoding="utf-8") as f:
                 runs = json.load(f)["runs"]
             for r in sorted(runs, key=lambda r: -r["start"]):
@@ -305,6 +377,7 @@ class RealMove(unittest.TestCase):
 
     def setUp(self):
         self.assertIsNotNone(loader_source(), "plugins/datastash/scripts/datastash defines no top-level _part")
+        self.assertIsNotNone(self.pinned, self.pin_error)
         self.assertEqual(self.plan.returncode, 0, self.plan.stdout + self.plan.stderr)
         self.assertTrue(self.moves and all(m.returncode == 0 for m in self.moves),
                         [m.stdout + m.stderr for m in self.moves])
@@ -313,6 +386,11 @@ class RealMove(unittest.TestCase):
     def run_tool(self, *argv):
         return subprocess.run([sys.executable, "-I", *argv], capture_output=True, text=True, env=self.env,
                               cwd=self.env["HOME"], timeout=600)
+
+    def test_pinned_and_live_loader_texts_are_equal(self):
+        self.assertEqual(self.pinned_loader, loader_source(),
+                         "the live _part def differs from PINNED's (%s): RealMove proves the live loader, so a loader "
+                         "change must be seen and ruled (XLI-871 ruling 1)" % PINNED)
 
     def test_moved_copy_runs_version_like_the_original(self):
         a = self.run_tool(os.path.join(self.base, "scripts", "datastash"), "version")
