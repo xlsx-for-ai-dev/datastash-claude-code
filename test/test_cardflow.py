@@ -409,5 +409,78 @@ class CardFlowClones(unittest.TestCase):
         self.assertIn("test/test_card.py: pytest ended without its session end", err)
 
 
+# --- T3 (XPM rulings 12-09 on the code review FAIL at 5187b4bf, item 1) ------------------------------------------------
+# Expected values come from Plan v1.2 gate 3 ("each path the card's writer commits touched is, at the card's last
+# commit, byte-equal (blob) to its last writer commit") and gate 4 (each test/**/test_*.py a writer commit added or
+# changed runs with pytest at that commit; refused on any non-AssertionError exception), and from the ruling: every git
+# file-list read uses -z, and a git failure refuses, never reads as "absent". A writer file whose name git would quote
+# (non-ASCII, newline) or that holds a space is a writer file like any other. At 5187b4bf the cafe and newline cases
+# fail by assertion (git C-quotes those names without -z); git does not quote a space, so the space cases pass there
+# and guard the fix (a -z list must not be split on whitespace).
+CAFE = "test/test_café.py"
+SPACE = "test/test_with space.py"
+NEWLINE = "test/test_new\nline.py"
+
+
+class CardFlowOddNames(unittest.TestCase):
+    """The reviewer's cafe case and the same with a space and a newline in the writer file's name (git accepts a newline
+    in a path on this box: checked in the T3 scratch before these cases were written)."""
+    setUp, git, put, commit, flow = CardFlow.setUp, CardFlow.git, CardFlow.put, CardFlow.commit, CardFlow.flow
+
+    def weakened(self, name):
+        """Gate 3: the writer adds name (red) and test/test_ok.py (red); the builder weakens name -> refused, naming it."""
+        self.commit("XLI-7 T: tests", **{name: RED, "test/test_ok.py": RED.replace("done.txt", "d2.txt")})
+        self.commit("XLI-7 B: build (weakens one writer test)", **{name: WEAK, "done.txt": "x\n", "d2.txt": "x\n"})
+        rc, out = self.flow()
+        self.assertEqual(rc, 1, f"a builder weakened the writer's {name!r}: want rc 1 (gate 3)\n{out}")
+        self.assertIn(f"{name}: XLI-7's test writer's", out)
+        self.assertIn("is not what XLI-7 lands", out)
+
+    def run_red(self, name):
+        """Gate 4: a card whose only writer test is name, red by assertion at its commit -> passes."""
+        self.commit("XLI-7 T: the test", **{name: RED})
+        self.commit("XLI-7 B: fix", **{"done.txt": "x\n"})
+        rc, out = self.flow()
+        self.assertEqual(rc, 0, f"{name!r} fails by assertion at the writer commit: want rc 0 (gate 4 runs it)\n{out}")
+        self.assertIn("ok: XLI-7: 1 test-writer commits, 1 tests fail by assertion there, none changed after", out)
+
+    def run_crash(self, name):
+        """Gate 4: the same file failing by a non-assertion exception -> refused, naming it."""
+        self.commit("XLI-7 T: the test", **{name: CRASH})
+        self.commit("XLI-7 B: fix", **{"done.txt": "x\n"})
+        rc, out = self.flow()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("raised ZeroDivisionError, not an assertion", out,
+                      f"{name!r} raises ZeroDivisionError at the writer commit: gate 4 must run it and refuse")
+        self.assertIn(f"{name} at ", out)
+
+    def test_c30_a_builder_weakening_test_cafe_is_refused(self):
+        self.weakened(CAFE)
+
+    def test_c31_gate_4_runs_test_cafe_red_by_assertion(self):
+        self.run_red(CAFE)
+
+    def test_c32_gate_4_refuses_test_cafe_raising_another_error(self):
+        self.run_crash(CAFE)
+
+    def test_c33_a_builder_weakening_a_test_with_a_space_is_refused(self):
+        self.weakened(SPACE)
+
+    def test_c34_gate_4_runs_a_test_with_a_space_red_by_assertion(self):
+        self.run_red(SPACE)
+
+    def test_c35_gate_4_refuses_a_test_with_a_space_raising_another_error(self):
+        self.run_crash(SPACE)
+
+    def test_c36_a_builder_weakening_a_test_with_a_newline_is_refused(self):
+        self.weakened(NEWLINE)
+
+    def test_c37_gate_4_runs_a_test_with_a_newline_red_by_assertion(self):
+        self.run_red(NEWLINE)
+
+    def test_c38_gate_4_refuses_a_test_with_a_newline_raising_another_error(self):
+        self.run_crash(NEWLINE)
+
+
 if __name__ == "__main__":
     unittest.main()
