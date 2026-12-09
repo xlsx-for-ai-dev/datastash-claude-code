@@ -7,10 +7,12 @@ commits on top) in one temp folder and runs the tool there with --base M.
 On the base (no tool) every test fails in setUp by AssertionError "tools/cardflow.py not found".
 Run: python3 -B -m pytest -q -p no:cacheprovider test/test_cardflow.py"""
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -211,6 +213,200 @@ class CardFlow(unittest.TestCase):
         rc, out = self.flow(base=self.git("rev-parse", "HEAD"))
         self.assertEqual(rc, 1, out)
         self.assertIn("has no commit that is not already on", out)
+
+
+# --- T2 (XPM rulings 12-09 v1.1 R1, R3 and v1.2 R5, plus the 12-09 symlink ruling on the card) -------------------------
+# Expected values are copied from the plan text: only a run where cardflow exits 0 deletes its clone; every refusal and
+# a git failure keep it, and the path goes on stderr as exactly "cardflow: kept <dir> for debugging"; the out file
+# lives inside the clone; no clone is made when there are no test runs; clones are named cardflow-clone-*; at the start
+# of every run but a usage error (exit 2), cardflow deletes only real directories directly in TMPDIR named
+# cardflow-clone-* that contain a .git and whose folder mtime is more than 259200 s old (lstat: a symlink is never
+# followed or deleted); a writer-file run whose pytest session never ends is refused with
+# "<file>: pytest ended without its session end". On B (c89c8652) each T2 case fails by AssertionError.
+DAY = 86400
+OLD = 4 * DAY
+YOUNG = 2 * DAY
+CLONE_PREFIX = "cardflow-clone-"
+KEPT = re.compile(r"^cardflow: kept (.+) for debugging$")
+
+# A writer test that fails by assertion and leaves the clone's index locked, so the next checkout there fails in git.
+LOCKER = ("import os\nimport subprocess\n\n\ndef test_it():\n"
+          "    here = os.path.dirname(os.path.abspath(__file__))\n"
+          "    lock = subprocess.run(['git', 'rev-parse', '--git-path', 'index.lock'], cwd=here,"
+          " capture_output=True, text=True).stdout.strip()\n"
+          "    open(os.path.join(here, lock), 'w').close()\n"
+          "    assert False, 'red at its commit'\n")
+# An assertion failure, then a test that ends the pytest process with os._exit(1) before its session ends.
+DIES = ("import os\n\n\ndef test_a_red():\n    assert False, 'red at its commit'\n\n\n"
+        "def test_b_dies():\n    os._exit(1)\n")
+
+
+class CardFlowClones(unittest.TestCase):
+    """R1, R3, R5 and the symlink ruling. Each case runs cardflow with TMPDIR = self.tmp, as CardFlow.flow does."""
+    setUp, git, put, commit, good_card = (CardFlow.setUp, CardFlow.git, CardFlow.put, CardFlow.commit,
+                                          CardFlow.good_card)
+
+    def flow_split(self, head="HEAD", base=None, argv=None):
+        env = dict(os.environ, TMPDIR=self.tmp)
+        args = argv if argv is not None else [head, "--base", base or self.base]
+        r = subprocess.run([sys.executable, "-I", TOOL] + args, cwd=self.work, capture_output=True, text=True,
+                           env=env, timeout=300)
+        return r.returncode, r.stdout, r.stderr
+
+    def entries(self):
+        return set(os.listdir(self.tmp))
+
+    def plant(self, name, age, git=True, parent=None):
+        path = os.path.join(parent or self.tmp, name)
+        os.mkdir(path)
+        if git:
+            os.mkdir(os.path.join(path, ".git"))
+            with open(os.path.join(path, ".git", "HEAD"), "w") as f:
+                f.write("ref: refs/heads/main\n")
+            t = time.time() - age
+            os.utime(os.path.join(path, ".git"), (t, t))
+        t = time.time() - age
+        os.utime(path, (t, t))
+        return path
+
+    def assert_kept(self, rc, out, err, before):
+        self.assertEqual(rc, 1, out + err)
+        new = self.entries() - before
+        self.assertEqual(len(new), 1, f"want exactly one new entry in TMPDIR (the kept clone, its out file inside it),"
+                                      f" got {sorted(new)}\n{err}")
+        name = new.pop()
+        clone = os.path.join(self.tmp, name)
+        self.assertTrue(name.startswith(CLONE_PREFIX), f"kept {name} is not named {CLONE_PREFIX}*")
+        self.assertTrue(os.path.isdir(clone) and not os.path.islink(clone), f"{name} is not a directory")
+        self.assertTrue(os.path.exists(os.path.join(clone, ".git")), f"{name} has no .git: not a clone")
+        kept = [m.group(1) for m in map(KEPT.match, err.splitlines()) if m]
+        self.assertEqual(len(kept), 1, f"want one 'cardflow: kept <dir> for debugging' line on stderr:\n{err}")
+        self.assertEqual(os.path.realpath(kept[0]), os.path.realpath(clone), err)
+        self.assertNotIn("for debugging", out, "the kept line belongs on stderr only")
+
+    # --- R1: only an exit-0 run deletes its clone --------------------------------------------------------------------
+    def test_c19_a_passing_run_leaves_no_clone(self):
+        self.good_card()
+        before = self.entries()
+        rc, out, err = self.flow_split()
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual([n for n in self.entries() if n.startswith(CLONE_PREFIX)], [], "a passing run kept a clone")
+        self.assertEqual(sorted(self.entries() - before), [], "a passing run left something in TMPDIR")
+        self.assertNotIn("for debugging", out + err)
+
+    def test_c20_a_refused_run_keeps_its_clone_and_says_where_on_stderr(self):
+        self.commit("XLI-7 T: the test", test__test_card=CRASH)
+        self.commit("XLI-7 B: fix", **{"done.txt": "x\n"})
+        before = self.entries()
+        rc, out, err = self.flow_split()
+        self.assertIn("raised ZeroDivisionError, not an assertion", err)
+        self.assert_kept(rc, out, err, before)
+
+    def test_c21_a_git_failure_inside_a_run_keeps_the_clone(self):
+        self.commit("XLI-7 T: the first test (locks the clone's index)", test__test_one=LOCKER)
+        self.commit("XLI-7 T2: the second test (its checkout fails)", test__test_two=LOCKER)
+        self.commit("XLI-7 B: fix", **{"done.txt": "x\n"})
+        before = self.entries()
+        rc, out, err = self.flow_split()
+        self.assert_kept(rc, out, err, before)
+
+    def test_c22_a_run_with_no_test_runs_makes_no_clone(self):
+        self.commit("XLI-7 B: the fix, no test writer", **{"done.txt": "x\n"})
+        before = self.entries()
+        rc, out, err = self.flow_split()
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("XLI-7 has no test-writer commit", err)
+        self.assertEqual(sorted(self.entries() - before), [], "a run with no test runs made something in TMPDIR")
+        self.assertNotIn("for debugging", out + err)
+
+    # --- R5: the 3-day cleanup ---------------------------------------------------------------------------------------
+    def test_c23_an_old_clone_goes_at_run_start_a_young_one_stays(self):
+        old = self.plant(CLONE_PREFIX + "old", OLD)
+        young = self.plant(CLONE_PREFIX + "young", YOUNG)
+        self.good_card()
+        rc, out, err = self.flow_split()
+        self.assertEqual(rc, 0, out + err)
+        self.assertTrue(os.path.isdir(os.path.join(young, ".git")), "a clone younger than 3 days was removed")
+        self.assertFalse(os.path.lexists(old), "a cardflow-clone-* folder with a .git, 4 days old, is still there")
+
+    def test_c24_an_old_cardflow_test_folder_stays(self):
+        other = self.plant("cardflow-test-x", OLD)
+        old = self.plant(CLONE_PREFIX + "old", OLD)
+        self.good_card()
+        rc, out, err = self.flow_split()
+        self.assertEqual(rc, 0, out + err)
+        self.assertTrue(os.path.isdir(os.path.join(other, ".git")), "an old cardflow-test-x folder was removed")
+        self.assertFalse(os.path.lexists(old), "a cardflow-clone-* folder with a .git, 4 days old, is still there")
+
+    def test_c25_an_old_clone_named_folder_with_no_git_stays(self):
+        bare = self.plant(CLONE_PREFIX + "x", OLD, git=False)
+        old = self.plant(CLONE_PREFIX + "old", OLD)
+        self.good_card()
+        rc, out, err = self.flow_split()
+        self.assertEqual(rc, 0, out + err)
+        self.assertTrue(os.path.isdir(bare), "an old cardflow-clone-x folder with no .git was removed")
+        self.assertFalse(os.path.lexists(old), "a cardflow-clone-* folder with a .git, 4 days old, is still there")
+
+    def test_c26_a_non_cardflow_folder_of_any_age_stays(self):
+        keep = [self.plant("other-old", OLD), self.plant("other-young", YOUNG), self.plant("clone-old", OLD),
+                self.plant("x-cardflow-clone-old", OLD)]
+        old = self.plant(CLONE_PREFIX + "old", OLD)
+        self.good_card()
+        rc, out, err = self.flow_split()
+        self.assertEqual(rc, 0, out + err)
+        for path in keep:
+            self.assertTrue(os.path.isdir(os.path.join(path, ".git")), f"{os.path.basename(path)} was removed")
+        self.assertFalse(os.path.lexists(old), "a cardflow-clone-* folder with a .git, 4 days old, is still there")
+
+    def test_c27_a_clone_named_symlink_is_never_followed_or_deleted(self):
+        target = tempfile.mkdtemp(prefix="cardflow-test-target-")  # outside the run's TMPDIR (self.tmp)
+        self.addCleanup(shutil.rmtree, target, True)
+        os.mkdir(os.path.join(target, ".git"))
+        with open(os.path.join(target, ".git", "HEAD"), "w") as f:
+            f.write("ref: refs/heads/main\n")
+        t = time.time() - OLD
+        os.utime(os.path.join(target, ".git"), (t, t))
+        os.utime(target, (t, t))
+        link = os.path.join(self.tmp, CLONE_PREFIX + "link")
+        os.symlink(target, link)
+        if os.utime in os.supports_follow_symlinks:
+            os.utime(link, (t, t), follow_symlinks=False)
+        target_mtime = os.stat(target).st_mtime
+        git_mtime = os.stat(os.path.join(target, ".git")).st_mtime
+        old = self.plant(CLONE_PREFIX + "old", OLD)
+        self.good_card()
+        rc, out, err = self.flow_split()
+        self.assertEqual(rc, 0, "the run's exit code changed because of the link\n" + out + err)
+        self.assertTrue(os.path.islink(link), "the cardflow-clone-* symlink was removed")
+        self.assertEqual(os.readlink(link), target)
+        self.assertTrue(os.path.isdir(target), "the symlink's target was removed")
+        self.assertTrue(os.path.isdir(os.path.join(target, ".git")), "the target's .git was removed")
+        with open(os.path.join(target, ".git", "HEAD")) as f:
+            self.assertEqual(f.read(), "ref: refs/heads/main\n")
+        self.assertEqual(os.listdir(os.path.join(target, ".git")), ["HEAD"])
+        self.assertEqual(os.stat(target).st_mtime, target_mtime, "the target folder was changed")
+        self.assertEqual(os.stat(os.path.join(target, ".git")).st_mtime, git_mtime, "the target's .git was changed")
+        self.assertFalse(os.path.lexists(old), "a cardflow-clone-* folder with a .git, 4 days old, is still there")
+
+    def test_c28_a_usage_error_removes_nothing(self):
+        old = self.plant(CLONE_PREFIX + "old", OLD)
+        before = self.entries()
+        rc, out, err = self.flow_split(argv=[])
+        self.assertEqual(rc, 2, out + err)
+        self.assertEqual(self.entries(), before, "a usage error changed TMPDIR")
+        self.assertTrue(os.path.isdir(os.path.join(old, ".git")))
+        self.good_card()  # the same folder goes at the start of a run that is not a usage error
+        rc, out, err = self.flow_split()
+        self.assertEqual(rc, 0, out + err)
+        self.assertFalse(os.path.lexists(old), "a cardflow-clone-* folder with a .git, 4 days old, is still there")
+
+    # --- R3: a run that never reaches its session end ----------------------------------------------------------------
+    def test_c29_a_writer_file_that_dies_before_its_session_end_is_refused(self):
+        self.commit("XLI-7 T: the test", test__test_card=DIES)
+        self.commit("XLI-7 B: fix", **{"done.txt": "x\n"})
+        rc, out, err = self.flow_split()
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("test/test_card.py: pytest ended without its session end", err)
 
 
 if __name__ == "__main__":
