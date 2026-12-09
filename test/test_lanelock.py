@@ -426,8 +426,10 @@ class LaneLockTest(unittest.TestCase):
         self.write(SCRIPT, "\n".join(lines))
 
     def test_w19_a_name_bound_in_two_areas_maps_to_both(self):
-        # T2 (XPM ruling 12-09): DUP is bound in areas 48 and 50; HUBDUP in area 18 (a hub) and area 52.
-        extra = {48: ["DUP = 1"], 50: ["DUP = 2"], 18: ["HUBDUP = 1"], 52: ["HUBDUP = 2"]}
+        # T2 (XPM ruling 12-09): DUP is bound in areas 48 and 50; HUBDUP in area 18 (a hub) and area 52;
+        # T3: LATEHUB in area 10 and area 43 (a hub; the later binding).
+        extra = {48: ["DUP = 1"], 50: ["DUP = 2"], 18: ["HUBDUP = 1"], 52: ["HUBDUP = 2"],
+                 10: ["LATEHUB = 1"], 43: ["LATEHUB = 2"]}
         m = self.commit("main", None, lambda: self.write(SCRIPT, text(script_lines(extra=extra))))
         m12 = m[:12]
         later = self.commit("dup-later", m, lambda: self._set_line("DUP = 2", "DUP = 2 + 1"))
@@ -445,9 +447,21 @@ class LaneLockTest(unittest.TestCase):
         self.assertEqual(self.run_tool("release", "XLI-4")[0], 0)
         hub = self.commit("hubdup", m, lambda: self._set_line("HUBDUP = 2", "HUBDUP = 2 + 1"))
         self.assertEqual(self.claim("XLI-6", hub), (0, self.claimed("XLI-6", m12, "18,52", hubs="18")))
-        self.assertEqual(self.claim("XLI-7", self.card("b", 60, frm=m)),
+        self.assertEqual(self.claim("XLI-7", self.card("b", 54, frm=m)),
                          (1, "lanelock: held: XLI-7 waits: XLI-6 holds hub area 18"))
         self.assertEqual(self.claims(), ["XLI-6.json"])
+        self.assertEqual(self.run_tool("release", "XLI-6")[0], 0)
+        # T3: LATEHUB's LATER binding is in area 43 (a hub): a card on it is a hub card, held and holding.
+        self.assertEqual(self.claim("XLI-8", self.card("b", 54, frm=m)), (0, self.claimed("XLI-8", m12, "54")))
+        late = self.commit("latehub", m, lambda: self._set_line("LATEHUB = 2", "LATEHUB = 2 + 1"))
+        self.assertEqual(self.claim("XLI-9", late),
+                         (1, "lanelock: held: XLI-9 waits: XLI-9 reaches hub area 43 and XLI-8 holds the lock"))
+        self.assertEqual(self.claims(), ["XLI-8.json"])
+        self.assertEqual(self.run_tool("release", "XLI-8")[0], 0)
+        self.assertEqual(self.claim("XLI-9", late), (0, self.claimed("XLI-9", m12, "10,43", hubs="43")))
+        self.assertEqual(self.claim("XLI-10", self.card("b", 54, frm=m)),
+                         (1, "lanelock: held: XLI-10 waits: XLI-9 holds hub area 43"))
+        self.assertEqual(self.claims(), ["XLI-9.json"])
 
     def test_w20_claim_with_an_empty_head_is_rc4_one_line(self):
         # T2 (XPM ruling 12-09): --head "" fails closed with one clean line: no traceback, no leaked "...Error".
