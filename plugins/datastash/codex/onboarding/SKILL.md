@@ -11,7 +11,7 @@ Tell the person these steps in plain words, one line each, and stop:
 2. Turn on the datastash check-in. At the next start Codex shows this screen:
 
        Hooks need review
-       2 hooks are new or changed.
+       1 hook is new or changed.
        Hooks can run outside the sandbox after you trust them.
 
 
@@ -21,7 +21,7 @@ Tell the person these steps in plain words, one line each, and stop:
 
        enter confirm · esc skip
 
-   Pick "2. Trust all and continue" (Down, then Enter). Codex asks again only if the datastash hooks change (unchecked).
+   Pick "2. Trust all and continue" (Down, then Enter). Codex asks again after each datastash update; pick Trust all and continue again.
    "Trust all" also trusts any other plugin's hooks that are waiting for review, not only datastash's.
 3. Start a new Codex session in the folder you work in, and type **dds sync** there.
 

@@ -107,10 +107,10 @@ def run_refusing(fn, args):
         return 1
 
 
-# XLI-852: Codex's front door. The Codex hooks file (plugins/datastash/codex/hooks/hooks.json, frozen) runs exactly these
-# argument lists; main() takes them before anything else, so a Codex hook never reaches the Claude session state, the
+# XLI-852: Codex's front door. The Codex hooks file (plugins/datastash/codex/hooks/hooks.json, frozen) runs exactly this
+# argument list; main() takes it before anything else, so a Codex hook never reaches the Claude session state, the
 # sign-in decision, a key, a file or the network, even with a Claude Code session's env inherited.
-CODEX_HOOK_ARGS = {("check", "--host", "codex"): "SessionStart", ("prompt", "--host", "codex"): "UserPromptSubmit"}
+CODEX_HOOK_ARGS = {("check", "--host", "codex"): "SessionStart"}
 # Word for word from the server: src/mcp/tool-text.ts, APP_ONE_CALL_INSTRUCTION (XLI-535), as in cursor/datastash-hook.
 CODEX_INSTRUCTION = (
     "Before every reply, make one datastash call to check in, with your agent name and the chat key datastash last "
@@ -139,8 +139,7 @@ def codex_hook(event):
         if not isinstance(inp, dict) or inp.get("hook_event_name") != event:
             return 0
         lines = [CODEX_AGENT_LINE % codex_agent_name(inp.get("cwd")), CODEX_INSTRUCTION]
-        if event == "SessionStart":
-            lines += [CODEX_FIRST_REPLY_LINE, CODEX_WORDS_LINE]
+        lines += [CODEX_FIRST_REPLY_LINE, CODEX_WORDS_LINE]
         sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": event,
                                                             "additionalContext": " ".join(lines)}}) + "\n")
     except Exception:  # noqa: BLE001  never in the way of the session or the person's prompt
