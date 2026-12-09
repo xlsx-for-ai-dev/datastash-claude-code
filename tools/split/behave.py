@@ -9,11 +9,16 @@ the two dumps are compared (each side's plugin folder written as <ROOT>, so two 
 - B1 module identity: __name__, __doc__, the recursion limit equal; __file__ printed; the global name set equal except
   `_part` new in head.
 - B2 load-time stack depth: the deepest frame seen while the module body runs (sys.setprofile), printed (not judged).
-- B3 every function and class: kind, __module__, __qualname__, __globals__ is the module dict, normalised code (see
-  norm), plain defaults, closure cell count, __wrapped__ equal; prints how many differ in raw co_code and where head's
-  code lives (main, part, class).
-- B4 module-level state: repr of every plain global (str, bytes, int, float, bool, None and tuples, lists, sets, dicts
-  of those) and, for dict/list/tuple globals holding functions (registries), the members' __qualname__.
+- B3 every top-level function and class bound in base. Functions: kind, __module__, __qualname__, __globals__ is the
+  module dict, normalised code (see norm), defaults (only when all are plain values), closure cell count, __wrapped__
+  present. Classes: kind, __module__ and __qualname__ only (and whether __wrapped__ is present); a class's body,
+  methods, bases and attributes are NOT compared. Prints how many differ in raw co_code and where head's code lives
+  (main, part, class).
+- B4 module-level state: plain globals by value (repr of str, bytes, int, float, bool, None and tuples, lists, sets,
+  dicts of those), and for dict/list/tuple globals holding functions (registries) the members' __qualname__. Non-plain
+  globals (compiled regexes, other objects) are NOT compared.
+Not a byte check: the byte-exact move proof (proof.py, reassemble.py --check) is what catches a changed class or
+non-plain global.
 - B5 binding order: the order top-level names were first bound (module dict order), `_part` left out.
 Prints one "behave: B<n> ..." line per item, then "behave: ok" or "behave: FAIL <n>"."""
 import dis
