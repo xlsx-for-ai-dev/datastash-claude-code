@@ -32,9 +32,11 @@ def clean_env(extra=None):
     return env
 
 
-def script_lines(callers=30, inserted_after=None, rename=None):
+def script_lines(callers=30, inserted_after=None, rename=None, extra=None):
     """The made-up script as a list of lines. callers: areas 1..callers call a18 and a43. inserted_after: put three
-    new areas after area N. rename: (old, new) def name."""
+    new areas after area N. rename: (old, new) def name. extra: {area: [statement, ...]} appended at the end of that
+    area (each followed by two blank lines)."""
+    extra = extra or {}
     lines = ["import os", "", ""]
     for k in range(1, 56):
         if k == 18:
@@ -45,6 +47,8 @@ def script_lines(callers=30, inserted_after=None, rename=None):
             body = "0"
         lines += ["# --- area %d" % k, "def a%d():" % k, "    return " + body, "", "",
                   "def b%d():" % k, "    return %d" % k, "", ""]
+        for stmt in extra.get(k, []):
+            lines += [stmt, "", ""]
         if inserted_after == k:
             for x in (1, 2, 3):
                 lines += ["# --- new area %d" % x, "def n%d():" % x, "    return 0", "", ""]
@@ -414,6 +418,48 @@ class LaneLockTest(unittest.TestCase):
         self.assertIn("lanelock: XLI-1 lane - areas 48", out)
         self.assertEqual(self.claims(), ["XLI-1.json", "XLI-3.json"])
         self.assertEqual(self.load_claim("XLI-1")["main"], self.base)
+
+    def _set_line(self, old, new):
+        lines = self.read(SCRIPT).split("\n")
+        self.assertEqual(lines.count(old), 1, old)
+        lines[lines.index(old)] = new
+        self.write(SCRIPT, "\n".join(lines))
+
+    def test_w19_a_name_bound_in_two_areas_maps_to_both(self):
+        # T2 (XPM ruling 12-09): DUP is bound in areas 48 and 50; HUBDUP in area 18 (a hub) and area 52.
+        extra = {48: ["DUP = 1"], 50: ["DUP = 2"], 18: ["HUBDUP = 1"], 52: ["HUBDUP = 2"]}
+        m = self.commit("main", None, lambda: self.write(SCRIPT, text(script_lines(extra=extra))))
+        m12 = m[:12]
+        later = self.commit("dup-later", m, lambda: self._set_line("DUP = 2", "DUP = 2 + 1"))
+        self.assertEqual(self.claim("XLI-1", later), (0, self.claimed("XLI-1", m12, "48,50")))
+        self.assertEqual(self.claim("XLI-2", self.card("b", 48, frm=m)),
+                         (1, "lanelock: held: XLI-2 waits: XLI-1 holds area 48"))
+        self.assertEqual(self.claim("XLI-3", self.card("b", 50, frm=m)),
+                         (1, "lanelock: held: XLI-3 waits: XLI-1 holds area 50"))
+        self.assertEqual(self.claims(), ["XLI-1.json"])
+        self.assertEqual(self.run_tool("release", "XLI-1")[0], 0)
+        first = self.commit("dup-first", m, lambda: self._set_line("DUP = 1", "DUP = 1 + 1"))
+        self.assertEqual(self.claim("XLI-4", first), (0, self.claimed("XLI-4", m12, "48,50")))
+        self.assertEqual(self.claim("XLI-5", self.card("b", 50, frm=m)),
+                         (1, "lanelock: held: XLI-5 waits: XLI-4 holds area 50"))
+        self.assertEqual(self.run_tool("release", "XLI-4")[0], 0)
+        hub = self.commit("hubdup", m, lambda: self._set_line("HUBDUP = 2", "HUBDUP = 2 + 1"))
+        self.assertEqual(self.claim("XLI-6", hub), (0, self.claimed("XLI-6", m12, "18,52", hubs="18")))
+        self.assertEqual(self.claim("XLI-7", self.card("b", 60, frm=m)),
+                         (1, "lanelock: held: XLI-7 waits: XLI-6 holds hub area 18"))
+        self.assertEqual(self.claims(), ["XLI-6.json"])
+
+    def test_w20_claim_with_an_empty_head_is_rc4_one_line(self):
+        # T2 (XPM ruling 12-09): --head "" fails closed with one clean line: no traceback, no leaked "...Error".
+        cmd = [sys.executable, "-I", TOOL, "claim", "XLI-1", "--head", "", "--repo", self.repo, "--main", "main",
+               "--state", self.state]
+        p = subprocess.run(cmd, env=clean_env(), capture_output=True, text=True, timeout=300)
+        self.assertEqual(p.returncode, 4, p.stdout + p.stderr)
+        self.assertNotIn("Traceback", p.stderr)
+        self.assertNotIn("Error", p.stderr)  # XPM ruling 12-09: a clean refusal, not a leaked exception
+        self.assertEqual(len(p.stderr.strip().splitlines()), 1, p.stderr)
+        self.assertTrue(p.stderr.startswith("lanelock: cannot check: "), p.stderr)
+        self.assertEqual(self.claims(), [])
 
 
 if __name__ == "__main__":
