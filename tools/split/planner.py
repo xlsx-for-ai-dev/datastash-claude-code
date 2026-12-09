@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """planner.py plan|apply (XLI-862, Phase 2 splitter part B; stdlib only). Exit codes: 0 ok, 1 a check failed,
-3 refused, 4 cannot check.
+3 refused, 4 cannot check, 5 apply stopped after runs moved.
 
 planner.py plan --script MAIN --place TSV --baseline JSON --component X --name NAME --out PLAN [--tests DIR]
   [--min-lines N]
@@ -32,7 +32,8 @@ planner.py apply --script MAIN --plan PLAN --logs DIR [--tests DIR]   (there is 
   what plan makes of MAIN now from the plan's own place, baseline, name and min_lines ("not what plan makes": a hand
   edit, a padded statement list, a wrong component or a key statement). Copies MAIN and its parts folder into
   DIR/base, then runs move.py area for each run, last run first (log DIR/<part>.json); a failing run stops it (its
-  rc; the worktree is restored by the card with git). Then proof.py, reassemble.py --check and cycles.py --base
+  rc while no run has moved, else rc 5 and "runs moved: <k>"; the card restores the worktree with git). Then
+  proof.py, reassemble.py --check and cycles.py --base
   --place <the plan's place> (--tests passed), each as python3 -I. Prints "planner: lines left in main: <n> (was
   <m>, -<k>)". rc = the first nonzero rc of the three; else 1 ("planner: FAIL: cycles did not say (d) equal") unless
   cycles printed "cycles: ok: (d) equal"; else 0. A plan file that cannot be read: rc 3."""
@@ -217,11 +218,11 @@ def apply(a):
     shutil.copy2(a.script, base)
     if os.path.isdir(os.path.join(folder, "parts")):
         shutil.copytree(os.path.join(folder, "parts"), os.path.join(a.logs, "base", "parts"))
-    for r in reversed(p["runs"]):
+    for done, r in enumerate(reversed(p["runs"])):
         rc = move.area(a.script, r["start"], r["end"], r["part"], os.path.join(a.logs, r["part"] + ".json"))
         if rc:
-            print(f"planner: stopped at run {r['part']} (rc {rc}); restore the worktree")
-            return rc
+            print(f"planner: stopped at run {r['part']} (rc {rc}); runs moved: {done}; restore the worktree with git")
+            return 5 if done else rc
     sys.stdout.flush()
     got = [tool("proof", "--base", base, "--head", a.script, "--plan", a.plan),
            tool("reassemble", "--script", a.script, "--check", base),
