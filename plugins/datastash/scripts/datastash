@@ -6656,12 +6656,12 @@ RUN_ROOT_ENV = "DATASTASH_RUN_ROOT"
 FIXED_BIN_NAME = "bin"
 # XLI-762 (R0): a copy is whole only with every part its scripts/parts/MANIFEST lists. Defined from this text here (the
 # in-session switch's _usable_copy) and the same text is copied into the dds launcher (FIXED_LAUNCHER_TEXT's _whole), so
-# both judge a copy by one rule. A copy with no parts/MANIFEST (every release before the first part) is judged as before.
+# both judge a copy by one rule. A copy with no parts entry (every release before the first part) is judged as before.
 PARTS_CHECK_SRC = '''def parts_whole(scripts, uid=None):
-    """XLI-762: True when the copy's scripts folder holds every part its parts/MANIFEST lists. No parts entry, or a parts
-    folder with no MANIFEST: True (zero parts, today's rule). Else parts/ is a real folder, MANIFEST a plain file whose
-    names (blank and # lines skipped) are part names listed once, and each parts/<name>.py a plain file, none a link
-    (with uid: each of them owned by uid). Anything else, or any error reading them: False. Never raises."""
+    """XLI-762: True when the copy's scripts folder holds every part its parts/MANIFEST lists. No parts entry: True
+    (zero parts, today's rule). Else parts/ is a real folder, MANIFEST a plain file (a parts folder with no MANIFEST is
+    broken) whose names (blank and # lines skipped) are part names listed once, and each parts/<name>.py a plain file,
+    none a link (with uid: each of them owned by uid). Anything else, or any error reading them: False. Never raises."""
     parts = os.path.join(scripts, "parts")
     try:
         try:
@@ -6671,10 +6671,7 @@ PARTS_CHECK_SRC = '''def parts_whole(scripts, uid=None):
         if not stat.S_ISDIR(st.st_mode) or (uid is not None and st.st_uid != uid):
             return False
         manifest = os.path.join(parts, "MANIFEST")
-        try:
-            st = os.lstat(manifest)
-        except FileNotFoundError:
-            return True
+        st = os.lstat(manifest)
         if not stat.S_ISREG(st.st_mode) or (uid is not None and st.st_uid != uid):
             return False
         with open(manifest, encoding="utf-8") as f:
