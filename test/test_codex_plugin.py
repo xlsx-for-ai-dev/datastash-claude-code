@@ -342,10 +342,12 @@ class Door(unittest.TestCase):
         """Only the two exact argument lists are the Codex door (`check` with any other argument is the Claude one)."""
         tree_ = ast.parse(plugin_source())
         consts = [n for n in tree_.body if isinstance(n, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id == "CODEX_HOOK_ARGS" for t in n.targets)]
+            isinstance(t, ast.Name) and t.id == "HOST_HOOK_ARGS" for t in n.targets)]
         self.assertEqual(len(consts), 1)
-        self.assertEqual(ast.literal_eval(consts[0].value),
-                         {("check", "--host", "codex"): "SessionStart", ("prompt", "--host", "codex"): "UserPromptSubmit"})
+        table = ast.literal_eval(consts[0].value)  # XLI-853: one host-neutral table; the Gemini rows are tested there
+        self.assertEqual({k: v for k, v in table.items() if v[0] == "codex"},
+                         {("check", "--host", "codex"): ("codex", "SessionStart"),
+                          ("prompt", "--host", "codex"): ("codex", "UserPromptSubmit")})
 
 
 class NoSecret(unittest.TestCase):
@@ -368,10 +370,10 @@ class NoSecret(unittest.TestCase):
     def test_the_door_calls_nothing_that_reads_a_key_file_env_or_network(self):
         mod = ast.parse(plugin_source())
         funcs = {n.name: n for n in mod.body if isinstance(n, ast.FunctionDef)}
-        for fn in ("codex_hook", "codex_agent_name"):
+        for fn in ("app_hook", "app_agent_name"):
             self.assertTrue(fn in funcs, "the script defines no %s()" % fn)
         names = set()
-        for fn in ("codex_hook", "codex_agent_name"):
+        for fn in ("app_hook", "app_agent_name"):
             for node in ast.walk(funcs[fn]):
                 if isinstance(node, ast.Name):
                     names.add(node.id)
@@ -379,8 +381,8 @@ class NoSecret(unittest.TestCase):
                     names.add(node.attr)
         allowed = {"json", "loads", "dumps", "sys", "stdin", "stdout", "read", "write", "os", "path", "basename",
                    "isabs", "rstrip", "strip", "sub", "isinstance", "str", "dict", "get", "join", "Exception",
-                   "event", "inp", "lines", "cwd", "base", "part", "codex_agent_name", "CODEX_AGENT_LINE",
-                   "CODEX_INSTRUCTION", "CODEX_FIRST_REPLY_LINE", "CODEX_WORDS_LINE", "CODEX_NOT_NAME"}
+                   "event", "inp", "lines", "cwd", "base", "part", "app_agent_name", "HOST_AGENT_LINE",
+                   "HOST_INSTRUCTION", "HOST_FIRST_REPLY_LINE", "HOST_WORDS_LINE", "HOST_NOT_NAME", "HOST_LABEL", "host"}
         self.assertEqual(names - allowed, set())
 
 
