@@ -24375,10 +24375,13 @@ def _heal_locked_line(name, heal, live):
         return "problem", (f'key: "{name}": datastash refused its key again after this computer was unlocked; the '
                            "plugin asks again at the next session start.")
     if "v" not in live:
-        live["v"] = computer_login_live()
-    if live["v"]:
+        live["v"] = computer_login_locked()
+    if live["v"] is False:
         return "note", head + "; it is unlocked now, so the plugin asks for a new key again at the next session start."
-    return "problem", head + "; type **dds sync** in its folder to unlock it, and the plugin asks for a new key again."
+    if live["v"]:
+        return "problem", head + "; type **dds sync** in its folder to unlock it, and the plugin asks for a new key again."
+    return "note", head + ("; datastash could not be asked just now whether it still is, so the plugin asks for a new "
+                           "key again at the next session start.")  # XLI-876: no person step for a passing failure
 
 
 # ------------------------------------------------------------------ XLI-516: a refused key heals itself on a signed-in computer
@@ -25336,6 +25339,19 @@ def computer_login_live():
         return _login_list() is not None
     except (ApiError, ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
         return False
+
+
+def computer_login_locked():
+    """XLI-876: whether this computer's login is still locked for datastash, by the same one call as computer_login_live
+    (the login's own agent list): False when it answers, True only when datastash refuses it as not unlocked here
+    (datastash_sync_needed), None when datastash could not be asked (not reached, no token just now, any other answer).
+    Never prints the token."""
+    try:
+        return False if _login_list() is not None else None
+    except ApiError as e:
+        return True if _body_code(e) in HEAL_REOPEN_CODES else None
+    except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
+        return None
 
 
 def _folder_note_signer(here, sid):
