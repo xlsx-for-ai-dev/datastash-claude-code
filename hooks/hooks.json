@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${extensionPath}/plugins/datastash/scripts/datastash\" check --host gemini || true",
+            "command": "python3 -B \"${extensionPath}/plugins/datastash/scripts/datastash\" check --host gemini || true",
             "timeout": 10000
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${extensionPath}/plugins/datastash/scripts/datastash\" prompt --host gemini || true",
+            "command": "python3 -B \"${extensionPath}/plugins/datastash/scripts/datastash\" prompt --host gemini || true",
             "timeout": 10000
           }
         ]
