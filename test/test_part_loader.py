@@ -31,11 +31,12 @@ TOOLS = os.path.join(REPO, "tools", "split")
 BEHAVE = os.path.join(TOOLS, "behave.py")
 ROOTS = os.path.join(TOOLS, "roots.py")
 NOT_LISTED = "is not listed in scripts/parts/MANIFEST"
+sys.path.insert(0, HERE)  # -I leaves the test folder off the path
+from plugin_source import plugin_source  # noqa: E402
 
 
 def real_tree():
-    with open(MAIN, encoding="utf-8") as f:
-        text = f.read()
+    text = plugin_source()
     return text, ast.parse(text)
 
 

@@ -157,7 +157,7 @@ class Roots(unittest.TestCase):
         got = inventory()
         self.assertEqual(got, (COMMANDS, SUBCOMMANDS, STARTS, SCRIPTS, CLI),
                          "a start path changed: list it in test_split_roots.py with how it loads every part")
-        self.assertEqual(len(STARTS), 26)
+        self.assertEqual(len(STARTS), 27)
 
     def test_real_child_kinds_are_listed(self):
         got = child_kinds()
