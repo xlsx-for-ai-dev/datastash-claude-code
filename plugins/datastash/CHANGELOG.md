@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.135**: A maintenance release: nothing changes in how datastash works.
 - **1.0.131**: Old approval-wait code is gone: on an older sign-in, a folder waiting for an OK now says to type /datastash:install instead of waiting. A folder kept private stays private. Nothing changes on the computer sign-in.
 - **1.0.130**: Old self-setup code is gone: on an older sign-in, a folder with no agent now says to type /datastash:install instead of promising a setup that no longer runs. Nothing changes on the computer sign-in.
 - **1.0.129**: The old fleet switch is gone: a computer already signed in never joins with a fleet key, and the session start no longer starts the switch's background helpers. Nothing to adopt.
