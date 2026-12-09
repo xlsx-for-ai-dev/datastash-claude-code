@@ -74,6 +74,10 @@ class Base(unittest.TestCase):
         for n in names:
             wr(os.path.join(self.s, "parts", n + ".py"), "x = 1\n")
 
+    def calls(self, *lines):
+        """XLI-873: the copy's main script is FAKE plus these lines (each a _part("<name>") line, as move.py writes)."""
+        wr(os.path.join(self.s, "datastash"), FAKE + "".join(x + "\n" for x in lines))
+
 
 class PartsWhole(Base):
     def test_no_parts_entry_is_todays_rule(self):
@@ -148,6 +152,36 @@ class PartsWhole(Base):
         self.addCleanup(os.chmod, p, 0o700)
         self.assertIs(pw(self.s), False)
 
+    def test_a_called_part_the_manifest_does_not_list_fails(self):
+        """XLI-873: main calls _part("zz") but MANIFEST lists only fp: that copy stops at start (RuntimeError)."""
+        self.calls('_part("fp")', '_part("zz")')
+        self.parts("fp\n", ["fp"])
+        self.assertIs(pw(self.s), False)
+        self.assertIs(pw(self.s, os.getuid()), False)
+        self.calls('_part("fp")', '    _part("zz")  ')
+        self.assertIs(pw(self.s), False, "a part line is judged stripped (reassemble.py's rule)")
+
+    def test_a_called_part_with_no_parts_folder_fails(self):
+        """XLI-873: main calls _part("fp") and there is no parts folder: that copy stops at start."""
+        self.calls('_part("fp")')
+        self.assertIs(pw(self.s), False)
+        self.assertIs(pw(self.s, os.getuid()), False)
+
+    def test_a_called_listed_part_whose_file_is_missing_fails(self):
+        """XLI-873 (ruling Q2): main calls _part("fp"), MANIFEST lists it, parts/fp.py is not there: broken."""
+        self.calls('_part("fp")')
+        self.parts("fp\n", [])
+        self.assertIs(pw(self.s), False)
+        self.assertIs(pw(self.s, os.getuid()), False)
+
+    def test_every_called_part_listed_is_whole(self):
+        self.calls('_part("fp")', '_part("week_a")')
+        self.parts("fp\nweek_a\nspare\n", ["fp", "week_a", "spare"])
+        self.assertIs(pw(self.s), True, "a listed part main never calls does not stop the program")
+        self.assertIs(pw(self.s, os.getuid()), True)
+        self.calls('x = _part("zz")', '# _part("zz")', 'def _part(name):', '    """_part("zz") once"""')
+        self.assertIs(pw(self.s), True, "only a line that is exactly _part(\"<name>\") is a part line")
+
 
 class Launcher(Base):
     def test_the_launcher_holds_the_same_text_once_and_no_marker(self):
@@ -167,6 +201,22 @@ class Launcher(Base):
         bad = copy(cache, "1.0.3", manifest="fp\nweek\n", parts=["fp"])
         nolist = copy(cache, "1.0.4", parts=["fp"])
         self.assertEqual([ns["_whole"](r) for r in (plain, good, bad, nolist)], [True, True, False, False])
+
+    def test_whole_needs_every_called_part_listed(self):
+        """XLI-873: the launcher's _whole and pick() refuse a copy whose main calls a part it cannot load."""
+        ns = launcher()
+        claude = os.path.join(self.top, "claude")
+        cache = os.path.join(claude, "plugins", "cache", "datastash", "datastash")
+        old = copy(cache, "1.0.1")
+        good = copy(cache, "1.0.2", script=FAKE + '_part("fp")\n', manifest="fp\n", parts=["fp"])
+        unlisted = copy(cache, "1.0.3", script=FAKE + '_part("fp")\n_part("zz")\n', manifest="fp\n", parts=["fp"])
+        nofolder = copy(cache, "1.0.4", script=FAKE + '_part("fp")\n')
+        self.assertEqual([ns["_whole"](r) for r in (old, good, unlisted, nofolder)], [True, True, False, False])
+        for bad in (unlisted, nofolder):
+            with self.subTest(bad=bad):
+                wr(os.path.join(claude, "plugins", "installed_plugins.json"), json.dumps(
+                    {"plugins": {"datastash@datastash": [{"version": "9", "installPath": bad}]}}))
+                self.assertEqual(ns["pick"](bad, claude), os.path.realpath(good), "the newest whole copy")
 
     def test_no_parts_entry_is_judged_as_before(self):
         ns = launcher()
@@ -219,7 +269,7 @@ class Switch(unittest.TestCase):
         self.top = os.path.realpath(harness.tmpdir(self, prefix="r0sw-", dir=TMP))
         self.plugins = os.path.join(self.top, "plugins")
         self.base = os.path.join(self.plugins, "cache", "datastash", "datastash")
-        ign = shutil.ignore_patterns("__pycache__", "*.pyc")
+        ign = shutil.ignore_patterns("__pycache__", "*.pyc", "parts")
         self.old = os.path.join(self.base, "1.0.73")
         self.new = os.path.join(self.base, "1.0.74")
         for root, v in ((self.old, "1.0.73"), (self.new, "1.0.74")):
@@ -230,6 +280,7 @@ class Switch(unittest.TestCase):
             d["version"] = v
             with open(p, "w") as f:
                 json.dump(d, f)
+            wr(os.path.join(root, "scripts", "datastash"), FAKE)  # no _part line, whatever the real plugin holds
         wr(os.path.join(self.plugins, "installed_plugins.json"), json.dumps({"version": 2, "plugins": {
             "datastash@datastash": [{"scope": "user", "version": "1.0.74", "installPath": self.new}]}}))
         self.folder = os.path.realpath(harness.tmpdir(self, prefix="proj-", dir=TMP))
@@ -268,6 +319,19 @@ class Switch(unittest.TestCase):
         wr(real, "x = 1\n")
         os.symlink(real, os.path.join(self.new, "scripts", "parts", "fp.py"))
         self.assertEqual(self.both(), (None, None), "linked part")
+
+    def test_a_called_part_not_listed_or_with_no_parts_folder_never_runs(self):
+        """XLI-873: the newer copy's main calls _part("fp"); with no parts folder, or fp not listed, it would stop at
+        start, so the switch never moves to it; listed and present, it switches."""
+        with open(os.path.join(self.new, "scripts", "datastash"), "a", encoding="utf-8") as f:
+            f.write('_part("fp")\n')
+        self.assertEqual(self.both(), (None, None), "called, no parts folder")
+        wr(os.path.join(self.new, "scripts", "parts", "MANIFEST"), "other\n")
+        wr(os.path.join(self.new, "scripts", "parts", "other.py"), "x = 1\n")
+        self.assertEqual(self.both(), (None, None), "called, not listed")
+        wr(os.path.join(self.new, "scripts", "parts", "MANIFEST"), "other\nfp\n")
+        wr(os.path.join(self.new, "scripts", "parts", "fp.py"), "x = 1\n")
+        self.assertEqual(self.both(), (("1.0.74", self.new),) * 2)
 
 
 if __name__ == "__main__":
