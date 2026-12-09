@@ -51,3 +51,4 @@ test_no_key_for_adopted.py  # XLI-723 part B: key heal asks no key for an agent 
 test_nothing_calls_switch.py  # XLI-676: the fleet switch's plugin side is gone and nothing still calls it
 test_nothing_calls_d1.py  # XLI-585: D1 (the plugin's own folder auto-setup) is gone and nothing still calls it
 test_main_session_computer_signin.py  # XLI-585: the person's main session on the computer sign-in is unchanged (D1, D2, D8a)
+test_r0_launcher.py  # XLI-762: the dds launcher and the in-session switch judge a copy by its parts/MANIFEST (R0)
