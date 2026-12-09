@@ -15,15 +15,16 @@ commit is a builder commit. Refused (exit 1) unless all three gates pass:
      (or pytest.fail): no other exception, no collection error, no run that collects nothing or times out (1800 s),
      no run that ends without its pytest session end; and each card has at least one test that fails that way at its
      own test-writer commit.
-The clone (and the per-run out file inside it) is made only when there are test runs. A run that exits 0 deletes it;
-any refusal, git failure, other exception or timeout keeps it and prints "cardflow: kept <dir> for debugging" on
-stderr. At the start of every run but a usage error, kept clones are cleaned up: only real directories (lstat: a
-symlink is never followed or deleted) directly in TMPDIR named cardflow-clone-* that contain a .git and whose folder
-mtime is more than 3 days (259200 s) old are deleted; nothing else is touched.
+The clone (and the per-run out file inside it, one JSON row per line) is made only when there are test runs. A run
+that exits 0 deletes it; any refusal, git failure, other exception or timeout keeps it and prints "cardflow: kept
+<dir> for debugging" on stderr. At the start of every run but a usage error, kept clones are cleaned up: only real
+directories (lstat: a symlink is never followed or deleted) directly in TMPDIR named cardflow-clone-* that contain a
+.git and whose folder mtime is more than 3 days (259200 s) old are deleted; nothing else is touched.
 Commits in the range that are ancestors of (or are) the commit that added tools/cardflow.py at HEAD are not checked:
 the gates hold for cards built after they exist. Only XPM runs it. Accidental builder test edits only: a commit given
 a test-writer subject on purpose is out of scope.
 Exit 0 all gates pass (one "ok:" line per card); 1 refused (each reason on stderr) or a git failure; 2 usage."""
+import json
 import os
 import re
 import shutil
@@ -54,9 +55,15 @@ def git(*args, cwd=None):
     return r.stdout
 
 
+_trees = {}
+
+
 def blob(rev, path):
-    r = subprocess.run(["git", "rev-parse", "--verify", "-q", f"{rev}:{path}"], capture_output=True, text=True)
-    return r.stdout.strip() if r.returncode == 0 else None
+    """The object at path in commit rev, or None when the commit's tree has no such path; a git failure refuses."""
+    if rev not in _trees:
+        listing = git("ls-tree", "-r", "-z", "--full-tree", rev).split("\0")[:-1]
+        _trees[rev] = {name: info.split()[2] for info, name in (entry.split("\t", 1) for entry in listing)}
+    return _trees[rev].get(path)
 
 
 def run_file(clone, sha, path, out):
@@ -70,7 +77,7 @@ def run_file(clone, sha, path, out):
     except subprocess.TimeoutExpired:
         return [], [f"{path} at {sha[:12]}: no result in {TIMEOUT} s"]
     with open(out) as f:
-        rows = [line.rstrip("\n").split("\t") for line in f if line.strip()]
+        rows = [json.loads(line) for line in f if line.strip()]
     bad = [] if r.returncode in (0, 1) else [f"{path} at {sha[:12]}: pytest exited {r.returncode}"]
     if not any(row[0] == "end" for row in rows):
         bad.append(f"{path}: pytest ended without its session end")
@@ -108,11 +115,10 @@ def check(head, base, made):
             raise Refused(f"{sha[:12]} ('{subject}') is a merge or names no card (XLI-<n>)")
         card = cards.setdefault(m.group(1), {"t": 0, "asserts": 0, "tip": sha})
         card["tip"] = sha
-        names = git("diff-tree", "--no-commit-id", "-r", "--no-renames", "--name-status", sha).splitlines()
+        fields = git("diff-tree", "--no-commit-id", "-r", "--no-renames", "--name-status", "-z", sha).split("\0")[:-1]
         if T_RE.match(subject):
             card["t"] += 1
-            for row in names:
-                status, path = row.split("\t", 1)
+            for status, path in zip(fields[0::2], fields[1::2]):
                 last_t[(m.group(1), path)] = sha
                 if status != "D" and TEST_RE.match(path):
                     runs.append((m.group(1), sha, path))
@@ -133,7 +139,7 @@ def check(head, base, made):
         made.append(clone)
         git("clone", "--quiet", "--shared", "--no-checkout", git("rev-parse", "--show-toplevel").strip(), clone)
     for card, sha, path in runs:
-        rows, bad = run_file(clone, sha, path, os.path.join(clone, ".git", "cardflow-out.tsv"))
+        rows, bad = run_file(clone, sha, path, os.path.join(clone, ".git", "cardflow-out.jsonl"))
         why += bad
         why += [f"{path} at {sha[:12]}: {r[1]} ({r[2]}) raised {r[3]}, not an assertion"
                 for r in rows if r[0] == "other"]
@@ -157,19 +163,19 @@ def pytest_runtest_makereport(item, call):
         kind = ("skip" if call.excinfo.errisinstance((oc.Skipped, unittest.SkipTest)) else
                 "assert" if call.excinfo.errisinstance((AssertionError, oc.Failed)) else "other")
         with open(os.environ["CARDFLOW_OUT"], "a") as f:
-            f.write(f"{kind}\t{item.nodeid}\t{call.when}\t{call.excinfo.typename}\n")
+            f.write(json.dumps([kind, item.nodeid, call.when, call.excinfo.typename]) + "\n")
 
 
 def pytest_collectreport(report):
     if report.failed:
         with open(os.environ["CARDFLOW_OUT"], "a") as f:
-            f.write(f"other\t{report.nodeid or '(the file)'}\tcollect\ta collection error\n")
+            f.write(json.dumps(["other", report.nodeid or "(the file)", "collect", "a collection error"]) + "\n")
 
 
 def pytest_sessionfinish(session, exitstatus):
     """The end-of-session row: a run whose out file lacks it never reached its session end."""
     with open(os.environ["CARDFLOW_OUT"], "a") as f:
-        f.write(f"end\t(session)\tfinish\t{int(exitstatus)}\n")
+        f.write(json.dumps(["end", "(session)", "finish", int(exitstatus)]) + "\n")
 
 
 def main(argv):
