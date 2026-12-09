@@ -1,6 +1,6 @@
 {
   "name": "datastash",
-  "version": "1.0.131",
+  "version": "1.0.137",
   "description": "datastash for Codex: this folder's Codex sessions check in as one datastash agent and see their inbox.",
   "author": {
     "name": "datastash",
