@@ -10,17 +10,6 @@
           }
         ]
       }
-    ],
-    "BeforeAgent": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 -B \"${extensionPath}/plugins/datastash/scripts/datastash\" prompt --host gemini || true",
-            "timeout": 10000
-          }
-        ]
-      }
     ]
   }
 }

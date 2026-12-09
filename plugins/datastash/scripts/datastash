@@ -27089,8 +27089,7 @@ def run_refusing(fn, args):
 # the sign-in decision, a key, a file or the network, even with a Claude Code session's env inherited.
 HOST_HOOK_ARGS = {("check", "--host", "codex"): ("codex", "SessionStart"),
                   ("prompt", "--host", "codex"): ("codex", "UserPromptSubmit"),
-                  ("check", "--host", "gemini"): ("gemini", "SessionStart"),
-                  ("prompt", "--host", "gemini"): ("gemini", "BeforeAgent")}
+                  ("check", "--host", "gemini"): ("gemini", "SessionStart")}
 HOST_LABEL = {"codex": "Codex", "gemini": "Gemini CLI"}
 # Word for word from the server: src/mcp/tool-text.ts, APP_ONE_CALL_INSTRUCTION (XLI-535), as in cursor/datastash-hook.
 HOST_INSTRUCTION = (
