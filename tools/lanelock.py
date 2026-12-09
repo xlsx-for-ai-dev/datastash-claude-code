@@ -128,7 +128,11 @@ class Map:
             for n in {x.id for x in ast.walk(r[4]) if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Load)} - set(r[2]):
                 if n in defined and self.rows[defined[n]][3] != r[3]:
                     ins[self.rows[defined[n]][3]].add(r[3])
-        self.area = {n: self.rows[i][3] for n, i in defined.items()}
+        self.area = collections.defaultdict(set)  # a name bound in several areas maps to every one of them
+        for r in self.rows:
+            for n in r[2]:
+                self.area[n].add(r[3])
+        self.area = dict(self.area)
         self.hubs = sorted(k for k, v in ins.items() if len(v) >= HUB_MIN)
 
     def keys_at(self, line):
@@ -141,7 +145,7 @@ class Map:
 
     def areas(self, names):
         """(areas, names this map does not bind)."""
-        return {self.area[n] for n in names if n in self.area}, sorted(n for n in names if n not in self.area)
+        return set().union(*(self.area[n] for n in names if n in self.area)), sorted(n for n in names if n not in self.area)
 
 
 def diff_keys(root, m, head):
@@ -228,7 +232,9 @@ def fmt(ks):
 
 
 def claim(a, root, state, main, out):
-    if a.head:
+    if a.head is not None:
+        if not a.head:
+            raise Stop(4, "lanelock: cannot check: --head is empty")
         head = git(root, "rev-parse", "--verify", f"{a.head}^{{commit}}").strip()
         m = Map(root, git(root, "merge-base", head, main).strip())
         names, paths = diff_keys(root, m, head)
