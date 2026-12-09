@@ -232,6 +232,23 @@ class Select(Fixture):
         self.assertIn("pick\ttest/test_t20.py", got)
         self.assertIn("pick\ttest/test_t48.py", got)
 
+    def test_s6_a_part_listed_but_missing_at_the_base_picks_every_file(self):
+        # XLI-865 S6 (XPM ruling 12-09 round 2): the base's program cannot be read (MANIFEST lists p_a, the file is
+        # gone), so p_a.py is no program file and falls to the "path" rule: every file is picked (fail closed).
+        self.git("checkout", "-q", "--detach", self.split)
+        self.git("rm", "-q", PARTS + "p_a.py")
+        bad = self.commit("bad")
+        self.write(PARTS + "p_a.py", self.files[PARTS + "p_a.py"])
+        self.assertEqual(self.record(bad), ["mode\tall", "why\tpath %sp_a.py" % PARTS, "pick\ttest/test_t20.py",
+                                            "pick\ttest/test_t30.py", "pick\ttest/test_t48.py"])
+
+    def test_s7_a_part_file_not_in_the_manifest_picks_every_file(self):
+        # XLI-865 S7 (XPM ruling 12-09 round 2): a parts/ file listed on neither side is no program file: "path" rule.
+        self.write(PARTS + "p_x.py", "def zz():\n    return 1\n")
+        self.assertEqual(self.record(self.split), ["mode\tall", "why\tpath %sp_x.py" % PARTS,
+                                                   "pick\ttest/test_t20.py", "pick\ttest/test_t30.py",
+                                                   "pick\ttest/test_t48.py"])
+
     def test_s3_build_maps_part_and_main_rows_to_program_lines(self):
         traces = os.path.join(self.tmp, "traces", "sets")
         os.makedirs(traces)
