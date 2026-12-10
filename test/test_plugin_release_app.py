@@ -197,6 +197,16 @@ class AppDay(unittest.TestCase):
             self.assertNotIn(bad, argv)
         self.assertEqual([a for a in argv[3:] if a.endswith((".zip", ".gz", ".tar"))], [argv[3]], "exactly one asset")
 
+    def test_every_gh_call_names_the_repo(self):
+        self.publish(apps=self.c1)
+        rc, out = self.app()
+        self.assertEqual(rc, 0, out)
+        calls = self.calls()
+        self.assertEqual(len(calls), 2, calls)
+        for argv in calls:
+            i = argv.index("--repo") if "--repo" in argv else -1
+            self.assertTrue(i >= 0 and argv[i + 1:i + 2] == ["xlsx-for-ai-dev/datastash-claude-code"], argv)
+
     # refusals: nothing done
     def test_refuses_when_the_tag_commit_is_not_on_main(self):
         git(self.repo, "checkout", "-q", "-b", "side")
