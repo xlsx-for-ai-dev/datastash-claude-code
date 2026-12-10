@@ -42,6 +42,7 @@ GATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "release-gate")
 CARDFLOW = os.path.join(os.path.dirname(GATE), "cardflow.py")
 PLUGIN_JSON = "plugins/datastash/.claude-plugin/plugin.json"
 CATALOG = ".claude-plugin/marketplace.json"
+APP_REPO = "xlsx-for-ai-dev/datastash-claude-code"
 APP_ZIP = ["gemini-extension.json", "hooks/hooks.json", "plugins/datastash/gemini/GEMINI.md",
            "plugins/datastash/scripts/", PLUGIN_JSON]
 USAGE = {"start": 1, "land": 2, "tag": 0, "pin": 1, "app": 1, "main": 0}
@@ -145,7 +146,7 @@ def main(argv):
             old = lines[0].split("\t")[0]
             if not holds(t, old):
                 raise Stop(f"{remote}'s apps ({old[:12]}) is not an ancestor of {tag} ({t[:12]}); nothing done")
-            if subprocess.run(["gh", "release", "view", tag], capture_output=True).returncode == 0:
+            if subprocess.run(["gh", "release", "view", tag, "--repo", APP_REPO], capture_output=True).returncode == 0:
                 raise Stop(f"the release {tag} already exists; nothing done")
             run("git", "push", "--quiet", remote, f"{t}:refs/heads/apps")
             with tempfile.TemporaryDirectory() as tmp:
@@ -153,7 +154,7 @@ def main(argv):
                 run("git", "archive", "--format=zip", "-o", zip_path, t, "--", *APP_ZIP)
                 with open(zip_path, "rb") as f:
                     digest = hashlib.sha256(f.read()).hexdigest()
-                run("gh", "release", "create", tag, zip_path, "--verify-tag", "--latest", "--title", tag,
+                run("gh", "release", "create", tag, zip_path, "--repo", APP_REPO, "--verify-tag", "--latest", "--title", tag,
                     "--notes", "Gemini CLI extension zip")
             when = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M")
             print(f"apps: {old} -> {t} ({tag}), zip sha256 {digest}, {when}Z")
