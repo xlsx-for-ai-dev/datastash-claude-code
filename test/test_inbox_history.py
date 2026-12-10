@@ -185,7 +185,9 @@ START_ONLY_HOSTS = {
     "gemini": {"hooks": gemini_t.HOOKS_FILE, "doc": gemini_t.CONTEXT, "stdin": gemini_t.hook_input,
                "home": gemini_t.gemini_home},
 }
-# Runs main() of the script with spies on subprocess.Popen and os.fork: any process the door starts is recorded.
+# Runs main() of the script with spies on subprocess.Popen and, in the os module the door calls them through, os.fork,
+# os.system, os.posix_spawn, os.posix_spawnp and every os.spawn* name (only the names this platform has): any process
+# the door starts is recorded (widened in T3, XPM pick on the combined review's LOW).
 NO_PROCESS_SPY = r'''
 import importlib.machinery, importlib.util, json, os, subprocess, sys
 script, record = sys.argv[1], sys.argv[2]
@@ -193,21 +195,29 @@ loader = importlib.machinery.SourceFileLoader("ds_start_only_spy", script)
 spec = importlib.util.spec_from_loader("ds_start_only_spy", loader)
 ds = importlib.util.module_from_spec(spec)
 loader.exec_module(ds)
-seen = {"popen": [], "fork": 0}
-real_popen, real_fork = subprocess.Popen, os.fork
+seen = {"popen": [], "os": []}
+real_popen = subprocess.Popen
 class Popen(real_popen):
     def __init__(self, *a, **k):
         seen["popen"].append(repr(a[:1])[:200])
         super().__init__(*a, **k)
-def fork():
-    seen["fork"] += 1
-    return real_fork()
-subprocess.Popen, os.fork = Popen, fork
+def watch(name, real):
+    def spy(*a, **k):
+        seen["os"].append(name)
+        return real(*a, **k)
+    return spy
+names = ["fork", "system", "posix_spawn", "posix_spawnp"] + sorted(n for n in dir(os) if n.startswith("spawn"))
+real_os = {n: getattr(os, n) for n in names if hasattr(os, n)}
+subprocess.Popen = Popen
+for n, real in real_os.items():
+    setattr(os, n, watch(n, real))
 sys.argv = [script] + sys.argv[3:]
 try:
     rc = ds.main()
 finally:
-    subprocess.Popen, os.fork = real_popen, real_fork
+    subprocess.Popen = real_popen
+    for n, real in real_os.items():
+        setattr(os, n, real)
     with open(record, "w") as f:
         json.dump(seen, f)
 sys.exit(rc)
@@ -240,7 +250,7 @@ class StartOnlyHosts(unittest.TestCase):
                 self.assertEqual(out["hookEventName"], "SessionStart")
                 self.assertEqual([w for w in ("listener", "watch", "monitor") if w in out["additionalContext"].lower()],
                                  [])
-                self.assertEqual(codex_t.load(record), {"popen": [], "fork": 0})
+                self.assertEqual(codex_t.load(record), {"popen": [], "os": []})
                 self.assertEqual(codex_t.tree(h.home), h.before)
                 # the host's doc says it: mail is seen at the next check-in, nothing wakes the session
                 self.assertIn("\n" + codex_t.NOT_WOKEN + "\n", codex_t.read(files["doc"]))

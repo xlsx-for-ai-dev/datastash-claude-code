@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from plugin_source import plugin_source  # noqa: E402
 from test_codex_plugin import (FIRST_REPLY, INSTRUCTION, NO_POLL_WORDS, NOT_WOKEN, SHARED_BULLETS, WORDS, Home,  # noqa: E402
-                               load, need, parsed, read, tree)
+                               docs_under, line_after, load, need, parsed, read, tree)
 
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
 PLUGIN = os.path.join(ROOT, "plugins", "datastash")
@@ -312,10 +312,23 @@ class Context(unittest.TestCase):
         self.assertIn("\n" + NOT_WOKEN + "\n", gem)  # a whole line
         self.assertEqual(gem.count(NOT_WOKEN), 1)  # once (str.count does not overlap: two adjacent lines count as one)
 
+    def test_the_not_woken_line_sits_directly_before_not_in_gemini_cli_yet(self):
+        """XLI-854 T3 (Q4): NOT_WOKEN's line is the line directly before the "Not in Gemini CLI yet" line"""
+        nxt = line_after(read(CONTEXT), NOT_WOKEN)
+        self.assertEqual(nxt[:len("- Not in Gemini CLI yet:")], "- Not in Gemini CLI yet:")
+
     def test_gemini_docs_name_no_poll_or_watch_step_and_the_manifest_no_readme(self):
-        """XLI-854 D2: GEMINI.md names no watch, Monitor-loop or poll step; the manifest names no README"""
-        text = read(CONTEXT).lower()
-        self.assertEqual([w for w in NO_POLL_WORDS if w in text], [])
+        """XLI-854 D2, widened in T3: no *.md anywhere under plugins/datastash/gemini/, nor the manifest's
+        contextFileName, names a watch, Monitor-loop or poll step; the manifest names no README"""
+        found = docs_under(os.path.join(PLUGIN, "gemini"))
+        self.assertIn(CONTEXT, found)  # the glob found the known doc: no empty pass
+        named = load(MANIFEST).get("contextFileName")
+        self.assertIsInstance(named, str)
+        docs = sorted(set(found) | {os.path.join(ROOT, named)})
+        for path in docs:
+            with self.subTest(os.path.relpath(path, ROOT)):
+                text = read(path).lower()
+                self.assertEqual([w for w in NO_POLL_WORDS if w in text], [])
         self.assertNotIn("readme", read(MANIFEST).lower())
 
 
