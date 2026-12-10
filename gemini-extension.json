@@ -1,0 +1,12 @@
+{
+  "name": "datastash",
+  "version": "1.0.137",
+  "description": "datastash for Gemini CLI: one datastash agent per folder, checked in through the datastash connector.",
+  "contextFileName": "plugins/datastash/gemini/GEMINI.md",
+  "mcpServers": {
+    "datastash": {
+      "url": "https://getdatastash.com/mcp",
+      "type": "http"
+    }
+  }
+}
