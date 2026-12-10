@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""XLI-905 slice 1 (trial tests): the datastash plugin for Antigravity CLI (agy). The REPO ROOT is the plugin: agy reads
+.antigravity-plugin/plugin.json (name, version, description only), the plugin's own mcp_config.json (the datastash remote
+server, no credential of any kind: the person signs in with /mcp then Authenticate) and the always-on rule file
+rules/AGENTS.md (no frontmatter). Slice 1 has NO hook: the repo root has no hooks.json, and the Gemini hooks file
+hooks/hooks.json is untouched (its pin lives in test_gemini_extension.py). AGENTS.md's shared section must equal GEMINI.md's
+shared section line for line (the XLI-853 drift pattern). Files the card adds are existence-asserted (step 4), so each
+case is red at the base by an assertion, never an import or collection error.
+Run: python3 -B -m pytest -q -p no:cacheprovider test/test_antigravity_plugin.py"""
+import hashlib
+import json
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from test_codex_plugin import NO_POLL_WORDS, NOT_WOKEN, line_after, load, need, read  # noqa: E402
+from test_gemini_extension import HOOKS_FILE, HOOKS_SHA256  # noqa: E402
+
+ROOT = os.path.abspath(os.path.join(HERE, ".."))
+PLUGIN = os.path.join(ROOT, "plugins", "datastash")
+MANIFEST = os.path.join(ROOT, ".antigravity-plugin", "plugin.json")
+MCP_CONFIG = os.path.join(ROOT, "mcp_config.json")
+RULES = os.path.join(ROOT, "rules", "AGENTS.md")
+GEMINI_MD = os.path.join(PLUGIN, "gemini", "GEMINI.md")
+CLAUDE_MANIFEST = os.path.join(PLUGIN, ".claude-plugin", "plugin.json")
+
+MANIFEST_KEYS = {"name", "version", "description"}
+SHARED_START = "## Shared rules"
+HOST_START = "## Antigravity CLI only"
+GEMINI_HOST_START = "## Gemini CLI only"
+# Words no part of the connector entry may carry: it holds the server url and nothing else.
+CREDENTIAL_WORDS = ("header", "token", "authorization", "bearer", "apikey", "api_key", "env", "clientid", "client_id",
+                    "secret", "password", "oauth")
+
+
+def section(text, start, end):
+    """the lines from the line starting with `start` up to (not including) the line starting with `end`; a missing or
+    repeated heading fails as an assertion"""
+    lines = text.splitlines()
+    first = [i for i, x in enumerate(lines) if x.startswith(start)]
+    last = [i for i, x in enumerate(lines) if x.startswith(end)]
+    if len(first) != 1 or len(last) != 1 or last[0] <= first[0]:
+        raise AssertionError("headings %r / %r not found once each, in order" % (start, end))
+    return lines[first[0]:last[0]]
+
+
+class Manifest(unittest.TestCase):
+    """.antigravity-plugin/plugin.json: the keys agy needs and nothing else"""
+
+    def test_exact_keys_and_version_equal_to_the_claude_plugins(self):
+        man = load(MANIFEST)
+        self.assertEqual(set(man), MANIFEST_KEYS)
+        self.assertEqual(man["name"], "datastash")
+        self.assertEqual(man["version"], load(CLAUDE_MANIFEST)["version"])
+        self.assertIsInstance(man["description"], str)
+        self.assertTrue(man["description"].strip())
+
+    def test_no_second_manifest_at_the_root(self):
+        need(MANIFEST)  # the precedence rule makes .antigravity-plugin/ the one manifest; a root plugin.json is not added
+        self.assertFalse(os.path.exists(os.path.join(ROOT, "plugin.json")))
+
+
+class McpConfig(unittest.TestCase):
+    """mcp_config.json at the repo root: the one datastash server, no credential"""
+
+    def test_exactly_one_datastash_server_with_the_prod_url(self):
+        cfg = load(MCP_CONFIG)
+        claude = load(os.path.join(PLUGIN, ".mcp.json"))["mcpServers"]["datastash"]
+        self.assertEqual(claude["url"], "https://getdatastash.com/mcp")
+        self.assertEqual(set(cfg), {"mcpServers"})
+        self.assertEqual(cfg["mcpServers"], {"datastash": {"serverUrl": claude["url"]}})
+
+    def test_no_credential_like_word_anywhere(self):
+        raw = read(MCP_CONFIG).lower()
+        for word in CREDENTIAL_WORDS:
+            self.assertNotIn(word, raw)
+
+
+class Rules(unittest.TestCase):
+    """rules/AGENTS.md: always-on, no frontmatter, the shared lines word for word, the Antigravity CLI lines"""
+
+    def test_exists_without_frontmatter_and_names_the_host(self):
+        text = read(RULES)
+        self.assertFalse(text.lstrip().startswith("---"))
+        self.assertIn("Antigravity CLI", text)
+        self.assertIn('"agy-"', text)
+
+    def test_shared_section_equals_gemini_mds_shared_section(self):
+        mine = section(read(RULES), SHARED_START, HOST_START)
+        theirs = section(read(GEMINI_MD), SHARED_START, GEMINI_HOST_START)
+        self.assertEqual(mine, theirs)
+
+    def test_host_section_signs_in_through_mcp_authenticate_and_names_no_other_host(self):
+        text = read(RULES)
+        host = text.split(HOST_START, 1)[1]
+        self.assertIn("/mcp", host)
+        self.assertIn("Authenticate", host)
+        self.assertNotIn("/mcp auth", text)
+        for word in ("gemini", "codex"):
+            self.assertNotIn(word, text.lower())
+        for word in ("/datastash:install", "datastash main --on", "headersHelper", "Part 2", "ToolSearch", "datastash fetch",
+                     "ledger_agent_key", "ledger_agent_register", "API_KEY"):
+            self.assertNotIn(word, text)
+
+    def test_no_session_start_note_since_slice_1_has_no_hook(self):
+        host = read(RULES).split(HOST_START, 1)[1]
+        self.assertNotIn("A note at session start", host)
+
+    def test_the_not_woken_line_is_there_once_directly_before_not_in_antigravity_cli_yet(self):
+        text = read(RULES)
+        self.assertIn("\n" + NOT_WOKEN + "\n", text)
+        self.assertEqual(text.count(NOT_WOKEN), 1)
+        nxt = line_after(text, NOT_WOKEN)
+        self.assertEqual(nxt[:len("- Not in Antigravity CLI yet:")], "- Not in Antigravity CLI yet:")
+
+    def test_no_poll_or_watch_step_and_no_readme(self):
+        text = read(RULES).lower()
+        self.assertEqual([w for w in NO_POLL_WORDS if w in text], [])
+
+    def test_typed_dds_line_is_there(self):
+        self.assertIn("- Typed dds commands work here:", read(RULES))
+
+
+class NoHookInSliceOne(unittest.TestCase):
+    """slice 1 adds no hook: no root hooks.json, and the Gemini hooks file is the pinned one"""
+
+    def test_repo_root_has_no_hooks_json_and_rules_exist(self):
+        need(RULES)  # an existence anchor, so this case is red at the base too
+        self.assertFalse(os.path.exists(os.path.join(ROOT, "hooks.json")))
+
+    def test_gemini_hooks_file_is_unchanged(self):
+        need(MANIFEST)
+        with open(HOOKS_FILE, "rb") as f:
+            self.assertEqual(hashlib.sha256(f.read()).hexdigest(), HOOKS_SHA256)
+
+
+if __name__ == "__main__":
+    unittest.main()
