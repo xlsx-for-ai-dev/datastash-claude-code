@@ -308,7 +308,9 @@ class Context(unittest.TestCase):
 
     def test_the_not_woken_line_is_in_gemini_md_exactly_once(self):
         """XLI-854 D1: the shared NOT_WOKEN line, word for word, exactly once in GEMINI.md"""
-        self.assertEqual(read(CONTEXT).count("\n" + NOT_WOKEN + "\n"), 1)
+        gem = read(CONTEXT)
+        self.assertIn("\n" + NOT_WOKEN + "\n", gem)  # a whole line
+        self.assertEqual(gem.count(NOT_WOKEN), 1)  # once (str.count does not overlap: two adjacent lines count as one)
 
     def test_gemini_docs_name_no_poll_or_watch_step_and_the_manifest_no_readme(self):
         """XLI-854 D2: GEMINI.md names no watch, Monitor-loop or poll step; the manifest names no README"""

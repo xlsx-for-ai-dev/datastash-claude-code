@@ -450,7 +450,8 @@ class Skill(unittest.TestCase):
     def test_the_not_woken_line_is_in_the_skill_exactly_once(self):
         """XLI-854 D1: the shared NOT_WOKEN line, word for word, exactly once in the Codex skill"""
         codex = read(os.path.join(CODEX, "skills", "datastash", "SKILL.md"))
-        self.assertEqual(codex.count("\n" + NOT_WOKEN + "\n"), 1)
+        self.assertIn("\n" + NOT_WOKEN + "\n", codex)  # a whole line
+        self.assertEqual(codex.count(NOT_WOKEN), 1)  # once (str.count does not overlap: two adjacent lines count as one)
 
     def test_codex_docs_name_no_poll_or_watch_step_and_the_manifest_no_readme(self):
         """XLI-854 D2: neither Codex doc names a watch, Monitor-loop or poll step; the manifest names no README"""
