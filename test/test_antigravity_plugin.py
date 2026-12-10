@@ -53,7 +53,10 @@ class Manifest(unittest.TestCase):
         man = load(MANIFEST)
         self.assertEqual(set(man), MANIFEST_KEYS)
         self.assertEqual(man["name"], "datastash")
-        self.assertEqual(man["version"], load(CLAUDE_MANIFEST)["version"])
+        from test_app_version import app_version  # XLI-895: never ahead of the Claude version, not equal
+        av, claude = app_version(), load(CLAUDE_MANIFEST)["version"]
+        self.assertTrue(av.plain(man["version"]), man["version"])
+        self.assertTrue(av.never_ahead(man["version"], claude), (man["version"], claude))
         self.assertIsInstance(man["description"], str)
         self.assertTrue(man["description"].strip())
 
