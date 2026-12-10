@@ -18,8 +18,8 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from plugin_source import plugin_source  # noqa: E402
-from test_codex_plugin import (FIRST_REPLY, INSTRUCTION, SHARED_BULLETS, WORDS, Home, load, need, parsed, read,  # noqa: E402
-                               tree)
+from test_codex_plugin import (FIRST_REPLY, INSTRUCTION, NO_POLL_WORDS, NOT_WOKEN, SHARED_BULLETS, WORDS, Home,  # noqa: E402
+                               load, need, parsed, read, tree)
 
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
 PLUGIN = os.path.join(ROOT, "plugins", "datastash")
@@ -305,6 +305,16 @@ class Context(unittest.TestCase):
         for word in ("/datastash:install", "datastash main --on", "headersHelper", "Part 2", "ToolSearch",
                      "datastash fetch", "ledger_agent_key", "ledger_agent_register", "GEMINI_API_KEY", "codex"):
             self.assertNotIn(word, gem)
+
+    def test_the_not_woken_line_is_in_gemini_md_exactly_once(self):
+        """XLI-854 D1: the shared NOT_WOKEN line, word for word, exactly once in GEMINI.md"""
+        self.assertEqual(read(CONTEXT).count("\n" + NOT_WOKEN + "\n"), 1)
+
+    def test_gemini_docs_name_no_poll_or_watch_step_and_the_manifest_no_readme(self):
+        """XLI-854 D2: GEMINI.md names no watch, Monitor-loop or poll step; the manifest names no README"""
+        text = read(CONTEXT).lower()
+        self.assertEqual([w for w in NO_POLL_WORDS if w in text], [])
+        self.assertNotIn("readme", read(MANIFEST).lower())
 
 
 if __name__ == "__main__":
