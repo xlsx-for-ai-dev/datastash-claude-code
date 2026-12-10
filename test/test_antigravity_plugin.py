@@ -49,7 +49,7 @@ def section(text, start, end):
 class Manifest(unittest.TestCase):
     """.antigravity-plugin/plugin.json: the keys agy needs and nothing else"""
 
-    def test_exact_keys_and_version_equal_to_the_claude_plugins(self):
+    def test_exact_keys_and_version_never_ahead_of_the_claude_plugins(self):
         man = load(MANIFEST)
         self.assertEqual(set(man), MANIFEST_KEYS)
         self.assertEqual(man["name"], "datastash")
@@ -106,6 +106,23 @@ class Rules(unittest.TestCase):
         for word in ("/datastash:install", "datastash main --on", "headersHelper", "Part 2", "ToolSearch", "datastash fetch",
                      "ledger_agent_key", "ledger_agent_register", "API_KEY"):
             self.assertNotIn(word, text)
+
+    def test_host_section_carries_the_checkin_line_and_the_agy_name_rule(self):
+        """XLI-905 T3 (review F1): with no hook, these lines alone carry the check-in behaviour. They are derived from
+        GEMINI.md's host section, so a drift in either file fails here."""
+        mine = read(RULES).split(HOST_START, 1)[1].splitlines()
+        theirs = read(GEMINI_MD).split(GEMINI_HOST_START, 1)[1].splitlines()
+        checkin = [x for x in theirs if x.startswith("- Before every reply, make one `checkin` call")]
+        self.assertEqual(len(checkin), 1)
+        self.assertNotIn("emini", checkin[0])  # the line names no host; if it ever does, this case needs the host word swapped
+        self.assertIn(checkin[0], mine)  # (i) the checkin line, and in it the first-reply unread-count sentence
+        self.assertIn("tell the person in one line how many unread inbox messages the check-in names.", checkin[0])
+        name = [x for x in theirs if x.startswith("- You are this folder's datastash agent.")]
+        self.assertEqual(len(name), 1)
+        want = name[0].split(" A note at session start")[0].replace("gemini", "agy")
+        self.assertIn(want, mine)  # (iii) the "agy-" name and folder rule, as GEMINI.md's with gemini -> agy
+        self.assertIn('(just "agy" when nothing is left)', want)  # (ii) the fallback name
+        self.assertIn('(just "agy" when nothing is left)', "\n".join(mine))
 
     def test_no_session_start_note_since_slice_1_has_no_hook(self):
         host = read(RULES).split(HOST_START, 1)[1]
