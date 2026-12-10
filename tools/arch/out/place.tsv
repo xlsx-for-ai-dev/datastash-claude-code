@@ -1,12 +1,13 @@
 name	component	why	area	line	end	kind	sites	refs_in	users
-CODEX_HOOK_ARGS	H	area	103	36613	36613	assign	1	0	
-CODEX_INSTRUCTION	H	area	103	36615	36619	assign	1	0	
-CODEX_AGENT_LINE	H	area	103	36620	36620	assign	1	0	
-CODEX_FIRST_REPLY_LINE	H	area	103	36621	36622	assign	1	0	
-CODEX_WORDS_LINE	H	area	103	36623	36623	assign	1	0	
-CODEX_NOT_NAME	H	area	103	36624	36624	assign	1	0	
-codex_agent_name	H	area	103	36627	36631	def	1	0	
-codex_hook	H	area	103	36634	36647	def	1	0	
+HOST_HOOK_ARGS	H	area	103	36613	36614	assign	1	0	
+HOST_LABEL	H	area	103	36615	36615	assign	1	0	
+HOST_INSTRUCTION	H	area	103	36617	36621	assign	1	0	
+HOST_AGENT_LINE	H	area	103	36622	36622	assign	1	0	
+HOST_FIRST_REPLY_LINE	H	area	103	36623	36624	assign	1	0	
+HOST_WORDS_LINE	H	area	103	36625	36625	assign	1	0	
+HOST_NOT_NAME	H	area	103	36626	36626	assign	1	0	
+app_agent_name	H	area	103	36629	36633	def	1	0	
+app_hook	H	area	103	36636	36649	def	1	0	
 _part	C	unused	0	190	214	def	1	0	
 base64	K	import	0	187	187	import	1	0	C:2,E:2,S:1
 difflib	K	import	0	188	188	import	1	0	I:3,H:2

@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"${extensionPath}/plugins/datastash/scripts/datastash\" check --host gemini || true",
+            "timeout": 10000
+          }
+        ]
+      }
+    ]
+  }
+}
