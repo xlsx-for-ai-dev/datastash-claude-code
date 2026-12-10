@@ -72,11 +72,12 @@ def _agent_block(group, n, now, screen, item_cap, numbers):
     """One agent's lines into screen (at most item_cap asks and detail lines, within the budget). Returns (n, hidden
     count) or None when not even its first line fits."""
     name = group[0]["agent"]
+    tag = f" ({group[0]['host']})" if group[0].get("host") else ""  # XLI-855: the server's host word, from group[0]
     idle = not any(_active(r) for r in group)
     if idle:
         r = group[0]
         more = f" (and {len(group) - 1} more project{'s' if len(group) > 2 else ''})" if len(group) > 1 else ""
-        line = f"{n + 1}. {_b(name)} — {_doing(r, now, one=True)}{more} · {_ago(r.get('updated_at'), now)}"
+        line = f"{n + 1}. {_b(name)}{tag} — {_doing(r, now, one=True)}{more} · {_ago(r.get('updated_at'), now)}"
         if not screen.fits([line]):
             return None
         n += 1
@@ -86,11 +87,11 @@ def _agent_block(group, n, now, screen, item_cap, numbers):
     head = []
     if len(group) > 1:
         projects = ", ".join(_shown_project(r) or NO_PROJECT_WORDS for r in group)  # 1.0.38: never "?"
-        head = [f"{_b(name)} — on {len(group)} projects: {_clean(projects, 200)}"]
+        head = [f"{_b(name)}{tag} — on {len(group)} projects: {_clean(projects, 200)}"]
     items_left, hidden = item_cap, 0
     first = True
     for r in group:
-        label = _b(name) + (f" · {_shown_project(r)}" if len(group) > 1 and _shown_project(r) else "")
+        label = _b(name) + tag + (f" · {_shown_project(r)}" if len(group) > 1 and _shown_project(r) else "")
         para = [f"{n + 1}. {label} — {_doing(r, now)}", f"   {context_line(r, now)}"]
         if not screen.fits(head + para):
             if first:
