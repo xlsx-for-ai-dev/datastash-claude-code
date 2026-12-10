@@ -83,7 +83,7 @@ class InboxTeachesTheReadFields(unittest.TestCase):
         self.assertNotRegex(low, r"(always|every|each)[^.]*`after=0`")
         # nowhere else in the section may an empty read be told to go and read the history by itself
         for ln in text.split("\n"):
-            if "`after=0`" in ln and ln is not line and "`hidden_hint`" not in ln:
+            if "`after=0`" in ln and ln != line and "`hidden_hint`" not in ln:
                 self.fail("after=0 appears outside the hidden_hint line and the nothing-came rule: " + ln)
 
     def test_the_first_page_is_unread_only_and_later_pages_show_read_and_handled_marked_by_status(self):
