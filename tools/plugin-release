@@ -11,10 +11,13 @@ Run it in the release worktree. Each step runs tools/release-gate first and move
                                    already exists here (a re-run after a failed push): release-gate tag --again
                                    (vV must tag HEAD), then the same push; never a second tag
   plugin-release pin V             step 13: release-gate pin vV, commit .claude-plugin/marketplace.json only
-                                   ("Pin the marketplace to vV"), then git push REMOTE HEAD:refs/heads/release-V, so
-                                   the backstop records the pin commit before step 15; when HEAD already is that pin
-                                   commit (a re-run after a failed push): the gate, then the same push; never a second
-                                   pin commit
+                                   ("Pin the marketplace to vV"), then a plain push of HEAD to the release branch vV
+                                   was cut on (XLI-887), so the backstop records the pin commit before step 15: of
+                                   REMOTE's branches release-V and release-V-rN (N >= 2), read with ls-remote, the one
+                                   that holds the vV commit and whose tip is an ancestor of HEAD; release-V when REMOTE
+                                   has no branch of V; refused before any push, naming them, when branches of V exist
+                                   but none or more than one match; when HEAD already is that pin commit (a re-run
+                                   after a failed push): the gate, then the same push; never a second pin commit
   plugin-release main              step 15: release-gate main, then git push REMOTE HEAD:refs/heads/main (a plain push:
                                    git refuses anything but a fast-forward; never force); safe to re-run
 Options, passed on to release-gate: --records DIR (repeatable), --backstop DIR, --remote NAME (default deploy).
@@ -95,8 +98,24 @@ def main(argv):
                 run("git", "commit", "--quiet", "-m", subject, "--", CATALOG)
             elif run("git", "log", "-1", "--format=%s") != subject:
                 raise Stop(f"the catalog already pins v{rest[0]} but HEAD is not its pin commit ('{subject}')")
-            run("git", "push", "--quiet", remote, "HEAD:refs/heads/release-" + rest[0])
-            done = (f": pin commit {run('git', 'rev-parse', 'HEAD')[:12]} pushed to {remote} release-{rest[0]}; "
+            # the remote's own branches of V only (release-V, release-V-rN with N >= 2), read with ls-remote
+            family = re.compile(rf"refs/heads/(release-{re.escape(rest[0])}(?:-r(?:[2-9]|[1-9]\d+))?)")
+            tips = {m[1]: sha for sha, ref in (line.split("\t") for line in
+                                                run("git", "ls-remote", "--heads", remote).splitlines())
+                    if (m := family.fullmatch(ref))}
+            tagged = run("git", "rev-parse", f"v{rest[0]}^{{commit}}")
+
+            def holds(new, old):  # old is an ancestor of new (a tip we lack the objects of is never one of HEAD's)
+                r = subprocess.run(["git", "merge-base", "--is-ancestor", old, new], capture_output=True)
+                return r.returncode == 0
+
+            match = sorted(b for b, t in tips.items() if holds(t, tagged) and holds("HEAD", t))
+            if tips and len(match) != 1:
+                raise Stop(f"{len(match)} of {remote}'s branches of {rest[0]} hold v{rest[0]} and fast-forward to "
+                           f"HEAD (one must); considered: {', '.join(sorted(tips))}; nothing pushed")
+            branch = match[0] if tips else "release-" + rest[0]
+            run("git", "push", "--quiet", remote, "HEAD:refs/heads/" + branch)
+            done = (f": pin commit {run('git', 'rev-parse', 'HEAD')[:12]} pushed to {remote} {branch}; "
                     "get it reviewed, then run plugin-release main")
         else:
             gate(opts, "main")
