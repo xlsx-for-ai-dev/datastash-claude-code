@@ -210,12 +210,14 @@ class AppDay(unittest.TestCase):
     # refusals: nothing done
     def test_refuses_when_the_tag_commit_is_not_on_main(self):
         git(self.repo, "checkout", "-q", "-b", "side")
-        self.c1 = self.commit("side only", "side")
+        older = self.commit("side older", "side1")
+        self.c1 = self.commit("side only", "side")  # T, off main
         git(self.repo, "checkout", "-q", "main")
         self.publish(apps=None)
         git(self.repo, "push", "-q", "deploy", "side")
-        git(self.repo, "push", "-q", "deploy", f"{self.c1}:refs/heads/apps")  # apps is an ancestor of T, T off main
+        git(self.repo, "push", "-q", "deploy", f"{older}:refs/heads/apps")  # apps BEHIND T (an ancestor), T off main
         before = self.apps_ref()
+        self.assertNotEqual(before, self.c1)
         rc, out = self.app()
         self.refused(rc, out, before)
 
@@ -241,11 +243,16 @@ class AppDay(unittest.TestCase):
         self.assertRegex(out, r"apps")
 
     def test_refuses_when_the_release_already_exists(self):
-        self.publish(apps=self.c1)
+        old = self.c1
+        self.c1 = self.commit("second", "two")  # the tagged release commit T
+        self.publish(apps=old)  # apps BEHIND T: only the release check stops the move
         self.ahead()
+        git(self.repo, "push", "-q", "deploy", "main")
         open(os.path.join(self.ghdir, "exists"), "w").close()
         rc, out = self.app()
-        self.refused(rc, out, self.c1)
+        self.refused(rc, out, old)
+        self.assertNotEqual(self.apps_ref(), self.c1, out)
+        self.assertEqual([c[:2] for c in self.calls()], [["release", "view"]], out)
 
     def test_refuses_when_the_tag_is_missing(self):
         self.publish(apps=self.c1, tag=False)
