@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "datastash": {
+      "serverUrl": "https://getdatastash.com/mcp"
+    }
+  }
+}
