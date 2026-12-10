@@ -101,7 +101,7 @@ class AppDay(unittest.TestCase):
 
     def ahead(self):
         """main moves on after the tag (the pin commit): T is no longer main's tip."""
-        return self.commit("Pin the marketplace to v" + V, "two", [".claude-plugin/marketplace.json"])
+        return self.commit("Pin the marketplace to v" + V, "pin", [".claude-plugin/marketplace.json"])
 
     # the tool, with the fake gh first on PATH
     def app(self, v=V):
