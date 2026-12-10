@@ -118,7 +118,10 @@ class Manifest(unittest.TestCase):
         man = load(MANIFEST)
         self.assertEqual(set(man), MANIFEST_KEYS)
         self.assertEqual(man["name"], "datastash")
-        self.assertEqual(man["version"], load(os.path.join(PLUGIN, ".claude-plugin", "plugin.json"))["version"])
+        from test_app_version import app_version  # XLI-895: never ahead of the Claude version, not equal
+        av, claude = app_version(), load(os.path.join(PLUGIN, ".claude-plugin", "plugin.json"))["version"]
+        self.assertTrue(av.plain(man["version"]), man["version"])
+        self.assertTrue(av.never_ahead(man["version"], claude), (man["version"], claude))
         self.assertEqual(man["contextFileName"], "plugins/datastash/gemini/GEMINI.md")
         need(os.path.join(ROOT, man["contextFileName"]))
         self.assertNotIn("hooks", man)  # no key moves the hooks file (G1); a "hooks" key would be ignored

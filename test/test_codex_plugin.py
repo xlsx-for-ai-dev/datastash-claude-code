@@ -222,7 +222,10 @@ class Manifests(unittest.TestCase):
     def test_manifest_version_keys_and_no_schema(self):
         man = load(MANIFEST)
         self.assertEqual(man["name"], "datastash")
-        self.assertEqual(man["version"], load(os.path.join(PLUGIN, ".claude-plugin", "plugin.json"))["version"])
+        from test_app_version import app_version  # XLI-895: never ahead of the Claude version, not equal
+        av, claude = app_version(), load(os.path.join(PLUGIN, ".claude-plugin", "plugin.json"))["version"]
+        self.assertTrue(av.plain(man["version"]), man["version"])
+        self.assertTrue(av.never_ahead(man["version"], claude), (man["version"], claude))
         self.assertNotIn("$schema", man)  # with it Codex loads no hooks and no connector
         self.assertEqual({k: man.get(k) for k in ("hooks", "skills", "mcpServers", "commands")},
                          {"hooks": "./codex/hooks/hooks.json", "skills": "./codex/skills/",
