@@ -10,7 +10,10 @@ test/inbox-history-suite.sh runs every listed file plus this one. This file chec
 - the runner (existence asserts, step 4: the land check freezes this file, so no stubs): it exists, is executable, and
   --list prints exactly the rows files plus this one;
 - one new pin, XLI-408/612 identity: a folder agent's kept write, with the computer's sign-in gone, is not sent, stays in
-  its place with why "this computer is not signed in now", and no key is read (one identity per agent: never a key).
+  its place with why "this computer is not signed in now", and no key is read (one identity per agent: never a key);
+- XLI-854 (I11, EPM 70106 condition 1), the seen rule for start-only hosts: a Codex or Gemini CLI session has one
+  SessionStart hook and no wake path, its door names no listener, watch or Monitor and starts no process, and its doc
+  says mail is seen at the next check-in (NOT_WOKEN).
 No network, no key; under test/harness.py.
 Run: python3 -I test/test_inbox_history.py"""
 import ast
@@ -25,13 +28,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_outbox import Base, ds, SLUG, WB  # noqa: E402  (the same harness, plugin copy and fake datastash)
 from computer_fixture import MovedOnComputer  # noqa: E402
+import test_codex_plugin as codex_t  # noqa: E402  (XLI-854: the Codex hooks file, doc, door input and NOT_WOKEN)
+import test_gemini_extension as gemini_t  # noqa: E402  (XLI-854: the Gemini hooks file, doc and door input)
 
 REPO = os.path.dirname(HERE)
 ROWS = "test/inbox_history_rows.tsv"
 RUNNER = "test/inbox-history-suite.sh"
 SELF = "test/test_inbox_history.py"
 # The held history rows with a plugin side (ops/plans/inbox-history.md; XLI-891 plan v1 SCOPE).
-HELD = ("408", "515", "624", "632", "664/668/669", "681/682", "704", "818")
+# "854": the seen rule for start-only hosts (inbox plan v3 I11; EPM 70106 condition 1 on XLI-854): a Codex or Gemini
+# CLI session is never woken and sees mail at the next check-in.
+HELD = ("408", "515", "624", "632", "664/668/669", "681/682", "704", "818", "854")
 
 
 def rows(case):
@@ -168,6 +175,85 @@ class FolderAgentSignInGone(MovedOnComputer, Base):
         self.assertEqual(ds.outbox_entries(self.ob()), kept)  # in its place, unchanged
         self.assertEqual((calls, self.fake.applied), ([], []))  # nothing sent
         self.assertEqual(reads, [])  # no key read: never a fall back to a key
+
+
+# XLI-854: each start-only host's hooks file, doc, door stdin and HOME maker (module level, so a check can point a
+# host at a copy of its files).
+START_ONLY_HOSTS = {
+    "codex": {"hooks": codex_t.HOOKS_FILE, "doc": os.path.join(codex_t.CODEX, "skills", "datastash", "SKILL.md"),
+              "stdin": codex_t.hook_input, "home": lambda case: codex_t.Home(case)},
+    "gemini": {"hooks": gemini_t.HOOKS_FILE, "doc": gemini_t.CONTEXT, "stdin": gemini_t.hook_input,
+               "home": gemini_t.gemini_home},
+}
+# Runs main() of the script with spies on subprocess.Popen and, in the os module the door calls them through, os.fork,
+# os.system, os.posix_spawn, os.posix_spawnp and every os.spawn* name (only the names this platform has): any process
+# the door starts is recorded (widened in T3, XPM pick on the combined review's LOW).
+NO_PROCESS_SPY = r'''
+import importlib.machinery, importlib.util, json, os, subprocess, sys
+script, record = sys.argv[1], sys.argv[2]
+loader = importlib.machinery.SourceFileLoader("ds_start_only_spy", script)
+spec = importlib.util.spec_from_loader("ds_start_only_spy", loader)
+ds = importlib.util.module_from_spec(spec)
+loader.exec_module(ds)
+seen = {"popen": [], "os": []}
+real_popen = subprocess.Popen
+class Popen(real_popen):
+    def __init__(self, *a, **k):
+        seen["popen"].append(repr(a[:1])[:200])
+        super().__init__(*a, **k)
+def watch(name, real):
+    def spy(*a, **k):
+        seen["os"].append(name)
+        return real(*a, **k)
+    return spy
+names = ["fork", "system", "posix_spawn", "posix_spawnp"] + sorted(n for n in dir(os) if n.startswith("spawn"))
+real_os = {n: getattr(os, n) for n in names if hasattr(os, n)}
+subprocess.Popen = Popen
+for n, real in real_os.items():
+    setattr(os, n, watch(n, real))
+sys.argv = [script] + sys.argv[3:]
+try:
+    rc = ds.main()
+finally:
+    subprocess.Popen = real_popen
+    for n, real in real_os.items():
+        setattr(os, n, real)
+    with open(record, "w") as f:
+        json.dump(seen, f)
+sys.exit(rc)
+'''
+
+
+class StartOnlyHosts(unittest.TestCase):
+    """XLI-854 (inbox plan v3 I11; EPM 70106 condition 1): the seen rule for Codex and Gemini CLI. Nothing wakes such a
+    session: mail waits until the person next types, and the check-in before the reply returns it."""
+
+    def test_codex_and_gemini_sessions_are_never_woken_and_see_mail_at_the_next_check_in(self):
+        for host, files in START_ONLY_HOSTS.items():
+            with self.subTest(host):
+                # one event, SessionStart, with one handler that runs the door: no wake path
+                cfg = codex_t.load(files["hooks"])
+                self.assertEqual(list(cfg.get("hooks", {})), ["SessionStart"])
+                (group,) = cfg["hooks"]["SessionStart"]
+                (handler,) = group["hooks"]
+                self.assertIn(f"check --host {host}", handler["command"])
+                # the door's output names no listener, watch or Monitor, and the door starts no process
+                h = files["home"](self)
+                spy = os.path.join(h.out, "spy.py")
+                record = os.path.join(h.out, "seen.json")
+                with open(spy, "w") as f:
+                    f.write(NO_PROCESS_SPY)
+                p, _ = h.run(["python3", "-I", spy, codex_t.SCRIPT, record, "check", "--host", host],
+                             files["stdin"]("/home/a/my-proj"))
+                self.assertEqual((p.returncode, p.stderr), (0, b""))
+                out = codex_t.parsed(p)["hookSpecificOutput"]
+                self.assertEqual(out["hookEventName"], "SessionStart")
+                self.assertEqual([w for w in ("listener", "watch", "monitor") if w in out["additionalContext"].lower()],
+                                 [])
+                self.assertEqual(codex_t.load(record), {"popen": [], "os": []})
+                self.assertEqual(codex_t.tree(h.home), h.before)
+                # the host's doc says it: mail is seen at the next check-in, nothing wakes the session
+                self.assertIn("\n" + codex_t.NOT_WOKEN + "\n", codex_t.read(files["doc"]))
 
 
 if __name__ == "__main__":
