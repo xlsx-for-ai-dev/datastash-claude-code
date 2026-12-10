@@ -38,7 +38,7 @@ SELF = "test/test_inbox_history.py"
 # The held history rows with a plugin side (ops/plans/inbox-history.md; XLI-891 plan v1 SCOPE).
 # "854": the seen rule for start-only hosts (inbox plan v3 I11; EPM 70106 condition 1 on XLI-854): a Codex or Gemini
 # CLI session is never woken and sees mail at the next check-in.
-HELD = ("408", "515", "624", "632", "664/668/669", "681/682", "704", "818", "854")
+HELD = ("408", "515", "624", "632", "664/668/669", "681/682", "704", "818", "854", "885")
 
 
 def rows(case):
