@@ -5,13 +5,15 @@ status, 632 back-on, 664/668/669 session pin, 681/682 beat, 704 one listener, 81
 already pass at main, reused BY NAME from test/inbox_history_rows.tsv (row, card, file, exact test name);
 test/inbox-history-suite.sh runs every listed file plus this one. This file checks:
 - the rows list: every line names a file that exists and a test present verbatim in it (a def of that name), and every
-  held row has at least one line (a renamed or removed pin turns this red);
+  held row has at least one line (a renamed or removed pin turns this red), and no pinned def has a skip decorator
+  (skip, skipif, skipIf, skipUnless, xfail, expectedFailure: a pin turned into a skip turns this red too);
 - the runner (existence asserts, step 4: the land check freezes this file, so no stubs): it exists, is executable, and
   --list prints exactly the rows files plus this one;
 - one new pin, XLI-408/612 identity: a folder agent's kept write, with the computer's sign-in gone, is not sent, stays in
   its place with why "this computer is not signed in now", and no key is read (one identity per agent: never a key).
 No network, no key; under test/harness.py.
 Run: python3 -I test/test_inbox_history.py"""
+import ast
 import json
 import os
 import re
@@ -52,6 +54,26 @@ def defined_tests(path):
         return set(re.findall(r"^\s*def (test_\w+)\(", f.read(), re.M))
 
 
+# XLI-891 T2 (combined review MED 1): a pin turned into a skip must not leave the suite green. The last name of a
+# decorator (pytest.mark.skip, mark.skip, unittest.skipIf, skipIf, ...) is matched, with or without a call.
+SKIP_DECORATORS = {"skip", "skipif", "skipIf", "skipUnless", "xfail", "expectedFailure"}
+
+
+def skipped_defs(text):
+    """The names of the defs in this source text that carry a skip decorator in their own decorator lines (the
+    contiguous @ lines directly above the def). A pure function of the text."""
+    out = set()
+    for node in ast.walk(ast.parse(text)):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for dec in node.decorator_list:
+            d = dec.func if isinstance(dec, ast.Call) else dec
+            name = d.attr if isinstance(d, ast.Attribute) else d.id if isinstance(d, ast.Name) else None
+            if name in SKIP_DECORATORS:
+                out.add(node.name)
+    return out
+
+
 class RowsList(unittest.TestCase):
     def test_every_line_names_a_file_that_exists_and_a_test_present_verbatim_in_it(self):
         bad = []
@@ -65,7 +87,30 @@ class RowsList(unittest.TestCase):
                 continue
             if r["title"] not in defined_tests(r["file"]):
                 bad.append(f"line {r['line']}: no test named {r['title']!r} in {r['file']}")
+            with open(os.path.join(REPO, r["file"])) as f:
+                if r["title"] in skipped_defs(f.read()):
+                    bad.append(f"line {r['line']}: {r['title']!r} in {r['file']} has a skip decorator")
         self.assertEqual(bad, [])
+
+    def test_the_skip_check_refuses_each_skip_decorator_and_accepts_a_plain_or_other_decorated_def(self):
+        def src(*decorators):
+            lines = ["import pytest, unittest", "from unittest import mock, skip, skipIf, expectedFailure",
+                     "from pytest import mark", "class T(unittest.TestCase):"]
+            lines += [f"    {d}" for d in decorators]
+            return "\n".join(lines + ["    def test_pin(self):", "        pass", "", "    def test_other(self):",
+                                      "        pass", ""])
+        self.assertEqual(skipped_defs(src()), set())  # a plain def
+        self.assertEqual(skipped_defs(src('@mock.patch("os.getcwd")')), set())  # one other decorator
+        refused = ["@pytest.mark.skip", '@pytest.mark.skip(reason="r")',
+                   '@pytest.mark.skipif(\n        True,\n        reason="r")', "@pytest.mark.xfail",
+                   '@unittest.skip("r")', '@unittest.skipIf(True, "r")', '@unittest.skipUnless(False, "r")',
+                   "@unittest.expectedFailure", "@mark.skip", '@mark.skipif(True, reason="r")', "@mark.xfail",
+                   '@skip("r")', '@skipIf(True, "r")', "@expectedFailure"]
+        missed = [d for d in refused if skipped_defs(src(d)) != {"test_pin"}]
+        self.assertEqual(missed, [])
+        # a skip anywhere in the def's own decorator lines, above or below another decorator
+        self.assertEqual(skipped_defs(src('@mock.patch("os.getcwd")', "@pytest.mark.skip")), {"test_pin"})
+        self.assertEqual(skipped_defs(src("@pytest.mark.skip", '@mock.patch("os.getcwd")')), {"test_pin"})
 
     def test_every_held_history_row_has_at_least_one_line_and_every_line_is_a_held_row(self):
         named = {r["row"] for r in rows(self)}

@@ -12,8 +12,8 @@ row	card	file	title
 632	XLI-632	test/test_off.py	test_back_on_twice_on_the_computer_sign_in_keeps_one_agent
 632	XLI-632	test/test_off.py	test_enroll_folder_on_the_computer_sign_in_registers_nothing
 632	XLI-632	test/test_off.py	test_back_on_needs_the_persons_typed_prompt
-664/668/669	XLI-664	test/test_session_folder_pin.py	test_cwd_B_sends_A
-664/668/669	XLI-664	test/test_session_folder_pin.py	test_helper_after_cd_sends_A
+664/668/669	XLI-668	test/test_session_folder_pin.py	test_cwd_B_sends_A
+664/668/669	XLI-668	test/test_session_folder_pin.py	test_helper_after_cd_sends_A
 664/668/669	XLI-664	test/test_session_folder_pin.py	test_outbox_slug_from_pinned_folder
 664/668/669	XLI-664	test/test_session_folder_pin.py	test_listener_folder_pinned
 681/682	XLI-681	test/test_xli556.py	test_the_listeners_poll_carries_the_beat_paced_by_poll_beat_min_seconds
