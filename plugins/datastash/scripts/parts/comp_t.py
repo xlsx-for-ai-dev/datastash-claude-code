@@ -313,6 +313,7 @@ def norm_status_row(r, cached=False):
     context = {k: _clean(ctx.get(k), 120) for k in STATUS_CONTEXT_KEYS}
     context["as_of"] = {k: _when(asof.get(k)) for k in ("git", "gh") if _when(asof.get(k))}
     return {"agent": name, "project": _clean(r.get("project") or ctx.get("project"), 64),
+            "host": _clean(r.get("host"), 32) or None,  # XLI-855: the server's host word, shown after the name
             "doing": _clean(r.get("doing"), 600), "details": _clean(r.get("details"), 2000),
             "context": context, "asks": asks,
             "cards": [x for x in (_norm_card(c) for c in _list(r.get("cards"))) if x],

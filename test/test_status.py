@@ -313,6 +313,135 @@ class ListFormat(Base):
         self.assertIsNone(ds.norm_status_row({"doing": "no name"}))
 
 
+class HostLabel(Base):
+    """XLI-855b (Plan v1, XPM rulings Q1-Q4): the server's `host` word on a status row ("Claude Code", "Codex", "Gemini
+    CLI", ...) shows in brackets right after the agent's bold name in the person's list ("dds status", "dds main", "more on
+    <agent>"): idle one-liner, multi-project head and active paragraph label (before " · project"). The tag is taken from
+    the agent's first row in the list (group[0]). The label is the server's word, cleaned like other fields with a
+    32-character cap; no host (absent, None, empty, spaces only) gives exactly today's line."""
+
+    def norm(self, cached=False, **kw):
+        return ds.norm_status_row(row("codex-agent", "Writing the tests now.", ago=30, project="api", **kw), cached=cached)
+
+    # --- norm_status_row keeps the server's host
+    def test_norm_keeps_the_servers_host_word(self):
+        for host in ("Codex", "Claude Code", "Gemini CLI"):
+            self.assertEqual(self.norm(host=host).get("host"), host, host)
+
+    def test_norm_no_host_gives_no_label(self):
+        self.assertIsNone(self.norm().get("host"))  # absent
+        for host in (None, "", " ", "   ", "\t \n", {"x": 1}, ["Codex"], True):
+            self.assertIsNone(self.norm(host=host).get("host"), repr(host))
+
+    def test_norm_cleans_the_host_with_a_32_char_cap(self):
+        self.assertEqual(self.norm(host="  Gemini\t\nCLI  ").get("host"), "Gemini CLI")  # spaces collapsed
+        self.assertEqual(self.norm(host="Co‮dex\x1b").get("host"), "Co dex")  # no direction flips or controls
+        self.assertEqual(self.norm(host="A" * 32).get("host"), "A" * 32)  # at the cap: whole
+        self.assertEqual(self.norm(host="A" * 33).get("host"), "A" * 31 + "…")  # past it: cut like other fields
+        self.assertEqual(self.norm(host="Claude Code " * 5).get("host"), "Claude Code Claude Code Claude…")
+
+    def test_norm_cached_keeps_the_host(self):
+        self.assertEqual(self.norm(host="Codex", cached=True).get("host"), "Codex")
+        once = self.norm(host="Codex")
+        self.assertEqual(ds.norm_status_row(once, cached=True).get("host"), "Codex")  # this computer's copy read back
+
+    # --- status_list lines (the plan's "Expected lines")
+    def test_idle_one_liner_shows_the_label(self):
+        lines, _ = ds.status_list([self.norm(host="Codex")], NOW)
+        self.assertEqual(lines, ["1. **codex-agent** (Codex) — Writing the tests now. · just now"])
+
+    def test_claude_code_agents_are_labelled_too(self):
+        """Q1: "(Claude Code)" shows too, same rule as the server."""
+        lines, _ = ds.status_list([ds.norm_status_row(row("xpm", "Planning the next card.", ago=30, project="x",
+                                                          host="Claude Code"))], NOW)
+        self.assertEqual(lines, ["1. **xpm** (Claude Code) — Planning the next card. · just now"])
+        lines, _ = ds.status_list([ds.norm_status_row(row("epm", "Reviewing.", ago=30, project="e", asks=["Ship it?"],
+                                                          host="Claude Code"))], NOW)
+        self.assertEqual(lines[0], "1. **epm** (Claude Code) — Reviewing.")
+
+    def test_active_paragraph_label_single_project(self):
+        lines, _ = ds.status_list([self.norm(host="Codex", asks=["Ship it?"])], NOW)
+        self.assertEqual(lines, ["1. **codex-agent** (Codex) — Writing the tests now.", "   just now", "   2. Ask: Ship it?"])
+
+    def test_multi_project_head_and_paragraphs(self):
+        rows = [ds.norm_status_row(row("api", "Billing work.", ago=30, project="billing", host="Codex",
+                                       asks=[{"id": "b1", "text": "Merge?"}])),
+                ds.norm_status_row(row("api", "Invoice cleanup.", ago=30, project="invoices", host="Codex",
+                                       cards=[{"id": "XLI-3", "step": "built"}]))]
+        lines, _ = ds.status_list(rows, NOW)
+        self.assertEqual(lines[0], "**api** (Codex) — on 2 projects: billing, invoices")
+        self.assertEqual(lines[1], "1. **api** (Codex) · billing — Billing work.")  # label before " · project"
+        self.assertIn("3. **api** (Codex) · invoices — Invoice cleanup.", lines)
+
+    def test_cleaned_host_in_the_line(self):
+        lines, _ = ds.status_list([self.norm(host="  Gemini\n CLI ")], NOW)
+        self.assertEqual(lines, ["1. **codex-agent** (Gemini CLI) — Writing the tests now. · just now"])
+
+    def test_more_on_agent_shows_the_label(self):
+        """Q4: "more on <agent>" (only=) uses the same lines."""
+        rows = [self.norm(host="Codex"),
+                ds.norm_status_row(row("docs", "Idle.", ago=30, project="docs", host="Claude Code"))]
+        lines, _ = ds.status_list(rows, NOW, only="codex-agent")
+        self.assertEqual(lines, ["1. **codex-agent** (Codex) — Writing the tests now. · just now"])
+
+    def test_group_first_rows_host_is_the_one_used(self):
+        """The tag comes from group[0] (the agent's first row as the list orders it) and goes on all its lines."""
+        # idle, two projects: the newest row is group[0]; the older row's different word is never shown
+        rows = [ds.norm_status_row(row("ops", "Older work.", ago=50, project="invoices", host="Gemini CLI")),
+                ds.norm_status_row(row("ops", "Billing work.", ago=30, project="billing", host="Codex"))]
+        lines, _ = ds.status_list(rows, NOW)
+        self.assertEqual(lines, ["1. **ops** (Codex) — Billing work. (and 1 more project) · just now"])
+        # active, two projects: the row with the ask is group[0]; its host labels every line, even the row without one
+        rows = [ds.norm_status_row(row("api", "Invoice cleanup.", ago=30, project="invoices",
+                                       cards=[{"id": "XLI-3", "step": "built"}])),
+                ds.norm_status_row(row("api", "Billing work.", ago=30, project="billing", host="Codex",
+                                       asks=[{"id": "b1", "text": "Merge?"}]))]
+        lines, _ = ds.status_list(rows, NOW)
+        self.assertEqual(lines[0], "**api** (Codex) — on 2 projects: billing, invoices")
+        self.assertEqual(lines[1], "1. **api** (Codex) · billing — Billing work.")
+        self.assertIn("3. **api** (Codex) · invoices — Invoice cleanup.", lines)
+        # group[0] has no host: no label anywhere, though a later row has one (GREEN at base too: today's lines)
+        rows = [ds.norm_status_row(row("api", "Billing work.", ago=30, project="billing",
+                                       asks=[{"id": "b1", "text": "Merge?"}])),
+                ds.norm_status_row(row("api", "Invoice cleanup.", ago=30, project="invoices", host="Codex",
+                                       cards=[{"id": "XLI-3", "step": "built"}]))]
+        lines, _ = ds.status_list(rows, NOW)
+        self.assertEqual(lines[0], "**api** — on 2 projects: billing, invoices")
+        self.assertEqual(lines[1], "1. **api** · billing — Billing work.")
+        self.assertIn("3. **api** · invoices — Invoice cleanup.", lines)
+        self.assertNotIn("Codex", "\n".join(lines))
+
+    def test_guard_no_host_gives_todays_line_byte_for_byte(self):
+        """GUARD (green at the base on purpose): a row with no host (absent, None, empty, spaces only) gives exactly
+        today's lines."""
+        for kw in ({}, {"host": None}, {"host": ""}, {"host": "   "}):
+            lines, _ = ds.status_list([self.norm(**kw)], NOW)
+            self.assertEqual(lines, ["1. **codex-agent** — Writing the tests now. · just now"], kw)
+            lines, _ = ds.status_list([self.norm(asks=["Ship it?"], **kw)], NOW)
+            self.assertEqual(lines, ["1. **codex-agent** — Writing the tests now.", "   just now", "   2. Ask: Ship it?"], kw)
+            rows = [ds.norm_status_row(row("api", "Billing work.", ago=30, project="billing",
+                                           asks=[{"id": "b1", "text": "Merge?"}], **kw)),
+                    ds.norm_status_row(row("api", "Invoice cleanup.", ago=30, project="invoices",
+                                           cards=[{"id": "XLI-3", "step": "built"}], **kw))]
+            lines, _ = ds.status_list(rows, NOW)
+            self.assertEqual(lines[0], "**api** — on 2 projects: billing, invoices", kw)
+            self.assertEqual(lines[1], "1. **api** · billing — Billing work.", kw)
+            self.assertIn("3. **api** · invoices — Invoice cleanup.", lines)
+
+    def test_served_path_fetch_copy_and_list(self):
+        """The path prod serves: the server's rows are fetched, kept in this computer's copy (read back with
+        cached=True) and shown, to the AI (bold) and by the plugin itself to the person (plain)."""
+        self.server_rows = [row("codex-agent", "Writing the tests now.", project="api", host="Codex",
+                                updated_at=time.time() - 5)]  # the list reads the clock now, not NOW: fresh at any run time
+        ds.fetch_status({"slug": "web-app", "workbook_id": WB})
+        kept = next(r for r in ds.read_status_cache(WB)["agents"] if r["agent"] == "codex-agent")
+        self.assertEqual(kept.get("host"), "Codex")
+        out = "\n".join(ds.render_status_all(self.folder, ds.this_session()))
+        self.assertIn("1. **codex-agent** (Codex) — Writing the tests now. · just now", out)
+        out = "\n".join(ds.render_status_all(self.folder, ds.this_session(), for_person=True))
+        self.assertIn("1. codex-agent (Codex) — Writing the tests now. · just now", out)
+
+
 class Bounded(Base):
     """M1: one screen is bounded (a layout, not a data limit): asks first, 10 items per agent, 30 agents, ~8 KB."""
     def test_50_rows_x_200_asks_stays_within_the_bound(self):
