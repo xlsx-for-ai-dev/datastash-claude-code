@@ -18,6 +18,13 @@ Run it in the release worktree. Each step runs tools/release-gate first and move
                                    has no branch of V; refused before any push, naming them, when branches of V exist
                                    but none or more than one match; when HEAD already is that pin commit (a re-run
                                    after a failed push): the gate, then the same push; never a second pin commit
+  plugin-release app V             app day (XLI-898; V of a PUBLISHED release): T = vV's commit; refused unless T is an
+                                   ancestor of REMOTE/main and REMOTE's apps branch (which must exist) is an ancestor of
+                                   T, or when the release vV already exists; then a plain push of T to refs/heads/apps,
+                                   datastash-gemini.zip (git archive of T: gemini-extension.json, hooks/hooks.json,
+                                   plugins/datastash/gemini/GEMINI.md, plugins/datastash/scripts/, plugins/datastash/
+                                   .claude-plugin/plugin.json), then gh release create vV ZIP --verify-tag --latest
+                                   (one asset; never a draft, never --clobber); prints the release record line
   plugin-release main              step 15: release-gate main, then git push REMOTE HEAD:refs/heads/main (a plain push:
                                    git refuses anything but a fast-forward; never force); safe to re-run
 Options, passed on to release-gate: --records DIR (repeatable), --backstop DIR, --remote NAME (default deploy).
@@ -25,14 +32,20 @@ Exit 0 on success, 1 when refused or a git step fails (with the reason), 2 on a 
 import json
 import os
 import re
+import hashlib
 import subprocess
 import sys
+import tempfile
+from datetime import datetime, timezone
 
 GATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "release-gate")
 CARDFLOW = os.path.join(os.path.dirname(GATE), "cardflow.py")
 PLUGIN_JSON = "plugins/datastash/.claude-plugin/plugin.json"
 CATALOG = ".claude-plugin/marketplace.json"
-USAGE = {"start": 1, "land": 2, "tag": 0, "pin": 1, "main": 0}
+APP_REPO = "xlsx-for-ai-dev/datastash-claude-code"
+APP_ZIP = ["gemini-extension.json", "hooks/hooks.json", "plugins/datastash/gemini/GEMINI.md",
+           "plugins/datastash/scripts/", PLUGIN_JSON]
+USAGE = {"start": 1, "land": 2, "tag": 0, "pin": 1, "app": 1, "main": 0}
 
 
 class Stop(Exception):
@@ -66,7 +79,7 @@ def main(argv):
         else:
             rest.append(a)
     opts += ["--remote", remote]
-    if len(rest) != USAGE[cmd] or (cmd in ("start", "pin") and not re.fullmatch(r"\d+\.\d+\.\d+", rest[0])):
+    if len(rest) != USAGE[cmd] or (cmd in ("start", "pin", "app") and not re.fullmatch(r"\d+\.\d+\.\d+", rest[0])):
         print(__doc__, file=sys.stderr)
         return 2
     try:
@@ -117,6 +130,34 @@ def main(argv):
             run("git", "push", "--quiet", remote, "HEAD:refs/heads/" + branch)
             done = (f": pin commit {run('git', 'rev-parse', 'HEAD')[:12]} pushed to {remote} {branch}; "
                     "get it reviewed, then run plugin-release main")
+        elif cmd == "app":
+            tag = "v" + rest[0]
+            run("git", "fetch", "--quiet", "--tags", remote)
+            t = run("git", "rev-parse", "--verify", tag + "^{commit}")
+
+            def holds(new, old):  # old is an ancestor of new
+                return subprocess.run(["git", "merge-base", "--is-ancestor", old, new], capture_output=True).returncode == 0
+
+            if not holds(f"{remote}/main", t):
+                raise Stop(f"{tag} ({t[:12]}) is not an ancestor of {remote}/main; nothing done")
+            lines = run("git", "ls-remote", remote, "refs/heads/apps").splitlines()
+            if not lines:
+                raise Stop(f"{remote} has no apps branch: its first creation needs XPM's OK; nothing done")
+            old = lines[0].split("\t")[0]
+            if not holds(t, old):
+                raise Stop(f"{remote}'s apps ({old[:12]}) is not an ancestor of {tag} ({t[:12]}); nothing done")
+            if subprocess.run(["gh", "release", "view", tag, "--repo", APP_REPO], capture_output=True).returncode == 0:
+                raise Stop(f"the release {tag} already exists; nothing done")
+            run("git", "push", "--quiet", remote, f"{t}:refs/heads/apps")
+            with tempfile.TemporaryDirectory() as tmp:
+                zip_path = os.path.join(tmp, "datastash-gemini.zip")
+                run("git", "archive", "--format=zip", "-o", zip_path, t, "--", *APP_ZIP)
+                with open(zip_path, "rb") as f:
+                    digest = hashlib.sha256(f.read()).hexdigest()
+                run("gh", "release", "create", tag, zip_path, "--repo", APP_REPO, "--verify-tag", "--latest", "--title", tag,
+                    "--notes", "Gemini CLI extension zip")
+            when = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M")
+            print(f"apps: {old} -> {t} ({tag}), zip sha256 {digest}, {when}Z")
         else:
             gate(opts, "main")
             run("git", "push", "--quiet", remote, "HEAD:refs/heads/main")
