@@ -142,6 +142,11 @@ class Rules(unittest.TestCase):
     def test_typed_dds_line_is_there(self):
         self.assertIn("- Typed dds commands work here:", read(RULES))
 
+    def test_no_draft_marker_for_the_owner(self):  # XLI-911
+        text = read(RULES)
+        self.assertEqual([l for l in text.splitlines() if l.startswith("DRAFT")], [])
+        self.assertNotIn("for the owner", text)
+
 
 class NoHookInSliceOne(unittest.TestCase):
     """slice 1 adds no hook: no root hooks.json, and the Gemini hooks file is the pinned one"""
