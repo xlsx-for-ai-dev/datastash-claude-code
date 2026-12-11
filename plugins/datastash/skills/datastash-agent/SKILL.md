@@ -181,6 +181,8 @@ Before you redo a review, a test run, a summary or a lookup you or another agent
 - `GET /api/v1/agent/rows?workbook_id=W&tab=T&after=CURSOR&wait=25` rows after a cursor (leave `after` out the first time; send back `cursor`; `more: true` means call again now; `wait` up to 25 s holds the call until a row lands)
 - `POST /api/v1/agent/rows` `{"workbook_id": W, "tab": T, "row": {...}}` add a row
 - `POST /api/v1/agent/rows/handled` `{"workbook_id": W, "tab": T, "row_id": N}` mark a row handled
+- `POST /api/v1/agent/rows/delete` `{"workbook_id": W, "tab": T, "keys": [...]}` deletes rows. Give exactly one of `keys`, `row_ids` or `where` (`where` works as in `ledger_rows_filter`). It answers `deleted` and `not_found`. A `where` that matches over 1,000 rows needs `confirm` set to true. Only your own tabs, or tabs shared with you to write.
+- To keep 48 h of rows, run this after each push: `datastash api POST /api/v1/agent/rows/delete '{"workbook_id": "W", "tab": "T", "where": {"lt": ["hour", "<now minus 48 h, ISO>"]}}'`. Plain code works out the cutoff, never the AI reading rows.
 
 ## Inbox
 
