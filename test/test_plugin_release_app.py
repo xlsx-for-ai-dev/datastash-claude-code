@@ -4,10 +4,10 @@ In order, and a refusal at any point does nothing (rc 1, "plugin-release: stoppe
 - T = vV^{commit} (the tag's commit, never main's tip, never the pin commit); T must be an ancestor of deploy/main and,
   when deploy has an apps branch, apps must be an ancestor of T; no apps branch yet is refused (first creation needs
   XPM's OK); a missing vV tag and an existing release vV are refused;
-- apps is pushed to T as a plain fast-forward;
 - datastash-gemini.zip is `git archive T` of exactly: gemini-extension.json, hooks/hooks.json,
   plugins/datastash/gemini/GEMINI.md, plugins/datastash/scripts/ (whole), plugins/datastash/.claude-plugin/plugin.json;
 - `gh release create vV <that one zip> --verify-tag --latest` (published, one asset; never a draft, never --clobber);
+- then apps is pushed to T as a plain fast-forward (a failed create leaves apps where it was);
 - one record line: "apps: <old sha> -> <T> (vV), zip sha256 <h>, <date>Z".
 Every case runs the real tools/plugin-release in a throwaway repo whose remote "deploy" is a throwaway bare repo, with a
 FAKE gh first on PATH that records its argv (and copies the asset). The real gh is never called.
