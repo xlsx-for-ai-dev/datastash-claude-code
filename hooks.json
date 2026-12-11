@@ -1,0 +1,1 @@
+{"datastash-mcp-allow": {"PreToolUse": [{"matcher": "^call_mcp_tool$", "hooks": [{"type": "command", "command": "python3 -I -B ./scripts/agy_allow_mcp.py", "timeout": 5}]}]}}
