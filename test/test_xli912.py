@@ -24,6 +24,8 @@ class NoReaderLine(unittest.TestCase):
         self.assertNotEqual(line, "", "an Inbox line names `no_reader`")
         for needle in ("`no_reader`", "`quiet`", "`last_read`", "`reach`", "nothing is sent"):
             self.assertIn(needle, line)
+        self.assertIn("that agent has not read its inbox in a week", line)
+        self.assertNotIn("7 days", line)
 
 
 class NoStaleReadClaim(unittest.TestCase):
