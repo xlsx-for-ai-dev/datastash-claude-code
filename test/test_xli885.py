@@ -65,7 +65,7 @@ class InboxTeachesTheReadFields(unittest.TestCase):
         sent = next((ln for ln in inbox().split("\n") if "/api/v1/agent/inbox/sent" in ln), "")
         self.assertNotEqual(sent, "", "the sent line is in the Inbox section")
         for needle in ("`state`", "`delivered`", "`seen`", "`read`", "`handled`", "`bounced`", "`seen_at`",
-                       "`handled_at`", "`reach`"):
+                       "`handled_at`", "`reach`", "`listening`", "`not_listening`", "`start_only`", "`last_seen`"):
             self.assertIn(needle, sent)
         self.assertNotIn("does not say whether it was read", sent)
 
