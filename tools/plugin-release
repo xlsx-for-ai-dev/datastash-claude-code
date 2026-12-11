@@ -20,11 +20,13 @@ Run it in the release worktree. Each step runs tools/release-gate first and move
                                    after a failed push): the gate, then the same push; never a second pin commit
   plugin-release app V             app day (XLI-898; V of a PUBLISHED release): T = vV's commit; refused unless T is an
                                    ancestor of REMOTE/main and REMOTE's apps branch (which must exist) is an ancestor of
-                                   T, or when the release vV already exists; then a plain push of T to refs/heads/apps,
-                                   datastash-gemini.zip (git archive of T: gemini-extension.json, hooks/hooks.json,
-                                   plugins/datastash/gemini/GEMINI.md, plugins/datastash/scripts/, plugins/datastash/
-                                   .claude-plugin/plugin.json), then gh release create vV ZIP --verify-tag --latest
-                                   (one asset; never a draft, never --clobber); prints the release record line
+                                   T, or when the release vV already exists; then datastash-gemini.zip (git archive of
+                                   T: gemini-extension.json, hooks/hooks.json, plugins/datastash/gemini/GEMINI.md,
+                                   plugins/datastash/scripts/, plugins/datastash/.claude-plugin/plugin.json), then gh
+                                   release create vV ZIP --verify-tag --latest (one asset; never a draft, never
+                                   --clobber); only after it succeeds a plain push of T to refs/heads/apps (XLI-911: a
+                                   failed create leaves apps where it was; a failed push after a good create says so
+                                   and names the hand push); prints the release record line
   plugin-release main              step 15: release-gate main, then git push REMOTE HEAD:refs/heads/main (a plain push:
                                    git refuses anything but a fast-forward; never force); safe to re-run
 Options, passed on to release-gate: --records DIR (repeatable), --backstop DIR, --remote NAME (default deploy).
@@ -148,14 +150,21 @@ def main(argv):
                 raise Stop(f"{remote}'s apps ({old[:12]}) is not an ancestor of {tag} ({t[:12]}); nothing done")
             if subprocess.run(["gh", "release", "view", tag, "--repo", APP_REPO], capture_output=True).returncode == 0:
                 raise Stop(f"the release {tag} already exists; nothing done")
-            run("git", "push", "--quiet", remote, f"{t}:refs/heads/apps")
             with tempfile.TemporaryDirectory() as tmp:
                 zip_path = os.path.join(tmp, "datastash-gemini.zip")
                 run("git", "archive", "--format=zip", "-o", zip_path, t, "--", *APP_ZIP)
                 with open(zip_path, "rb") as f:
                     digest = hashlib.sha256(f.read()).hexdigest()
-                run("gh", "release", "create", tag, zip_path, "--repo", APP_REPO, "--verify-tag", "--latest", "--title", tag,
-                    "--notes", "Gemini CLI extension zip")
+                try:
+                    run("gh", "release", "create", tag, zip_path, "--repo", APP_REPO, "--verify-tag", "--latest",
+                        "--title", tag, "--notes", "Gemini CLI extension zip")
+                except Stop as e:
+                    raise Stop(f"gh release create failed; apps not moved ({old}); nothing else done: {e}")
+            try:
+                run("git", "push", "--quiet", remote, f"{t}:refs/heads/apps")
+            except Stop as e:
+                raise Stop(f"release {tag} is published but apps was NOT moved (still {old}): fast-forward it by hand "
+                           f"(checklist A3): git push {remote} {t}:refs/heads/apps ({e})")
             when = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M")
             print(f"apps: {old} -> {t} ({tag}), zip sha256 {digest}, {when}Z")
         else:

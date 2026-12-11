@@ -309,6 +309,11 @@ class Context(unittest.TestCase):
                      "datastash fetch", "ledger_agent_key", "ledger_agent_register", "GEMINI_API_KEY", "codex"):
             self.assertNotIn(word, gem)
 
+    def test_no_draft_marker_for_the_owner(self):  # XLI-911
+        text = read(CONTEXT)
+        self.assertEqual([l for l in text.splitlines() if l.startswith("DRAFT")], [])
+        self.assertNotIn("for the owner", text)
+
     def test_the_not_woken_line_is_in_gemini_md_exactly_once(self):
         """XLI-854 D1: the shared NOT_WOKEN line, word for word, exactly once in GEMINI.md"""
         gem = read(CONTEXT)
