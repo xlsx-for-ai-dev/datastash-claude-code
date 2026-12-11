@@ -2,7 +2,7 @@
 """XLI-885: the Claude Code skill's Inbox section teaches the XLI-879 inbox read fields (plan v1, picks QA-QG).
 Model-facing text only: the "## Inbox" section of plugins/datastash/skills/datastash-agent/SKILL.md names the fresh-read
 fields (hidden, hidden_hint, other_workbooks, after=0), cursor use (more, cursor, same door), the "no new messages is
-not nothing came" rule, and the handled-only sent state. Field names are literals equal to the x-live server
+not nothing came" rule, and the sent state (XLI-912: five states). Field names are literals equal to the x-live server
 (inbox.ts hiddenHint/unseenMail/otherWorkbooksUnread, sent reply handled and handled_at).
 Run: python3 -I test/test_xli885.py"""
 import os
@@ -61,11 +61,13 @@ class InboxTeachesTheReadFields(unittest.TestCase):
         self.assertIn("`hidden`", line)
         self.assertIn("`other_workbooks`", line)
 
-    def test_the_sent_line_teaches_handled_and_handled_at_and_that_read_is_not_said(self):
+    def test_the_sent_line_teaches_the_five_states_seen_at_handled_and_reach(self):
         sent = next((ln for ln in inbox().split("\n") if "/api/v1/agent/inbox/sent" in ln), "")
         self.assertNotEqual(sent, "", "the sent line is in the Inbox section")
-        for needle in ("`handled`", "`handled_at`", "does not say whether it was read"):
+        for needle in ("`state`", "`delivered`", "`seen`", "`read`", "`handled`", "`bounced`", "`seen_at`",
+                       "`handled_at`", "`reach`"):
             self.assertIn(needle, sent)
+        self.assertNotIn("does not say whether it was read", sent)
 
     def test_an_empty_fresh_read_does_not_trigger_an_automatic_after_0_read(self):
         # XPM pick 12-10: after=0 only when the person asks about missing mail or a sender says it sent something;
