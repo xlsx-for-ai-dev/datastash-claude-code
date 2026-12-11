@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """XLI-891: the inbox history regression suite (plugin half).
 Each held fix in the inbox history with a plugin side (408 outbox replay incl. XLI-612 folder agents, 515 subfolder, 624
-status, 632 back-on, 664/668/669 session pin, 681/682 beat, 704 one listener, 818 watch --once) is pinned by tests that
+status, 632 back-on, 664/668/669 session pin, 681/682 beat, 704 one listener, 818 watch --once, 854 seen rule, 885 skill read fields) is pinned by tests that
 already pass at main, reused BY NAME from test/inbox_history_rows.tsv (row, card, file, exact test name);
 test/inbox-history-suite.sh runs every listed file plus this one. This file checks:
 - the rows list: every line names a file that exists and a test present verbatim in it (a def of that name), and every
@@ -38,7 +38,8 @@ SELF = "test/test_inbox_history.py"
 # The held history rows with a plugin side (ops/plans/inbox-history.md; XLI-891 plan v1 SCOPE).
 # "854": the seen rule for start-only hosts (inbox plan v3 I11; EPM 70106 condition 1 on XLI-854): a Codex or Gemini
 # CLI session is never woken and sees mail at the next check-in.
-HELD = ("408", "515", "624", "632", "664/668/669", "681/682", "704", "818", "854")
+# "885": the Claude Code skill's Inbox section teaches the XLI-879 read fields (test/test_xli885.py; text only).
+HELD = ("408", "515", "624", "632", "664/668/669", "681/682", "704", "818", "854", "885")
 
 
 def rows(case):
