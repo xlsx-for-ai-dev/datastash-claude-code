@@ -2,8 +2,9 @@
 """XLI-905 slice 1 (trial tests): the datastash plugin for Antigravity CLI (agy). The REPO ROOT is the plugin: agy reads
 .antigravity-plugin/plugin.json (name, version, description only), the plugin's own mcp_config.json (the datastash remote
 server, no credential of any kind: the person signs in with /mcp then Authenticate) and the always-on rule file
-rules/AGENTS.md (no frontmatter). Slice 1 has NO hook: the repo root has no hooks.json, and the Gemini hooks file
-hooks/hooks.json is untouched (its pin lives in test_gemini_extension.py). AGENTS.md's shared section must equal GEMINI.md's
+rules/AGENTS.md (no frontmatter). XLI-916 adds ONE hook, the root hooks.json "datastash-mcp-allow" (PreToolUse only; its
+tests live in test_antigravity_hook.py), and the Gemini hooks file hooks/hooks.json is untouched (its pin lives in
+test_gemini_extension.py). AGENTS.md's shared section must equal GEMINI.md's
 shared section line for line (the XLI-853 drift pattern). Files the card adds are existence-asserted (step 4), so each
 case is red at the base by an assertion, never an import or collection error.
 Run: python3 -B -m pytest -q -p no:cacheprovider test/test_antigravity_plugin.py"""
@@ -148,12 +149,16 @@ class Rules(unittest.TestCase):
         self.assertNotIn("for the owner", text)
 
 
-class NoHookInSliceOne(unittest.TestCase):
-    """slice 1 adds no hook: no root hooks.json, and the Gemini hooks file is the pinned one"""
+class RootHook(unittest.TestCase):
+    """XLI-916: the root hooks.json holds exactly one hook, PreToolUse only (no SessionStart: the rule file still carries
+    the check-in), and the Gemini hooks file is the pinned one"""
 
-    def test_repo_root_has_no_hooks_json_and_rules_exist(self):
-        need(RULES)  # an existence anchor, so this case is red at the base too
-        self.assertFalse(os.path.exists(os.path.join(ROOT, "hooks.json")))
+    def test_root_hooks_json_has_exactly_the_one_pre_tool_use_hook(self):
+        path = os.path.join(ROOT, "hooks.json")
+        need(path)
+        hooks = load(path)
+        self.assertEqual(list(hooks), ["datastash-mcp-allow"])
+        self.assertEqual(list(hooks["datastash-mcp-allow"]), ["PreToolUse"])
 
     def test_gemini_hooks_file_is_unchanged(self):
         need(MANIFEST)
