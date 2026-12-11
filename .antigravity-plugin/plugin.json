@@ -1,0 +1,5 @@
+{
+  "name": "datastash",
+  "version": "1.0.138",
+  "description": "datastash for Antigravity CLI: one datastash agent per folder, checked in through the datastash connector."
+}

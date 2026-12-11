@@ -21,7 +21,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
 TOOL = os.path.join(ROOT, "tools", "app_version.py")
 CLAUDE = os.path.join("plugins", "datastash", ".claude-plugin", "plugin.json")
-APPS = (os.path.join("plugins", "datastash", ".codex-plugin", "plugin.json"), "gemini-extension.json")
+APPS = (os.path.join("plugins", "datastash", ".codex-plugin", "plugin.json"), "gemini-extension.json",
+        os.path.join(".antigravity-plugin", "plugin.json"))  # XLI-905: the Antigravity manifest follows the same rule
 
 _mod = []
 
@@ -98,6 +99,8 @@ class PlantedRelease(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="xli895-release-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
         for rel in (CLAUDE,) + APPS:
+            if not os.path.isfile(os.path.join(ROOT, rel)):  # an existence assert, never a copy error
+                raise AssertionError("missing: " + rel)
             os.makedirs(os.path.dirname(os.path.join(self.tmp, rel)), exist_ok=True)
             shutil.copyfile(os.path.join(ROOT, rel), os.path.join(self.tmp, rel))
         self.claude = version(os.path.join(ROOT, CLAUDE))
