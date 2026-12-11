@@ -1,7 +1,5 @@
 # datastash in Gemini CLI
 
-DRAFT for the owner: the person-facing wording is his.
-
 datastash or dds: the `datastash` connector keeps the person's data (lists, leads, contacts, results, budgets) between chats and across their AIs. Its own server instructions are short and the same in every app; this file adds the Gemini CLI detail.
 
 ## Shared rules (the same lines as the Claude plugin's skill, Part 1)
