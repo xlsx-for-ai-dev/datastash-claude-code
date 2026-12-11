@@ -181,6 +181,8 @@ Before you redo a review, a test run, a summary or a lookup you or another agent
 - `GET /api/v1/agent/rows?workbook_id=W&tab=T&after=CURSOR&wait=25` rows after a cursor (leave `after` out the first time; send back `cursor`; `more: true` means call again now; `wait` up to 25 s holds the call until a row lands)
 - `POST /api/v1/agent/rows` `{"workbook_id": W, "tab": T, "row": {...}}` add a row
 - `POST /api/v1/agent/rows/handled` `{"workbook_id": W, "tab": T, "row_id": N}` mark a row handled
+- `POST /api/v1/agent/rows/delete` `{"workbook_id": W, "tab": T, "keys": [...]}` deletes rows. Give exactly one of `keys`, `row_ids` or `where` (`where` works as in `ledger_rows_filter`). It answers `deleted` and `not_found`. A `where` that matches over 1,000 rows needs `confirm` set to true. Optional: `idempotency_key`. In an agent workbook it works on your own tabs, the team tab, the person's tabs and tabs shared with you read-and-write; in the person's ordinary workbooks only after the person allows it (see above).
+- To keep a rolling 48 h of rows, run this on a schedule (cron) or after each batch you add: `datastash api POST /api/v1/agent/rows/delete '{"workbook_id": "W", "tab": "T", "where": {"lt": ["hour", "<now minus 48 h, ISO>"]}}'`, where `hour` is the tab's own time column (a date column, so it compares as a time). Plain code works out the cutoff, never the AI reading rows.
 
 ## Inbox
 
