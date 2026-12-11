@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """XLI-905 slice 1 (trial tests): the datastash plugin for Antigravity CLI (agy). The REPO ROOT is the plugin: agy reads
 .antigravity-plugin/plugin.json (name, version, description only), the plugin's own mcp_config.json (the datastash remote
-server, no credential of any kind: the person signs in with /mcp then Authenticate) and the always-on rule file
+server, no credential of any kind: the person signs in with /plugin, datastash, Sign in) and the always-on rule file
 rules/AGENTS.md (no frontmatter). XLI-916 adds ONE hook, the root hooks.json "datastash-mcp-allow" (PreToolUse only; its
 tests live in test_antigravity_hook.py), and the Gemini hooks file hooks/hooks.json is untouched (its pin lives in
 test_gemini_extension.py). AGENTS.md's shared section must equal GEMINI.md's
@@ -28,6 +28,8 @@ GEMINI_MD = os.path.join(PLUGIN, "gemini", "GEMINI.md")
 CLAUDE_MANIFEST = os.path.join(PLUGIN, ".claude-plugin", "plugin.json")
 
 MANIFEST_KEYS = {"name", "version", "description"}
+SIGN_IN_LINE = ("- Connector missing or needing sign-in: tell the person, in one line, to sign datastash in for Antigravity CLI "
+                "by typing `/plugin`, picking datastash and choosing Sign in, then wait for them. Never sign in for them.")
 SHARED_START = "## Shared rules"
 HOST_START = "## Antigravity CLI only"
 GEMINI_HOST_START = "## Gemini CLI only"
@@ -96,11 +98,14 @@ class Rules(unittest.TestCase):
         theirs = section(read(GEMINI_MD), SHARED_START, GEMINI_HOST_START)
         self.assertEqual(mine, theirs)
 
-    def test_host_section_signs_in_through_mcp_authenticate_and_names_no_other_host(self):
+    def test_host_section_signs_in_through_plugin_sign_in_and_names_no_other_host(self):
+        """XLI-916 T2: the one sign-in line says /plugin > datastash > Sign in (not /mcp, not Authenticate)"""
         text = read(RULES)
         host = text.split(HOST_START, 1)[1]
-        self.assertIn("/mcp", host)
-        self.assertIn("Authenticate", host)
+        line = [x for x in host.splitlines() if x.startswith("- Connector missing or needing sign-in:")]
+        self.assertEqual(line, [SIGN_IN_LINE])
+        self.assertNotIn("/mcp", line[0])
+        self.assertNotIn("Authenticate", line[0])
         self.assertNotIn("/mcp auth", text)
         for word in ("gemini", "codex"):
             self.assertNotIn(word, text.lower())
