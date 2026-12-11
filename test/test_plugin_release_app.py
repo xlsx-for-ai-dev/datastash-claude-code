@@ -45,6 +45,14 @@ if sys.argv[1:3] == ["release", "view"]:
     print("release not found", file=sys.stderr)
     sys.exit(1)
 if sys.argv[1:3] == ["release", "create"]:
+    import subprocess
+    r = subprocess.run(["git", "-C", os.environ["FAKE_GH_BARE"], "rev-parse", "-q", "--verify", "refs/heads/apps"],
+                       capture_output=True, text=True)
+    with open(os.path.join(d, "apps_at_create"), "w") as f:
+        f.write(r.stdout.strip())
+    if os.environ.get("FAKE_GH_CREATE_RC"):
+        print("fake gh: create failed", file=sys.stderr)
+        sys.exit(int(os.environ["FAKE_GH_CREATE_RC"]))
     for a in sys.argv[4:]:
         if a.endswith(".zip") and os.path.isfile(a):
             shutil.copy(a, os.path.join(d, "asset.zip"))
@@ -104,9 +112,9 @@ class AppDay(unittest.TestCase):
         return self.commit("Pin the marketplace to v" + V, "pin", [".claude-plugin/marketplace.json"])
 
     # the tool, with the fake gh first on PATH
-    def app(self, v=V):
+    def app(self, v=V, **extra):
         env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"], FAKE_GH_DIR=self.ghdir,
-                   GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null")
+                   FAKE_GH_BARE=self.bare, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null", **extra)
         r = subprocess.run([sys.executable, "-I", TOOL, "app", v], cwd=self.repo, capture_output=True, text=True,
                            env=env)
         return r.returncode, r.stdout + r.stderr
@@ -258,6 +266,47 @@ class AppDay(unittest.TestCase):
         self.publish(apps=self.c1, tag=False)
         rc, out = self.app()
         self.refused(rc, out, self.c1)
+
+    # XLI-911: the release is published first; apps moves only after the create succeeded
+    def behind_t(self):
+        """apps one commit behind T; main moved on after the tag. Returns (old apps, T)."""
+        old = self.c1
+        self.c1 = self.commit("second", "two")
+        self.publish(apps=old)
+        self.ahead()
+        git(self.repo, "push", "-q", "deploy", "main")
+        return old, self.c1
+
+    def test_a_failed_release_create_leaves_apps_where_it_was(self):
+        old, _ = self.behind_t()
+        rc, out = self.app(FAKE_GH_CREATE_RC="1")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("plugin-release: stopped", out)
+        self.assertNotIn("app done", out)
+        self.assertEqual(self.apps_ref(), old, out)
+        self.assertEqual(len(self.creates()), 1, out)
+
+    def test_apps_is_still_the_old_sha_when_the_release_is_created(self):
+        old, t = self.behind_t()
+        rc, out = self.app()
+        self.assertEqual(rc, 0, out)
+        with open(os.path.join(self.ghdir, "apps_at_create")) as f:
+            self.assertEqual(f.read(), old)
+        self.assertEqual(self.apps_ref(), t, out)
+
+    def test_a_failed_apps_push_after_a_good_create_names_the_hand_push(self):
+        old, t = self.behind_t()
+        hook = os.path.join(self.bare, "hooks", "pre-receive")
+        with open(hook, "w") as f:
+            f.write("#!/bin/sh\nwhile read o n ref; do [ \"$ref\" = refs/heads/apps ] && exit 1; done\nexit 0\n")
+        os.chmod(hook, 0o755)
+        rc, out = self.app()
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(len(self.creates()), 1, out)
+        self.assertIn("apps was NOT moved", out)
+        self.assertIn(f"{t}:refs/heads/apps", out)
+        self.assertNotIn("app done", out)
+        self.assertEqual(self.apps_ref(), old, out)
 
 
 if __name__ == "__main__":
