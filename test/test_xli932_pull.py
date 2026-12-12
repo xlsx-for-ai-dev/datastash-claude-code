@@ -4,11 +4,14 @@ comp_a_30 plus the worker lines of comp_a_26 (errata E1-E4, EPM option E2, 12-12
 - ds.filemap_pull(cache_path, d, call, workbook_id) -> None. GET /api/v1/agent/rows?workbook_id=W&tab=File%20map&after=<cursor>&
   limit=MAP_PAGE, repeated while the answer's "more" is true (timeout <= 20 each). Answer: {"rows": [{"row_id", "cells": {...},
   "row_version"} | {"row_id", "deleted": true}], "cursor", "more"}. State per repo in STATE/filemap-sync-<sha256(repo)[:20]>.json
-  {"cursor": str, "rows": {row_id: [path, box, count, last_seen_epoch]}}. A live row is kept only when cells.kind == "touch",
+  {"cursor": str, "rows": {row_id: [path, box, count, last_seen_epoch, sha]}} (XLI-936 d0: the 5th element is the row's
+  sha when it is 40 or 64 lowercase hex, else ""; an old state row has 4 and counts as sha ""). A live row is kept only when cells.kind == "touch",
   cells.repo == d["repo"], cells.path is a relative str (no "..", no NUL), filemap_denied(join(root, path), root) is false at the
   cache's newest existing root, cells.agent matches ^box-[0-9a-f]{12}$ and int(cells.count) works. A deleted row drops. Per path:
   remote = sum of counts, last_seen = max; a new path gets [sum, 0, last_seen, None]; an existing one gets e[0] = sum and
-  e[2] = max(e[2], last_seen); unsent (e[1]) is never touched; "sha" is ignored (E1). Cache and state are saved after each page.
+  e[2] = max(e[2], last_seen); unsent (e[1]) is never touched; "sha" is merged, not ignored (E2, XLI-936 d0): per path the sha of the row with the
+  greatest last_seen (a tie: the later row) goes to d["sha"][path] = [sha, that last_seen] only when that time is later than the stored
+  one, a blank, absent or malformed cell stores ["", t]. Cache and state are saved after each page.
 - ds.filemap_prune_own(cache_path, d, call, workbook_id) -> None, daily (state "pruned_own_at"): own rows (box == filemap_box_id())
   whose path is gone locally (e[3] set or absent from d["paths"]) and not in `_git(root, "ls-tree", "-r", "--name-only", "-z",
   "HEAD")` ("" prunes nothing); FILEMAP_SYNC_ROWS N > 0 also prunes own rows past the top N by score; POST /api/v1/agent/rows/
@@ -378,7 +381,7 @@ class Filters(PullBase):
 
 
 class Hands(PullBase):
-    """T17 (and E1): a pull never changes what this box has not sent, and takes nothing from the sha column."""
+    """T17 (E2, XLI-936 d0): a pull never changes what this box has not sent; it merges the newest row's sha (T3)."""
 
     def test_t17_unsent_and_gone_are_never_touched_by_a_pull(self):
         d = self.cache({"src/app.py": [1, 7, 5, None], "src/util.py": [0, 3, 5, 888], "lib/mod_a.py": [4, 0, 5, 999]})
@@ -390,19 +393,78 @@ class Hands(PullBase):
         self.assertEqual([d["paths"][k][3] for k in ("src/app.py", "src/util.py", "lib/mod_a.py")], [None, 888, 999])
         self.assertEqual([d["paths"][k][0] for k in ("src/app.py", "src/util.py", "lib/mod_a.py")], [10, 20, 30])
 
-    def test_t17_the_sha_column_is_ignored_nothing_is_merged_into_the_cache(self):
-        self.srv.put("r1", "src/app.py", BOX_B, 4, T2, sha="a" * 40)
-        self.srv.put("r2", "src/util.py", BOX_B, 4, T2, sha="b" * 64)
+    def sha_cell_gone(self, name):
+        del self.srv.rows[self.srv.wire(name)][1]["cells"]["sha"]  # a row whose tab has no sha cell at all
+
+    def test_t3_the_newest_rows_sha_is_merged_and_a_tie_goes_to_the_later_row(self):
+        """XLI-936 d0 T3 (replaces the retired T17 'sha is ignored'). break: last row wins."""
+        self.srv.put("r1", "src/app.py", BOX_B, 4, T2, sha="b" * 40)  # the newest row comes FIRST
+        self.srv.put("r2", "src/app.py", BOX_A, 4, T1, sha="a" * 40)
+        self.srv.put("r3", "src/util.py", BOX_A, 1, T1, sha="a" * 64)
+        self.srv.put("r4", "src/util.py", BOX_B, 1, T1, sha="b" * 64)  # same time: the later row
         d = self.cache({"src/app.py": [0, 1, 1, None]})
         self.pull(d)
-        self.assertNotIn("sha", d, "the pull made a sha map (E1: no stamp, no main sha)")
-        self.assertNotIn("sha", self.on_disk())
-        d = self.cache({"src/app.py": [0, 1, 1, None]}, sha={"src/app.py": ["c" * 40, 5], "src/util.py": ["", 3]})
-        before = json.loads(json.dumps(d["sha"]))
+        want = {"src/app.py": ["b" * 40, epoch(T2)], "src/util.py": ["b" * 64, epoch(T1)]}
+        self.assertEqual(d.get("sha"), want)
+        self.assertEqual(self.on_disk().get("sha"), want, "the merge is saved with the page")
+
+    def test_t3_a_newer_local_stamp_is_never_overwritten_an_older_or_equal_one_is_taken_or_kept(self):
+        self.srv.put("r1", "src/app.py", BOX_B, 4, T2, sha="b" * 40)
+        self.srv.put("r2", "src/util.py", BOX_B, 4, T2, sha="c" * 40)
+        self.srv.put("r3", "lib/mod_a.py", BOX_B, 4, T2, sha="a" * 40)
+        d = self.cache({"src/app.py": [0, 1, 1, None], "src/util.py": [0, 1, 1, None], "lib/mod_a.py": [0, 1, 1, None]},
+                       sha={"src/app.py": ["d" * 40, epoch(T2) + 500], "src/util.py": ["e" * 40, epoch(T0)],
+                            "lib/mod_a.py": ["f" * 40, epoch(T2)]})
         self.pull(d)
-        self.assertEqual(d["sha"], before, "a sha already in the cache is left as it was")
+        self.assertEqual(d["sha"]["src/app.py"], ["d" * 40, epoch(T2) + 500], "a newer local stamp stays")
+        self.assertEqual(d["sha"]["src/util.py"], ["c" * 40, epoch(T2)], "an older one is replaced")
+        self.assertEqual(d["sha"]["lib/mod_a.py"], ["f" * 40, epoch(T2)], "an equal time is not later: kept")
+
+    def test_t3_a_blank_absent_or_malformed_sha_cell_stores_a_blank_and_nothing_else_changes(self):
+        """The old T17's blank-sha case: it stores ["", t] and the counts are as before."""
+        self.srv.put("r1", "src/app.py", BOX_B, 4, T2, sha="")
+        self.srv.put("r2", "src/util.py", BOX_B, 4, T2)
+        self.sha_cell_gone("r2")
+        for i, bad in enumerate(("A" * 40, "a" * 39, "a" * 41, 123, None, ["a" * 40], "a" * 40 + "\n")):
+            self.srv.put(f"b{i}", f"bad/sha{i}.py", BOX_B, 1, T2, sha=bad)
+        d = self.cache({"src/app.py": [0, 1, 1, None]}, sha={"src/app.py": ["c" * 40, epoch(T0)]})
+        self.pull(d)
+        self.assertEqual(d.get("sha"), {k: ["", epoch(T2)] for k in ["src/app.py", "src/util.py"] + [f"bad/sha{i}.py" for i in range(7)]})
+        self.assertEqual(d["paths"]["src/app.py"], [4, 1, epoch(T2), None])
         self.assertNotIn("a" * 40, json.dumps(d))
-        self.assertNotIn("b" * 64, json.dumps(d))
+
+    def test_t3_a_malformed_sha_map_in_the_cache_is_replaced(self):
+        self.srv.put("r1", "src/app.py", BOX_B, 4, T2, sha="b" * 40)
+        for bad in ("junk", [1, 2], 7, None):
+            with self.subTest(bad=bad):
+                d = self.cache({"src/app.py": [0, 1, 1, None]}, sha=bad)
+                if os.path.exists(self.state_path):  # a fresh state: read the tab from the top again
+                    os.replace(self.state_path, os.path.join(self.world, f"state-{type(bad).__name__}.json"))
+                self.pull(d)
+                self.assertEqual(d.get("sha"), {"src/app.py": ["b" * 40, epoch(T2)]})
+
+    def test_t3_the_state_keeps_the_sha_as_a_fifth_element(self):
+        self.srv.put("r1", "src/app.py", BOX_B, 4, T2, sha="b" * 40)
+        self.srv.put("r2", "src/util.py", BOX_B, 4, T2, sha="x")
+        d = self.cache({})
+        self.pull(d)
+        rows = self.state()["rows"]
+        self.assertEqual(rows[self.srv.key("r1")], ["src/app.py", BOX_B, 4, epoch(T2), "b" * 40])
+        self.assertEqual(rows[self.srv.key("r2")], ["src/util.py", BOX_B, 4, epoch(T2), ""])
+
+    def test_t3_pin_an_old_four_element_state_loads_and_counts_green_at_base(self):
+        self.plant_state({"1": ["src/app.py", BOX_B, 4, epoch(T1)]}, cursor="")
+        self.srv.put("r2", "src/app.py", BOX_A, 3, T2)
+        d = self.cache({})
+        self.pull(d)
+        self.assertEqual(d["paths"]["src/app.py"][0], 7, "the old row still counts with the new one")
+
+    def test_t3_an_old_four_element_row_counts_as_a_blank_sha_when_it_is_the_newest(self):
+        self.plant_state({"1": ["src/app.py", BOX_B, 4, epoch(T2)]}, cursor="")
+        self.srv.put("r2", "src/app.py", BOX_A, 3, T1, sha="a" * 40)
+        d = self.cache({})
+        self.pull(d)
+        self.assertEqual(d.get("sha"), {"src/app.py": ["", epoch(T2)]})
 
 
 class Prune(PullBase):
