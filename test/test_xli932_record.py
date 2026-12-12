@@ -305,8 +305,6 @@ class SecretPaths(RecBase):
         self.control()
         n = len(self.lines())
         for name in DENY_FUNCS:
-            if name == "proof_file_deny":  # XLI-932b1 ruling 1+2: the shared helper swallows it, as cmd_agent_tool does
-                continue
             with self.subTest(name):
                 def boom(inp):
                     raise RuntimeError("cannot tell")
