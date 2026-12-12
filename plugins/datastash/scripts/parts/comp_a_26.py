@@ -165,6 +165,22 @@ def cmd_filemap_work(args):
                             filemap_prune(cache)
                     except Exception:  # noqa: BLE001
                         _filemap_stat("failed", "prune")
+                    try:  # sync a repo cache at most every 600 s; a closed gate counts as a round
+                        d = _fmf_load(cache)
+                        s = d["synced_at"]
+                        if isinstance(d["repo"], str) and not d["repo"].startswith("local/") and (
+                                not isinstance(s, (int, float)) or time.time() - s > 600):
+                            g = filemap_sync_gate(d)
+                            for stage, fn in (("push", filemap_push), ("pull", filemap_pull), ("prune_own", filemap_prune_own)):
+                                try:
+                                    if g:
+                                        fn(cache, d, *g)
+                                except Exception:  # noqa: BLE001
+                                    _filemap_stat("failed", stage)
+                            d["synced_at"] = time.time()
+                            _fmf_save(cache, d)
+                    except Exception:  # noqa: BLE001
+                        _filemap_stat("failed", "sync")
             except Exception:  # noqa: BLE001
                 _filemap_stat("failed", "lock")
     finally:

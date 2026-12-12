@@ -402,7 +402,8 @@ The plugin keeps a local count of which files of a repo your agents touch. When 
 agreed to it for that folder, the counts of the repo's tracked files can also be sent to one tab of your agent workbook,
 named "File map". Each row holds the repo id, the repo-relative path, a count, the last time seen, a random box id (made
 once on this computer, so two computers never overwrite each other) and a blank freshness field. Counts are added, never
-replaced. The send uses the folder agent's sign-in, never your main one.
+replaced. The send uses the folder agent's sign-in, never your main one. This computer also reads the other computers' rows
+for the same repo into its own local counts. A blank freshness field means a helper reads the file itself.
 
 Never sent: file contents, untracked files, secret or denied paths, or anything from an off or private folder. To switch
 it off, rename the "File map" tab (nothing is sent, and the plugin never makes the tab), or set `DATASTASH_FILEMAP_SYNC_ROWS`

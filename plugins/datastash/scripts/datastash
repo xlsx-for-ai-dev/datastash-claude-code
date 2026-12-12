@@ -7459,6 +7459,7 @@ _part("comp_t_6")
 # --- the views this session showed (PM ruling H1): number -> agent, project, ask_id, ask_version
 
 _part("comp_a_14")
+_part("comp_a_30")
 
 
 def read_view(sid):
