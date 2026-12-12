@@ -36,45 +36,114 @@ def filemap_box_id():
     return "box-" + v[:12]
 
 
+# XLI-943: why a repo is not shared. A closed gate leaves d["gate"] = [code, time] (fixed codes, no free text) on the dict the
+# worker already saves; a passing gate removes it. `datastash status` shows only counts of these codes (filemap_status_line).
+FM_GATE_CODES = ("no_credential", "no_folder", "main_folder", "off", "private", "local_repo", "no_roots", "not_linked", "stopped",
+                 "no_workbook", "no_tab", "error")
+FM_GATE_FRESH_S = 7 * 86400
+# The owner may reword the line: this text and the part after it (shown only when some repo is not shared) are all of it.
+FM_STATUS_FMT = "File map sharing: {shared} repos shared, {not_shared} not shared"
+FM_STATUS_WHY = " ({why})"
+
+
+def _fm_gate_no(d, code):
+    """Record why the gate is closed on the cache dict (never raises) and answer None."""
+    try:
+        d["gate"] = [code, time.time()]
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
 def filemap_sync_gate(d):
     """(call, workbook_id) when every clause holds on the loaded cache dict d, else None. Local clauses first (no network), then
-    the workbook, then one GET of the tab. Never raises."""
+    the workbook, then one GET of the tab. Never raises. A closed gate leaves d["gate"] = [code, time] (XLI-943); a passing one
+    removes it."""
     try:
         if not computer_cred():
-            return None
+            return _fm_gate_no(d, "no_credential")
         sa = d.get("send_as")
         if not (isinstance(sa, str) and os.path.isabs(sa)):
-            return None
-        if main_root(sa) is not None or is_off(sa) or is_private(sa):
-            return None
+            return _fm_gate_no(d, "no_folder")
+        if main_root(sa) is not None:
+            return _fm_gate_no(d, "main_folder")
+        if is_off(sa):
+            return _fm_gate_no(d, "off")
+        if is_private(sa):
+            return _fm_gate_no(d, "private")
         repo = d.get("repo")
         if not isinstance(repo, str) or not repo or repo.startswith("local/"):
-            return None
+            return _fm_gate_no(d, "local_repo")
         roots = d.get("roots") or {}
         if not roots:
-            return None
+            return _fm_gate_no(d, "no_roots")
         if not consent_for(max(roots, key=lambda r: roots[r] or 0)):
-            return None
+            return _fm_gate_no(d, "not_linked")
         st = _fms_read()
         if st.get("stopped") and st.get("version") == PLUGIN_VERSION:
-            return None
+            return _fm_gate_no(d, "stopped_" + st["stopped"] if st["stopped"] in FM_REFUSALS else "stopped")
         call = FolderCall(folder_key(sa))
         memo = st.get("wb") if isinstance(st.get("wb"), dict) else {}
         e, now = memo.get(sa), time.time()
         if isinstance(e, list) and len(e) == 2 and isinstance(e[0], str) and now - e[1] < 86400:
             wb = e[0]
         else:
-            wb = computer_workbook(call, timeout=FM_SYNC_TIMEOUT)
+            try:
+                wb = computer_workbook(call, timeout=FM_SYNC_TIMEOUT)
+            except Exception:  # noqa: BLE001
+                return _fm_gate_no(d, "no_workbook")
             if not wb:
-                return None
+                return _fm_gate_no(d, "no_workbook")
             memo[sa] = [wb, now]
             st["wb"] = memo
-            write_private(_fms_path(), json.dumps(st))
+            write_private(_fms_path(), json.dumps(st))  # a failed save falls to the outer except: still None
         query = urllib.parse.urlencode({"workbook_id": wb, "tab": FM_TAB, "limit": 1})
-        api_json("GET", ROWS_PATH + "?" + query, call, timeout=FM_SYNC_TIMEOUT)  # 404 or 403 raises: no tab, no push
+        try:
+            api_json("GET", ROWS_PATH + "?" + query, call, timeout=FM_SYNC_TIMEOUT)  # 404 or 403 raises: no tab, no push
+        except Exception:  # noqa: BLE001
+            return _fm_gate_no(d, "no_tab")
+        d.pop("gate", None)
         return call, wb
     except Exception:  # noqa: BLE001
-        return None
+        return _fm_gate_no(d, "error")
+
+
+def filemap_status_line():
+    """XLI-943: the one line `datastash status` shows about the file map, or "" when STATE holds no repo cache. Counts and fixed
+    codes only (never a path, repo or folder name). Local reads only: no network, no git, writes nothing. A corrupt cache is
+    skipped; a gate older than 7 days or with a time that is not a number is not counted; a code outside the fixed list counts
+    as "error"."""
+    try:
+        names = sorted(n for n in os.listdir(STATE) if n.startswith("filemap-repo-") and n.endswith(".json"))
+    except OSError:
+        return ""
+    if not names:
+        return ""
+    shared, why, now = 0, {}, time.time()
+    for n in names:
+        try:
+            d = read_json(os.path.join(STATE, n), None)
+            if not isinstance(d, dict):
+                continue
+            g = d.get("gate")
+            if g is None:
+                if d.get("synced_at"):
+                    shared += 1
+                continue
+            if not (isinstance(g, list) and len(g) == 2 and isinstance(g[0], str)):
+                continue
+            if isinstance(g[1], bool) or not isinstance(g[1], (int, float)) or now - g[1] >= FM_GATE_FRESH_S:
+                continue
+            code = g[0]
+            if code not in FM_GATE_CODES and not (code.startswith("stopped_") and code[8:] in FM_REFUSALS):
+                code = "error"
+            why[code] = why.get(code, 0) + 1
+        except Exception:  # noqa: BLE001  (one odd cache never breaks the line)
+            continue
+    line = FM_STATUS_FMT.format(shared=shared, not_shared=sum(why.values()))
+    if why:
+        line += FM_STATUS_WHY.format(why=", ".join(f"{c} {k}" for c, k in sorted(why.items(), key=lambda kv: (-kv[1], kv[0]))))
+    return line
 
 
 def _fm_stop(code):

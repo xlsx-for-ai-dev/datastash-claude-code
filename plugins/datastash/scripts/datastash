@@ -3861,6 +3861,12 @@ def cmd_status(args):
               f'new: {len(st["new"])}{"; KEY REFUSED" if st.get("key_refused") else ""}'
               + (f"; kept writes waiting for datastash: {len(outbox_entries(s))}" if outbox_entries(s) else "")
               )
+    try:  # XLI-943: counts of why file-map repos are (not) shared; local read only; a failure prints nothing
+        fm_line = filemap_status_line()
+    except Exception:  # noqa: BLE001
+        fm_line = ""
+    if fm_line:
+        print(fm_line)
     return 0
 
 
