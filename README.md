@@ -722,6 +722,9 @@ are kept there and not in a file at all.
 | `state/agent-<name>.chatkey` | each recent session's chat_key and the chatstash setting it was last told (plugin 1.0.1); never shown to the model or given to a tool call |
 | `state/session-agent-<session>.json` | the agent a session's own `/datastash:install` made, for a folder it can't link (home, `/`): its local name and id only, no key (plugin 1.0.2); removed when that agent is uninstalled |
 | `state/*.lock` | the one-listener-per-agent lock and the state lock |
+| `state/filemap-journal-<unit>.jsonl` | the file map's journal (XLI-932): one line per file a session touched (the path as named, when, which kind of call); local, never sent; folded and removed by the background worker |
+| `state/filemap-repo-<id>.json`, `state/filemap-private-<slug>.json`, `state/filemap-roots.json` | the file map's local caches (counts per path; a repo's keys are relative to its root) and the memo of which repo a folder is; paths only, local |
+| `state/filemap-due-<unit>`, `state/filemap-stats.json` | an empty stamp that rate-limits the worker to one start per minute per unit, and the worker's counters (started, skipped, stopped, failed); local, never sent |
 | `state/outbox-<name>/` | the offline outbox (plugin 1.0.15, XLI-408): one file per kept write (`<16 digits>.json`: method, path, body, when and why kept; never the key) and `next.json`; mode 700, files 600; `state/outbox-<name>.add.lock`, `.send.lock` and `.refused.json` (refused on resend, said once) beside it |
 | `state/notices.json` | the once-per-cause notices (key refused, key missing, no agent, folder not linked): the line and whether it was told; never a key |
 | `person.key` / `person.json` | the person's watch key (watch and send as the person only) and the linked agent workbook and folders |

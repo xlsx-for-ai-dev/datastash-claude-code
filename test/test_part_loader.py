@@ -46,9 +46,9 @@ FREEZE1_PARTS = ["comp_h", "comp_m", "comp_a", "comp_a_2", "comp_a_3", "comp_a_4
                  "comp_h_18", "comp_h_19", "comp_h_20", "comp_h_21", "comp_h_22", "comp_h_23", "comp_s_6", "comp_s_7",
                  "comp_t", "comp_t_2", "comp_t_3", "comp_a_11", "comp_a_12", "comp_a_13", "comp_l", "comp_l_2",
                  "comp_g", "comp_t_4", "comp_l_3", "comp_t_5", "comp_t_6", "comp_a_14", "comp_a_15", "comp_t_7",
-                 "comp_t_8", "comp_t_9", "comp_l_4", "comp_g_2", "comp_t_10", "comp_t_11", "comp_a_16", "comp_n_3",
+                 "comp_t_8", "comp_t_9", "comp_l_4", "comp_g_2", "comp_t_10", "comp_t_11", "comp_a_16", "comp_a_26", "comp_n_3",
                  "comp_n_4", "comp_n_5", "comp_n_6", "comp_n_7", "comp_q", "comp_a_17", "comp_a_18", "comp_a_19",
-                 "comp_a_20", "comp_n_8", "comp_p_5", "comp_g_3", "comp_p_6", "comp_p_7", "comp_i_3", "comp_i_4",
+                 "comp_a_20", "comp_a_27", "comp_n_8", "comp_p_5", "comp_g_3", "comp_p_6", "comp_p_7", "comp_i_3", "comp_i_4",
                  "comp_q_2", "comp_q_3", "comp_g_4", "comp_q_4", "comp_t_12", "comp_t_13", "comp_t_14", "comp_t_15",
                  "comp_t_16", "comp_s_8", "comp_s_9", "comp_s_10", "comp_s_11", "comp_s_12", "comp_s_13", "comp_s_14",
                  "comp_s_15", "comp_s_16", "comp_a_21", "comp_a_22", "comp_a_23", "comp_f", "comp_f_2", "comp_f_3",
@@ -58,6 +58,7 @@ FREEZE1_PARTS = ["comp_h", "comp_m", "comp_a", "comp_a_2", "comp_a_3", "comp_a_4
                  "comp_n_15", "comp_e", "comp_e_2", "comp_e_3", "comp_e_4", "comp_e_5", "comp_e_6", "comp_e_7",
                  "comp_e_8", "comp_e_9", "comp_e_10", "comp_e_11", "comp_h_24", "comp_e_12", "comp_e_13", "comp_p_8",
                  "comp_p_9", "comp_r_2", "comp_i_16", "comp_i_17", "comp_t_17", "comp_t_18", "comp_t_19", "comp_a_24",
+                 "comp_a_25",
                  "comp_t_20", "comp_t_21", "comp_t_22", "comp_h_25"]
 sys.path.insert(0, HERE)  # -I leaves the test folder off the path
 from plugin_source import PluginSourceError, plugin_files, plugin_source, plugin_trees  # noqa: E402

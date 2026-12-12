@@ -50,7 +50,7 @@ OWN_USAGE = {"api": "API_USAGE", "share": "SHARE_USAGE", "repeat": "REPEAT_USAGE
              "dds": "DDS_HELP", "jobs": "JOBS_USAGE"}
 HELP_SAME = {"repeats": "repeat", "estimates": "estimate", "timers": "timer", "unfilter": "filter", "disallow": "allow"}
 HOOK_COMMANDS = ("check", "listen", "end", "prompt", "agent-tool", "status-check", "map-refresh", "status-send",
-                 "chat-save")
+                 "chat-save", "filemap-work")
 
 
 def asks_help(args):

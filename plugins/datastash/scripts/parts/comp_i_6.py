@@ -59,7 +59,8 @@ AGENT_FILES = (
     "{p}/agent-{s}.verifier", "{st}/status-sent-{s}.json", "{st}/status-written-{s}", "{st}/status-out-{s}.json",
     "{st}/status-snap-{s}.json", "{st}/status-reminded-{s}", "{st}/agent-{s}.chatkey",
     "{st}/outbox-{s}.add.lock", "{st}/outbox-{s}.send.lock", "{st}/outbox-{s}.refused.json",
-    "{st}/jobs-{s}.json", "{st}/jobs-{s}.json.lock", "{st}/jobs-{s}.paths.json")  # XLI-514: its local jobs files
+    "{st}/jobs-{s}.json", "{st}/jobs-{s}.json.lock", "{st}/jobs-{s}.paths.json",  # XLI-514: its local jobs files
+    "{st}/filemap-private-{s}.json")  # XLI-932b2: its private file map (paths of folders with no remote)
 # (1.0.83's jobs-paths-{s}.json is first moved to jobs-{s}.paths.json by _jobs_old_paths_move, only when it is shaped as a
 # paths file; so "datastash remove paths-X" never takes agent X's paths file, and "remove X" never paths-X's jobs file.)
 # Plus its offline outbox folder (XLI-408): {st}/outbox-{s}/ with its kept writes (<16 digits>.json) and next.json (_drop_outbox).
