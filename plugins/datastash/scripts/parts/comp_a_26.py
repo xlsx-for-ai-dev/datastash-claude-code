@@ -171,6 +171,10 @@ def cmd_filemap_work(args):
                         if isinstance(d["repo"], str) and not d["repo"].startswith("local/") and (
                                 not isinstance(s, (int, float)) or time.time() - s > 600):
                             g = filemap_sync_gate(d)
+                            try:  # XLI-936 d0: the blob hashes the push below sends; no credential needed, so whatever g says
+                                filemap_stamp(cache, d)
+                            except Exception:  # noqa: BLE001
+                                _filemap_stat("failed", "stamp")
                             for stage, fn in (("push", filemap_push), ("pull", filemap_pull), ("prune_own", filemap_prune_own)):
                                 try:
                                     if g:

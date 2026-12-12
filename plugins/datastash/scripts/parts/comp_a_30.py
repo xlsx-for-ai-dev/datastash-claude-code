@@ -1,7 +1,7 @@
 # XLI-936 d2: the file map's pull, own-row prune and reader check. Functions only; the worker (comp_a_26) calls pull and prune
 # inside the cache's lock, on the dict it loaded, after d1's push. The pull reads the account's "File map" tab (other boxes' rows
 # of the same repo, as counts) into this box's local counts, through the folder agent's credential only; it never takes a denied,
-# absolute or ".." path, never changes what this box has not sent yet, and ignores the "sha" column. The reader check
+# absolute or ".." path, never changes what this box has not sent yet, and merges the newest row's "sha" (XLI-936 d0). The reader check
 # (filemap_fresh) is pure: no git, no network. Other parts' names are used only inside functions (run time), never at load time.
 FM_PULL_TIMEOUT = 20
 FM_BOX_RE = r"box-[0-9a-f]{12}"
@@ -32,7 +32,8 @@ def _fm_epoch(text):
 
 
 def _fm_row(c, d, root):
-    """[path, box, count, last_seen_epoch] for a live row that passes every check, else None."""
+    """[path, box, count, last_seen_epoch, sha] for a live row that passes every check, else None. sha is the row's "sha" cell when
+    it is a string of 40 or 64 lowercase hex, else "" (a blank, absent or odd cell)."""
     if c.get("kind") != "touch" or c.get("repo") != d["repo"]:
         return None
     p, box = c.get("path"), c.get("agent")
@@ -42,7 +43,9 @@ def _fm_row(c, d, root):
         return None
     if filemap_denied(os.path.join(root, p), root):
         return None
-    return [p, box, int(c.get("count")), _fm_epoch(c.get("last_seen"))]
+    sha = c.get("sha")
+    sha = sha if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) else ""
+    return [p, box, int(c.get("count")), _fm_epoch(c.get("last_seen")), sha]
 
 
 def filemap_pull(cache_path, d, call, workbook_id):
@@ -76,10 +79,16 @@ def filemap_pull(cache_path, d, call, workbook_id):
                 continue
             if kept and kept[2] >= 0:
                 rows[rid] = kept
-        total = {}
-        for p, _box, n, seen in rows.values():
+        total, newest = {}, {}
+        for v in rows.values():  # a state row has 5 elements, an old one 4 (sha "")
+            if not (isinstance(v, list) and len(v) in (4, 5)):
+                continue
+            p, n, seen, sha = v[0], v[2], v[3], v[4] if len(v) == 5 else ""
             s, m = total.get(p, (0, 0))
             total[p] = (s + n, max(m, seen))
+            if p not in newest or seen >= newest[p][0]:  # the greatest last_seen; a tie goes to the later row
+                newest[p] = (seen, sha)
+        shas = d.get("sha") if isinstance(d.get("sha"), dict) else {}
         for p, (s, m) in total.items():
             e = d["paths"].get(p)
             if e is None:
@@ -87,6 +96,11 @@ def filemap_pull(cache_path, d, call, workbook_id):
             else:
                 e[0] = s
                 e[2] = max(e[2], m)
+            had = shas.get(p)
+            t = had[1] if isinstance(had, list) and len(had) == 2 and isinstance(had[1], (int, float)) and not isinstance(had[1], bool) else None
+            if t is None or newest[p][0] > t:  # only a later row replaces a stamp; never a time newer than the evidence
+                shas[p] = [newest[p][1], newest[p][0]]
+                d["sha"] = shas
         if isinstance(got, dict) and isinstance(got.get("cursor"), str):
             st["cursor"] = got["cursor"]
         _fmf_save(cache_path, d)
@@ -110,7 +124,7 @@ def filemap_prune_own(cache_path, d, call, workbook_id):
     if not tracked:
         return None
     box, paths = filemap_box_id(), d["paths"]
-    own = {rid: v[0] for rid, v in st["rows"].items() if isinstance(v, list) and len(v) == 4 and v[1] == box}
+    own = {rid: v[0] for rid, v in st["rows"].items() if isinstance(v, list) and len(v) in (4, 5) and v[1] == box}
     drop = set()
     for rid, p in own.items():
         e = paths.get(p)
