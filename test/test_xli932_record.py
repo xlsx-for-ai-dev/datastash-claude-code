@@ -171,7 +171,7 @@ class Touches(RecBase):
 
     def test_bash_records_existing_files_only(self):
         self.post("Bash", command=f"cat {self.app} {self.repo1}/src/missing.py {os.path.join(self.repo1, 'src')} "
-                                   "https://example.com/a/b.html hello/world")
+                                   "example.com/a/b.html hello/world")  # a URL word now blocks the whole command (XPM ruling, Rewrite i5)
         self.assertEqual(self.paths(), [self.app])
         self.assertEqual(self.lines()[0]["k"], "b")
 
