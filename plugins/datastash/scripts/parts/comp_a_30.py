@@ -61,9 +61,12 @@ def filemap_pull(cache_path, d, call, workbook_id):
         got = api_json("GET", ROWS_PATH + "?" + urllib.parse.urlencode(q, quote_via=urllib.parse.quote), call,
                        timeout=FM_PULL_TIMEOUT)
         for r in (got or {}).get("rows") or []:
-            if not isinstance(r, dict) or not isinstance(r.get("row_id"), str):
+            if not isinstance(r, dict):
                 continue
-            rid = r["row_id"]
+            rid = r.get("row_id")
+            if isinstance(rid, bool) or not isinstance(rid, (str, int)):
+                continue
+            rid = str(rid)
             rows.pop(rid, None)
             if r.get("deleted") or not isinstance(r.get("cells"), dict):
                 continue
