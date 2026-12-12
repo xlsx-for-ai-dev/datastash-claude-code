@@ -174,7 +174,7 @@ class Symlinks(B.StampBase):
         seen = time.time()
         d = self.cache({"lib/m.py": [0, 1, seen, None], "src/app.py": [0, 1, seen, None]})
         spy = self.spy_blob()
-        with mock.patch.object(os, "open", op):
+        with mock.patch.object(os, "open", op), mock.patch.object(os, "supports_dir_fd", os.supports_dir_fd | {op}):
             self.stamp(d)
         self.assertEqual(d["sha"], {"lib/m.py": ["", seen], "src/app.py": [self.want("src/app.py"), seen]})
         self.assertEqual(spy, [b"fine\n"])
@@ -197,7 +197,7 @@ class Symlinks(B.StampBase):
             return real(path, flags, *a, **k)
         seen = time.time()
         d = self.cache({"src/app.py": [0, 1, seen, None]})
-        with mock.patch.object(os, "open", op):
+        with mock.patch.object(os, "open", op), mock.patch.object(os, "supports_dir_fd", os.supports_dir_fd | {op}):
             self.stamp(d)
         self.assertEqual(d["sha"], {"src/app.py": [self.want("src/app.py"), seen]})
         self.assertEqual(len(seen_flags), 1, "the file was not opened exactly once by name")
