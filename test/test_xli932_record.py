@@ -546,6 +546,15 @@ class Rewrite(RecBase):
             self.sub_post("Bash", command=f"cat {link}")
         self.assert_nothing(n)
 
+    def test_e4_fm_resolve_itself_fails_closed_on_a_readlink_error(self):
+        link = self.link(os.path.join(self.world, "lk", "direct-link"), self.notes)
+        hops = ds._fm_resolve(link)  # control: the same plain link, unpatched
+        self.assertIsInstance(hops, list)
+        self.assertEqual(hops[-1], self.notes, "the plain link did not resolve to its target")
+        with mock.patch.object(os, "readlink", side_effect=PermissionError("denied")):
+            with self.assertRaises(OSError):
+                ds._fm_resolve(link)
+
     def chain(self, folder, hops):
         """hops plain symlinks: c1 -> c2 -> ... -> c<hops> -> a plain file. Returns (c1, the file)."""
         final = write(os.path.join(self.world, folder, "final.txt"))
@@ -572,7 +581,7 @@ class Rewrite(RecBase):
         self.sub_post("Read", file_path=plain)
         self.sub_post("Bash", command=f"cat {plain}")
         self.assertEqual(self.paths(), [plain, plain], "the plain control was not recorded")
-        q = write(os.path.join(self.world, "dir", "data?token=abc123"))
+        q = write(os.path.join(self.world, "dir", "data?sig=abc123"))  # no secret word: only the ? rule can deny it
         h = write(os.path.join(self.world, "dir", "notes#key9"))
         write(os.path.join(self.world, "http:", "host", "x.txt"))
         u = f"{self.world}/http://host/x.txt"
