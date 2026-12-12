@@ -1,8 +1,8 @@
 # XLI-936 d1: the file map's gate and push. Functions only, called by nobody yet (d2 puts them in the worker, inside the
 # cache's lock, on the dict it loaded). What it sends: per repo cache, the keys with unsent touches as {"inc": n} rows to the
 # one "File map" tab of the account's agent workbook (repo id, repo-relative path of a tracked file, counts, last seen, a random
-# box id, a blank freshness field), on the folder agent's credential only. Never file contents, never an untracked, denied or
-# private path, and nothing is ever printed. Other parts' names are used only inside functions (run time), never at load time.
+# box id, the freshness field: the git blob hash that filemap_stamp (XLI-936 d0) set for the file, or blank), on the folder agent's
+# credential only. Never file contents, never an untracked, denied or private path, and nothing is ever printed. Other parts' names are used only inside functions (run time), never at load time.
 FILEMAP_SYNC_ROWS = 0  # env DATASTASH_FILEMAP_SYNC_ROWS (read at call time): 0 sends every key, N > 0 the top N by score
 FM_SYNC_BATCH = 500
 FM_SYNC_TIMEOUT = 20
@@ -89,6 +89,50 @@ def _fm_refusal(body):
         for k in ("error", "code", "reason"):
             if body.get(k) in FM_REFUSALS:
                 return body[k]
+    return None
+
+
+def filemap_stamp(cache_path, d):
+    """XLI-936 d0: set d["sha"][key] = [git blob hash of the file's bytes, e[2]] for each key with unsent touches whose newest read
+    (e[2]) is later than its stored time, when the file is allowed, not a symlink and was not modified after that read; else
+    ["", e[2]] (blank = stale). Other keys keep their stamp, keys not in d["paths"] are dropped, a malformed map becomes {}. No
+    network, no gate; the worker calls it inside the lock on the dict it loaded (the round's save keeps it). One bad key never
+    stops the rest. Only a hash leaves the file's bytes, never the bytes."""
+    paths = d["paths"]
+    old = d.get("sha") if isinstance(d.get("sha"), dict) else {}
+    new = {k: v for k, v in old.items() if k in paths and isinstance(v, list) and len(v) == 2}
+    root, form = _fm_newest_root(d), None
+    for k, e in paths.items():
+        try:
+            if not (isinstance(e, list) and len(e) == 4 and isinstance(k, str)):
+                continue
+            _n, unsent, seen, gone = e
+            if gone or isinstance(unsent, bool) or not isinstance(unsent, (int, float)) or unsent <= 0:
+                continue
+            if isinstance(seen, bool) or not isinstance(seen, (int, float)):
+                continue
+            had = new.get(k)
+            if isinstance(had, list) and isinstance(had[1], (int, float)) and not isinstance(had[1], bool) and seen <= had[1]:
+                continue
+            h = ""
+            f = os.path.join(root, k) if root and not os.path.isabs(k) and ".." not in k.split("/") else None
+            if f and _fm_ok(f, root) and not os.path.islink(f):
+                if form is None:
+                    form = "sha256" if _git(root, "rev-parse", "--show-object-format").strip() == "sha256" else "sha1"
+                fd = os.open(f, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+                try:
+                    st = os.fstat(fd)
+                    if stat.S_ISREG(st.st_mode) and st.st_mtime <= seen:  # unchanged since the read: its bytes are the bytes read
+                        with os.fdopen(fd, "rb", closefd=False) as fh:
+                            data = fh.read(FM_BLOB_MAX + 1)
+                        if len(data) <= FM_BLOB_MAX:
+                            h = filemap_blob(data, form)
+                finally:
+                    os.close(fd)
+            new[k] = [h, seen]
+        except Exception:  # noqa: BLE001  (one odd key never blanks the round)
+            new.pop(k, None)
+    d["sha"] = new
     return None
 
 
