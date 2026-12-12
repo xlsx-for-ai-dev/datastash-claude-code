@@ -8279,6 +8279,7 @@ def cmd_map_refresh(_args):
 
 
 _part("comp_a_20")
+_part("comp_a_27")
 
 
 # --- XLI-379 PR 3: fingerprints of an agent's inputs, for ledger_agent_result save and check
