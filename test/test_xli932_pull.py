@@ -77,17 +77,30 @@ class Server:
         self.last_cursor = None
         self.gets = 0
         self.before = None  # callable(n of this GET) run before it answers
+        self.names = {}  # test name -> the number the server answers (x-live's row_id is a JSON number, B1)
+
+    def wire(self, name):
+        """The row_id on the wire: a name the test gave becomes a number, as x-live answers; a non-string is sent as it is."""
+        if not isinstance(name, str):
+            return name
+        return self.names.setdefault(name, 1000 + len(self.names))
+
+    def key(self, name):
+        """The state key the plugin must use for that row: str of the number."""
+        return str(self.wire(name))
 
     def put(self, rid, where, who, count, last_seen=T1, repo="acme/proj", kind="touch", **over):
         cells = {"key": f"{repo}|{where}|{who}", "repo": repo, "path": where, "kind": kind, "agent": who, "sha": "",
                  "count": count, "last_seen": last_seen}
         cells.update(over)
         self.seq += 1
-        self.rows[rid] = (self.seq, {"row_id": rid, "cells": cells, "row_version": self.seq})
+        wid = self.wire(rid)
+        self.rows[wid] = (self.seq, {"row_id": wid, "cells": cells, "row_version": self.seq})
 
     def drop(self, rid):
         self.seq += 1
-        self.rows[rid] = (self.seq, {"row_id": rid, "deleted": True})
+        wid = self.wire(rid)
+        self.rows[wid] = (self.seq, {"row_id": wid, "deleted": True})
 
     def http(self, method, path, key=None, body=None, form=None, timeout=40, accept="application/json"):
         self.calls.append({"method": method, "path": path, "key": key, "body": body, "timeout": timeout})
@@ -248,7 +261,7 @@ class Sums(PullBase):
         self.srv.drop("never-seen")
         self.pull(d)
         self.assertEqual(d["paths"]["src/app.py"][:2], [3, 1], "the deleted row no longer counts")
-        self.assertEqual(sorted(self.state()["rows"]), ["r1"])
+        self.assertEqual(sorted(self.state()["rows"]), [self.srv.key("r1")])
 
     def test_t4_the_cursor_is_saved_and_reused_and_a_second_pull_reads_only_what_is_new(self):
         d = self.cache({})
@@ -284,7 +297,7 @@ class Sums(PullBase):
         self.assertEqual(len(self.srv.reads()), 3, "pages of 2, 2, 1")
         self.assertEqual(sorted(p for p in d["paths"]), [f"p/f{i}.py" for i in range(5)])
         self.assertEqual([d["paths"][f"p/f{i}.py"][0] for i in range(5)], [1, 2, 3, 4, 5])
-        self.assertEqual(sorted(seen["state"]["rows"]), ["r0", "r1"], "the state was saved after the first page")
+        self.assertEqual(sorted(seen["state"]["rows"]), sorted([self.srv.key("r0"), self.srv.key("r1")]),"the state was saved after the first page")
         self.assertEqual(sorted(seen["cache"]["paths"]), ["p/f0.py", "p/f1.py"], "the cache was saved after the first page")
         self.assertEqual(self.state()["cursor"], self.srv.last_cursor)
 
@@ -311,7 +324,7 @@ class Filters(PullBase):
         self.pull(d)
         self.assertEqual(sorted(d["paths"]), ["src/app.py", "src/new.py"], "nothing bad was taken")
         self.assertEqual(d["paths"]["src/app.py"][0], 7, "the other repo's 100 is not in the sum")
-        self.assertEqual(sorted(self.state()["rows"]), ["g1", "g2", "g3"], "the state keeps only the rows that passed")
+        self.assertEqual(sorted(self.state()["rows"]), sorted(self.srv.key(g) for g in ("g1", "g2", "g3")),"the state keeps only the rows that passed")
         blob = json.dumps([d, self.state()])
         for word in ("passwd", "id_x", "api_key", "credentials", "my_token", "outside"):
             self.assertNotIn(word, blob)
@@ -339,6 +352,15 @@ class Filters(PullBase):
         d = self.cache({})
         self.pull(d)
         self.assertEqual(d["paths"]["src/only_on_the_other_box.py"], [7, 0, epoch(T2), None])
+
+    def test_t2_a_numeric_row_id_is_taken_and_a_bool_id_is_skipped(self):
+        self.srv.put(7001, "src/app.py", BOX_B, 4, T2)  # an int id from another box, as x-live answers it
+        self.srv.put(True, "src/app.py", BOX_B, 50, T2)  # a bool is no row id
+        self.srv.put(7002, "src/app.py", BOX_A, 3, T1)
+        d = self.cache({})
+        self.pull(d)
+        self.assertEqual(d["paths"]["src/app.py"][0], 7, "the int-id rows count, the bool-id row does not")
+        self.assertEqual(sorted(self.state()["rows"]), ["7001", "7002"], "the state is keyed by str(row_id)")
 
     def test_t8b_ssh_and_secret_paths_are_never_taken_even_when_the_file_is_there(self):
         for rel in (".ssh/id_x", "secrets/api_key.txt"):
@@ -563,7 +585,7 @@ class Worker(PullBase):
         self.token = object()
         self.open_gate = True
         self.log = []
-        self.fail = set()
+        self.fail_stages = set()
         for name, fn in (("_fmw_first", lambda U: {"p": os.path.join(self.root, "src/app.py"), "s": None}),
                          ("_fmw_cache", lambda rec: self.cache_file), ("filemap_fold", lambda U, cache: None),
                          ("filemap_prune", lambda cache: None), ("filemap_sync_gate", self.gate)):
@@ -596,7 +618,7 @@ class Worker(PullBase):
             self.log.append((name, self.locked()))
             self.assertEqual((cache_path, call, workbook_id), (self.cache_file, self.token, WB))
             self.assertIsInstance(d["paths"], dict)
-            if name in self.fail:
+            if name in self.fail_stages:
                 raise RuntimeError(name)
         return run
 
@@ -667,7 +689,7 @@ class Worker(PullBase):
         self.assertEqual(self.names(), ["gate", "gate"])
 
     def test_t7_a_push_failure_still_lets_pull_and_prune_own_run(self):
-        self.fail = {"push"}
+        self.fail_stages = {"push"}
         self.plant(None)
         self.work()
         self.assertEqual(self.names(), self.ORDER)
@@ -675,7 +697,7 @@ class Worker(PullBase):
         self.assertLess(abs(self.synced_at() - time.time()), 60, "the round counts as done")
 
     def test_t7_a_pull_failure_still_lets_prune_own_run_and_each_failure_is_counted(self):
-        self.fail = {"pull", "prune_own"}
+        self.fail_stages = {"pull", "prune_own"}
         self.plant(None)
         self.work()
         self.assertEqual(self.names(), self.ORDER)
