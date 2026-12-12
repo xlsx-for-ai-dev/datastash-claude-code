@@ -123,6 +123,19 @@ class FilemapThroughHelper(Pre):
         with mock.patch.object(ds, "_secret_tool_deny", boom):  # a helper that cannot answer refuses the path
             self.assertTrue(ds.filemap_denied(self.target, self.world))
 
+    def test_g5_strict_helper_fails_closed_on_a_proof_file_deny_error_default_swallows_it(self):
+        self.assertTrue(callable(getattr(ds, "_secret_tool_deny", None)), "the plugin has no _secret_tool_deny yet")
+
+        def boom(inp):
+            raise RuntimeError("cannot tell")
+        inp = self.read_input()
+        with mock.patch.object(ds, "proof_file_deny", boom):
+            self.assertIsNotNone(ds._secret_tool_deny(inp, strict=True), "strict did not refuse on a proof_file_deny error")
+            self.assertIsNone(ds._secret_tool_deny(inp), "the default helper did not swallow a proof_file_deny error")
+            self.assertTrue(ds.filemap_denied(self.target, self.world))
+            rc, out, err = self.run_read()  # cmd_agent_tool keeps swallowing it (G2)
+        self.assertNotIn("deny", out)
+
     def test_g4_comp_a_25_names_none_of_the_three_deny_functions(self):
         self.assertTrue(os.path.exists(PART), "comp_a_25.py does not exist yet")
         with open(PART, encoding="utf-8") as f:
