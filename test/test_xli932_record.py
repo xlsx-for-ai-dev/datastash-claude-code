@@ -14,6 +14,7 @@ The interface these tests pin (plan v3 D1, v2 D1.1-D1.3):
 - No brief record: nothing is written on PreToolUse of Agent/Task.
 No network, no key; a throwaway HOME and config folder, enforced by test/harness.py.
 Run: python3 -I test/test_xli932_record.py"""
+import collections
 import hashlib
 import json
 import os
@@ -367,6 +368,16 @@ class Rewrite(RecBase):
                 self.assertNotIn("_fm_brief", f.read(), "comp_a_25.py still holds the brief record")
         super().setUp()
         self.home = os.environ["HOME"]
+        self.clean_home()  # the harness HOME is shared by every test of the run: start and end with these names absent
+        self.addCleanup(self.clean_home)
+
+    def clean_home(self):
+        for name in (".netrc", ".pgpass", ".npmrc", ".env", ".kube", ".ssh", "dotfiles"):
+            p = os.path.join(self.home, name)
+            if os.path.islink(p) or os.path.isfile(p):
+                os.unlink(p)
+            elif os.path.isdir(p):
+                harness.remove_tree(p)
 
     # --- subagent-shaped hook calls ---
     def sub_inp(self, tool, **kw):
@@ -378,12 +389,19 @@ class Rewrite(RecBase):
         rc, out, err = self.run_hook(self.sub_inp(tool, **kw))
         self.assertEqual((rc, out, err), (0, "", ""))
 
+    def snap(self):
+        return list(self.paths())
+
+    def added(self, snap):
+        """The paths recorded since the snapshot (sorted; journals are many files, so list order is not time order)."""
+        return sorted((collections.Counter(self.paths()) - collections.Counter(snap)).elements())
+
     def sub_control(self):
         """A plain Read and a plain Bash cat by a helper session are recorded (so 'nothing' cannot pass on a dead recorder)."""
-        before = len(self.lines())
+        before = self.snap()
         self.sub_post("Read", file_path=self.app)
         self.sub_post("Bash", command=f"cat {self.app}")
-        self.assertEqual(self.paths()[before:], [self.app, self.app], "a plain helper Read and Bash were not recorded")
+        self.assertEqual(self.added(before), [self.app, self.app], "a plain helper Read and Bash were not recorded")
 
     def journal_text(self):
         out = ""
@@ -393,8 +411,8 @@ class Rewrite(RecBase):
                     out += f.read()
         return out
 
-    def assert_nothing(self, n, *never):
-        self.assertEqual(len(self.lines()), n, "recorded: " + repr(self.paths()[n:]))
+    def assert_nothing(self, snap, *never):
+        self.assertEqual(self.added(snap), [], "recorded something it must not")
         text = self.journal_text()
         for s in never:
             self.assertNotIn(s, text)
@@ -402,7 +420,7 @@ class Rewrite(RecBase):
     def both_shapes_record_nothing(self, path, *never):
         """The Read and the Bash `cat` of this path, by a helper session, record nothing."""
         self.sub_control()
-        n = len(self.lines())
+        n = self.snap()
         self.sub_post("Read", file_path=path)
         self.sub_post("Bash", command=f"cat {shlex.quote(path)}")
         self.assert_nothing(n, *(never or (path,)))
@@ -474,7 +492,7 @@ class Rewrite(RecBase):
         write(os.path.join(self.home, "dotfiles", "ssh", "config"), "Host x\n")
         self.link(os.path.join(self.home, ".ssh"), os.path.join(self.home, "dotfiles", "ssh"))
         self.sub_control()
-        n = len(self.lines())
+        n = self.snap()
         self.sub_post("Read", file_path=os.path.join(self.home, ".ssh", "config"))
         self.assert_nothing(n, "dotfiles", ".ssh")
 
@@ -482,7 +500,7 @@ class Rewrite(RecBase):
         write(os.path.join(self.home, ".ssh", "config"), "Host x\n")
         self.link(os.path.join(self.world, "proj", "cfg"), os.path.join(self.home, ".ssh"))
         self.sub_control()
-        n = len(self.lines())
+        n = self.snap()
         self.sub_post("Read", file_path=os.path.join(self.world, "proj", "cfg", "config"))
         self.assert_nothing(n, "proj", ".ssh")
 
@@ -496,31 +514,33 @@ class Rewrite(RecBase):
 
     def test_d3_only_the_middle_hop_is_secret(self):
         self.hop_world()
-        before = len(self.lines())
+        before = self.snap()
         control = os.path.join(self.world, "proj", "b", "config")
         self.sub_post("Read", file_path=control)
-        self.assertEqual(self.paths()[before:], [control], "a link to the plain dir was not recorded")
-        n = len(self.lines())
+        self.assertEqual(self.added(before), [control], "a link to the plain dir was not recorded")
+        n = self.snap()
         self.sub_post("Read", file_path=os.path.join(self.world, "proj", "a", "config"))
         self.assert_nothing(n, os.path.join(self.world, "proj", "a"), "mid")
 
     # --- e: a failed resolve records nothing ---
     def test_e1_a_resolve_that_raises_oserror_records_nothing(self):
         self.sub_control()
-        n = len(self.lines())
+        self.assertTrue(callable(getattr(ds, "_fm_resolve", None)), "the plugin has no _fm_resolve")
+        n = self.snap()
         with mock.patch.object(ds, "_fm_resolve", side_effect=OSError("cannot resolve")):
             self.sub_post("Read", file_path=self.notes)
             self.sub_post("Bash", command=f"cat {self.notes}")
         self.assert_nothing(n, self.notes)
         self.sub_post("Read", file_path=self.notes)  # unpatched again: a plain file records
-        self.assertEqual(self.paths()[-1], self.notes)
+        self.assertEqual(self.added(n), [self.notes])
 
     def test_e2_a_link_that_cannot_be_read_records_nothing(self):
         link = self.link(os.path.join(self.world, "lk", "plain-link"), self.notes)
         self.sub_control()
+        before = self.snap()
         self.sub_post("Read", file_path=link)  # control: a plain 1-hop link records, as named
-        self.assertEqual(self.paths()[-1], link)
-        n = len(self.lines())
+        self.assertEqual(self.added(before), [link])
+        n = self.snap()
         with mock.patch.object(os, "readlink", side_effect=PermissionError("denied")):
             self.sub_post("Read", file_path=link)
             self.sub_post("Bash", command=f"cat {link}")
@@ -538,9 +558,10 @@ class Rewrite(RecBase):
     def test_e3_a_chain_of_41_links_records_nothing_and_40_is_recorded(self):
         self.sub_control()
         c40, _ = self.chain("chain40", 40)
+        before = self.snap()
         self.sub_post("Read", file_path=c40)
-        self.assertEqual(self.paths()[-1], c40, "a chain of 40 plain links was not recorded")
-        n = len(self.lines())
+        self.assertEqual(self.added(before), [c40], "a chain of 40 plain links was not recorded")
+        n = self.snap()
         c41, final = self.chain("chain41", 41)
         self.sub_post("Read", file_path=c41)
         self.assert_nothing(n, c41, final)
@@ -555,9 +576,9 @@ class Rewrite(RecBase):
         h = write(os.path.join(self.world, "dir", "notes#key9"))
         write(os.path.join(self.world, "http:", "host", "x.txt"))
         u = f"{self.world}/http://host/x.txt"
-        for what, path, secret in (("query", q, "abc123"), ("fragment", h, "key9"), ("url", u, "host")):
+        for what, path, secret in (("query", q, "abc123"), ("fragment", h, "key9"), ("url", u, "http:")):
             with self.subTest(what):
-                n = len(self.lines())
+                n = self.snap()
                 self.sub_post("Read", file_path=path)
                 self.sub_post("Bash", command=f"cat {shlex.quote(path)}")
                 self.assert_nothing(n, secret)
@@ -569,22 +590,22 @@ class Rewrite(RecBase):
     # --- i: the Bash conditions ---
     def test_i1_a_token_that_is_not_on_disk_records_nothing(self):
         self.sub_control()
-        n = len(self.lines())
+        n = self.snap()
         gone = os.path.join(self.repo1, "src", "missing.py")
         self.sub_post("Bash", command=f"cat {gone} {os.path.join(self.repo1, 'src')}")
         self.assert_nothing(n, "missing.py")
         self.sub_post("Bash", command=f"cat {self.app} {gone}")
-        self.assertEqual(self.paths()[n:], [self.app])
+        self.assertEqual(self.added(n), [self.app])
 
     def test_i2_a_bash_token_through_a_secret_hop_records_nothing(self):
         self.hop_world()
         self.sub_control()
-        n = len(self.lines())
+        n = self.snap()
         self.sub_post("Bash", command=f"cat {os.path.join(self.world, 'proj', 'a', 'config')}")
         self.assert_nothing(n, "proj", "mid")
         ok = os.path.join(self.world, "proj", "b", "config")
         self.sub_post("Bash", command=f"cat {ok}")
-        self.assertEqual(self.paths()[n:], [ok], "the control link without a secret hop was not recorded")
+        self.assertEqual(self.added(n), [ok], "the control link without a secret hop was not recorded")
 
     def test_i3_ten_existing_files_record_the_first_eight(self):
         files = [write(os.path.join(self.world, "many", f"f{i:02d}.txt")) for i in range(1, 11)]
@@ -593,7 +614,7 @@ class Rewrite(RecBase):
 
     def test_i4_a_command_with_an_assignment_records_nothing(self):
         self.sub_control()
-        n = len(self.lines())
+        n = self.snap()
         for cmd in (f"X=1 cat {self.notes}", f"env FOO=bar cat {self.notes}", f"cat {self.notes} && Y_2=z true"):
             with self.subTest(cmd=cmd):
                 self.sub_post("Bash", command=cmd)
@@ -601,7 +622,7 @@ class Rewrite(RecBase):
 
     def test_i5_a_command_with_a_url_records_nothing(self):
         self.sub_control()
-        n = len(self.lines())
+        n = self.snap()
         for cmd in (f"curl https://example.invalid/x -o {self.notes}", f"cat {self.notes} # see https://example.invalid"):
             with self.subTest(cmd=cmd):
                 self.sub_post("Bash", command=cmd)
