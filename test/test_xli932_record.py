@@ -222,13 +222,18 @@ class SecretPaths(RecBase):
         self.post("Edit", file_path=path, old_string="a", new_string="b")
         self.post("Bash", command=f"cat {path}")
         self.assertEqual(len(self.lines()), n, "a secret path was recorded: " + path)
+        if group is None:  # no layer is switched off: the existing layers alone must refuse it
+            return
         self.layer_off(group)
         self.assertTrue(ds.filemap_denied(path, self.repo1), "not refused by its own layer: " + path)
         self.post("Read", file_path=path)
         self.assertEqual(len(self.lines()), n, "a secret path was recorded: " + path)
 
     def test_credentials_json(self):
-        self.secret_case("iii", os.path.join(self.repo1, ".credentials.json"))
+        # XLI-932b1 ruling 3: the name leaves the named list; the existing layers (token_tool_deny, map_skip, the shared
+        # helper) still refuse it, with every layer ON (no clause (iii) only isolation).
+        self.secret_case(None, os.path.join(os.environ["HOME"], ".claude", ".credentials.json"))
+        self.secret_case(None, os.path.join(self.repo1, ".credentials.json"))
 
     def test_git_credentials(self):
         self.secret_case("iii", os.path.join(self.repo1, ".git-credentials"))
@@ -300,6 +305,8 @@ class SecretPaths(RecBase):
         self.control()
         n = len(self.lines())
         for name in DENY_FUNCS:
+            if name == "proof_file_deny":  # XLI-932b1 ruling 1+2: the shared helper swallows it, as cmd_agent_tool does
+                continue
             with self.subTest(name):
                 def boom(inp):
                     raise RuntimeError("cannot tell")
