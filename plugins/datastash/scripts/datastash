@@ -6231,6 +6231,31 @@ def key_path_deny(inp):
                                    "permissionDecisionReason": KEY_DENY + (" " + advice if advice else "")}}
 
 
+def _secret_tool_deny(inp, strict=False):
+    """The three secret-file guards of the tool hook, in one place (XLI-932b1: the file map asks it too): the login token
+    (XLI-310), an agent's proof (XLI-351), a datastash key file (XLI-399). A deny answer, or None. strict: a proof_file_deny
+    error refuses too (the file map fails closed); the hook keeps swallowing it."""
+    try:
+        tdeny = token_tool_deny(inp)  # XLI-310: the login token never reaches a tool call
+    except Exception:  # noqa: BLE001  XLI-730: can't tell, so the call is refused (fails closed)
+        tdeny = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                        "permissionDecisionReason": TOKEN_DENY}} \
+            if isinstance(inp, dict) and inp.get("hook_event_name") == "PreToolUse" else None
+    try:
+        tdeny = tdeny or proof_file_deny(inp)  # XLI-351: nor an agent's proof
+    except Exception:  # noqa: BLE001
+        if strict and tdeny is None:
+            tdeny = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                            "permissionDecisionReason": KEY_DENY}}
+    try:
+        tdeny = tdeny or key_path_deny(inp)  # XLI-399: nor any datastash key file, in any form, in any session
+    except Exception:  # noqa: BLE001  XLI-730 B-1: can't tell, so the call is refused (fails closed, as the token guard)
+        if tdeny is None and isinstance(inp, dict) and inp.get("hook_event_name") == "PreToolUse":
+            tdeny = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                            "permissionDecisionReason": KEY_DENY}}
+    return tdeny
+
+
 def cmd_agent_tool(_args):
     """PreToolUse, PostToolUse and PostToolUseFailure hook, every tool: a call that could carry datastash content records this session as an
     agent (never main; see tool_carries_datastash). Never blocks the call. It prints nothing, except (PreToolUse, security
@@ -6257,25 +6282,14 @@ def cmd_agent_tool(_args):
     if deny is not None:
         print(json.dumps(deny), flush=True)
         return 0
-    try:
-        tdeny = token_tool_deny(inp)  # XLI-310: the login token never reaches a tool call
-    except Exception:  # noqa: BLE001  XLI-730: can't tell, so the call is refused (fails closed)
-        tdeny = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                        "permissionDecisionReason": TOKEN_DENY}} \
-            if isinstance(inp, dict) and inp.get("hook_event_name") == "PreToolUse" else None
-    try:
-        tdeny = tdeny or proof_file_deny(inp)  # XLI-351: nor an agent's proof
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        tdeny = tdeny or key_path_deny(inp)  # XLI-399: nor any datastash key file, in any form, in any session
-    except Exception:  # noqa: BLE001  XLI-730 B-1: can't tell, so the call is refused (fails closed, as the token guard)
-        if tdeny is None and isinstance(inp, dict) and inp.get("hook_event_name") == "PreToolUse":
-            tdeny = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                            "permissionDecisionReason": KEY_DENY}}
+    tdeny = _secret_tool_deny(inp)
     if tdeny is not None:
         print(json.dumps(tdeny), flush=True)
         return _agent_tool(inp)
+    try:  # XLI-932b1: the file-map recorder; silent, never changes this hook's answer
+        filemap_note(inp)
+    except (Exception, SystemExit):  # noqa: BLE001
+        pass
     try:
         cmd_out = command_tool(inp)  # XLI-390 P1: install and uninstall calls, collect, install notes
     except (Exception, SystemExit):  # fail closed: a note call goes out only with the plugin's own input
@@ -13147,6 +13161,7 @@ def _who_rows(agent, live=True):
 
 
 _part("comp_a_24")
+_part("comp_a_25")
 
 
 def who_prompt_context(inp):
