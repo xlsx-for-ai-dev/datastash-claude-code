@@ -30,6 +30,7 @@ import sys
 import time
 import traceback
 import unittest
+import warnings
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
@@ -102,8 +103,11 @@ class HostBase(F.FoldBase):
 
     def kick(self, *units):
         out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            ds.filemap_kick(list(units))
+        with warnings.catch_warnings():
+            # the real spawn_detached drops its Popen while the child runs: a ResourceWarning, not a print
+            warnings.simplefilter("ignore", ResourceWarning)
+            with redirect_stdout(out), redirect_stderr(err):
+                ds.filemap_kick(list(units))
         self.assertEqual((out.getvalue(), err.getvalue()), ("", ""), "the kick printed something")
 
     # --- the worker side ---
@@ -120,6 +124,10 @@ class HostBase(F.FoldBase):
 
     def journal_path(self, unit=None):
         return os.path.join(ds.STATE, f"filemap-journal-{unit or self.unit}.jsonl")
+
+    def journal_bytes(self, unit=None):
+        with open(self.journal_path(unit), "rb") as f:
+            return f.read()
 
     def work(self, *units, timeout=5, **env):
         """The worker as the hook's own detached process runs it: a subprocess of the script."""
@@ -351,13 +359,13 @@ class WorkerLock(HostBase):
     def test_t3_a_held_repo_lock_makes_the_worker_skip_at_once_and_keep_the_journal(self):
         self.memo(**{self.root: "acme/proj"})
         self.plant(self.unit, [self.app, self.app])
-        before = open(self.journal_path(), "rb").read()
+        before = self.journal_bytes()
         fd = self.held_lock(self.cache)
         t0 = time.time()
         r = self.work(self.unit, timeout=3)  # a blocking LOCK_EX would sit here for the whole timeout
         self.assertLess(time.time() - t0, 1.0)
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
-        self.assertEqual(open(self.journal_path(), "rb").read(), before, "a skipped unit's journal must be left as it was")
+        self.assertEqual(self.journal_bytes(), before, "a skipped unit's journal must be left as it was")
         self.assertEqual(stat("busy"), 1)
         self.assertFalse(os.path.exists(self.cache), "nothing was folded under someone else's lock")
         fcntl.flock(fd, fcntl.LOCK_UN)  # the control: with the lock free the same worker folds the journal
@@ -537,20 +545,26 @@ class WorkerDoesTheCacheWork(HostBase):
 
     def test_the_worker_calls_b2s_functions(self):
         self.old_cache(time.time() - 2 * DAY)
-        calls = []
+        log = os.path.join(ds.STATE, "host-test-calls.jsonl")  # the forked child writes here; the parent reads it back
         real_fold, real_prune = ds.filemap_fold, ds.filemap_prune
 
+        def note(*entry):
+            with open(log, "a") as f:
+                f.write(json.dumps(entry) + "\n")
+
         def fold(U, cache):
-            calls.append(("fold", U, cache))
+            note("fold", U, cache)
             return real_fold(U, cache)
 
         def prune(cache):
-            calls.append(("prune", cache))
+            note("prune", cache)
             return real_prune(cache)
         with mock.patch.object(ds, "filemap_fold", fold), mock.patch.object(ds, "filemap_prune", prune):
             code, _secs, out = self.fork_run(self.worker_fn(self.unit), timeout=10)
         self.assertEqual((code, out), (0, ""))
-        self.assertEqual(calls, [("fold", self.unit, self.cache), ("prune", self.cache)])
+        with open(log) as f:
+            calls = [json.loads(x) for x in f.read().splitlines()]
+        self.assertEqual(calls, [["fold", self.unit, self.cache], ["prune", self.cache]])
 
     def test_a_private_unit_is_folded_into_the_private_cache_with_the_key_as_named(self):
         real = os.path.join(self.world, "realdir")
@@ -591,6 +605,10 @@ class Latency(HostBase):
         ds.spawn_detached = sleeper
         inputs = {k: self.inp(k, **v) for k, v in fixtures.items()}
         times = []
+        scope = warnings.catch_warnings()  # the dropped Popen of a running sleeper is a ResourceWarning, not a failure
+        scope.__enter__()
+        self.addCleanup(scope.__exit__, None, None, None)
+        warnings.simplefilter("ignore", ResourceWarning)
         for i in range(1000):
             if i % 10 == 0 and os.path.exists(self.stamp()):
                 self.age_stamp()  # every 10th call is due
