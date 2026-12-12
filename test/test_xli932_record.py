@@ -230,8 +230,8 @@ class SecretPaths(RecBase):
         self.assertEqual(len(self.lines()), n, "a secret path was recorded: " + path)
 
     def test_credentials_json(self):
-        # XLI-932b1 ruling 3: the name leaves the named list; the existing layers (token_tool_deny, map_skip, the shared
-        # helper) still refuse it, with every layer ON (no clause (iii) only isolation).
+        # XLI-932b1 ruling 3: the name leaves the named list; the "credential" substring in the secret-store guard's
+        # named list (not map_skip) still refuses it, with every layer ON (no clause (iii) only isolation).
         self.secret_case(None, os.path.join(os.environ["HOME"], ".claude", ".credentials.json"))
         self.secret_case(None, os.path.join(self.repo1, ".credentials.json"))
 
@@ -358,11 +358,12 @@ class Guards(RecBase):
 class Brief(RecBase):
     """T4: the Agent/Task PreToolUse hook keeps the card and the named paths, never the prompt text."""
 
-    def brief_input(self, tool="Agent", tid="toolu_01abc", description="XLI-123 fix the thing", prompt=None):
+    def brief_input(self, tool="Agent", tid="toolu_01abc", description="XLI-123 fix the thing", prompt=None, cwd=None):
         prompt = prompt if prompt is not None else (
             f"ZEBRAQUOKKA please change {self.app} and ~/notes/plan.md, and check {self.repo1}/.env.local and "
             "~/.ssh/config. Keep this sentence out of any file.")
-        d = self.inp(tool, event="PreToolUse", description=description, prompt=prompt, subagent_type="general-purpose")
+        d = self.inp(tool, event="PreToolUse", cwd=cwd, description=description, prompt=prompt,
+                     subagent_type="general-purpose")
         d["tool_use_id"] = tid
         return d
 
@@ -409,6 +410,34 @@ class Brief(RecBase):
             self.run_hook(d)
         self.assertEqual([n for n in os.listdir(ds.STATE) if n.startswith("filemap-")],
                          [n for n in before if n.startswith("filemap-")])
+
+    def brief_file(self, tid):
+        return os.path.join(ds.STATE, f"filemap-brief-{tid}.json")
+
+    def test_b_control_a_normal_folder_writes_a_brief(self):
+        self.run_hook(self.brief_input(tid="toolu_ctl", cwd=self.folder))
+        self.assertTrue(os.path.exists(self.brief_file("toolu_ctl")))
+
+    def test_b_off_an_off_folder_writes_no_brief(self):
+        before = ds.read_json(ds.CONSENT_PATH, {})
+        self.addCleanup(ds.write_private, ds.CONSENT_PATH, json.dumps(before))
+        c = json.loads(json.dumps(before))
+        c.setdefault("off", {})[self.folder] = {"name": "web-app"}
+        ds.write_private(ds.CONSENT_PATH, json.dumps(c))
+        self.assertTrue(ds.is_off(self.folder))
+        rc, out, err = self.run_hook(self.brief_input(tid="toolu_off", cwd=self.folder))
+        self.assertEqual((rc, out, err), (0, "", ""))
+        self.assertFalse(os.path.exists(self.brief_file("toolu_off")))
+
+    def test_b_private_a_private_folder_writes_no_brief(self):
+        ds.write_private(ds.conf_path("web-app"), json.dumps({"name": "web-app", "agent_id": OWN_ID, "workbook_id": WB,
+                                                              "projects": [self.folder]}))
+        self.addCleanup(ds._drop, ds.PRIVATE_PATH)
+        self.assertTrue(ds.note_private({"agent_id": OWN_ID, "private": True}, OWN_ID))
+        self.assertTrue(ds.is_private(self.folder))
+        rc, out, err = self.run_hook(self.brief_input(tid="toolu_priv", cwd=self.folder))
+        self.assertEqual((rc, out, err), (0, "", ""))
+        self.assertFalse(os.path.exists(self.brief_file("toolu_priv")))
 
 
 class Speed(RecBase):
