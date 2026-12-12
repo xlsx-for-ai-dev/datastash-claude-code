@@ -80,7 +80,7 @@ class FakeLinear:
                 return self.ok({"errors": [{"message": "You need to have admin access", "extensions": {"type": "forbidden"}}]})
             nodes = [{k: x[k] for k in ("id", "url", "enabled", "allPublicTeams", "team", "resourceTypes")} for x in self.hooks]
             return self.ok({"data": {"webhooks": {"nodes": nodes, "pageInfo": {"hasNextPage": False, "endCursor": None}}}})
-        if "teams(" in q and "viewer" in q:
+        if "viewer" in q:
             return self.ok({"data": {"viewer": {"teams": {"nodes": [{"key": "XLI"}, {"key": "XLS"}]}}}})
         if "teams(" in q:
             keys = v["keys"]
@@ -115,8 +115,16 @@ class Redirecting:
 
 
 class Base(LookupBase):
+    def offer(self, cmd):  # as test_lookups.DoK
+        self.lookups(cmd, 11)
+        self.prompt("status")
+        self.calls.clear()
+        return self.offer_number()
+
     def setUp(self):
         super().setUp()
+        ds.fetch_status({"slug": "web-app", "workbook_id": WB})
+        ds.write_private(ds.INSTALL_ASKED_PATH, "{}")
         self.lin = FakeLinear()
         self.pickups = []
         self.logged = []
@@ -149,7 +157,7 @@ class Base(LookupBase):
             rc = ds.cmd_linear_hook(["-"])
         return rc, out.getvalue(), err.getvalue()
 
-    def hook(self, id, team, url=URL, public=False, types=("Comment",), enabled=False):
+    def lhook(self, id, team, url=URL, public=False, types=("Comment",), enabled=False):
         t = self.lin.teams.get(team)
         self.lin.hooks.append({"id": id, "url": url, "enabled": enabled, "allPublicTeams": public,
                                "team": {"id": t["id"], "key": team} if t and not public else None,
@@ -265,9 +273,9 @@ class Writes(Base):
         self.assertIn("XLS: created", out)
 
     def test_t5_an_existing_webhook_is_updated_never_duplicated_other_urls_untouched(self):
-        self.hook("w-xli", "XLI", types=("Comment",))
-        self.hook("w-abc", "ABC")
-        self.hook("w-other", "XLS", url=OTHER_URL)
+        self.lhook("w-xli", "XLI", types=("Comment",))
+        self.lhook("w-abc", "ABC")
+        self.lhook("w-other", "XLS", url=OTHER_URL)
         rc, out, err = self.run_hook()
         self.assertEqual(rc, 0, out + err)
         ups = {u[3]["id"]: u[3]["input"] for u in self.lin.writes("webhookUpdate")}
@@ -289,8 +297,8 @@ class Writes(Base):
         self.assertIn("XLI: updated", out)
 
     def test_two_webhooks_for_one_team_are_both_updated_and_reported(self):
-        self.hook("a1", "XLI")
-        self.hook("a2", "XLI")
+        self.lhook("a1", "XLI")
+        self.lhook("a2", "XLI")
         rc, out, err = self.run_hook(teams=("XLI",))
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(len(self.lin.writes("webhookUpdate")), 2)
@@ -298,7 +306,7 @@ class Writes(Base):
         self.assertIn("remove one in Linear", out)
 
     def test_an_all_public_webhook_covers_a_public_team_but_not_a_private_one(self):
-        self.hook("pub", None, public=True)
+        self.lhook("pub", None, public=True)
         self.lin.hooks[-1]["team"] = None
         rc, out, err = self.run_hook(teams=("XLI", "PRV"))
         self.assertEqual(rc, 0, out + err)
@@ -306,9 +314,9 @@ class Writes(Base):
         self.assertEqual([u[3]["id"] for u in self.lin.writes("webhookUpdate")], ["pub"])
 
     def test_empty_teams_rekeys_only_what_is_at_the_url(self):
-        self.hook("w1", "XLI")
-        self.hook("w2", "XLS", url=OTHER_URL)
-        rc, out, err = self.run_hook(teams=())
+        self.lhook("w1", "XLI")
+        self.lhook("w2", "XLS", url=OTHER_URL)
+        rc, out, err = self.run_hook(teams=())  # a rotate's line carries teams []: accepted (never 2)
         self.assertEqual(rc, 0, out + err)
         self.assertEqual([u[3]["id"] for u in self.lin.writes("webhookUpdate")], ["w1"])
         self.assertEqual(self.lin.writes("webhookCreate"), [])
@@ -419,7 +427,8 @@ class Offer(Base):
         for root, _d, files in os.walk(harness.ROOT):
             for n in files:
                 try:
-                    data = open(os.path.join(root, n), "rb").read()
+                    with open(os.path.join(root, n), "rb") as f:
+                        data = f.read()
                 except OSError:
                     continue
                 self.assertNotIn(SECRET.encode(), data, n)
@@ -444,7 +453,8 @@ class Offer(Base):
         k = self.offer("linear issue view X-1")
         self.prompt(f"do {k}")
         self.assertEqual(ds.read_json(ds.LOOKUP_OFFERS_PATH, {})["linear"]["state"], "failed")
-        self.assertEqual((self.pickups, self.lin.requests), ([], []))
+        self.assertEqual(self.pickups, [])
+        self.assertTrue(all("webhook" not in r[2] for r in self.lin.requests))  # only the viewer's teams were asked
 
 
 class Surface(unittest.TestCase):

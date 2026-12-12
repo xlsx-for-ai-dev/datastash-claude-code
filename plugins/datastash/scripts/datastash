@@ -59,6 +59,9 @@ Subcommands (run `datastash help`); `datastash --agent NAME COMMAND ...` runs an
   lookups [steps SERVICE]   today's repeated outside lookups on this computer (shapes and counts only) and what
                             datastash keeps; steps github|linear|jira: that feed's setup steps, after the person's
                             "do N" on the status offer
+  linear-hook -             run the Linear line ledger_feeds_setup gives (its JSON on stdin), with your own
+                            LINEAR_API_KEY (environment only): puts datastash's webhook secret in one Linear webhook
+                            per team, never shown; exit 0 done, 2 bad input, 3 key or team, 4 pickup, 5 Linear, 6 offline
   week [yes|no]             your own week in numbers, measured from this computer's Claude Code history (plain local
                             code, nothing sent): asks first; after the person's yes, one line: hours agents waited on
                             the person, time messages between agents sat unread, minutes on repeated lookups
@@ -8048,7 +8051,7 @@ LOOKUP_TOPIC = {"github": "where PRs stand", "linear": "where Linear cards stand
 # 1.0.38 (XLI-436, MS's review #13): what a yes changes outside datastash, said plainly in the offer (the feed keeps fresh
 # through the service's own webhook, which is a change to that repo's or workspace's settings).
 LOOKUP_CHANGE = {"github": "Saying yes adds a webhook to the repo, which is a change to that repo's settings.",
-                 "linear": "Saying yes adds a webhook to your Linear workspace, which is a change to its settings.",
+                 "linear": "Saying yes adds a webhook for your Linear teams, made with your own Linear key, which is a change to its settings.",
                  "jira": "Saying yes adds a webhook to your Jira site, which is a change to its settings."}
 _part("comp_n_3")
 
@@ -8173,6 +8176,16 @@ def lookup_setup(data, sid):
     args = {"workbook_id": agent["workbook_id"], "services": [svc], "code_challenge": new_challenge(f"hook-{svc}")}
     if svc == "github":
         args["repos"] = _github_repos(agent)
+    lkey = _linear_env_key() if svc == "linear" else None
+    if lkey:  # XLI-947: with the person's own Linear key the plugin makes the webhooks itself; the secret never shows
+        try:
+            vt = [t.get("key") for t in ((_linear_gql(lkey, _LQ_VIEWER, {}).get("viewer") or {}).get("teams") or {}).get("nodes") or []
+                  if isinstance(t, dict)]
+        except (_LinearAuth, _LinearDown, _LinearErr):
+            vt = []
+        vt = sorted({t for t in vt if isinstance(t, str) and LINEAR_TEAM_RE.fullmatch(t)})[:20]
+        if vt:
+            args = {"workbook_id": agent["workbook_id"], "services": [svc], "teams": vt}
     try:
         is_err, body = mcp_tool(key, "ledger_feeds_setup", args)
     except net as e:
@@ -8183,6 +8196,32 @@ def lookup_setup(data, sid):
     hid = (feed or {}).get("hook_id")
     if feed is None or feed.get("ok") is not True or not isinstance(hid, str) or not re.fullmatch(HOOK_ID_RE, hid):
         _lookup_failed(svc, sid, str((feed or body).get("message") or "datastash refused it."))
+        return
+    line = feed.get("line") if lkey and args.get("teams") else None
+    if line is not None:  # XLI-947: the server's own line shape only; the plugin runs it in-process (no sh)
+        m = LINEAR_LINE_RE.fullmatch(line) if isinstance(line, str) else None
+        got = None
+        if m is not None:
+            try:
+                got = (m.group(1), m.group(2), json.loads(m.group(3)))
+            except ValueError:
+                got = None
+        if got is None or not _linear_input(*got):
+            _lookup_failed(svc, sid, "datastash's answer was not in the shape this plugin runs.")
+            return
+        rc, outl = linear_hook_run(*got, lkey, lambda: key)
+        if rc != 0:
+            _lookup_failed(svc, sid, f"the Linear webhooks were not all set (exit {rc}): " + " ".join(outl))
+            return
+        rec = dict(agent=who, workbook_id=agent["workbook_id"], hook_id=hid, tab=feed.get("tab"),
+                   example_key=feed.get("example_key"))
+        steps = {k: feed[k] for k in ("tab", "key_column", "example_key", "url", "reused", "signature_header") if k in feed}
+        steps["plugin"] = "datastash made the Linear webhook with the person's own Linear key; no secret to save."
+        steps["read"] = _hint_text(svc, rec)
+        write_private(_steps_path(svc), json.dumps({"service": svc, "state": "set_up", "at": time.time(), "steps": steps}))
+        set_offer(svc, state="set_up", **rec)
+        add_outcome(sid, f"datastash set up the Linear feed in tab \"{_clean(feed.get('tab'), 64)}\" for teams "
+                         f"{', '.join(got[2])}: " + _clean(" ".join(outl), 300))
         return
     steps = {k: feed[k] for k in ("tab", "key_column", "example_key", "url", "reused", "signature_header", "steps",
                                   "register", "if_no_admin") if k in feed}
@@ -13244,6 +13283,93 @@ def cmd_skills_sync(args):
 
 
 _part("comp_t_22")
+LINEAR_GQL_URL = "https://api.linear.app/graphql"
+LINEAR_KEY_VAR = "LINEAR_API_KEY"
+
+
+class _LinearAuth(Exception):
+    """Linear says no to this key: wrong key, or not allowed (not an admin / not a team manager)."""
+
+
+class _LinearDown(Exception):
+    """Linear could not be reached, or answered 5xx or a redirect."""
+
+
+class _LinearErr(Exception):
+    """Linear answered, with an error that is neither of the above."""
+
+
+class _LinearNoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # the key is never re-sent anywhere else
+        raise _LinearDown(f"Linear answered a redirect (HTTP {code}); not followed")
+
+
+_linear_opener = urllib.request.build_opener(_LinearNoRedirect())
+
+
+def _linear_hide(text, secret=None):
+    """text with every secret-shaped token (and the secret itself) hidden, at most 200 characters."""
+    t = str(text)
+    if secret:
+        t = t.replace(secret, "[hidden]")
+    return LINEAR_HIDE_RE.sub("[hidden]", t)[:200]
+
+
+def _linear_gql(key, query, variables):
+    """One GraphQL call to api.linear.app with the person's key (Authorization header only). Returns data. Raises
+    _LinearAuth, _LinearDown or _LinearErr; no message holds the key."""
+    req = urllib.request.Request(LINEAR_GQL_URL, data=json.dumps({"query": query, "variables": variables}).encode(),
+                                 method="POST", headers={"Content-Type": "application/json", "Authorization": key,
+                                                         "User-Agent": USER_AGENT})
+    try:
+        with _linear_opener.open(req, timeout=30) as r:
+            text = r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "replace") if e.fp else ""
+        if e.code in (401, 403):
+            raise _LinearAuth(f"HTTP {e.code}") from None
+        if e.code >= 500 or e.code == 429:
+            raise _LinearDown(f"Linear answered HTTP {e.code}: {_linear_hide(body)}") from None
+        raise _LinearErr(f"Linear answered HTTP {e.code}: {_linear_hide(body)}") from None
+    except _LinearDown:
+        raise
+    except (urllib.error.URLError, httpclient.HTTPException, OSError):
+        raise _LinearDown("Linear could not be reached") from None
+    try:
+        got = json.loads(text)
+    except ValueError:
+        raise _LinearDown("Linear answered something that is not JSON") from None
+    if not isinstance(got, dict):
+        raise _LinearErr("Linear answered an unexpected shape")
+    errs = got.get("errors")
+    if errs:
+        e0 = errs[0] if isinstance(errs, list) and errs and isinstance(errs[0], dict) else {}
+        msg = str(e0.get("message") or "error")
+        kind = str((e0.get("extensions") or {}).get("type") or "")
+        if re.search(r"(?i)forbidden|authenticat|permission|admin|not allowed|unauthori", kind + " " + msg):
+            raise _LinearAuth(_linear_hide(msg))
+        raise _LinearErr(_linear_hide(msg))
+    return got.get("data") or {}
+
+
+def _linear_pickup_cred():
+    """The credential for the pickup, chosen as `datastash remember` does (dds_key of this folder's agent: its own key,
+    or the computer's sign-in with the folder); None when there is none. Never a die(); NoStartFolder propagates to
+    the runner's catch-all."""
+    agent, here = _agent_here([])
+    if agent is None:
+        agent = dds_folder_agent(here)
+    if agent is None or is_person(agent):
+        return None
+    return dds_key(agent)
+
+
+def _linear_env_key():
+    """XLI-947: the person's own Linear key, from the environment only (never a file); None when not set."""
+    return os.environ.get(LINEAR_KEY_VAR) or None
+
+
+_part("comp_linear_hook")
 
 
 def command_table():
@@ -13260,7 +13386,7 @@ def command_table():
             "time-per-card": cmd_time_per_card, "heartbeat": cmd_heartbeat, "outbox-send": cmd_outbox_send,
             "waits-send": cmd_waits_send, "mausbot-bridge": cmd_mausbot_bridge,  # XLI-653
             "chat-save": cmd_chat_save, "setup-row": cmd_setup_row, "self-check": cmd_self_check, "share": cmd_share,
-            "remember": cmd_remember, "skills-sync": cmd_skills_sync, "repeat": cmd_repeat, "repeats": cmd_repeat,
+            "linear-hook": cmd_linear_hook, "remember": cmd_remember, "skills-sync": cmd_skills_sync, "repeat": cmd_repeat, "repeats": cmd_repeat,
             "estimate": cmd_estimate, "estimates": cmd_estimate, "timer": cmd_timer, "timers": cmd_timer, "dds-update": cmd_dds_update, "dds": cmd_dds,
             "fleet-key": cmd_fleet_key, "key-heal": cmd_key_heal, "computers": cmd_computers, "computer": cmd_computers,
             "remove": cmd_remove,  # XLI-511
