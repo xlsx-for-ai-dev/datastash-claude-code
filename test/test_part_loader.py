@@ -40,7 +40,7 @@ PINNED = "4fab9cda837e25b456c2a266e7b860b5d7facbf1"  # XLI-871 B1: the stack hea
 # XLI-871 batch 1 delta P1: MANIFEST's names at Freeze 1's latest batch end (plan section 3); later batches extend it.
 FREEZE1_PARTS = ["comp_h", "comp_m", "comp_a", "comp_a_2", "comp_a_3", "comp_a_4", "comp_h_2", "comp_h_3", "comp_h_4",
                  "comp_h_5", "comp_h_6", "comp_a_5", "comp_a_6", "comp_a_7", "comp_a_8", "comp_a_9", "comp_h_7",
-                 "comp_h_8", "comp_h_9", "comp_h_10", "comp_a_10", "comp_r", "comp_s", "comp_s_2", "comp_s_3",
+                 "comp_h_8", "comp_h_9", "comp_h_10", "comp_a_10", "comp_a_29", "comp_r", "comp_s", "comp_s_2", "comp_s_3",
                  "comp_s_4", "comp_s_5", "comp_p", "comp_p_2", "comp_p_3", "comp_p_4", "comp_n", "comp_n_2", "comp_i",
                  "comp_i_2", "comp_h_11", "comp_h_12", "comp_h_13", "comp_h_14", "comp_h_15", "comp_h_16", "comp_h_17",
                  "comp_h_18", "comp_h_19", "comp_h_20", "comp_h_21", "comp_h_22", "comp_h_23", "comp_s_6", "comp_s_7",
