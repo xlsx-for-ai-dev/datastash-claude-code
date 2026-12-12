@@ -92,6 +92,41 @@ def _fm_refusal(body):
     return None
 
 
+def _fm_open_below(root, key):
+    """XLI-942: an fd of root/key opened with no symlink hop below the root, else None (the key is then stamped blank). The root
+    itself (and everything above it) may be a symlink and is opened following links; every component below it is opened with
+    O_NOFOLLOW through the parent's fd, so the file is reached by that one walk and no path is resolved twice. Where the platform
+    has no dir_fd, O_DIRECTORY or O_NOFOLLOW (Windows): an lstat of each prefix (a link or a reparse point blanks) and a no-follow
+    open, and no hash at all when O_NOFOLLOW is missing. An empty, "." or ".." part is blank. Any OSError on the way is blank."""
+    parts = key.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        return None
+    nofollow, cloexec = getattr(os, "O_NOFOLLOW", 0), getattr(os, "O_CLOEXEC", 0)
+    last = os.O_RDONLY | nofollow | cloexec | getattr(os, "O_NONBLOCK", 0)
+    try:
+        if os.open in os.supports_dir_fd and hasattr(os, "O_DIRECTORY") and nofollow:
+            here = os.open(root, os.O_RDONLY | os.O_DIRECTORY | cloexec)  # follows links
+            try:
+                for p in parts[:-1]:
+                    nxt = os.open(p, os.O_RDONLY | os.O_DIRECTORY | nofollow | cloexec, dir_fd=here)
+                    os.close(here)
+                    here = nxt
+                return os.open(parts[-1], last, dir_fd=here)
+            finally:
+                os.close(here)
+        if not nofollow:
+            return None
+        cur = root
+        for p in parts:
+            cur = os.path.join(cur, p)
+            st = os.lstat(cur)
+            if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400:  # symlink, junction or other reparse point
+                return None
+        return os.open(cur, last)
+    except (OSError, ValueError):
+        return None
+
+
 def filemap_stamp(cache_path, d):
     """XLI-936 d0: set d["sha"][key] = [git blob hash of the file's bytes, e[2]] for each key with unsent touches whose newest read
     (e[2]) is later than its stored time, when the file is allowed, not a symlink and was not modified after that read; else
@@ -116,11 +151,11 @@ def filemap_stamp(cache_path, d):
                 continue
             h = ""
             f = os.path.join(root, k) if root and not os.path.isabs(k) and ".." not in k.split("/") else None
-            if f and _fm_ok(f, root) and not os.path.islink(f):
-                if form is None:
-                    form = "sha256" if _git(root, "rev-parse", "--show-object-format").strip() == "sha256" else "sha1"
-                fd = os.open(f, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            fd = _fm_open_below(root, k) if f and _fm_ok(f, root) else None  # XLI-942: None = blank, also across a symlinked dir
+            if fd is not None:
                 try:
+                    if form is None:
+                        form = "sha256" if _git(root, "rev-parse", "--show-object-format").strip() == "sha256" else "sha1"
                     st = os.fstat(fd)
                     if stat.S_ISREG(st.st_mode) and st.st_mtime <= seen:  # unchanged since the read: its bytes are the bytes read
                         with os.fdopen(fd, "rb", closefd=False) as fh:
