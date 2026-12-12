@@ -396,6 +396,19 @@ the row with that key only. A touch never adds a row; with no such row datastash
 once, and nothing else is sent. Never in the person's main session or an off or private folder. `datastash heartbeat
 off` stops it. With a deadline on the row, "quiet for N minutes" then means no tool use for N minutes.
 
+## File map sync
+
+The plugin keeps a local count of which files of a repo your agents touch. When you have signed in on this computer and
+agreed to it for that folder, the counts of the repo's tracked files can also be sent to one tab of your agent workbook,
+named "File map". Each row holds the repo id, the repo-relative path, a count, the last time seen, a random box id (made
+once on this computer, so two computers never overwrite each other) and a blank freshness field. Counts are added, never
+replaced. The send uses the folder agent's sign-in, never your main one.
+
+Never sent: file contents, untracked files, secret or denied paths, or anything from an off or private folder. To switch
+it off, rename the "File map" tab (nothing is sent, and the plugin never makes the tab), or set `DATASTASH_FILEMAP_SYNC_ROWS`
+to a number N to send only the N most-used files (0, the default, sends all). A plan limit or payment refusal stops it
+until the next plugin version.
+
 ## Lookups kept ready (plugin 0.6.0)
 
 Agents repeat slow lookups: where a PR stands, how CI went, the state of a card. The plugin counts them on this computer

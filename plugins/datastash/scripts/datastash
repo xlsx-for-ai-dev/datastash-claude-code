@@ -3702,6 +3702,7 @@ _part("comp_h_10")
 # ------------------------------------------------------------------ user commands
 
 _part("comp_a_10")
+_part("comp_a_29")
 
 
 def cmd_fetch(args):
