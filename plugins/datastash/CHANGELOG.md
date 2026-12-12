@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.0.143**: datastash now shares this file list with your other agents in the same repo. Only the names of tracked repo files, counts and last-seen times are shared, never file contents or private folders, and known secret files are never listed.
 - **1.0.142**: datastash now keeps a private local list of which files your helpers open, so later cards can start them warm. Paths only, never contents; secret files are never listed.
 - **1.0.141**: The agent skill now shows how to delete rows over the REST door, with a 48-hour prune example. Antigravity CLI: datastash's own tools (every one, including delete, share and send) no longer ask "Allow calling this tool?" each time; other tools still ask.
 - **1.0.140**: In Antigravity CLI, typed dds commands such as dds status and dds do N work, as 1.0.139 said; dds main, dds install, dds status of an agent, dds full context of N, dds more of N, the background inbox wake-ups and the datastash command stay in Claude Code. The agent skill now says how far a sent message got (delivered, seen, read, handled or bounced) and whether its reader is listening, and that a send to an agent nobody can read is refused. Behind the scenes the app-day tool now publishes the Gemini CLI release before it moves the apps branch, and the Antigravity rules file no longer carries a draft note.
