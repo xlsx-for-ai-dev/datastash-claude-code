@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Offline tests for XLI-932b1 (the file-map recorder): the PostToolUse hook notes which files a session touched, in a
-journal per unit (a repo root or a start folder), and the Agent/Task PreToolUse hook keeps one small brief record. Paths
-only: never file contents or prompt text. A secret path is never recorded. The recorder fails silent.
+"""Offline tests for XLI-932b1 and its rewrite XLI-932b1r (the file-map recorder): the PostToolUse hook notes which files
+a session touched, in a journal per unit (a repo root or a start folder). There is no brief record (dropped in b1r; the
+Agent/Task PreToolUse hook writes nothing). Paths only: never file contents or prompt text. The path is stored as named
+(abspath, never the realpath); a secret path is never recorded, named, through any symlink hop or by realpath.
+The recorder fails silent.
 The interface these tests pin (plan v3 D1, v2 D1.1-D1.3):
 - ds.filemap_denied(path, cwd) -> True means never recorded; it calls token_tool_deny, proof_file_deny and key_path_deny
   (with the synthetic Read input), map_skip and _fp_own_file, plus a named list; a raising deny function counts as refused.
@@ -9,7 +11,7 @@ The interface these tests pin (plan v3 D1, v2 D1.1-D1.3):
 - Journal: STATE/filemap-journal-<U>.jsonl, U = "r-" + sha256(root)[:20] (root = nearest ancestor holding .git, a pure
   os.path walk, no git process) else "p-" + sha256(start folder of the session, else realpath(cwd))[:20]; lines
   {"t", "a", "p", "k", "s"} (k "r" read, "e" edit, "b" bash), mode 600, a journal over 1 MB is skipped.
-- Brief: STATE/filemap-brief-<tool_use_id>.json = {"card", "named", "at"} on PreToolUse of Agent/Task.
+- No brief record: nothing is written on PreToolUse of Agent/Task.
 No network, no key; a throwaway HOME and config folder, enforced by test/harness.py.
 Run: python3 -I test/test_xli932_record.py"""
 import hashlib
@@ -165,13 +167,6 @@ class Touches(RecBase):
         self.post("Glob", pattern="**/*.py", path=self.repo1)
         self.post("Glob", pattern="**/*.py")
         self.assertEqual(len(self.lines()), n)
-
-    def test_a_path_through_a_symlink_is_recorded_as_its_real_path(self):
-        link = os.path.join(self.world, "link-to-repo1")
-        os.symlink(self.repo1, link)
-        self.post("Read", file_path=os.path.join(link, "src", "app.py"))
-        self.assertEqual(self.paths(), [self.app])
-        self.assertIn(journal_name(unit_repo(self.repo1)), self.journals())
 
     def test_bash_records_existing_files_only(self):
         self.post("Bash", command=f"cat {self.app} {self.repo1}/src/missing.py {os.path.join(self.repo1, 'src')} "
@@ -355,89 +350,262 @@ class Guards(RecBase):
         self.assertEqual(len(self.lines()), n)
 
 
-class Brief(RecBase):
-    """T4: the Agent/Task PreToolUse hook keeps the card and the named paths, never the prompt text."""
+PART_PATH = os.path.join(HERE, "..", "plugins", "datastash", "scripts", "parts", "comp_a_25.py")
+BITE = bool(os.environ.get("XLI932_BITE"))  # set only to run these tests against an older product (the old-product bite run)
 
-    def brief_input(self, tool="Agent", tid="toolu_01abc", description="XLI-123 fix the thing", prompt=None, cwd=None):
-        prompt = prompt if prompt is not None else (
-            f"ZEBRAQUOKKA please change {self.app} and ~/notes/plan.md, and check {self.repo1}/.env.local and "
-            "~/.ssh/config. Keep this sentence out of any file.")
-        d = self.inp(tool, event="PreToolUse", cwd=cwd, description=description, prompt=prompt,
-                     subagent_type="general-purpose")
-        d["tool_use_id"] = tid
+
+class Rewrite(RecBase):
+    """T5 (XLI-932b1r): no brief record; the path as named is stored (never the realpath); a secret anywhere on the
+    way (named, any symlink hop, realpath) or a ?, # or :// in the path, or a failed resolve, records nothing; the Bash
+    conditions (isfile, hop check, at most 8, no assignment, no URL). Every test is subagent-shaped (agent_id set)."""
+
+    def setUp(self):
+        if not BITE:  # red at base by assertion, never by ImportError or AttributeError
+            self.assertTrue(callable(getattr(ds, "_fm_resolve", None)), "the plugin has no _fm_resolve yet")
+            self.assertTrue(os.path.exists(PART_PATH), "comp_a_25.py does not exist yet")
+            with open(PART_PATH) as f:
+                self.assertNotIn("_fm_brief", f.read(), "comp_a_25.py still holds the brief record")
+        super().setUp()
+        self.home = os.environ["HOME"]
+
+    # --- subagent-shaped hook calls ---
+    def sub_inp(self, tool, **kw):
+        d = self.inp(tool, sid="subsess", **kw)
+        d["agent_id"] = "agentxyz789"
         return d
 
-    def brief(self, tid="toolu_01abc"):
-        p = os.path.join(ds.STATE, f"filemap-brief-{tid}.json")
-        self.assertTrue(os.path.exists(p), "no brief record at " + p)
-        self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o600)
-        with open(p) as f:
-            text = f.read()
-        return json.loads(text), text
+    def sub_post(self, tool, **kw):
+        rc, out, err = self.run_hook(self.sub_inp(tool, **kw))
+        self.assertEqual((rc, out, err), (0, "", ""))
 
-    def test_the_brief_holds_the_card_and_the_filtered_named_paths(self):
-        home = os.environ["HOME"]
-        write(os.path.join(home, "notes", "plan.md"))
-        write(os.path.join(self.repo1, ".env.local"))
-        write(os.path.join(home, ".ssh", "config"))
+    def sub_control(self):
+        """A plain Read and a plain Bash cat by a helper session are recorded (so 'nothing' cannot pass on a dead recorder)."""
+        before = len(self.lines())
+        self.sub_post("Read", file_path=self.app)
+        self.sub_post("Bash", command=f"cat {self.app}")
+        self.assertEqual(self.paths()[before:], [self.app, self.app], "a plain helper Read and Bash were not recorded")
+
+    def journal_text(self):
+        out = ""
+        for n in sorted(os.listdir(ds.STATE)):
+            if n.startswith("filemap-"):
+                with open(os.path.join(ds.STATE, n)) as f:
+                    out += f.read()
+        return out
+
+    def assert_nothing(self, n, *never):
+        self.assertEqual(len(self.lines()), n, "recorded: " + repr(self.paths()[n:]))
+        text = self.journal_text()
+        for s in never:
+            self.assertNotIn(s, text)
+
+    def both_shapes_record_nothing(self, path, *never):
+        """The Read and the Bash `cat` of this path, by a helper session, record nothing."""
+        self.sub_control()
+        n = len(self.lines())
+        self.sub_post("Read", file_path=path)
+        self.sub_post("Bash", command=f"cat {shlex.quote(path)}")
+        self.assert_nothing(n, *(never or (path,)))
+
+    def link(self, named, target):
+        os.makedirs(os.path.dirname(named), exist_ok=True)
+        os.symlink(target, named)
+        return named
+
+    # --- a: no brief record ---
+    def test_a_agent_and_task_calls_write_no_brief_and_no_journal_line(self):
+        main = "main7"
+        ds.write_private(ds._main_path(main), "{}")
         for tool in ("Agent", "Task"):
-            with self.subTest(tool):
-                rc, out, err = self.run_hook(self.brief_input(tool=tool, tid="toolu_" + tool))
-                self.assertEqual((rc, out, err), (0, "", ""))
-                rec, text = self.brief("toolu_" + tool)
-                self.assertEqual(sorted(rec), ["at", "card", "named"])
-                self.assertEqual(rec["card"], "XLI-123")
-                self.assertEqual(sorted(rec["named"]), sorted([self.app, os.path.join(home, "notes", "plan.md")]))
-                self.assertIsInstance(rec["at"], (int, float))
-                for bad in ("ZEBRAQUOKKA", "Keep this sentence", "please change", "fix the thing", ".env.local",
-                            ".ssh"):
-                    self.assertNotIn(bad, text)
+            for who in ("main", "helper"):
+                for cwd in (self.repo1, self.folder, self.plain):
+                    with self.subTest(tool=tool, who=who, cwd=cwd):
+                        def make():
+                            d = self.inp(tool, event="PreToolUse", cwd=cwd, sid=main if who == "main" else "subsess",
+                                         description="XLI-123 fix the thing", subagent_type="general-purpose",
+                                         prompt=f"ZEBRAQUOKKA change {self.app} and ~/.ssh/config")
+                            d["tool_use_id"] = f"toolu_{tool}_{who}"
+                            if who == "helper":
+                                d["agent_id"] = "agentxyz789"
+                            return d
+                        with mock.patch.object(ds, "filemap_note", lambda inp: None):
+                            without = self.run_hook(make())
+                        with_it = self.run_hook(make())
+                        self.assertEqual(with_it, without)
+                        self.assertEqual(with_it, (0, "", ""))
+                        self.assertEqual([n for n in os.listdir(ds.STATE) if n.startswith("filemap-")], [])
+                        self.assertEqual(self.lines(), [])
 
-    def test_the_card_comes_from_the_first_400_characters_of_the_prompt_when_the_description_has_none(self):
-        self.run_hook(self.brief_input(tid="toolu_p1", description="fix the thing", prompt="card XLI-456 " + "x " * 50))
-        self.assertEqual(self.brief("toolu_p1")[0]["card"], "XLI-456")
-        self.run_hook(self.brief_input(tid="toolu_p2", description="fix the thing", prompt="y " * 300 + " XLI-789"))
-        self.assertIsNone(self.brief("toolu_p2")[0]["card"])
+    # --- b: the named path is stored ---
+    def test_b_a_path_through_a_symlink_is_recorded_as_named_never_as_its_real_path(self):
+        link = os.path.join(self.world, "link-to-repo1")
+        os.symlink(self.repo1, link)
+        named = os.path.join(link, "src", "app.py")
+        self.sub_post("Read", file_path=named)
+        self.assertEqual(self.paths(), [named])
+        self.assertEqual(list(self.journals()), [journal_name(unit_repo(link))], "the unit root walk is on the named path")
+        self.assertNotIn(self.app, self.journal_text(), "the realpath was written to the journal")
+        self.assertNotIn(self.repo1, self.journal_text())
 
-    def test_a_brief_is_only_for_agent_and_task_calls_and_records_no_journal_line(self):
-        self.run_hook(self.brief_input(tid="toolu_ok"))
-        self.brief("toolu_ok")
-        self.assertEqual(self.lines(), [])
-        before = sorted(os.listdir(ds.STATE))
-        for tool, tid in (("Read", "toolu_r"), ("Bash", "toolu_b")):
-            d = self.inp(tool, event="PreToolUse", file_path=self.app, command="ls")
-            d["tool_use_id"] = tid
-            self.run_hook(d)
-        self.assertEqual([n for n in os.listdir(ds.STATE) if n.startswith("filemap-")],
-                         [n for n in before if n.startswith("filemap-")])
+    # --- c: a symlink to each named secret (rcm style, plain undotted targets) ---
+    def secret_link(self, link_rel, target_rel):
+        target = write(os.path.join(self.home, "dotfiles", target_rel), "secret-placeholder\n")
+        link = self.link(os.path.join(self.home, link_rel), target)
+        self.both_shapes_record_nothing(link, link, target)
 
-    def brief_file(self, tid):
-        return os.path.join(ds.STATE, f"filemap-brief-{tid}.json")
+    def test_c_netrc_link(self):
+        self.secret_link(".netrc", "netrc")
 
-    def test_b_control_a_normal_folder_writes_a_brief(self):
-        self.run_hook(self.brief_input(tid="toolu_ctl", cwd=self.folder))
-        self.assertTrue(os.path.exists(self.brief_file("toolu_ctl")))
+    def test_c_pgpass_link(self):
+        self.secret_link(".pgpass", "pgpass")
 
-    def test_b_off_an_off_folder_writes_no_brief(self):
-        before = ds.read_json(ds.CONSENT_PATH, {})
-        self.addCleanup(ds.write_private, ds.CONSENT_PATH, json.dumps(before))
-        c = json.loads(json.dumps(before))
-        c.setdefault("off", {})[self.folder] = {"name": "web-app"}
-        ds.write_private(ds.CONSENT_PATH, json.dumps(c))
-        self.assertTrue(ds.is_off(self.folder))
-        rc, out, err = self.run_hook(self.brief_input(tid="toolu_off", cwd=self.folder))
-        self.assertEqual((rc, out, err), (0, "", ""))
-        self.assertFalse(os.path.exists(self.brief_file("toolu_off")))
+    def test_c_npmrc_link(self):
+        self.secret_link(".npmrc", "npmrc")
 
-    def test_b_private_a_private_folder_writes_no_brief(self):
-        ds.write_private(ds.conf_path("web-app"), json.dumps({"name": "web-app", "agent_id": OWN_ID, "workbook_id": WB,
-                                                              "projects": [self.folder]}))
-        self.addCleanup(ds._drop, ds.PRIVATE_PATH)
-        self.assertTrue(ds.note_private({"agent_id": OWN_ID, "private": True}, OWN_ID))
-        self.assertTrue(ds.is_private(self.folder))
-        rc, out, err = self.run_hook(self.brief_input(tid="toolu_priv", cwd=self.folder))
-        self.assertEqual((rc, out, err), (0, "", ""))
-        self.assertFalse(os.path.exists(self.brief_file("toolu_priv")))
+    def test_c_env_link(self):
+        self.secret_link(".env", "envfile")
+
+    def test_c_kube_config_link(self):
+        os.makedirs(os.path.join(self.home, ".kube"))
+        self.secret_link(os.path.join(".kube", "config"), "kubeconfig")
+
+    # --- d: a secret folder on the way ---
+    def test_d1_a_symlinked_secret_parent_dir(self):
+        write(os.path.join(self.home, "dotfiles", "ssh", "config"), "Host x\n")
+        self.link(os.path.join(self.home, ".ssh"), os.path.join(self.home, "dotfiles", "ssh"))
+        self.sub_control()
+        n = len(self.lines())
+        self.sub_post("Read", file_path=os.path.join(self.home, ".ssh", "config"))
+        self.assert_nothing(n, "dotfiles", ".ssh")
+
+    def test_d2_a_plain_dir_link_to_a_real_secret_dir(self):
+        write(os.path.join(self.home, ".ssh", "config"), "Host x\n")
+        self.link(os.path.join(self.world, "proj", "cfg"), os.path.join(self.home, ".ssh"))
+        self.sub_control()
+        n = len(self.lines())
+        self.sub_post("Read", file_path=os.path.join(self.world, "proj", "cfg", "config"))
+        self.assert_nothing(n, "proj", ".ssh")
+
+    def hop_world(self):
+        real = os.path.join(self.world, "sshreal")
+        write(os.path.join(real, "config"), "Host x\n")
+        self.link(os.path.join(self.world, "mid", ".ssh"), real)
+        self.link(os.path.join(self.world, "proj", "a"), os.path.join(self.world, "mid", ".ssh"))
+        self.link(os.path.join(self.world, "proj", "b"), real)  # control: the same target with no secret hop
+        return real
+
+    def test_d3_only_the_middle_hop_is_secret(self):
+        self.hop_world()
+        before = len(self.lines())
+        control = os.path.join(self.world, "proj", "b", "config")
+        self.sub_post("Read", file_path=control)
+        self.assertEqual(self.paths()[before:], [control], "a link to the plain dir was not recorded")
+        n = len(self.lines())
+        self.sub_post("Read", file_path=os.path.join(self.world, "proj", "a", "config"))
+        self.assert_nothing(n, os.path.join(self.world, "proj", "a"), "mid")
+
+    # --- e: a failed resolve records nothing ---
+    def test_e1_a_resolve_that_raises_oserror_records_nothing(self):
+        self.sub_control()
+        n = len(self.lines())
+        with mock.patch.object(ds, "_fm_resolve", side_effect=OSError("cannot resolve")):
+            self.sub_post("Read", file_path=self.notes)
+            self.sub_post("Bash", command=f"cat {self.notes}")
+        self.assert_nothing(n, self.notes)
+        self.sub_post("Read", file_path=self.notes)  # unpatched again: a plain file records
+        self.assertEqual(self.paths()[-1], self.notes)
+
+    def test_e2_a_link_that_cannot_be_read_records_nothing(self):
+        link = self.link(os.path.join(self.world, "lk", "plain-link"), self.notes)
+        self.sub_control()
+        self.sub_post("Read", file_path=link)  # control: a plain 1-hop link records, as named
+        self.assertEqual(self.paths()[-1], link)
+        n = len(self.lines())
+        with mock.patch.object(os, "readlink", side_effect=PermissionError("denied")):
+            self.sub_post("Read", file_path=link)
+            self.sub_post("Bash", command=f"cat {link}")
+        self.assert_nothing(n)
+
+    def chain(self, folder, hops):
+        """hops plain symlinks: c1 -> c2 -> ... -> c<hops> -> a plain file. Returns (c1, the file)."""
+        final = write(os.path.join(self.world, folder, "final.txt"))
+        target = final
+        for i in range(hops, 0, -1):
+            os.symlink(target, os.path.join(self.world, folder, f"c{i}"))
+            target = os.path.join(self.world, folder, f"c{i}")
+        return target, final
+
+    def test_e3_a_chain_of_41_links_records_nothing_and_40_is_recorded(self):
+        self.sub_control()
+        c40, _ = self.chain("chain40", 40)
+        self.sub_post("Read", file_path=c40)
+        self.assertEqual(self.paths()[-1], c40, "a chain of 40 plain links was not recorded")
+        n = len(self.lines())
+        c41, final = self.chain("chain41", 41)
+        self.sub_post("Read", file_path=c41)
+        self.assert_nothing(n, c41, final)
+
+    # --- f: query, fragment, URL text ---
+    def test_f_a_query_a_fragment_or_a_url_in_a_path_records_nothing(self):
+        plain = write(os.path.join(self.world, "dir", "data-plain.txt"))
+        self.sub_post("Read", file_path=plain)
+        self.sub_post("Bash", command=f"cat {plain}")
+        self.assertEqual(self.paths(), [plain, plain], "the plain control was not recorded")
+        q = write(os.path.join(self.world, "dir", "data?token=abc123"))
+        h = write(os.path.join(self.world, "dir", "notes#key9"))
+        write(os.path.join(self.world, "http:", "host", "x.txt"))
+        u = f"{self.world}/http://host/x.txt"
+        for what, path, secret in (("query", q, "abc123"), ("fragment", h, "key9"), ("url", u, "host")):
+            with self.subTest(what):
+                n = len(self.lines())
+                self.sub_post("Read", file_path=path)
+                self.sub_post("Bash", command=f"cat {shlex.quote(path)}")
+                self.assert_nothing(n, secret)
+
+    # --- g: .npmrc ---
+    def test_g_a_plain_real_npmrc_records_nothing(self):
+        self.both_shapes_record_nothing(write(os.path.join(self.repo1, ".npmrc"), "//registry/:_authToken=placeholder\n"))
+
+    # --- i: the Bash conditions ---
+    def test_i1_a_token_that_is_not_on_disk_records_nothing(self):
+        self.sub_control()
+        n = len(self.lines())
+        gone = os.path.join(self.repo1, "src", "missing.py")
+        self.sub_post("Bash", command=f"cat {gone} {os.path.join(self.repo1, 'src')}")
+        self.assert_nothing(n, "missing.py")
+        self.sub_post("Bash", command=f"cat {self.app} {gone}")
+        self.assertEqual(self.paths()[n:], [self.app])
+
+    def test_i2_a_bash_token_through_a_secret_hop_records_nothing(self):
+        self.hop_world()
+        self.sub_control()
+        n = len(self.lines())
+        self.sub_post("Bash", command=f"cat {os.path.join(self.world, 'proj', 'a', 'config')}")
+        self.assert_nothing(n, "proj", "mid")
+        ok = os.path.join(self.world, "proj", "b", "config")
+        self.sub_post("Bash", command=f"cat {ok}")
+        self.assertEqual(self.paths()[n:], [ok], "the control link without a secret hop was not recorded")
+
+    def test_i3_ten_existing_files_record_the_first_eight(self):
+        files = [write(os.path.join(self.world, "many", f"f{i:02d}.txt")) for i in range(1, 11)]
+        self.sub_post("Bash", command="cat " + " ".join(files))
+        self.assertEqual(self.paths(), files[:8])
+
+    def test_i4_a_command_with_an_assignment_records_nothing(self):
+        self.sub_control()
+        n = len(self.lines())
+        for cmd in (f"X=1 cat {self.notes}", f"env FOO=bar cat {self.notes}", f"cat {self.notes} && Y_2=z true"):
+            with self.subTest(cmd=cmd):
+                self.sub_post("Bash", command=cmd)
+                self.assert_nothing(n)
+
+    def test_i5_a_command_with_a_url_records_nothing(self):
+        self.sub_control()
+        n = len(self.lines())
+        for cmd in (f"curl https://example.invalid/x -o {self.notes}", f"cat {self.notes} # see https://example.invalid"):
+            with self.subTest(cmd=cmd):
+                self.sub_post("Bash", command=cmd)
+                self.assert_nothing(n)
 
 
 class Speed(RecBase):
