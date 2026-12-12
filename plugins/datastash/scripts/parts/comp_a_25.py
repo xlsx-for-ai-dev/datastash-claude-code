@@ -144,9 +144,13 @@ def filemap_note(inp):
     if os.path.exists(_main_path(sid)) or off_here(inp) or private_here(inp):
         return
     agent = inp.get("agent_id") if isinstance(inp.get("agent_id"), str) else ""
-    memo, start = {}, {}
+    memo, start, units = {}, {}, []
     for p in _fm_candidates(name, ti, cwd):
         try:
-            _fm_append(_fm_unit(p, sid, cwd, memo, start), {"t": time.time(), "a": agent, "p": p, "k": FM_ACTIONS[name], "s": sid})
+            u = _fm_unit(p, sid, cwd, memo, start)
+            _fm_append(u, {"t": time.time(), "a": agent, "p": p, "k": FM_ACTIONS[name], "s": sid})
+            units.append(u)
         except OSError:
             pass
+    if units:
+        filemap_kick(sorted(set(units)))  # XLI-932h: one detached worker at most per unit per minute; errors reach the caller's counter
