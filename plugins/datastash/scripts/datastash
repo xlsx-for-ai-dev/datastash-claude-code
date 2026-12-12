@@ -3702,6 +3702,7 @@ _part("comp_h_10")
 # ------------------------------------------------------------------ user commands
 
 _part("comp_a_10")
+_part("comp_a_29")
 
 
 def cmd_fetch(args):
@@ -7458,6 +7459,7 @@ _part("comp_t_6")
 # --- the views this session showed (PM ruling H1): number -> agent, project, ask_id, ask_version
 
 _part("comp_a_14")
+_part("comp_a_30")
 
 
 def read_view(sid):
