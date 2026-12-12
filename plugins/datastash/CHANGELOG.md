@@ -2,7 +2,7 @@
 
 One line per release, newest first.
 
-- **1.0.144**: The shared file list no longer fingerprints a file it reaches through a link, so it never reads what the link points to. New: datastash linear-hook sets up Linear webhooks for your cards with your own Linear key. The key and the webhook secret are never shown.
+- **1.0.144**: The shared file list now also carries a fingerprint (the git hash) of each tracked repo file your agents read, never the file itself, so other agents can tell if their copy is current. Files reached through a link are never fingerprinted. New: datastash linear-hook sets up Linear webhooks for your cards with your own Linear key. The key and the webhook secret are never shown.
 - **1.0.143**: datastash now shares this file list with your other agents in the same repo. Only the names of tracked repo files, counts and last-seen times are shared, never file contents or private folders, and known secret files are never listed.
 - **1.0.142**: datastash now keeps a private local list of which files your helpers open, so later cards can start them warm. Paths only, never contents; secret files are never listed.
 - **1.0.141**: The agent skill now shows how to delete rows over the REST door, with a 48-hour prune example. Antigravity CLI: datastash's own tools (every one, including delete, share and send) no longer ask "Allow calling this tool?" each time; other tools still ask.
