@@ -636,12 +636,11 @@ class TypedAfterComputer(t511.Base511):
         self.assertEqual(v["decision"], "block")
         self.assertEqual(v["reason"], ds._plain_typed(ds.UNINSTALL_QUESTION))
         self.assertEqual(self.calls, [])
-        v, pid = self.answer("yes")
-        posts = self.sent(ds.UNINSTALL_ALL_PATH)
-        self.assertEqual(len(posts), 1)
-        _m, _p, key, body = posts[0]
-        self.assertEqual(key, ACCESS)  # this computer's own sign-in, as before
-        self.assertTrue(t511.mac_ok(body["typed_proof"], f"uninstall_all:{body['run_id']}", "yes", pid))
+        self.answer("yes")  # XLI-956: the narrow uninstall: no datastash call, the sign-in kept, the plugin uninstalled
+        self.assertEqual([c for c in self.calls if len(c) == 4], [])
+        self.assertTrue(ds.computer_cred())
+        self.assertIn(("plugin", "uninstall", ds.PLUGIN_ID, "--scope", "user"), self.claude)
+        self.assertTrue(self.stop()["systemMessage"].startswith("datastash: " + ds._plain_typed(ds.UNINSTALL_DONE_LINE)))
 
     def test_dds_remove_sends_the_folder_name_to_the_server_and_the_folder_starts_fresh(self):
         """Server #607: POST {name, typed_proof} on this computer's own sign-in (no folder header: the person acts) takes

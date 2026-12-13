@@ -382,8 +382,10 @@ class StageOne(tes.EmailSignIn):
         once = ds.not_error_head(self.blocked("Fleet key crew made."))
         self.assertEqual(json.loads(once)["reason"], ds.NOT_ERROR_HEAD + "\nFleet key crew made.")
         self.assertEqual(ds.not_error_head(once), once)  # never twice
-        question = ds.not_error_head(self.blocked(ds.UNINSTALL_QUESTION))
-        self.assertTrue(json.loads(question)["reason"].startswith(ds.NOT_ERROR_HEAD))
+        # XLI-956: the uninstall's question (U-Q) now starts "Type **yes** ...", a plain first line like every "Type ..."
+        # line, so it is shown word for word with no head (test_xli956_narrow pins the reason as U-Q exactly)
+        question = self.blocked(ds.UNINSTALL_QUESTION)
+        self.assertEqual(ds.not_error_head(question), question)
         quiet = json.dumps({"systemMessage": "x", "hookSpecificOutput": {"hookEventName": "UserPromptSubmit"}})
         self.assertEqual(ds.not_error_head(quiet), quiet)
         self.assertEqual(ds.not_error_head(""), "")
@@ -392,7 +394,7 @@ class StageOne(tes.EmailSignIn):
         """Review ruling 3: a real refusal keeps its own plain first line."""
         for line in ("Not done: x.", ds.EXAMPLE_EMAIL_LINE, ds.JOINED_LINE.format(line="dds sync"), ds.PERSON_ONLY_LINE,
                      ds.NOTHING_DELETED_LINE, ds.INSTALL_FAILED_LINE, ds.MAIN_HERE_LINE, ds.NOT_INSTALLED_LINE,
-                     ds.INSTALL_EMAIL_ONLY_LINE, ds.FLEET_USAGE_LINE, ds.UNINSTALL_SIGN_IN_LINE, ds.CHECK_FAILED_LINE,
+                     ds.INSTALL_EMAIL_ONLY_LINE, ds.FLEET_USAGE_LINE, ds.CHECK_FAILED_LINE,  # (XLI-956: the uninstall's sign-in line is gone)
                      ds._plain_typed(ds.EXAMPLE_EMAIL_LINE), ds.SWITCH_RETRY_LINE,
                      "Not sent: x.", "Not finished: x.", "Not removed: x."):  # review 2, ruling 4
             text = self.blocked(line)
@@ -711,18 +713,6 @@ class StageOne(tes.EmailSignIn):
                                      else [{"refresh_token": t1}, {"refresh_token": t2}])
                     self.gone()
 
-    def test_uninstall_tries_the_pending_sign_out_and_removes_it_with_everything(self):
-        self.kc_works = True
-        t1 = "dsrt_" + "z" * 40
-        self.failed_sign_out(t1)
-        self.answers[ds.DEVICE_LOGOUT_PATH] = (503, {})  # still not reached: removed all the same
-        n = len(self.calls)
-        ds._un_local_files()
-        self.assertEqual([c[3] for c in self.calls[n:] if c[1] == ds.DEVICE_LOGOUT_PATH], [{"refresh_token": t1}])
-        self.assertFalse(os.path.exists(ds.CONF))
-        self.assertEqual(self.kc, {})
-        self.assertIn(ds.PENDING_SIGNOUT_ACCOUNT, ds.BOX_KEYCHAIN)  # a bare remove of the box drops it too
-
     def test_a_wanted_switch_whose_check_cannot_run_keeps_the_code_and_the_same_code_switches(self):
         self.signed_in()
         self.sign_in_again(f"dds sync {OTHER}", "s2")  # the note says another email: the question
@@ -812,7 +802,7 @@ class StageOne(tes.EmailSignIn):
         for name in ("SIGN_IN_FIRST_LINE", "NO_CONNECTOR_LINE", "CHECK_EMAIL_LINE", "NO_CODE_ASKED_LINE", "BAD_CODE_LINE",
                      "SIGN_IN_FAILED_LINE", "LOGIN_SYNC_FAILED_LINE", "EXAMPLE_EMAIL_LINE", "INSTALL_EMAIL_ONLY_LINE",
                      "NOT_SIGNED_IN_LINE", "SWITCH_OTHER_TAIL", "SWITCH_UNKNOWN_TAIL", "NOT_CONFIRMED_LINE",
-                     "UNINSTALL_SIGN_IN_LINE", "REMOVE_SIGN_IN_LINE", "FLEET_NO_LOGIN_LINE", "LOGIN_APPROVE_NONE"):
+                     "REMOVE_SIGN_IN_LINE", "FLEET_NO_LOGIN_LINE", "LOGIN_APPROVE_NONE"):  # (XLI-956: no UNINSTALL_SIGN_IN_LINE)
             text = getattr(ds, name)
             self.assertNotIn("datastash sync", text, name)
             self.assertNotIn("/datastash:install", text, name)
