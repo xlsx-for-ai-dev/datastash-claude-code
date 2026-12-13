@@ -100,7 +100,7 @@ def uninstall_line(done, not_removed=(), why="", waiting=(), left=()):
     tail = ([ELSEWHERE_LINE.format(names=_join_names(waiting))] if waiting else []) + [CONNECTOR_SAME_LINE] + \
         ([au] if au else [])
     if done and not not_removed and not left:
-        return " ".join([UNINSTALL_DONE_LINE.format(names=_join_names(done)).replace(" " + CONNECTOR_SAME_LINE, "")] + tail)
+        return " ".join([UNINSTALL_AGENTS_DONE_LINE.format(names=_join_names(done)).replace(" " + CONNECTOR_SAME_LINE, "")] + tail)
     out = [UNINSTALL_PART_LINE.format(names=_join_names(done)) if done else UNINSTALL_NONE_LINE]
     if not_removed:
         out.append(NOT_REMOVED_LINE.format(names=_join_names(not_removed), why=why or "datastash refused it"))

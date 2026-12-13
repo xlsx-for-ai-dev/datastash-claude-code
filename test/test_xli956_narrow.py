@@ -32,10 +32,8 @@ TABLE = {  # the plan's words table, word for word (U-NO-AI is built from U-NO)
     "UNINSTALL_QUESTION_OUT": "Type **yes** to uninstall datastash from this computer. Your workbooks and agents are kept.",
     "NOTHING_DELETED_LINE": "Nothing changed.",
     "UNINSTALL_RUN_LINE": "Uninstalling datastash from this computer, and nothing in your datastash account is being deleted.",
-    "UNINSTALL_DONE_LINE": "Done: datastash is uninstalled from this computer. Your sign-in, workbooks and agents are kept. "
-                           "Restart Claude Code to finish.",
-    "UNINSTALL_DONE_OUT_LINE": "Done: datastash is uninstalled from this computer. Your workbooks and agents are kept. "
-                               "Restart Claude Code to finish.",
+    "UNINSTALL_DONE_LINE": "Plugin uninstalled. Your sign-in, workbooks and agents are still here.",  # the owner's change to U-DONE
+    "UNINSTALL_DONE_OUT_LINE": "Plugin uninstalled. Your workbooks and agents are still here.",  # and to U-DONE-OUT
     "UNINSTALL_WAIT_LINE": "Timers and mail for your agents on this computer wait on datastash until you install again.",
     "UNINSTALL_SKIP_LINE": "Some datastash programs on this computer could not be stopped; restarting the computer stops them.",
     "UNINSTALL_STOPPED_LINE": "Not finished: the uninstall stopped while {step}. Your workbooks and agents are kept. Type "
@@ -48,7 +46,9 @@ TABLE = {  # the plan's words table, word for word (U-NO-AI is built from U-NO)
     "UNINSTALL_MARKETPLACE_STOPPED_LINE": "Not finished: datastash is uninstalled from this computer except for its marketplace "
                                           "entry. Your workbooks and agents are kept. Type **claude plugin marketplace remove "
                                           "datastash** to finish.",
-    "INSTALL_OFF_LINE": "These agents are switched off: {names}. Type **put NAME back on datastash** to bring one back.",
+    # tuned (plan: "if not, the line ends after the names"): "put NAME back on datastash" does not switch a server-off agent
+    # back on (for a folder not left off here it answers "already on datastash" and sends nothing)
+    "INSTALL_OFF_LINE": "These agents are switched off: {names}.",
     "INSTALL_MISSING_LINE": "These agents are missing from datastash: {names}.",
 }
 STEPS = {"stop_programs": "stopping datastash's programs", "autoupdate": "putting auto-update back",
@@ -58,6 +58,7 @@ GONE_LINES = ("UNINSTALL_SIGN_IN_LINE", "UNINSTALL_FLEET_LINE", "UNINSTALL_UNREA
               "UNINSTALL_NOT_BEGUN_LINE", "DELETING_LINE", "_un_server", "_un_local_files", "unfinished_uninstall",
               "uninstall_log", "uninstall_doctor_line", "_un_finish", "_un_sleep")
 NOISE = ("agent-uninstall.log", ".log", ".lock", ".pid")  # the hooks' own logs and locks may change; nothing else may
+SESSION_NOISE = ("status-typed-", "status-prompts-", "turn-")  # tuned: each prompt turn's own bookkeeping, not the uninstall's
 
 
 def sha(path):
@@ -71,7 +72,7 @@ def snapshot(root):
     for d, _s, files in os.walk(root):
         for n in files:
             p = os.path.join(d, n)
-            if not os.path.islink(p) and not n.endswith(NOISE):
+            if not os.path.islink(p) and not n.endswith(NOISE) and not n.startswith(SESSION_NOISE):
                 out[os.path.relpath(p, root)] = (os.path.getsize(p), sha(p))
     return out
 
@@ -180,6 +181,31 @@ class OpenSession(Narrow):
         return out
 
     def run_hooks(self):
+        # tuned: the harness's fake server replaces http() whole, so http()'s own gate never ran. Each call now goes
+        # through the real http() first, with a door where the network is: its refusal (GoneError) stands; a call it lets
+        # through stops at the door and is then answered (and recorded) by the fake server as before.
+        real_http, fake = self.saved["http"], ds.http
+
+        class AtTheDoor(Exception):
+            pass
+
+        class Door:
+            def open(self, req, timeout=None):
+                raise AtTheDoor()
+
+        def through_gate(method, path, key=None, **kw):
+            opener, was = ds._opener, os.environ.pop("DATASTASH_NO_NETWORK", None)
+            ds._opener = Door()
+            try:
+                real_http(method, path, key=key, **kw)
+            except AtTheDoor:
+                pass
+            finally:
+                ds._opener = opener
+                if was is not None:
+                    os.environ["DATASTASH_NO_NETWORK"] = was
+            return fake(method, path, key=key, **kw)
+        ds.http = through_gate
         other = os.path.join(os.path.dirname(self.folder), self.FOLDER)
         os.makedirs(other, exist_ok=True)
         self.folder = other
@@ -302,7 +328,8 @@ class Run(Narrow):
         self.assertEqual(msg, self.line("UNINSTALL_DONE_LINE") + " " + ds._plain_typed(TABLE["UNINSTALL_WAIT_LINE"]))
         self.assertEqual((self.listed(), ds.read_json(self.jpath("known_marketplaces.json"), None)), ([], {}))
         after = snapshot(ds.CONF)
-        self.assertEqual({k: v for k, v in before.items() if after.get(k) != v and not k.endswith("mausbot.json")}, {})
+        mausbot = os.path.relpath(ds.mausbot_record_path(), ds.CONF)  # tuned: the real record's name (state/mausbot-setup.json)
+        self.assertEqual({k: v for k, v in before.items() if after.get(k) != v and k != mausbot}, {})
         self.assertEqual(self.requests(), [])
 
     def test_4_a_kill_at_stop_programs_then_rerun(self):
@@ -331,9 +358,16 @@ class Run(Narrow):
             self.addCleanup(setattr, ds, name, getattr(ds, name))
             setattr(ds, name, val)
         self.ask()
-        with mock.patch.object(os, "kill", None), mock.patch.object(os, "getuid", None, create=True), \
-                mock.patch.object(ds, "fcntl", None):
-            self.answer("yes")
+        real_run, folder = ds._uninstall_here_run, os.path.dirname(ds._gone_path())
+
+        def on_windows():  # tuned: the run itself has no POSIX calls (the prompt hook and checker around it are not under test)
+            with mock.patch.object(os, "kill", None), mock.patch.object(os, "getuid", None, create=True), \
+                    mock.patch.object(ds, "fcntl", None), mock.patch.object(ds, "_gone_path", self.saved["_gone_path"]), \
+                    mock.patch.object(ds.tempfile, "gettempdir", lambda: folder):  # the real tombstone path, in this test's folder
+                return real_run()
+        self.addCleanup(setattr, ds, "_uninstall_here_run", real_run)
+        ds._uninstall_here_run = on_windows
+        self.answer("yes")
         msg = (self.stop() or {}).get("systemMessage", "")
         self.assertEqual(msg, self.line("UNINSTALL_DONE_LINE") + " " + ds._plain_typed(TABLE["UNINSTALL_WAIT_LINE"]) + " "
                          + ds._plain_typed(TABLE["UNINSTALL_SKIP_LINE"]))
@@ -374,8 +408,8 @@ class Run(Narrow):
         self.claude_rc[("plugin", "marketplace", None)] = 1
         self.assertEqual(self.go()[0], self.line("UNINSTALL_MARKETPLACE_STOPPED_LINE"))
         self.seed_claude()
+        self.addCleanup(setattr, ds, "_un_autoupdate", ds._un_autoupdate)  # (tuned: the real one, saved before it is replaced)
         ds._un_autoupdate = lambda: "failed"
-        self.addCleanup(setattr, ds, "_un_autoupdate", ds._un_autoupdate)
         self.assertEqual(self.go()[0], self.line("UNINSTALL_STOPPED_LINE", step=STEPS["autoupdate"]))
 
     def test_14_the_marketplace_entry_stays_while_another_plugin_of_it_is_installed(self):
@@ -492,6 +526,7 @@ class Cycles(Narrow):
 
     def cycle(self):
         self.go()
+        self.seed_claude()  # tuned: Claude Code's own reinstall lists the copy again (the fake `claude` only uninstalls)
         v, pid = self.slash("/datastash:install")
         if any(a[0][-1] == pid for a in self.spawned):
             self.check(pid)
@@ -506,6 +541,31 @@ class Cycles(Narrow):
         self.assertEqual([c for c in self.requests() if c[1] in (ds.AGENT_REGISTER_PATH, ds.AGENT_KEY_PATH)], [])
         self.assertFalse(os.path.exists(ds._gone_path()))
         self.assertEqual(len(self.listed()), 1)
+
+    def test_9b_a_waiting_agent_is_registered_once_across_two_cycles(self):
+        """9b (EPM 3, plan R2-3): agent A is registered and waiting for the person's OK at the first uninstall (its record
+        in the waiting-agents file: name, id and the verifier it registered with). Across uninstall, typed install,
+        uninstall, typed install, with A's folder asking to join after each install (enroll_folder: the step the typed
+        "add <folder>" and "put NAME back on datastash" run), there is exactly one register for A and its record and
+        verifier are the ones it registered with. This plugin never asks a key for a waiting agent (no key or pickup
+        request: the agents page's OK gives it, D2), so there is no pickup to count. Break: delete the waiting-agents
+        file in the run (A registers a second time)."""
+        a_id = "77777777-0000-0000-0000-0000000000a9"
+        folder = os.path.realpath(os.path.join(os.path.dirname(self.folder), "waiting-a"))
+        os.makedirs(folder, exist_ok=True)
+        self.answers[ds.AGENT_REGISTER_PATH] = (200, {"agent_id": a_id, "name": "waiting-a"})
+        self.calls.clear()
+        self.assertEqual(ds.enroll_folder(folder), "joined")
+        kept = ds._enrolled().get(folder)
+        self.assertEqual((kept or {}).get("agent_id"), a_id)
+        for _ in range(2):
+            self.cycle()
+            self.assertIn(ds.enroll_folder(folder), ("already", "joined"))
+            self.assertEqual(ds._enrolled().get(folder), kept)  # the same record, the same verifier
+        regs = [c for c in self.requests() if c[1] == ds.AGENT_REGISTER_PATH and (c[3] or {}).get("name") == "waiting-a"]
+        self.assertEqual(len(regs), 1)  # datastash was asked to make A once: its list has one A
+        self.assertEqual(regs[0][3].get("agent_proof"), kept["proof"])
+        self.assertEqual([c for c in self.requests() if c[1] in (ds.AGENT_KEY_PATH, ds.PICKUP_PATH)], [])
 
 
 class InstallAgents(Narrow):
