@@ -1522,6 +1522,9 @@ def identity(folder=None, me=None, inp=None, lookup=False):
     cred = computer_cred()
     unknown = cred and pinned != "key" and not chain and not named and main_root(here) is None and not is_off(here) \
         and bool(folder_key(here)) and not os.path.exists(state_path(computer_agent(here)["slug"]))
+    if unknown:  # C2: a folder linked to a keyed agent is known; it goes as today (folder mode from the cwd)
+        owner = _resolve(here, me, linked=True)[0]
+        unknown = owner is None or is_person(owner)
     agent = None
     if pinned == "key" or not cred or unknown:
         agent = agent_for(here, me=me) or session_agent(inp if inp is not None else {"session_id": me["sid"], "cwd": here})
@@ -1957,7 +1960,7 @@ def _links_into_main(agents, root):
 _part("comp_a_2")
 
 
-def _resolve(project_dir, me):
+def _resolve(project_dir, me, linked=False):
     agents = all_agents()
     person = _person_conf()
     if is_main_session(me):
@@ -1979,7 +1982,8 @@ def _resolve(project_dir, me):
         # dds api, the connector and status send the folder header). An agent keyed here before is no folder's agent any
         # more: nothing listens on it or writes as it. A folder the person linked stays the person's, as before.
         own = _link_owner(os.path.realpath(project_dir), agents, person) if project_dir else None
-        return (own if own is not None and is_person(own) else None), []
+        # linked (XLI-963 C2, identity() only): the folder's link owner, an agent too, to tell a linked folder from none
+        return (own if own is not None and (linked or is_person(own)) else None), []
     want = os.environ.get("DATASTASH_AGENT", "").strip()
     if want:
         s = slug(want)
@@ -3366,10 +3370,12 @@ def _listen_start(inp, printer, forced):
     project = project_of(inp)
     if forced is None and (off_here(inp) or is_off(project)):
         return 0  # XLI-328: no listener, hello, heartbeat, enroll or map from a folder the person left off
-    if forced is None and computer_cred() and main_root(project) is None and not is_main_session(me) \
-            and not main_marked(me.get("sid")):
+    # XLI-963 I2: a session pinned "key" keeps its keyed agent's listener when the computer signs in later
+    pinned = identity_agent(inp, me) if forced is None and computer_cred() else None
+    if pinned is None and forced is None and computer_cred() and main_root(project) is None \
+            and not is_main_session(me) and not main_marked(me.get("sid")):
         return computer_listen(inp, project, me, printer)  # XLI-556: this folder's agent on the computer's sign-in
-    agent = forced if forced is not None else listen_target(project, me=me)
+    agent = forced if forced is not None else pinned or listen_target(project, me=me)
     if agent is None and forced is None and folder_agent_here(project, me) is not None:
         # XLI-556 6d: the computer sign-in finished after this listener's first look (the session that typed the code):
         # this folder is its folder agent, never "no agent here"
@@ -3423,7 +3429,8 @@ def _listen_start(inp, printer, forced):
                     printer(t)
             except Exception:  # noqa: BLE001
                 pass
-        mine = None if (forced is not None or is_person(agent)) else (lambda: _still_mine(s, project, me))
+        mine = None if (forced is not None or pinned is not None or is_person(agent)) \
+            else (lambda: _still_mine(s, project, me))  # a pinned session never moves
         return _listen_loop(agent, s, session_id, printer, me, mine=mine, project=project)
     finally:
         os.close(lock)
