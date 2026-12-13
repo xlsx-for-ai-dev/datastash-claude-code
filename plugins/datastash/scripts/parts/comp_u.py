@@ -40,6 +40,12 @@ UNINSTALL_STEP_KINDS = ("uninstall_all", "agent_remove")
 # same on x-live: ASCII only, whitespace collapsed, A-Z lower-cased (never str.lower or casefold), a strict email.
 ACCOUNT_DELETE_PATH = "/api/v1/device/account/delete"
 ACCOUNT_DELETE_ACTION = "account_delete"
+# the run's own resume after a 5xx or no answer (its secret, no login). The account delete's own, since the narrow
+# uninstall (XLI-956) calls no server delete. UNINSTALL_ALL_* are the names the XLI-987 tests use: the resume, and the
+# old start the account delete must never call.
+ACCOUNT_DELETE_RESUME_PATH = "/api/v1/device/uninstall-all/resume"
+UNINSTALL_ALL_RESUME_PATH = ACCOUNT_DELETE_RESUME_PATH
+UNINSTALL_ALL_PATH = "/api/v1/device/uninstall-all"
 ACCOUNT_DELETE_PREFIX_RE = re.compile(r"\s*(?:datastash|dds)\s+delete\s+my\s+account(?:\s|$)", re.I | re.A)
 ACCOUNT_DELETE_EMAIL_RE = re.compile(r"[a-z0-9._%+-]{1,64}@(?:[a-z0-9-]{1,63}\.)+[a-z]{2,24}")
 _ASCII_LOWER = {c: c + 32 for c in range(65, 91)}
@@ -65,6 +71,11 @@ def account_delete_line(line, email=None, workbooks=None):
     """An approved line with the person's typed email filled in (the example address when there is no good one)."""
     good = isinstance(email, str) and len(email) <= 254 and ACCOUNT_DELETE_EMAIL_RE.fullmatch(email)
     return line.format(email=email if good else ACCOUNT_DELETE_EXAMPLE, workbooks=workbooks)
+
+
+def account_delete_workbooks(n):
+    """W1's {workbooks}: "1 workbook", "12 workbooks"."""
+    return f"{n} workbook" if n == 1 else f"{n} workbooks"
 
 
 def account_delete_parse(text):
