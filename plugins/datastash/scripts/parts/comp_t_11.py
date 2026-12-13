@@ -123,7 +123,7 @@ def own_status_missing(here, me):
             return agent, False
         return agent, not os.path.exists(_written_path(agent["slug"]))
     try:
-        agent = agent_for(here, me=me)
+        agent = identity_agent(me=me)
     except Exception:
         agent = None
     if agent is None:

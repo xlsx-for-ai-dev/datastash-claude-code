@@ -89,7 +89,7 @@ def outbox_call(s, key, method, path, body, folder=None):
     return 0
 
 
-API_USAGE = ("usage: datastash api METHOD /api/v1/agent/... [JSON_BODY | - | @FILE] (- reads the body from stdin, "
+API_USAGE = ("usage: datastash api [--folder PATH] METHOD /api/v1/agent/... [JSON_BODY | - | @FILE] (- reads the body from stdin, "
              "@FILE from a file: use one of them for a big body, never a long argument)")
 
 
