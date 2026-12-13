@@ -65,7 +65,7 @@ def _uninstall_here_run():
             log("uninstall", f"{step}: {type(e).__name__}")
             got = "failed"
         if got not in ("ok", "skipped"):
-            return [UNINSTALL_STOPPED_LINE.format(step=UNINSTALL_STEP_NAMES[step])] + _un_mausbot_lines(run)
+            return [UNINSTALL_STOPPED_LINE] + _un_mausbot_lines(run)
     got = uninstall_plugin_copies()
     if got == "skipped":
         return [UNINSTALL_NOCLAUDE_LINE]
