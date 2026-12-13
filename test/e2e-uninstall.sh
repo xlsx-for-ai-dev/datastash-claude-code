@@ -37,6 +37,9 @@
 # email reaches the log. Inputs and options: as test/e2e-real.sh (E2E_CANDIDATE, E2E_TAG, E2E_ACCOUNT, E2E_MODEL, E2E_LOG,
 # E2E_KEEP), plus E2E_DELETE_ACCOUNT. Exit 0 PASS, 1 FAIL, 2 can't run here.
 set -uo pipefail
+# XLI-956: the uninstall no longer deletes anything (no account delete, run log or resume); this script still tests the
+# XLI-511 flow, so it refuses to run until it is rewritten for the narrow uninstall (test/test_xli956_narrow.py covers it).
+echo "CAN'T RUN: e2e-uninstall.sh tests the old delete-everything uninstall (XLI-511), which XLI-956 replaced"; exit 2
 HERE="$(cd "$(dirname "$0")" && pwd)"
 source "$HERE/e2e_start_watch.sh"  # start_session, start_wait (XLI-693)
 # XLI-669 fix 2: every direct call of the plugin runs through e2e_fresh.py, as a person's own terminal (no Claude Code

@@ -15,7 +15,6 @@ import hmac
 import json
 import os
 import sys
-import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -111,21 +110,8 @@ class Visibility(Base):
 
 
 class Uninstall(Base):
-    """Uninstall stays signed by the computer's login itself (agent_id = the sign-in), on the bare login."""
-
-    def test_the_uninstall_yes_is_login_signed_on_the_bare_login(self):
-        self.answers[ds.UNINSTALL_ALL_PATH] = (200, {"deleted": True})
-        run = {"run_id": LIST_ID, "secret": "s" * 43, "started": int(time.time()), "steps": [], "counts": {}}
-        typed_ms = int(time.time() * 1000)
-        self.assertEqual(ds._un_server(run, {"pid": "prompt-yes-1", "prompt": "yes"}, typed_ms), "ok")
-        sent = [c for c in self.calls if c[1] == ds.UNINSTALL_ALL_PATH]
-        self.assertEqual(len(sent), 1)
-        self.assertEqual(sent[0][2], ACCESS)
-        proof = sent[0][3]["typed_proof"]
-        self.assertEqual(proof["agent_id"], GRANT)
-        self.assertEqual(proof["mac"], tob.server_mac(LOGIN_ANSWER, f"grant:{GRANT}", GRANT, f"uninstall_all:{LIST_ID}",
-                                                      proof["prompt_id"], "yes", proof["typed_at"], proof["iat"]))
-        self.assertEqual(self.mcp_calls("ledger_agent_list"), [])  # no folder agent signs it
+    """`dds remove NAME` stays signed by the computer's login itself (agent_id = the sign-in), on the bare login. (XLI-956:
+    the uninstall's yes is no longer signed or sent: the narrow uninstall makes no datastash call, test_xli956_narrow.)"""
 
     def test_dds_remove_name_is_login_signed_on_the_bare_login(self):
         self.answers[ds.AGENT_REMOVE_PATH] = (200, {"removed": True, "agent_id": OTHER, "name": "api"})

@@ -606,7 +606,7 @@ class OneBridge(BridgeBase):
         p = self.start_bridge()
         self.addCleanup(setattr, ds, "all_agents", ds.all_agents)
         ds.all_agents = lambda: []
-        self.assertEqual(ds._un_stop_listeners(), "ok")
+        self.assertEqual(ds._un_stop_listeners({}), "ok")  # XLI-956: the run's record (a skipped stop is noted on it)
         self.assertTrue(self.gone_within(p), "uninstall left a bridge running")
 
     def test_a_bridge_from_a_deleted_plugin_copy_is_still_known_as_a_bridge(self):

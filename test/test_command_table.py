@@ -99,8 +99,8 @@ class UninstallBothForms(test_xli511.Base511):
                 self.assertEqual(v["decision"], "block")
                 self.assertEqual(v["reason"], ds._plain_typed(test_xli511.OWNER_QUESTION))
                 v, _pid = self.answer("no")
-                self.assertTrue(v["reason"].endswith("Nothing was deleted."))
-                self.assertEqual(self.sent(ds.UNINSTALL_ALL_PATH), [])
+                self.assertEqual(v["reason"], ds.NOTHING_DELETED_LINE)  # XLI-956: U-NO, "Nothing changed."
+                self.assertEqual(self.claude, [])
                 self.assertTrue(os.path.isdir(ds.CONF) and ds.login_present())
 
     def test_dds_remove_takes_the_agent_out_like_datastash_remove(self):
@@ -120,7 +120,7 @@ class UninstallBothForms(test_xli511.Base511):
             v, _pid = self.slash(typed) if typed.startswith("/") else self.prompt(typed)
             out[typed] = v["reason"]
         self.assertEqual(out["dds uninstall"], out["/datastash:uninstall"])
-        self.assertIn("Nothing was deleted.", out["dds uninstall"])
+        self.assertEqual(out["dds uninstall"], ds._plain_typed(ds.UNINSTALL_QUESTION_OUT))  # XLI-956: U-Q-OUT
 
 
 class TeachesTheDdsForm(unittest.TestCase):
@@ -140,8 +140,10 @@ class TeachesTheDdsForm(unittest.TestCase):
 
     def test_the_plugins_shown_lines_teach_only_dds(self):
         src = plugin_source()
-        self.assertEqual(TEACHES_DATASTASH.findall(src), [])
-        for line in (ds.SYNC_TYPE_LINE, ds.FUNCTIONS_AGAIN_LINE, ds.MAIN_READY, ds.UNINSTALL_QUESTION, ds.REMOVE_USAGE_LINE,
+        # XLI-956 (plan R2-2): the one exception is U-Q's hand-off, "type **datastash logout** here", word for word in the plan
+        self.assertEqual(TEACHES_DATASTASH.findall(src.replace("type **datastash logout** here", "")), [])
+        self.assertEqual(src.count("type **datastash logout** here"), 1)
+        for line in (ds.SYNC_TYPE_LINE, ds.FUNCTIONS_AGAIN_LINE, ds.MAIN_READY, ds.REMOVE_USAGE_LINE,
                      ds.FLEET_USAGE_LINE, ds.COMPUTER_USAGE_LINE, ds.TPC_ON_LINE, ds.AB_OFF_DONE,
                      ds.SYNC_NOT_TYPED_LINE, ds.IMPLEMENT_NOT_TYPED_LINE, ds.HEAL_AGAIN_STEPS):
             with self.subTest(line=line[:40]):
