@@ -107,7 +107,7 @@ class OnlyTheCommandIsJudged(Base):
         ti = {"code": "import importlib.machinery as m; d = m.SourceFileLoader('d', 'x').load_module(); d.@RK@()",
               "description": "list files"}
         self.assertEqual(self.why("mcp__x__run_code", ti), getattr(ds, "KEY_FUNC_DENY", "missing"))
-        self.assertIsNotNone(self.why("mcp__x__run_code", {"code": "grep '@RK@' f", "note": "import"}))
+        self.assertIsNotNone(self.why("mcp__x__run_code", {"code": "grep 'import @RK@' f"}))  # no skip there
 
 
 class TheRefusalNamesTheCheck(Base):

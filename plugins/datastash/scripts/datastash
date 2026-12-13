@@ -5772,6 +5772,40 @@ KEY_FUNC_RE = re.compile(r"\b(?:read_key|read_main_key|_keychain_get|_answer_kc_
                          r"|_read_private_json|_read_private_big|typed_proof|_hook_secret_path)\b")
 KEY_RUN_RE = re.compile(r"\b(?:python[0-9.]*|node|perl|ruby|php|deno|bun|osascript|exec|import|runpy|sourcefileloader"
                         r"|importlib)\b")
+# XLI-992: the key-reader check's own refusal, and its one skip (_key_lone_mention)
+KEY_FUNC_DENY = ("datastash (key-reader check): this call names one of datastash's own key-reading functions next to a "
+                 "word that runs code (python, node, import, exec...), so it could load the plugin and read a key. No "
+                 "tool call reads a datastash key that way: use the datastash command instead (`datastash status`); a "
+                 "search or commit message can mention it if it is the only command in the call. This is not the "
+                 "config-folder check: no protected path was named.")
+
+
+def _key_lone_mention(cmd):
+    """XLI-992: True only when the whole command is one simple command (no ; & | newline, $ or backtick, ( ), redirect
+    or wildcard outside quotes) that is grep or rg (no --pre, --pre-glob) or git commit -m/-F (no -c, --exec,
+    --template). Anything else, or anything not split cleanly, keeps the key-reader check."""
+    q, esc = "", False
+    for c in cmd:
+        if esc:
+            esc = False
+        elif c == "\\" and q != "'":
+            esc = True
+        elif c in "`\n\r" or (c == "$" and q != "'"):
+            return False
+        elif q:
+            q = "" if c == q else q
+        elif c in "'\"":
+            q = c
+        elif c in ";&|<>()*?[":
+            return False
+    try:
+        w = shlex.split(cmd) if not (q or esc) else []
+    except ValueError:
+        return False
+    if w[:1] in (["grep"], ["rg"]):
+        return not any(x.startswith("--pre") for x in w)
+    return w[:2] == ["git", "commit"] and any(re.match(r"-[a-zA-Z]*[mF]|--(?:message|file)\b", x) for x in w) \
+        and not any(re.match(r"-[^-]*c|--(?:exec|template)", x) for x in w)
 # Text written into a file (a script run later) that names the folder, other than a listener log
 KEY_FOLDER_TEXT_RE = re.compile(r"/\.config/datastash(?!/state/agent-[a-z0-9@][a-z0-9@\-]{0,99}\.log(?:\.1)?(?![\w./-]))"
                                 r"|/\.xlsx-for-ai(?![\w-])", re.I)
@@ -5983,7 +6017,7 @@ def _key_name_hit(text):
     return KEY_NAME_RE.search(_key_squash(text)) is not None or KEY_NAME_RE.search(_key_norm(text).lower()) is not None
 
 
-def _key_text_deny(text, cwd, roots, recurse_tool=False, ancestors=True, why=None, name_text=None):
+def _key_text_deny(text, cwd, roots, recurse_tool=False, ancestors=True, why=None, name_text=None, keyfunc=True):
     """True when a command (or any tool's text) names a datastash key file or folder, or searches a folder holding one.
     With ancestors False (Bash and Monitor) only a literal name of the folder or a key file counts: a search of a folder
     above it, or of where the command runs, is not refused (a shell can get past a text check anyway, so that check
@@ -6007,7 +6041,7 @@ def _key_text_deny(text, cwd, roots, recurse_tool=False, ancestors=True, why=Non
         return deny("wildcard")  # a wildcard that matches dot folders (or crosses folders) could name a key folder
     if KEYCHAIN_READ_RE.search(low) and ("datastash" in low or re.search(r"dump-keychain|\bsearch\b", low)):
         return deny("keychain")
-    if KEY_FUNC_RE.search(t) and KEY_RUN_RE.search(low):
+    if keyfunc and KEY_FUNC_RE.search(t) and KEY_RUN_RE.search(low):  # XLI-992: keyfunc, see key_path_deny
         return deny("keyfunc")
     bases = [cwd]
     for m in re.finditer(r"(?:^|[;&|(\s])(?:cd|pushd)\s+([^\s;&|()]+)", t):
@@ -6175,7 +6209,7 @@ def key_path_deny(inp):
     args = args if isinstance(args, dict) else {}
     cwd = inp.get("cwd") if isinstance(inp.get("cwd"), str) and os.path.isabs(inp["cwd"]) else os.getcwd()
     roots = _key_roots()
-    hit, advice = False, None
+    hit, advice, why = False, None, []
     if name in FILE_TOOLS:
         # Each path field is one path (spaces and all), from the session's folder; a Grep searches its path (or the
         # session's folder) with every file under it, so a folder holding the keys is refused too.
@@ -6217,11 +6251,13 @@ def key_path_deny(inp):
             advice = KEY_ADVICE_TEXT  # XLI-524: after the decision; only the file's text named the path
     else:
         ancestors = name not in ("Bash", "Monitor")  # those two: a literal name only (see _key_text_deny)
-        why = []
         cmd = args.get("command")  # XLI-730: only the Bash command's file-name test skips its mention text
         masked = _mention_mask(cmd) if name == "Bash" and isinstance(cmd, str) else None
+        # XLI-992: Bash and Monitor: the key-reader check reads only the command, unless it is a lone search or commit
+        lone = not ancestors and isinstance(cmd, str) and _key_lone_mention(cmd)
         hit = any(_key_text_deny(x, cwd, roots, ancestors=ancestors, why=why,
-                                 name_text=masked if masked is not None and x is cmd else None)
+                                 name_text=masked if masked is not None and x is cmd else None,
+                                 keyfunc=ancestors or (x is cmd and not lone))
                   for x in _strings(args, []))
         # XLI-530 (1.0.94): chosen after the decision, from the check that refused: the line only when the command
         # really names a protected path (not a keychain read, a key function, a wildcard or the word cap)
@@ -6232,7 +6268,8 @@ def key_path_deny(inp):
     if not hit:
         return None
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                   "permissionDecisionReason": KEY_DENY + (" " + advice if advice else "")}}
+                                   "permissionDecisionReason": (KEY_FUNC_DENY if why[-1:] == ["keyfunc"] else KEY_DENY)
+                                   + (" " + advice if advice else "")}}
 
 
 def _secret_tool_deny(inp, strict=False):
