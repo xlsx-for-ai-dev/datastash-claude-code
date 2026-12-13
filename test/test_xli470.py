@@ -79,7 +79,9 @@ class InstallWithEmail(signin.EmailSignIn):
         self.assertEqual(v["systemMessage"], "Done. " + ds.ALREADY_SIGNED_IN_LINE + "\n" + ds._plain_typed(ds.SYNCED_LINE))  # XLI-492: the onboarding after Done
         self.assertIn("already shown", v["hookSpecificOutput"]["additionalContext"])
         self.assertEqual(ds.ALREADY_SIGNED_IN_LINE, "This computer is already signed in.")
-        self.assertEqual(len(self.calls), n)  # no second sign-in
+        # no second sign-in; XLI-956 (EPM 4): only the install's one read of the agent list
+        self.assertEqual([(c[1], (c[3] or {}).get("params", {}).get("name")) for c in self.calls[n:]],
+                         [(ds.MCP_PATH, "ledger_agent_list")])
         self.no_email_name()
 
     def test_signed_in_on_the_connector_it_installs_with_no_name_argument(self):
@@ -210,7 +212,9 @@ class SameFolderOnAnotherComputer(signin.EmailSignIn):
         n = len(self.calls)
         v, _pid = self.slash("/datastash:install")  # a reinstall on this computer: the same agent, never -3
         self.assertEqual(v["systemMessage"], ds.DONE_LINE + "\n" + ds._plain_typed(ds.SYNCED_LINE))  # XLI-492; XLI-530: a notice
-        self.assertEqual(len(self.calls), n)  # nothing registered again
+        # nothing registered again; XLI-956 (EPM 4): only the install's one read of the agent list
+        self.assertEqual([(c[1], (c[3] or {}).get("params", {}).get("name")) for c in self.calls[n:]],
+                         [(ds.MCP_PATH, "ledger_agent_list")])
         self.assertNotIn("web-app-3", self.names())
 
     def test_a_third_computer_gets_name_3(self):

@@ -96,15 +96,17 @@ class InstallSignedIn(p2.Base):
         self.run_checks()
         return json.dumps(out)
 
-    def only_the_sign_in_check(self):
+    def only_the_sign_in_check(self, live=False):
         # XLI-579 fix 2: one call, the sign-in's own agents list on the bare login; nothing registered or spawned
-        self.assertEqual([(c[0], c[1], c[2]) for c in self.calls], [("GET", ds.AGENTS_LIST_PATH, ACCESS)])
+        # XLI-956 (EPM 4): on a live sign-in, then the install's one read of the agent list, with the folder's ComputerCall
+        self.assertEqual([(c[0], c[1], c[2] if not isinstance(c[2], ds.ComputerCall) else "ComputerCall") for c in self.calls],
+                         [("GET", ds.AGENTS_LIST_PATH, ACCESS)] + ([("POST", ds.MCP_PATH, "ComputerCall")] if live else []))
         self.assertEqual(self.spawned, [])
 
     def test_typed_install_on_a_live_sign_in_says_already_set_up_and_registers_nothing(self):
         out = self.install_out()
         self.assertIn(ds.ALREADY_SET_UP_LINE, out)
-        self.only_the_sign_in_check()
+        self.only_the_sign_in_check(live=True)
 
     def test_a_re_locked_sign_in_gets_the_email_line_not_already_set_up(self):
         self.answers[ds.AGENTS_LIST_PATH] = (403, {"error": "datastash_sync_needed",
