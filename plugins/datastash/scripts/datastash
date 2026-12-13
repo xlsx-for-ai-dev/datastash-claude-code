@@ -5804,7 +5804,7 @@ def _key_lone_mention(cmd):
         return False
     if w[:1] in (["grep"], ["rg"]):
         return not any(x.startswith("--pre") for x in w)
-    return w[:2] == ["git", "commit"] and any(re.match(r"-[a-zA-Z]*[mF]|--(?:message|file)\b", x) for x in w) \
+    return tuple(w[:2]) == ("git", "commit") and any(re.match(r"-[a-zA-Z]*[mF]|--(?:message|file)\b", x) for x in w) \
         and not any(re.match(r"-[^-]*c|--(?:exec|template)", x) for x in w)
 # Text written into a file (a script run later) that names the folder, other than a listener log
 KEY_FOLDER_TEXT_RE = re.compile(r"/\.config/datastash(?!/state/agent-[a-z0-9@][a-z0-9@\-]{0,99}\.log(?:\.1)?(?![\w./-]))"
