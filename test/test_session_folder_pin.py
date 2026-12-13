@@ -406,6 +406,7 @@ class Lookups(Pin):
         self.detached()
         self.set_env(project=self.B, sid=SID)  # CLAUDE_PROJECT_DIR=B and the session's id: both ignored
         os.chdir(self.A)
+        self.known(self.A)  # XLI-963 6a: a folder a session ran in (C2 refuses an unknown one)
         locks, calls = self.listen({"session_id": SID, "hook_event_name": "SessionStart", "cwd": self.B})
         self.set_env()
         self.assertEqual(locks, [self.slug(self.A)])

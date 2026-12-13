@@ -153,6 +153,13 @@ class OneListener(unittest.TestCase):
         ds._project_name = lambda c: "t704"
         ds.load_state = lambda agent: {"new": [], "announced": [], "cursor": None}
         ds.apply_page = lambda *a, **k: None
+        # XLI-963 6a (C2): the folder is one a datastash session has run in (its folder agent's listener state is here),
+        # so a listen with no Claude Code above it (setsid, as in CI) is not refused; read by this process and the runners
+        state = ds.state_path(SLUG)
+        if not os.path.exists(state):
+            ds.ensure_dirs()
+            ds.write_private(state, json.dumps({}))
+            self.addCleanup(lambda: os.path.exists(state) and os.unlink(state))
 
         def fetch(*a, **k):
             self.fetches.append(threading.get_ident())
