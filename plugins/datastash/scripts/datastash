@@ -1041,7 +1041,8 @@ def _key_file_text(secret):
 
 
 def stat_ok(st):
-    return stat.S_ISREG(st.st_mode) and not (st.st_mode & 0o077) and st.st_uid == os.getuid()
+    return stat.S_ISREG(st.st_mode) and not (st.st_mode & 0o077) and (not callable(getattr(os, "getuid", None))
+                                                                       or st.st_uid == os.getuid())  # XLI-956: no getuid (Windows)
 
 
 _REMOVED_HERE = set()  # agents this process removed (a 410 cleanup in the listener, or the uninstall itself)
@@ -1806,6 +1807,8 @@ def http(method, path, key=None, body=None, form=None, timeout=40, accept="appli
         raise urllib.error.URLError("network off (DATASTASH_NO_NETWORK=1)")
     if not path.startswith("/"):
         path = "/" + path
+    if (method == "POST" or isinstance(key, ComputerCall)) and gated():
+        raise GoneError("datastash was uninstalled from this computer")  # XLI-956: an open session creates nothing
     url = ORIGIN + path
     headers = {"Accept": accept, "User-Agent": USER_AGENT}
     if PLUGIN_VERSION:
@@ -4591,12 +4594,6 @@ def cmd_doctor(_args):
         pass
     print("note: time zone: " + EST_TZ_LINE)  # XLI-427
     try:
-        un = uninstall_doctor_line()  # XLI-511: the last uninstall run, and the step a stopped one stopped at
-        if un:
-            print(un)
-    except Exception:  # noqa: BLE001
-        pass
-    try:
         print("note: " + chain_line())  # XLI-420: the desktop app's process chain, as the process table shows it
     except Exception:  # noqa: BLE001
         pass
@@ -6616,16 +6613,6 @@ def _prompt_hook(_args):
     _GATE.clear()
     if typed_step_phrase(inp.get("prompt")) and gate_refused(inp.get("prompt")):
         return gate_block(inp)  # XLI-489: a person-only step the person did not type here: nothing runs
-    if isinstance(inp.get("prompt"), str) and UNINSTALL_RE.fullmatch(inp["prompt"]) and not installed_here() \
-            and not login_present() and unfinished_uninstall() is None:  # XLI-511: a login, or a run to finish
-        # 1.0.16: nothing of datastash on this computer (a second uninstall, say): the owner's line, shown plainly,
-        # before anything else runs (the plugin's folder is gone, so no later step could answer). XLI-511 (1.0.82): that
-        # line is only for a computer the uninstall just emptied (its tombstone stands); the plugin is here and this
-        # computer is not signed in, so it says so and deletes nothing.
-        why = NOT_INSTALLED_LINE if box_gone() else _plain_typed(UNINSTALL_SIGN_IN_LINE)
-        print(json.dumps({"decision": "block", "reason": why, "hookSpecificOutput": {
-            "hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True}}))
-        return 0
     if isinstance(inp.get("prompt"), str) and (INSTALL_RE.fullmatch(inp["prompt"]) or sync_email_of(inp["prompt"])
                                                or (BARE_EMAIL_RE.fullmatch(inp["prompt"])  # XLI-530: the bare email too
                                                    and bare_email_of(inp["prompt"], _own(inp), _sid(inp)))):
@@ -7105,6 +7092,8 @@ def cmd_token(args):
                 head = private_helper_header()  # XLI-328 card 3: a private folder's connector carries its agent's key
             except BaseException:
                 head = None if not os.path.exists(PRIVATE_PATH) else {"Authorization": f"Bearer {SIGNED_OUT_BEARER}"}
+            if gated():  # XLI-956: the open session of an uninstalled copy gets the signed-out placeholder, never {}
+                head = {"Authorization": f"Bearer {SIGNED_OUT_BEARER}"}
             if head is None:
                 tok = login_token(lock_wait=HELPER_LOCK_WAIT)
         else:
@@ -10606,93 +10595,26 @@ def computer_step(rec, kind, typed_ms):
 _part("comp_f_5")
 
 
-# --- XLI-511 (owner 11-30, plugin 1.0.79): the uninstall deletes everything; `datastash remove NAME` takes one agent out.
+# --- XLI-956: the uninstall takes datastash off this computer and deletes nothing; `datastash remove NAME` takes one agent out.
 _part("comp_u")
 
 
-def _un_server(run, rec, typed_ms):
-    """The delete on datastash: "ok" once datastash says the account is deleted, else why not (a code)."""
-    if run.get("server") == "deleted":
-        return "ok"
-    if run.get("posted"):  # an earlier try of this run reached datastash, or may have: its record says how far it got
-        try:
-            st = api_json("POST", UNINSTALL_ALL_STATUS_PATH, None, body={"run_id": run["run_id"], "secret": run["secret"]},
-                          timeout=20)
-        except ApiError as e:
-            st = None if e.status == 404 else "unreachable"
-        except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
-            st = "unreachable"
-        if st == "unreachable":
-            return "unreachable"
-        state = st.get("state") if isinstance(st, dict) else None
-        if state in ("deleted", "done"):
-            run["server"] = "deleted"
-            _un_counts(run, st)
-            return "ok"
-        if state in ("started", "stopped"):  # the delete began: the account is closing and its login is gone
-            try:
-                got = api_json("POST", UNINSTALL_ALL_RESUME_PATH, None,
-                               body={"run_id": run["run_id"], "secret": run["secret"]}, timeout=300)
-            except ApiError as e:
-                code = (e.body or {}).get("error") or (e.body or {}).get("code")
-                if code == "not_finished":
-                    return _un_finish(run, e.body)
-                if code != "not_resumable":
-                    run["why"] = server_refused(e.body, UNINSTALL_UNREACHABLE_LINE)
-                    return code if isinstance(code, str) and re.fullmatch(r"[a-z0-9_]{1,48}", code) else "refused"
-                got = None
-            except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
-                return "unreachable"
-            if isinstance(got, dict) and got.get("deleted") is True:
-                run["server"] = "deleted"
-                _un_counts(run, got)
-                return "ok"
-    # The person's typed yes, signed by this computer's login itself, starts (or goes on with) the delete.
-    if not login_present() or fleet_login() is not None:
-        run["why"] = UNINSTALL_FLEET_LINE if fleet_login() is not None else UNINSTALL_SIGN_IN_LINE
-        return "fleet_login" if fleet_login() is not None else "not_signed_in"
-    tok, login = login_token(), read_answer_key()
-    if not tok or login is None or not re.fullmatch(GRANT_ID_RE, str(login[1]).lower()):
-        run["why"] = UNINSTALL_SIGN_IN_LINE
-        return "not_signed_in"
-    grant = str(login[1]).lower()
-    iat = int(time.time() * 1000)
-    proof = typed_sync_proof(login[0], f"grant:{grant}", grant, f"{UNINSTALL_ALL_ACTION}:{run['run_id']}", rec["pid"],
-                             rec["prompt"].strip(), min(typed_ms, iat), iat)
-    login = None
-    run["posted"] = True
-    _un_save(run)
-    try:
-        got = api_json("POST", UNINSTALL_ALL_PATH, tok, timeout=300,
-                       body={"run_id": run["run_id"], "secret_sha256": hashlib.sha256(run["secret"].encode()).hexdigest(),
-                             "typed_proof": proof})
-    except ApiError as e:
-        code = (e.body or {}).get("code") or (e.body or {}).get("error")
-        run["why"] = server_refused(e.body, UNINSTALL_UNREACHABLE_LINE)
-        if e.status >= 500 or not isinstance(code, str) or not re.fullmatch(r"[a-z0-9_]{1,48}", code):
-            return "unreachable" if e.status >= 500 else "refused"
-        if code in ("subscription_active", "checkout_open", "needs_sign_in"):
-            run["refused"] = True  # datastash kept everything: nothing to finish
-        if code == "not_finished" and e.status == 409:
-            tok = None
-            return _un_finish(run, e.body)  # the delete began: it is finished here, never reported as "nothing changed"
-        return code
-    except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
-        return "unreachable"  # a hang or a drop: the run's record says how far it got (the next try reads it)
-    finally:
-        tok = None
-    if not (isinstance(got, dict) and got.get("deleted") is True):
-        return "unreachable"
-    run["server"] = "deleted"
-    _un_counts(run, got)
-    return "ok"
-
-
-def _un_stop_listeners():
+def _un_stop_listeners(run):
+    """U3: each agent's listener and each MausBot bridge; a stop that can't run here is skipped and noted (U-SKIP)."""
     for a in all_agents():
         if isinstance(a.get("slug"), str) and not is_person(a):
-            _stop_listener(a["slug"])
-    stop_mausbot_bridges()  # XLI-653: every MausBot bridge, from its lock file
+            try:
+                if os.path.exists(lock_path(a["slug"])) and not isinstance(read_json(lock_path(a["slug"]), None), dict):
+                    raise ValueError("pid file not readable")
+                _stop_listener(a["slug"])
+            except Exception as e:  # noqa: BLE001  no os.kill, no signal, no fcntl
+                log("uninstall", f"a listener stop skipped ({type(e).__name__})")
+                run["skipped"] = True
+    try:
+        stop_mausbot_bridges()  # XLI-653: every MausBot bridge, from its lock file
+    except Exception as e:  # noqa: BLE001
+        log("uninstall", f"a bridge stop skipped ({type(e).__name__})")
+        run["skipped"] = True
     return "ok"
 
 
@@ -10703,15 +10625,32 @@ def _un_autoupdate():
     return "ok" if got in ("off", "left", "norecord") else got
 
 
-def _un_local_files():
-    """Every agent's fixed files and keychain item, then the login's and the plugin's own folder (remove_box)."""
-    for a in all_agents():
-        if isinstance(a.get("slug"), str) and not is_person(a):
-            remove_agent_here(a["slug"], keep_box=True)
-    forget_answer_key()
-    finish_pending_signouts()  # XLI-530 review 3: tried once more, then gone with everything else
-    remove_box()
-    return "ok" if not os.path.isdir(CONF) else "folder_left"
+def _install_agents_line(key):
+    """EPM 4: one agent-list read; this computer's own agents (here and in off/) listed switched off (I-OFF) or, from a
+    whole list, not listed (I-MISS). "" when nothing to say or the read fails."""
+    try:
+        mine = {a["agent_id"].lower(): a.get("name") for a in all_agents()
+                if not is_person(a) and isinstance(a.get("agent_id"), str)}
+        for n in sorted(os.listdir(OFF)) if os.path.isdir(OFF) else []:
+            c = read_json(os.path.join(OFF, n), {}) if re.fullmatch(r"agent-[a-z0-9\-]+\.json\.[0-9-]+", n) else {}
+            if isinstance(c, dict) and isinstance(c.get("agent_id"), str):
+                mine.setdefault(c["agent_id"].lower(), c.get("name"))
+        err, got = mcp_tool(key, "ledger_agent_list", {}, timeout=15)
+        rows = got.get("agents") if isinstance(got, dict) else None
+        if err or not isinstance(rows, list):
+            return ""
+        listed = {a["agent_id"].lower(): a for a in rows if isinstance(a, dict) and isinstance(a.get("agent_id"), str)}
+        whole = not any(got.get(k) for k in ("more", "has_more", "truncated", "next_cursor", "cursor"))
+        off = [n for i, n in mine.items() if i in listed and (listed[i].get("switched_off") or listed[i].get("switched_off_at"))]
+        gone = [n for i, n in mine.items() if i not in listed] if whole else []
+
+        def names(v):
+            v = [show_name(n) for n in v]
+            return ", ".join(v[:10]) + (f" and {len(v) - 10} more" if len(v) > 10 else "")
+        return " ".join(([INSTALL_OFF_LINE.format(names=names(off))] if off else [])
+                        + ([INSTALL_MISSING_LINE.format(names=names(gone))] if gone else []))
+    except Exception:  # noqa: BLE001  a failed read adds nothing and never changes the install's answer
+        return ""
 
 
 _part("comp_u_2")
@@ -11133,7 +11072,40 @@ def _drop_outbox(s):
 def _gone_path():
     """The uninstall's tombstone: outside the plugin's folder (that folder is gone), in this user's temp folder, one
     small file with only a time in it; it lapses after GONE_SECONDS, and the next /datastash:install drops it."""
-    return os.path.join(tempfile.gettempdir(), f"datastash-removed-{os.getuid()}-{hashlib.sha256(CONF.encode()).hexdigest()[:12]}")
+    return os.path.join(tempfile.gettempdir(), f"datastash-removed-{_uid_tag()}-{hashlib.sha256(CONF.encode()).hexdigest()[:12]}")
+
+
+def _uid_tag():
+    """This user's id for a temp file's name; where os.getuid is missing (Windows), the user name."""
+    f = getattr(os, "getuid", None)
+    return f() if callable(f) else re.sub(r"[^A-Za-z0-9_.-]", "_", os.environ.get("USERNAME") or os.environ.get("USER") or "user")
+
+
+def gated():
+    """XLI-956: True while this copy's uninstall tombstone (format 2) names this PLUGIN_ROOT and Claude Code's list has no
+    entry for it with an identity (installedAt, lastUpdated) the tombstone did not record: on from the uninstall's first
+    step, off by a reinstall at the same path or the person's typed install. A copy the tombstone does not name is never
+    gated. An old tombstone (a time only) is no gate and is dropped (unless the folder is gone: box_gone wants it)."""
+    try:
+        p = _gone_path()
+        st = os.lstat(p)
+        if not stat.S_ISREG(st.st_mode) or (hasattr(os, "getuid") and st.st_uid != os.getuid()):
+            return False
+        rec = read_json(p, None)
+        if not (isinstance(rec, dict) and rec.get("v") == 2):
+            if os.path.isdir(CONF):
+                _drop(p)
+            return False
+        if rec.get("root") != PLUGIN_ROOT:
+            return False
+        known = {(e.get("installedAt"), e.get("lastUpdated")) for e in rec.get("entries") or [] if isinstance(e, dict)}
+        rows = read_json(os.path.join(claude_plugins_dir(), "installed_plugins.json"), {}).get("plugins")
+        rows = rows.get(PLUGIN_ID) if isinstance(rows, dict) else None
+        here = os.path.realpath(PLUGIN_ROOT)
+        return all((r.get("installedAt"), r.get("lastUpdated")) in known for r in rows or []
+                   if isinstance(r, dict) and isinstance(r.get("installPath"), str) and os.path.realpath(r["installPath"]) == here)
+    except Exception:  # noqa: BLE001  unsure: not gated
+        return False
 
 
 GONE_SECONDS = 3600
@@ -11159,12 +11131,12 @@ def installed_here():
         return True
 
 
-def _mark_gone(on):
+def _mark_gone(on, text=None):
     try:
         if on:
             fd = os.open(_gone_path(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
             with os.fdopen(fd, "w") as f:
-                f.write(str(int(time.time())) + "\n")
+                f.write(text or str(int(time.time())) + "\n")
         else:
             _drop(_gone_path())
     except OSError:
@@ -11217,7 +11189,8 @@ def _install_prompt(inp, shape, base):
         if computer_login_live():
             if mausbot_bots():  # XLI-660: bots.json read only here; the checker sets them up once it finds this typed
                 start_check(shape, "mausbot_setup", prompt, {})
-            return ALREADY_SET_UP_LINE, LOGIN_SHOWN_AI.format(line=ALREADY_SET_UP_LINE), False
+            line = " ".join(x for x in (ALREADY_SET_UP_LINE, _install_agents_line(ComputerCall(project_of(inp), _sid(inp)))) if x)
+            return line, LOGIN_SHOWN_AI.format(line=_plain_typed(line)), False
         open_signin_ask(sid)  # XLI-579 fix 2: re-locked or revoked: the not-signed-in line; still nothing registered
         return with_mcp_note(SIGN_IN_FIRST_LINE), None, True
     me, here = this_session(inp), project_of(inp)
@@ -11232,9 +11205,10 @@ def _install_prompt(inp, shape, base):
         name = own["name"]  # XLI-390 install fix: this session's agent again, never a new "-2"
     if email_login():  # card 1: this computer's emailed-code login: the plugin installs on it, no connector
         hours_kick()  # XLI-492: the onboarding after Done, as every install
-        if own is not None and read_key(own["slug"]) and read_json(_made_path(here), None) is None:
+        own_key = read_key(own["slug"]) if own is not None else None
+        if own_key and read_json(_made_path(here), None) is None:
             # XLI-530 item 2: shown as the plugin's own line (a notice), never as a blocked prompt
-            line = with_onboarding(DONE_LINE, sid)
+            line = with_onboarding(DONE_LINE, sid, after=_install_agents_line(own_key))
             return line, LOGIN_SHOWN_AI.format(line=_plain_typed(line)), False
         # XLI-518 (515 review M1): a folder the session start set up by itself goes to the checker too, so the person's
         # own typed install (proved typed) clears the "made" record and the agent is never unlinked later
