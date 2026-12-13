@@ -182,6 +182,52 @@ class One(Base):
         rc, err, calls = self.api_args(["GET", INBOX], cwd=self.A, sid=SID)
         self.assertEqual((rc, [c[2] for c in calls if c[1] == INBOX]), (0, [KEY]), err)  # its key, as pinned
 
+    def test_listener_after_mid_session_sign_in_polls_as_the_pinned_key(self):
+        """Review M1: a session pinned "key" at its first call; the computer signs in later; the listener the hook starts
+        (_listen_start) still runs and polls as the pinned keyed agent (its lock slug and its key), the identity
+        identity() answers; never a 0 that started nothing, never the folder agent."""
+        ds.computer_cred = lambda: False  # a keyed session: no computer sign-in at its first call
+        self.installed()  # web-app's own key, linked to A
+        self.start()
+        rc, err, calls = self.api_args(["GET", INBOX], cwd=self.A, sid=SID)  # its first call pins the mode
+        self.assertEqual((rc, [c[2] for c in calls if c[1] == INBOX]), (0, [KEY]), err)
+        rec = ds.read_json(ds.session_start_path(SID), {})
+        self.assertEqual((rec.get("mode"), rec.get("slug")), ("key", "web-app"))
+        ds.computer_cred = lambda: True  # the computer signs in mid-session
+
+        class Halt(BaseException):
+            """The first poll: the test ends the listener there (past the loops' own catch-alls)."""
+        polled = []
+
+        def fetch(agent, cred, *_a, **_k):
+            polled.append((agent.get("slug"), cred if isinstance(cred, str) else dict(getattr(cred, "headers", {}))))
+            raise Halt()
+        quiet = ("start_beat", "start_hello", "start_status_refresher", "start_map_refresher", "start_dds_week",
+                 "start_outbox_sender", "start_waits_sender", "drop_spares", "listener_self_update_tick")
+        for k in quiet + ("fetch_page",):
+            self.addCleanup(setattr, ds, k, getattr(ds, k))
+        for k in quiet:
+            setattr(ds, k, lambda *a, **kw: None)
+        ds.fetch_page = fetch
+        ds.computer_workbook = lambda call, **kw: WB
+        self.stopping_waits()
+        self.set_env(sid=SID)
+        os.chdir(self.A)
+        inp = {"session_id": SID, "hook_event_name": "SessionStart", "source": "startup", "cwd": self.A}
+        out, errs = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(errs):
+            try:
+                rc = ds._listen_start(inp, None, None)
+            except (Halt, Stop):
+                rc = "polled"
+        idn = self.identity()
+        self.set_env()
+        self.assertEqual((field(idn, "mode"), field(idn, "slug"), field(idn, "call")), ("key", "web-app", KEY))
+        self.assertNotEqual(rc, 0, f"the listener started nothing (returned 0); {errs.getvalue()}")
+        self.assertEqual(self.locks, ["web-app"], "the listener's lock is not the pinned keyed agent's")
+        self.assertTrue(polled, f"the listener never polled; rc={rc}; {errs.getvalue()}")
+        self.assertEqual(polled, [("web-app", KEY)] * len(polled), "polled as another identity than the session's pin")
+
     def test_outbox_replays_the_kept_folder_from_another_cwd(self):
         self.start()
         inner = ds.http
@@ -335,6 +381,26 @@ class Cron(Base):
         rc, err, calls = self.api_args(["GET", INBOX], cwd=self.C)
         self.assertEqual(rc, 0, err)
         self.assertEqual([c[2].headers for c in calls if c[1] == INBOX], [self.folder_head(self.C)])
+
+    def test_signed_in_linked_keyed_folder_goes_as_today(self):
+        """Review H1 (C2): a computer sign-in AND a folder linked to a keyed agent, detached, no flag, no env, no local
+        record of the folder's folder agent: not refused; sent exactly as on 8775e02 (folder mode from the cwd)."""
+        self.assertTrue(ds.computer_cred())
+        self.installed()  # web-app's own key; its link to A recorded by the product's own save (its projects list)
+        owner = ds._link_owner(self.A, ds.all_agents(), ds._person_conf())
+        self.assertEqual((owner or {}).get("slug"), "web-app", "A is not linked to the keyed agent")
+        self.assertFalse(ds.is_person(owner))
+        self.assertFalse(os.path.exists(ds.state_path(self.slug(self.A))), "A must have no agent-c state")
+        self.assertEqual(ds._claude_chain(), [])
+        rc, err, calls = self.api_args(["GET", INBOX], cwd=self.A)
+        line = getattr(ds, "NO_FOLDER_LINE", None)
+        if line is not None:
+            self.assertNotIn(line, err)
+        self.assertEqual(rc, 0, err)
+        sent = [c for c in calls if c[1] == INBOX]
+        self.assertEqual(len(sent), 1, err)
+        self.assertIsInstance(sent[0][2], ds.ComputerCall)
+        self.assertEqual(sent[0][2].headers, self.folder_head(self.A))
 
     def test_refusal_is_not_swallowed_and_lookups_keep_their_line(self):
         line = self.new("NO_FOLDER_LINE")
