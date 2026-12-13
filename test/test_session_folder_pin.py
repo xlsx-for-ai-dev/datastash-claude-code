@@ -340,6 +340,12 @@ class Lookups(Pin):
         """No Claude Code process above the call: setsid, cron, a script or the person's own terminal."""
         ds._claude_chain = lambda: []
 
+    def known(self, folder):
+        """XLI-963 6a (C2): a folder a datastash session has run in: its folder agent's local listener state
+        (agent-c-<hash>.json, written after the listener's first poll), so a detached call from it is not refused."""
+        ds.ensure_dirs()
+        ds.write_private(ds.state_path(self.slug(folder)), json.dumps({}))
+
     def listen(self, inp):
         """The listener's start, stopped at its first wait: (the local slug it listened as, the calls it sent)."""
         class Stop(Exception):
@@ -420,11 +426,14 @@ class Lookups(Pin):
         self.assertEqual(self.calls[n:], [])
         ds.ensure_dirs()  # the person's dds main mark on this session id: no live session above, so never the person
         ds.write_private(ds._main_mark_path(SID), "{}")
+        self.known(self.A)  # XLI-963 6a: a folder a session ran in (C2 refuses an unknown one)
         self.assertEqual(self.sent(cwd=self.A, sid=SID), {"DDS-Folder": ds.folder_header_value(self.A)})
 
     def test_cron_like_call_sends_cwd_folder(self):
         self.start()
         self.detached()
+        self.known(self.A)  # XLI-963 6a: both folders are ones a session ran in (C2 refuses an unknown one)
+        self.known(self.B)
         self.assertEqual(self.sent(cwd=self.A, project=self.B, sid=SID), {"DDS-Folder": ds.folder_header_value(self.A)})
         self.assertEqual(self.sent(cwd=self.B, project=self.A, sid=None), {"DDS-Folder": ds.folder_header_value(self.B)})
 
