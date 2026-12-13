@@ -86,5 +86,5 @@ def account_delete_prompt(inp, shape, prompt):
         return failed, None, True
     if not start_check(shape, "account_delete", prompt, {"email": email, "account_id": aid.lower(), "workbooks": n}):
         return ACCOUNT_DELETE_NOT_STARTED_LINE.format(email=email), None, True
-    line = account_delete_line(ACCOUNT_DELETE_W1, email, _un_count_text(n, "workbook", "workbooks"))
+    line = account_delete_line(ACCOUNT_DELETE_W1, email, account_delete_workbooks(n))
     return line, LOGIN_SHOWN_AI.format(line=line), False
