@@ -506,7 +506,7 @@ def self_update_kick(trigger, now=None, prompt=None):
     """XLI-521: the listener (between two polls) and the person's typed prompt start one self-update pass in the
     background when one is due for them (no check finished in the last hour; 15 minutes after a pin-mismatch). Reads
     one small file; prints nothing; never waits; True when it started one. Never while self-update is off, for a
-    development copy, while an uninstall is typed or unfinished, or when the state folder can't be written (each pass
+    development copy, while an uninstall is typed, or when the state folder can't be written (each pass
     must be able to record itself, or every prompt would fetch)."""
     try:
         now = time.time() if now is None else now
@@ -514,7 +514,7 @@ def self_update_kick(trigger, now=None, prompt=None):
             return False
         if isinstance(prompt, str) and UNINSTALL_RE.fullmatch(prompt):
             return False
-        if self_update_wait(read_json(SELF_UPDATE_FILE, {}), now, trigger) > 0 or unfinished_uninstall() is not None:
+        if self_update_wait(read_json(SELF_UPDATE_FILE, {}), now, trigger) > 0:
             return False
         spawn_detached([sys.executable, os.path.realpath(__file__), "self-update", "--here", "--from", trigger], HOME)
         return True
