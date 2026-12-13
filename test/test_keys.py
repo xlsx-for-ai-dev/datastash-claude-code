@@ -43,8 +43,8 @@ def put(path, text):
 
 def key_reasons():
     """XLI-524 (1.0.93): the key guard's refusal words, with at most one fixed line of advice after them."""
-    return (ds.KEY_DENY,) + tuple(ds.KEY_DENY + " " + a for a in (ds.KEY_ADVICE_NAMES, ds.KEY_ADVICE_SEARCH,
-                                                                   ds.KEY_ADVICE_TEXT))
+    return (ds.KEY_DENY, ds.KEY_FUNC_DENY) + tuple(ds.KEY_DENY + " " + a for a in (  # XLI-992: + the key-reader check
+        ds.KEY_ADVICE_NAMES, ds.KEY_ADVICE_SEARCH, ds.KEY_ADVICE_TEXT))
 
 
 class KeyBase(Base):

@@ -305,7 +305,7 @@ class SameDecisionsAsTheLiveGuard(GuardBase):
                 continue
             if old is not None and new != old:
                 lines = ADVICE[:2] if name in ("Bash", "Monitor") else ADVICE[2:] if name in ("Write", "Edit") else ()
-                ok = old == ds.KEY_DENY and new in (old + " " + a for a in lines)
+                ok = old == ds.KEY_DENY and new in [old + " " + a for a in lines] + [getattr(ds, "KEY_FUNC_DENY", 0)]
                 if not ok:
                     diffs.append((s["id"], name, "reason"))
         diffs += [(i, None, "listed case not in the corpus") for i in sorted(listed)]
@@ -484,11 +484,12 @@ class Advice(GuardBase):
         cmds = (R13("frperg-gbby ybbxhc freivpr qngnfgnfu nppbhag k"), R13("frphevgl svaq-trarevp-cnffjbeq -f qngnfgnfu -j"),
                 R13("clguba3 -p 'vzcbeg z; z.ernq_znva_xrl()'"), "shopt -s dotglob; cat *",
                 "echo " + "w " * (ds.KEY_MAX_WORDS + 1))
-        for cmd in cmds:
+        for i, cmd in enumerate(cmds):
             with self.subTest(cmd=cmd[:40]):
                 inp = self.inp("Bash", {"command": cmd})
                 self.assertEqual(entry_reason(self.old, inp), ds.KEY_DENY)
-                self.assertEqual(entry_reason(ds, inp), ds.KEY_DENY)
+                # XLI-992: the key-reader check refuses with its own text
+                self.assertEqual(entry_reason(ds, inp), getattr(ds, "KEY_FUNC_DENY", "") if i == 2 else ds.KEY_DENY)
         split = "cat ~/" + CFG[:4] + "'" + CFG[4:] + "/" + DSN[:4] + "'" + DSN[4:] + "/x"
         for cmd in ("cat ~/@CFG@/@DS@/@KF@", "ls @H@/@CFG@/@DS@", split):
             with self.subTest(cmd=cmd):  # a path named, whole or in pieces: the line
