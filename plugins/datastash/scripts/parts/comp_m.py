@@ -49,6 +49,59 @@ def mausbot_bot(folder):
     return None
 
 
+def bot_of(folder):
+    """The MausBot bot `folder` belongs to: {id, name, threadId}, or None (no MausBot, no such bot, the Chief, a hidden
+    bot, anything unreadable). It is the bot's own folder (as mausbot_bot matches it), or one of its conversation
+    folders: exactly <data>/task-workspaces/<botId>/<threadId>, where a bot with no folder set runs each conversation
+    (openmausbot 0.1.206). The folder need not exist. Read only, like mausbot_bot."""
+    try:
+        if not isinstance(folder, str) or not folder:
+            return None
+        want, data = os.path.realpath(folder), mausbot_data_dir()
+        with open(os.path.join(data, "bots.json"), encoding="utf-8") as f:
+            bots = json.load(f)
+        rel = os.path.relpath(want, os.path.realpath(os.path.join(data, "task-workspaces"))).split(os.sep)
+        thread_of = rel[0] if len(rel) == 2 and re.fullmatch(MAUSBOT_ID_RE, rel[1]) else None
+        for b in bots if isinstance(bots, list) else []:
+            if not isinstance(b, dict) or b.get("chief") is True or b.get("chiefOfStaff") is True \
+                    or b.get("hidden") is True:
+                continue
+            bid = b.get("id")
+            if not (isinstance(bid, str) and re.fullmatch(MAUSBOT_ID_RE, bid)):
+                continue
+            cwd = b.get("cwd") if isinstance(b.get("cwd"), str) and os.path.isabs(b["cwd"]) else \
+                os.path.join(data, "workspaces", bid)
+            if bid != thread_of and os.path.realpath(cwd) != want:
+                continue
+            tid = b.get("threadId")
+            return {"id": bid, "name": re.sub(r"[\x00-\x1f\x7f]", "", str(b.get("name") or ""))[:100],
+                    "threadId": tid if isinstance(tid, str) and re.fullmatch(MAUSBOT_ID_RE, tid) else None}
+    except Exception:  # noqa: BLE001  anything unreadable: no bot
+        return None
+    return None
+
+
+def bot_folder(folder):
+    """The one folder that keys `folder`'s bot (bot_of): realpath of its bots.json cwd when set, else
+    <data>/workspaces/<botId>, whether or not it exists; never a conversation folder. None when bot_of is None."""
+    bot = bot_of(folder)
+    if bot is None:
+        return None
+    try:
+        data = mausbot_data_dir()
+        with open(os.path.join(data, "bots.json"), encoding="utf-8") as f:
+            bots = json.load(f)
+        for b in bots if isinstance(bots, list) else []:
+            if isinstance(b, dict) and b.get("id") == bot["id"] and not (
+                    b.get("chief") is True or b.get("chiefOfStaff") is True or b.get("hidden") is True):
+                cwd = b.get("cwd")
+                return os.path.realpath(cwd) if isinstance(cwd, str) and os.path.isabs(cwd) else \
+                    os.path.join(data, "workspaces", bot["id"])
+    except Exception:  # noqa: BLE001  anything unreadable: no bot
+        return None
+    return None
+
+
 def bridge_lock_path(s):
     return os.path.join(STATE, f"agent-{s}.mausbot-bridge.lock")
 
