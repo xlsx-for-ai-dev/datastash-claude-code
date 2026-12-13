@@ -10717,6 +10717,39 @@ def _un_local_files():
 _part("comp_u_2")
 
 
+def _account_delete_count(email):
+    """XLI-987: the count_only call of the typed account delete (a short timeout): datastash's answer, or None when this
+    computer has no live login. Raises what api_json raises."""
+    tok = login_token()
+    if not tok:
+        return None
+    try:
+        return api_json("POST", ACCOUNT_DELETE_PATH, tok, body={"email": email, "count_only": True}, timeout=8)
+    finally:
+        tok = None
+
+
+def _account_delete_post(email, account_id, clean_line, prompt_id, typed_ms, run_id, secret):
+    """XLI-987: the typed account delete, signed by this computer's login itself (door grant:G, agent id G, action
+    account_delete:<account id>) over the sha256 of the CLEANED line. datastash's answer, or "not_signed_in". The key and
+    the token are dropped right after use."""
+    tok, login = login_token(), read_answer_key()
+    if not tok or login is None or not re.fullmatch(GRANT_ID_RE, str(login[1]).lower()):
+        return "not_signed_in"
+    grant = str(login[1]).lower()
+    iat = int(time.time() * 1000)
+    proof = typed_sync_proof(login[0], f"grant:{grant}", grant, f"{ACCOUNT_DELETE_ACTION}:{account_id}", prompt_id,
+                             clean_line, min(typed_ms, iat), iat)
+    login = None
+    log("uninstall", "account delete: sent")
+    try:
+        return api_json("POST", ACCOUNT_DELETE_PATH, tok, timeout=120,
+                        body={"email": email, "run_id": run_id,
+                              "secret_sha256": hashlib.sha256(secret.encode()).hexdigest(), "typed_proof": proof})
+    finally:
+        tok = None
+
+
 def _agent_remove(rec, typed_ms):
     name = (rec.get("data") or {}).get("name")
     if not isinstance(name, str) or not name:
