@@ -84,6 +84,8 @@ def login_step_verify(rec, pending=None):
             lines = uninstall_all_step(rec, int(t * 1000))  # XLI-511: everything goes, on datastash and here
         elif rec["kind"] == "agent_remove":
             lines = agent_remove_step(rec, int(t * 1000))  # XLI-511: one agent out
+        elif rec["kind"] == "account_delete":
+            lines = account_delete_step(rec, int(t * 1000))  # XLI-987: the account goes, on the person's typed proof
         elif rec["kind"] == "login_vis":  # XLI-577: make NAME private|public, signed for this folder's agent
             lines = login_visibility(sid, data, {"pid": rec["pid"], "prompt": rec["prompt"], "typed_at": int(t * 1000)})
         elif rec["kind"] in ("dds_main", "dds_name", "dds_vis"):  # XLI-579

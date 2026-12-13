@@ -1,6 +1,6 @@
 # XLI-530 (review ruling 3): the first words of every line the prompt hook refuses with (nothing done): such a line keeps
 # its own plain first line and never gets NOT_ERROR_HEAD
-REFUSAL_HEADS = ("Not done", "Not saved", "Not sent", "Not finished", "Not removed", "Not switched", "Nothing was", "Nothing changed", "That's the example address",
+REFUSAL_HEADS = ("Not done", "Not saved", "Not sent", "Not finished", "Not removed", "Not switched", "Not deleted", "Nothing was", "Couldn't reach datastash", "Nothing changed", "That's the example address",
                  "Your last line was still in the input box", "datastash could not", "Datastash isn't installed",
                  "This is your datastash main session, not an agent", "Type ")
 

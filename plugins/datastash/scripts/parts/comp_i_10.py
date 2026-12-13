@@ -27,6 +27,9 @@ def command_prompt(inp):
     got = remove_prompt(inp, shape, prompt)  # XLI-511: `datastash remove NAME`
     if got is not None:
         return got
+    got = account_delete_prompt(inp, shape, prompt)  # XLI-987: `dds delete my account EMAIL`
+    if got is not None:
+        return got
     got = folder_step_prompt(inp, shape, prompt)  # XLI-579: dds main, dds name NEW, dds private|public
     if got is not None:
         return got
