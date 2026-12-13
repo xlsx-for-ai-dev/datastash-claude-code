@@ -59,8 +59,7 @@ ACCOUNT_DELETE_W5 = "Not deleted. Email hello@xlsx-for-ai.dev from your account'
 ACCOUNT_DELETE_W6 = "Not deleted. Type the email in plain letters."
 ACCOUNT_DELETE_W7 = "Couldn't reach datastash. Try again in a minute."
 # for the owner (a draft, not in the approved list): the check could not start
-ACCOUNT_DELETE_NOT_STARTED_LINE = ("Nothing was deleted, because datastash could not start the delete, so type dds delete my "
-                                   "account {email} again in a minute.")
+ACCOUNT_DELETE_NOT_STARTED_LINE = "Couldn't start the delete. Try again in a minute."
 # the server's refusal codes that have an approved line of their own (it sends the example address, never the email)
 ACCOUNT_DELETE_CODE_LINES = {"fleet_login": ACCOUNT_DELETE_W2, "bad_email": ACCOUNT_DELETE_W4,
                              "not_this_account": ACCOUNT_DELETE_W4, "needs_sign_in": ACCOUNT_DELETE_W5,
