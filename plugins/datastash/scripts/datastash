@@ -1806,7 +1806,7 @@ def http(method, path, key=None, body=None, form=None, timeout=40, accept="appli
         raise urllib.error.URLError("network off (DATASTASH_NO_NETWORK=1)")
     if not path.startswith("/"):
         path = "/" + path
-    if ((method == "POST" and path.split("?")[0] in GATED_POST_PATHS) or isinstance(key, ComputerCall)) and gated():
+    if (method == "POST" or isinstance(key, ComputerCall)) and gated():
         raise GoneError("datastash was uninstalled from this computer")  # XLI-956: an open session creates nothing
     url = ORIGIN + path
     headers = {"Accept": accept, "User-Agent": USER_AGENT}
@@ -11093,9 +11093,6 @@ def _uid_tag():
     return f() if callable(f) else re.sub(r"[^A-Za-z0-9_.-]", "_", os.environ.get("USERNAME") or os.environ.get("USER") or "user")
 
 
-GATED_POST_PATHS = (AGENT_REGISTER_PATH, AGENT_KEY_PATH, DEVICE_START_PATH, DEVICE_TOKEN_PATH, MAIN_SESSION_PATH) + NEW_NAME_PATHS
-
-
 def gated():
     """XLI-956: True while this copy's uninstall tombstone (format 2) names this PLUGIN_ROOT and Claude Code's list has no
     entry for it with an identity (installedAt, lastUpdated) the tombstone did not record: on from the uninstall's first
@@ -11220,9 +11217,10 @@ def _install_prompt(inp, shape, base):
         name = own["name"]  # XLI-390 install fix: this session's agent again, never a new "-2"
     if email_login():  # card 1: this computer's emailed-code login: the plugin installs on it, no connector
         hours_kick()  # XLI-492: the onboarding after Done, as every install
-        if own is not None and read_key(own["slug"]) and read_json(_made_path(here), None) is None:
+        own_key = read_key(own["slug"]) if own is not None else None
+        if own_key and read_json(_made_path(here), None) is None:
             # XLI-530 item 2: shown as the plugin's own line (a notice), never as a blocked prompt
-            line = with_onboarding(DONE_LINE, sid, after=_install_agents_line(read_key(own["slug"])))
+            line = with_onboarding(DONE_LINE, sid, after=_install_agents_line(own_key))
             return line, LOGIN_SHOWN_AI.format(line=_plain_typed(line)), False
         # XLI-518 (515 review M1): a folder the session start set up by itself goes to the checker too, so the person's
         # own typed install (proved typed) clears the "made" record and the agent is never unlinked later
