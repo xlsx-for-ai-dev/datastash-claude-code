@@ -140,9 +140,9 @@ class TeachesTheDdsForm(unittest.TestCase):
 
     def test_the_plugins_shown_lines_teach_only_dds(self):
         src = plugin_source()
-        # XLI-956 (plan R2-2): the one exception is U-Q's hand-off, "type **datastash logout** here", word for word in the plan
-        self.assertEqual(TEACHES_DATASTASH.findall(src.replace("type **datastash logout** here", "")), [])
-        self.assertEqual(src.count("type **datastash logout** here"), 1)
+        # XLI-956 (owner 12-13): U-Q dropped its "type **datastash logout** here" hand-off, so there is no exception
+        self.assertEqual(TEACHES_DATASTASH.findall(src), [])
+        self.assertEqual(src.count("datastash logout**"), 0)
         for line in (ds.SYNC_TYPE_LINE, ds.FUNCTIONS_AGAIN_LINE, ds.MAIN_READY, ds.REMOVE_USAGE_LINE,
                      ds.FLEET_USAGE_LINE, ds.COMPUTER_USAGE_LINE, ds.TPC_ON_LINE, ds.AB_OFF_DONE,
                      ds.SYNC_NOT_TYPED_LINE, ds.IMPLEMENT_NOT_TYPED_LINE, ds.HEAL_AGAIN_STEPS):

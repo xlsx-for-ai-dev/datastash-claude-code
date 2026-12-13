@@ -24,9 +24,7 @@ from test_email_signin import ACCESS, GRANT, LOGIN_ANSWER, EmailSignIn, ds  # no
 from test_install import ANSWER, KEY, OWN, WB  # noqa: E402
 from computer_fixture import OnComputer, computer_sign_in  # noqa: E402
 
-OWNER_QUESTION = ("Type **yes** to uninstall datastash from this computer. Your sign-in, workbooks and agents are kept. "
-                  "To hand this computer to someone else, first sign it out: type **datastash logout** here, then type "
-                  "**/datastash:uninstall** again.")  # XLI-956: U-Q
+OWNER_QUESTION = "Type **yes** to uninstall datastash from this computer. Your sign-in, workbooks and agents are kept."  # XLI-956: U-Q (owner 12-13)
 OLD = "77777777-0000-0000-0000-000000000001"  # an older agent on this computer, keyed through the connector back then
 OLD_KEY, OLD_ANSWER = "ldgr_ag_" + "o" * 40, "dsag_" + "o" * 43
 

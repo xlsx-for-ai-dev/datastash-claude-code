@@ -25,34 +25,28 @@ from plugin_source import plugin_trees  # noqa: E402
 REAL_ENTRIES = ds.installed_entries
 CREATE_PATHS = ("AGENT_REGISTER_PATH", "AGENT_KEY_PATH", "DEVICE_START_PATH", "DEVICE_TOKEN_PATH", "MAIN_SESSION_PATH",
                 "EMAIL_START_PATH", "EMAIL_CODE_PATH", "EMAIL_WAIT_PATH", "PICKUP_PATH")
-TABLE = {  # the plan's words table, word for word (U-NO-AI is built from U-NO)
-    "UNINSTALL_QUESTION": "Type **yes** to uninstall datastash from this computer. Your sign-in, workbooks and agents are kept. "
-                          "To hand this computer to someone else, first sign it out: type **datastash logout** here, then type "
-                          "**/datastash:uninstall** again.",
+TABLE = {  # the owner-approved words (ops/plans/xli-956-wording-approved.md), word for word (U-NO-AI is built from U-NO)
+    "UNINSTALL_QUESTION": "Type **yes** to uninstall datastash from this computer. Your sign-in, workbooks and agents are kept.",
     "UNINSTALL_QUESTION_OUT": "Type **yes** to uninstall datastash from this computer. Your workbooks and agents are kept.",
     "NOTHING_DELETED_LINE": "Nothing changed.",
-    "UNINSTALL_RUN_LINE": "Uninstalling datastash from this computer, and nothing in your datastash account is being deleted.",
+    "UNINSTALL_RUN_LINE": "Uninstalling datastash from this computer. Nothing in your account is deleted.",
     "UNINSTALL_DONE_LINE": "Plugin uninstalled. Your sign-in, workbooks and agents are still here.",  # the owner's change to U-DONE
     "UNINSTALL_DONE_OUT_LINE": "Plugin uninstalled. Your workbooks and agents are still here.",  # and to U-DONE-OUT
-    "UNINSTALL_WAIT_LINE": "Timers and mail for your agents on this computer wait on datastash until you install again.",
+    "UNINSTALL_WAIT_LINE": "Timers and mail for this computer's agents wait until you install again.",
     "UNINSTALL_SKIP_LINE": "Some datastash programs on this computer could not be stopped; restarting the computer stops them.",
-    "UNINSTALL_STOPPED_LINE": "Not finished: the uninstall stopped while {step}. Your workbooks and agents are kept. Type "
-                              "**/datastash:uninstall** and **yes** to finish it.",
-    "UNINSTALL_PLUGIN_STOPPED_LINE": "Not finished: the uninstall stopped while uninstalling the plugin. Your workbooks and agents "
-                                     "are kept. Type **claude plugin uninstall datastash@datastash --scope {scope}** in {folder} "
-                                     "to finish.",
-    "UNINSTALL_NOCLAUDE_LINE": "Not finished: Claude Code's `claude` command was not found, so the plugin is still installed. "
-                               "Your workbooks and agents are kept. Type **claude plugin uninstall datastash@datastash** to finish.",
-    "UNINSTALL_MARKETPLACE_STOPPED_LINE": "Not finished: datastash is uninstalled from this computer except for its marketplace "
-                                          "entry. Your workbooks and agents are kept. Type **claude plugin marketplace remove "
-                                          "datastash** to finish.",
+    "UNINSTALL_STOPPED_LINE": "Not finished. Your workbooks and agents are kept. Type **/datastash:uninstall** and **yes** to "
+                              "finish.",
+    "UNINSTALL_PLUGIN_STOPPED_LINE": "Not finished. Your workbooks and agents are kept. Type **claude plugin uninstall "
+                                     "datastash@datastash --scope {scope}** in {folder} to finish.",
+    "UNINSTALL_NOCLAUDE_LINE": "Not finished. Your workbooks and agents are kept. Type **claude plugin uninstall "
+                               "datastash@datastash** to finish.",
+    "UNINSTALL_MARKETPLACE_STOPPED_LINE": "Not finished. Your workbooks and agents are kept. Type **claude plugin marketplace "
+                                          "remove datastash** to finish.",
     # tuned (plan: "if not, the line ends after the names"): "put NAME back on datastash" does not switch a server-off agent
     # back on (for a folder not left off here it answers "already on datastash" and sends nothing)
     "INSTALL_OFF_LINE": "These agents are switched off: {names}.",
-    "INSTALL_MISSING_LINE": "These agents are missing from datastash: {names}.",
+    "INSTALL_MISSING_LINE": "These agents are missing: {names}.",
 }
-STEPS = {"stop_programs": "stopping datastash's programs", "autoupdate": "putting auto-update back",
-         "mausbot": "removing MausBot's settings"}
 GONE_LINES = ("UNINSTALL_SIGN_IN_LINE", "UNINSTALL_FLEET_LINE", "UNINSTALL_UNREACHABLE_LINE", "UNINSTALL_SERVER_DONE",
               "UNINSTALL_ALL_DONE_LINE", "UNINSTALL_RESUME_LINE", "UNINSTALL_FINISHING_LINE", "UNINSTALL_AGAIN_LINE",
               "UNINSTALL_NOT_BEGUN_LINE", "DELETING_LINE", "_un_server", "_un_local_files", "unfinished_uninstall",
@@ -411,7 +405,11 @@ class Run(Narrow):
         self.seed_claude()
         self.addCleanup(setattr, ds, "_un_autoupdate", ds._un_autoupdate)  # (tuned: the real one, saved before it is replaced)
         ds._un_autoupdate = lambda: "failed"
-        self.assertEqual(self.go()[0], self.line("UNINSTALL_STOPPED_LINE", step=STEPS["autoupdate"]))
+        self.claude_calls.clear()
+        msg = self.go()[0]
+        self.assertEqual(msg, self.line("UNINSTALL_STOPPED_LINE"))  # one line, no step named
+        self.assertNotIn(ds._plain_typed(TABLE["UNINSTALL_DONE_LINE"]), msg)
+        self.assertEqual([c[0][:2] for c in self.claude_calls], [])  # it stopped before the plugin copies
 
     def test_14_the_marketplace_entry_stays_while_another_plugin_of_it_is_installed(self):
         data = ds.read_json(self.jpath("installed_plugins.json"), {})
@@ -602,7 +600,7 @@ class InstallAgents(Narrow):
             self.server_lists(self.agents(), **extra)
             text = " ".join(self.install())
             self.assertIn("old-helper", text)
-            self.assertNotIn("missing from datastash", text)
+            self.assertNotIn("agents are missing", text)
 
     def test_11_a_failed_list_read_changes_nothing(self):
         for fail in ((500, {}), (504, {"error": "timeout"})):
@@ -612,14 +610,15 @@ class InstallAgents(Narrow):
             self.assertTrue([c for c in self.requests() if c[1] == "/mcp"], "the install asked datastash for its agent list")
             self.assertIn(ds._plain_typed(ds.DONE_LINE), text)
             self.assertNotIn("switched off:", text)
-            self.assertNotIn("missing from datastash", text)
+            self.assertNotIn("agents are missing", text)
 
 
 class Words(unittest.TestCase):
     def test_15_each_table_line_is_found_once_among_the_plugins_strings_and_the_old_ones_are_gone(self):
         for name, text in TABLE.items():
             self.assertEqual(getattr(ds, name, None), text, name)
-        self.assertEqual({k: v for k, v in getattr(ds, "UNINSTALL_STEP_NAMES", {}).items() if k in STEPS}, STEPS)
+        self.assertNotIn("{step}", ds.UNINSTALL_STOPPED_LINE)  # U-STOPPED is one line: no step is named to the person
+        self.assertNotIn("stopped while", ds.UNINSTALL_STOPPED_LINE)
         trees = [t for _p, t in plugin_trees()]
         strings = [n.value for t in trees for n in ast.walk(t) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
         assigned = [tg.id for t in trees for n in ast.walk(t) if isinstance(n, ast.Assign) for tg in n.targets
@@ -632,7 +631,7 @@ class Words(unittest.TestCase):
         self.assertEqual([s for s in strings if '"Nothing changed."' in s], [])
         for gone in GONE_LINES:
             self.assertFalse(hasattr(ds, gone), gone)
-        self.assertIn("datastash logout", ds.UNINSTALL_QUESTION)
+        self.assertNotIn("logout", ds.UNINSTALL_QUESTION)  # U-Q no longer carries the sign-out hand-off
 
 
 class Commands(unittest.TestCase):
