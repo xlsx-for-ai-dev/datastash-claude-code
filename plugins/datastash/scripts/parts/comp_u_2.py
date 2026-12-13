@@ -143,7 +143,7 @@ def _account_delete(rec, typed_ms):
     if isinstance(got, dict) and got.get("deleted") is True:
         return [done]
     try:  # a 5xx or no answer: the run's own resume once (its secret, no login: the closing account's login is gone)
-        got = api_json("POST", UNINSTALL_ALL_RESUME_PATH, None, body={"run_id": run_id, "secret": secret}, timeout=120)
+        got = api_json("POST", ACCOUNT_DELETE_RESUME_PATH, None, body={"run_id": run_id, "secret": secret}, timeout=120)
     except (ApiError, ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
         return [failed]
     return [done] if isinstance(got, dict) and got.get("deleted") is True else [failed]
