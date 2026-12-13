@@ -18,7 +18,6 @@ import os
 import stat
 import sys
 import threading
-import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -184,18 +183,32 @@ class MausMixin:
                 self.assertNotIn(KEY.encode(), raw(p), n)
 
     def uninstall(self):
-        """The uninstall run's local steps after datastash said everything is deleted (the server step faked): the lines
-        and each step's result."""
-        keep = {k: getattr(ds, k) for k in ("_un_server", "_un_stop_listeners", "_un_autoupdate", "_un_local_files",
-                                             "uninstall_plugin_copies")}
+        """XLI-956: the narrow uninstall's run (no run log any more): the lines, each step's result in order (the steps
+        other than MausBot's faked ok) and {"state": "done"} when it ended with the Done line."""
+        names = ("_un_stop_listeners", "_un_autoupdate", "_un_mausbot", "uninstall_plugin_copies", "_un_marketplace")
+        keep = {k: getattr(ds, k) for k in names}
         self.addCleanup(lambda: [setattr(ds, k, v) for k, v in keep.items()])
-        ds._un_server = lambda run, rec, typed_ms: "ok"
-        ds._un_stop_listeners = ds._un_autoupdate = ds._un_local_files = ds.uninstall_plugin_copies = lambda: "ok"
-        ds._drop(ds.uninstall_log_path())
-        with loopback_only():
-            lines = ds._uninstall_all_run({"pid": "p-yes", "prompt": "yes"}, int(time.time() * 1000))
-        run = ds.uninstall_log()
-        return lines, [(s["step"], s.get("result")) for s in run["steps"]], run
+        self.addCleanup(ds._mark_gone, False)  # the run's tombstone
+        steps = []
+
+        def step(name, fn):
+            def go(*a):
+                steps.append((name, fn(*a)))
+                return steps[-1][1]
+            return go
+        ds._un_stop_listeners = step("stop_programs", lambda run: "ok")
+        ds._un_autoupdate = step("autoupdate", lambda: "ok")
+        ds._un_mausbot = step("mausbot", keep["_un_mausbot"])
+        ds.uninstall_plugin_copies = step("plugin_remove", lambda: "ok")
+        ds._un_marketplace = step("marketplace", lambda: "ok")
+        try:
+            with loopback_only():
+                lines = ds._uninstall_here_run()
+        finally:
+            for k, v in keep.items():
+                setattr(ds, k, v)
+        done = bool(lines) and lines[0] in (ds.UNINSTALL_DONE_LINE, ds.UNINSTALL_DONE_OUT_LINE)
+        return lines, steps, {"state": "done" if done else "stopped"}
 
 
 class SignedIn(MausMixin, p2.Base):
@@ -259,7 +272,7 @@ class SignedIn(MausMixin, p2.Base):
         self.assertIn(("mausbot", "ok"), steps)
         names = [s for s, _r in steps]
         self.assertLess(names.index("autoupdate"), names.index("mausbot"))
-        self.assertLess(names.index("mausbot"), names.index("local_files"))
+        self.assertLess(names.index("mausbot"), names.index("plugin_remove"))  # XLI-956: no local_files step
         self.assertEqual(run["state"], "done")
         self.assertNotIn(NO_ANSWER, lines)
         self.assertIsNone(self.record())
