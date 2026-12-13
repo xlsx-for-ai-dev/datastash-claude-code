@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **Next**: `/datastash:uninstall` now uninstalls datastash from this computer only and deletes nothing: your sign-in, workbooks and agents are kept, and a session left open afterwards creates nothing. The install afterwards names this computer's agents that are switched off or missing.
 - **1.0.144**: The shared file list now also carries a fingerprint (the git hash) of each tracked repo file your agents read, never the file itself, so other agents can tell if their copy is current. Files reached through a link are never fingerprinted. New: datastash linear-hook sets up Linear webhooks for your cards with your own Linear key. The key and the webhook secret are never shown.
 - **1.0.143**: datastash now shares this file list with your other agents in the same repo. Only the names of tracked repo files, counts and last-seen times are shared, never file contents or private folders, and known secret files are never listed.
 - **1.0.142**: datastash now keeps a private local list of which files your helpers open, so later cards can start them warm. Paths only, never contents; secret files are never listed.

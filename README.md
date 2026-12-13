@@ -490,6 +490,15 @@ To make one private: say **make <name> private**.
 To make one public: say **make <name> public**.
 ```
 
+**The uninstall (XLI-956).** `/datastash:uninstall` asks once, and only your typed **yes** runs it. It uninstalls datastash
+from this computer and deletes nothing: it makes no datastash network call and removes nothing in datastash's own folder,
+so your sign-in, keys, agents, workbooks and settings are kept and a reinstall finds them as they were. It stops
+datastash's programs on this computer, puts auto-update back, takes back MausBot's settings entries, runs
+`claude plugin uninstall datastash@datastash` for each copy and removes the marketplace entry. If it stops part way, type
+it again: it finishes the same. A session left open after the uninstall creates no new agent, key or registration. To
+hand the computer to someone else, type **datastash logout** first. The install afterwards names this computer's agents
+that datastash lists as switched off or no longer lists. The paragraphs below describe older uninstalls.
+
 **Results you can't miss, names that come back (1.0.16).** The install and uninstall results come back as the connector
 call's own answer, so they never show up as a denied call, a hook error or an action that did not run. The AI is told to
 repeat them word for word and to say nothing about the steps. An uninstall ends with one line, for example "Done.

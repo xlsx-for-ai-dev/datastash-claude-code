@@ -56,7 +56,7 @@ PICK_LINE = "Type the names to remove, separated by commas, or **all**."
 CONNECTOR_SAME_LINE = "Your datastash connector in Claude is unchanged."
 # 1.0.16 (owner's Mac, 11-25): the uninstall's final result is ONE plain line the model relays word for word (a hook
 # note alone is collapsed and missed). Partial: what was removed, and what was not, by name.
-UNINSTALL_DONE_LINE = "Done. Datastash is uninstalled from {names}. " + CONNECTOR_SAME_LINE
+UNINSTALL_AGENTS_DONE_LINE = "Done. Datastash is uninstalled from {names}. " + CONNECTOR_SAME_LINE
 UNINSTALL_PART_LINE = "Partly done. Datastash is uninstalled from {names}."
 UNINSTALL_NONE_LINE = "Not done. Nothing was removed."
 NOT_REMOVED_LINE = "Not removed: {names} ({why})."
