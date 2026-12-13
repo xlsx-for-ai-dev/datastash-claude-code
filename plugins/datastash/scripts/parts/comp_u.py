@@ -17,7 +17,7 @@ NOTHING_DELETED_AI = (f"{CMD_NOTE}: the person did not answer yes to the uninsta
                       "as usual and say nothing more about the uninstall unless they ask.")
 UNINSTALL_RUN_LINE = "Uninstalling datastash from this computer, and nothing in your datastash account is being deleted."  # U-RUN
 UNINSTALL_DONE_LINE = "Plugin uninstalled. Your sign-in, workbooks and agents are still here."  # U-DONE (owner's words)
-UNINSTALL_DONE_OUT_LINE = "Plugin uninstalled. Your workbooks and agents are still here."  # U-DONE-OUT (owner's words)
+UNINSTALL_DONE_OUT_LINE = "Plugin uninstalled. Your workbooks and agents are still here."  # U-DONE-OUT (draft, for the owner's wording batch)
 UNINSTALL_WAIT_LINE = "Timers and mail for your agents on this computer wait on datastash until you install again."  # U-WAIT
 UNINSTALL_SKIP_LINE = "Some datastash programs on this computer could not be stopped; restarting the computer stops them."  # U-SKIP
 UNINSTALL_STOPPED_LINE = ("Not finished: the uninstall stopped while {step}. Your workbooks and agents are kept. Type "  # U-STOPPED
