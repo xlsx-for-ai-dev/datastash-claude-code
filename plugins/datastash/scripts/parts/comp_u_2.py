@@ -110,6 +110,45 @@ def uninstall_answer(inp, shape, prompt, rec):
     return None, LOGIN_STEP_AI.format(line=UNINSTALL_RUN_LINE), False
 
 
+def account_delete_step(rec, typed_ms):
+    """XLI-987: the person's typed `dds delete my account EMAIL` (the checker found it). Plain lines."""
+    return [_plain_typed(x) for x in _account_delete(rec, typed_ms)]
+
+
+def _account_delete(rec, typed_ms):
+    data = rec.get("data") or {}
+    email, aid, n = data.get("email"), data.get("account_id"), data.get("workbooks")
+    parsed = account_delete_parse(rec.get("prompt"))
+    if parsed is None or parsed[0] != "ok" or parsed[2] != email or not isinstance(n, int) \
+            or not (isinstance(aid, str) and re.fullmatch(GRANT_ID_RE, aid.lower())):
+        return [account_delete_line(ACCOUNT_DELETE_W4, parsed[2] if parsed else None)]
+    if not login_present():
+        return [REMOVE_SIGN_IN_LINE]
+    if fleet_login() is not None:
+        return [account_delete_line(ACCOUNT_DELETE_W2, email)]
+    failed, done = ACCOUNT_DELETE_W7, account_delete_line(ACCOUNT_DELETE_W3, email)
+    import uuid
+    run_id, secret = str(uuid.uuid4()), secrets.token_urlsafe(32)
+    got = None
+    try:  # signed and posted in the main file (the key and the token are used only there)
+        got = _account_delete_post(email, aid.lower(), parsed[1], rec["pid"], typed_ms, run_id, secret)
+    except ApiError as e:
+        log("uninstall", f"account delete: refused {e.status}")
+        if e.status < 500:
+            return [account_delete_refusal(e, email)]
+    except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
+        pass
+    if got == "not_signed_in":
+        return [REMOVE_SIGN_IN_LINE]
+    if isinstance(got, dict) and got.get("deleted") is True:
+        return [done]
+    try:  # a 5xx or no answer: the run's own resume once (its secret, no login: the closing account's login is gone)
+        got = api_json("POST", UNINSTALL_ALL_RESUME_PATH, None, body={"run_id": run_id, "secret": secret}, timeout=120)
+    except (ApiError, ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
+        return [failed]
+    return [done] if isinstance(got, dict) and got.get("deleted") is True else [failed]
+
+
 def agent_remove_step(rec, typed_ms):
     """The person's typed `datastash remove NAME` (the checker found it): signed by this computer's login itself. Plain
     lines."""
