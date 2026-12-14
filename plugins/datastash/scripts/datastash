@@ -1766,6 +1766,7 @@ def computer_workbook(call, timeout=30):
 
 COMPUTER_LISTEN_WAIT = 25  # seconds per long poll
 COMPUTER_STANDBY_SECONDS = 30  # a second session in the same folder checks this often whether the listener is free
+_BOT_START_QUIET = []  # XLI-1048: set once per process when a bot's SessionStart listener has skipped its first page
 
 
 def computer_listen(inp, project, me, printer=None):
@@ -1819,6 +1820,12 @@ def computer_listen(inp, project, me, printer=None):
         start_outbox_sender(agent, {"key": True}, stop)  # XLI-612: the kept writes go out once datastash answers
         backoff = BACKOFF_START
         wait = 0
+        # XLI-1048: a MausBot bot's session start shows no startup turn: its SessionStart listener skips its first page
+        # once per process (the session start check already told the bot); the Stop and idle listeners never skip.
+        quiet = (printer is None and inp.get("hook_event_name") == "SessionStart" and not _BOT_START_QUIET
+                 and bot_here(project) is not None)
+        if quiet:
+            _BOT_START_QUIET.append(1)
         paging, beat_asked = False, 0.0  # XLI-681: the poll is the presence beat, as in _listen_loop
         while True:
             if parent is not None and not _parent_alive(parent):
@@ -1862,6 +1869,10 @@ def computer_listen(inp, project, me, printer=None):
                 continue
             st = load_state(agent)
             ids = [i for i in st["new"] if i not in set(st["announced"])]
+            first, quiet = quiet, False
+            if ids and first:  # XLI-1048: the bot's first page is skipped; nothing marked announced, no last_wake
+                wait = COMPUTER_LISTEN_WAIT
+                continue
             if ids and ab_off_until(s) is not None:  # XLI-576: the person's typed dds off: no wake-up until it ends
                 wait = COMPUTER_LISTEN_WAIT
                 continue
