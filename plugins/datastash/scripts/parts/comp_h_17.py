@@ -56,6 +56,25 @@ def without_reserved_words(name):
     return "" if not v or reserved_word_in(v) else v
 
 
+BOT_NAME_FALLBACK = "mausbot-bot"  # XLI-652 P2: a bot's agent name when its own name gives no usable one
+
+
+def bot_name_header(folder):
+    """XLI-652 P2: DDS-Folder-Name for a call keyed to folder: the MausBot bot's name (bot_here) made a plain agent name
+    (lower-case, whitespace to "-", only a-z 0-9 . _ -, ends stripped, at most 64), reserved words dropped; a name that
+    is still reserved, a pick word, or has a word that folds to person or datastash is BOT_NAME_FALLBACK. Never the bot
+    id. None when folder is no bot's."""
+    bot = bot_here(folder)
+    if bot is None:
+        return None
+    v = re.sub(r"\s+", "-", str(bot.get("name") or "").lower())
+    v = re.sub(r"[^a-z0-9._-]", "", v).strip("-._")[:64].strip("-._")
+    v = without_reserved_words(v) if v else ""
+    if not v or name_reserved(v) or any(fold_name(w) in ("person", "datastash") for w in re.split(r"[-_.]+", v) if w):
+        return BOT_NAME_FALLBACK
+    return v
+
+
 RESERVED_NAME_LINE = ('"{name}" is a word the datastash name commands keep ("all", "this", "and"), so no agent is named '
                       "like it. Pick another name. Nothing was saved.")
 NOT_PLAIN_NAME_LINE = ('"{name}" is not a plain agent name: a name has only the letters a-z, digits, "-", "_" and "." '

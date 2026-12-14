@@ -1081,6 +1081,7 @@ def die(msg, code=1):
 # one kept when it was signed out), so datastash keeps one sign-in per computer (same grant, same agents).
 LOGIN_PREVIOUS_FILE = os.path.join(CONF, "login.previous")  # the earlier sign-in's refresh token (mode 600), never sent elsewhere
 FOLDER_HEADER = "DDS-Folder"
+FOLDER_NAME_HEADER = "DDS-Folder-Name"  # XLI-652 P2: a MausBot bot's agent name (bot_name_header), sent with DDS-Folder
 SESSION_HEADER = "DDS-Session"
 DDS_SESSION_RE = r"[A-Za-z0-9._:-]{8,128}"
 COMPUTER_SESSIONS = "computer-session-"  # STATE/computer-session-<pid>-<start>.json: {sid, folder} of a Claude Code process
@@ -1135,6 +1136,8 @@ def folder_key(project):
     common = _git(here, "rev-parse", "--path-format=absolute", "--git-common-dir")  # the plugin's one git helper
     if common and os.path.basename(common.rstrip("/")) == ".git":
         out = os.path.realpath(os.path.dirname(common.rstrip("/")))
+    if bot_here(here) is not None:  # XLI-652 P2: a MausBot bot's folder (or conversation) is the bot's one folder
+        out = bot_folder(here)
     if sys.platform == "darwin" and not _key_seen(out):  # XLI-714: a new Mac folder is keyed in its on-disk case
         out = _disk_case(out)
     _FOLDER_KEYS[here] = out
@@ -1209,7 +1212,11 @@ def _detached_headers(project):
     fk = folder_key(here)
     if not fk:
         raise NoStartFolder()
-    return {FOLDER_HEADER: folder_header_value(fk)}
+    head = {FOLDER_HEADER: folder_header_value(fk)}
+    name = bot_name_header(fk)
+    if name is not None:
+        head[FOLDER_NAME_HEADER] = name
+    return head
 
 
 def _folder_headers(project, sid):
@@ -1224,6 +1231,9 @@ def _folder_headers(project, sid):
     head = {FOLDER_HEADER: folder_header_value(fk)}
     if isinstance(sid, str) and re.fullmatch(DDS_SESSION_RE, sid):
         head[SESSION_HEADER] = sid
+    name = bot_name_header(fk)
+    if name is not None:
+        head[FOLDER_NAME_HEADER] = name
     return head
 
 
@@ -1243,6 +1253,9 @@ class FolderCall(ComputerCall):
 
     def __init__(self, folder):  # noqa: super is not called: the folder was worked out when the write was kept
         self.headers = {FOLDER_HEADER: folder_header_value(folder)}
+        name = bot_name_header(folder)
+        if name is not None:
+            self.headers[FOLDER_NAME_HEADER] = name
 
 
 def kept_folder(call):
