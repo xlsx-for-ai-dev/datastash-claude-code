@@ -1982,6 +1982,38 @@ def api_json(method, path, key, body=None, timeout=40):
         raise ApiError(status, {"error": "not_json"})
 
 
+FEATURES_PATH = "/api/v1/features"  # XLI-995: the dogfood features on for the caller's own account
+_DOGFOOD = []  # this process's one answer from FEATURES_PATH (a frozenset of names), kept for the process
+
+
+def dogfood_on(name):
+    """XLI-995: True when datastash lists the dogfood feature `name` as on for this run's own account. One call per
+    process, kept (a failure too); any error is off. Never raises, never prints."""
+    if not (isinstance(name, str) and name):
+        return False
+    try:
+        if not _DOGFOOD:
+            _DOGFOOD.append(_dogfood_names())
+        return name in _DOGFOOD[0]
+    except (Exception, SystemExit):  # noqa: BLE001  any error is "no features on" (EPM 71835)
+        return False
+
+
+def _dogfood_names():
+    """The names GET /api/v1/features gives on the computer's sign-in only (an agent key is never read or sent: the old
+    key code is frozen); an empty set with no computer sign-in, on any error or on a malformed answer."""
+    try:
+        if not computer_cred():
+            return frozenset()
+        feats = api_json("GET", FEATURES_PATH, ComputerCall(session_here(), this_session()["sid"]), timeout=10)
+        feats = feats.get("features") if isinstance(feats, dict) else None
+        if not isinstance(feats, list) or not all(isinstance(f, str) for f in feats):
+            return frozenset()
+        return frozenset(feats)
+    except (Exception, SystemExit):  # noqa: BLE001
+        return frozenset()
+
+
 # ------------------------------------------------------------------ agents
 
 def all_agents():
