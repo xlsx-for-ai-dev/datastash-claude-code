@@ -9,11 +9,13 @@ bot folder nothing changes. Every temp folder is realpath'd (folder_key realpath
 realpath'd data folder), so like is compared with like. No datastash network, no MausBot call.
 Run: python3 -I test/test_mausbot_bot.py"""
 import builtins
+import io
 import json
 import os
 import subprocess
 import sys
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -248,6 +250,143 @@ class OutsideUnchanged(BotBase):
         self.write_bots([{"id": PAR, "name": "Other bot", "threadId": T1, "cwd": other},
                          {"id": NOF, "name": "Helper", "threadId": T1}])
         check("a bots.json listing another folder")
+
+
+# --- XLI-652 P3: a status every turn in a bot. In a bot folder (bot_here), the prompt hook gives the folder agent one
+# STATUS_REMINDER_BOT line per prompt (bot_status_line, comp_l_4), with the same gates as cmd_status_send (consent,
+# the status door, private) and folder_agent_here's (no main or dds-main-marked session); never on top of a due
+# STATUS_REMINDER, and never outside a bot.
+
+BOT_SID = "sess-bot-0000-1111"  # long enough to be dds-main-marked (DDS_SESSION_RE)
+PRIV_ID = "d4d4d4d4-0000-4000-8000-0000000000d4"
+
+
+class BotStatusBase(BotBase):
+    run_hook = tp.SignInHint.run_hook  # test_plugin's hook runner (hook_input faked, stdout read as JSON)
+
+    def setUp(self):
+        super().setUp()
+        env = dict(os.environ, CLAUDE_CODE_SESSION_ID=BOT_SID)
+        self.addCleanup(lambda e=dict(os.environ): (os.environ.clear(), os.environ.update(e)))
+        from computer_fixture import on_computer  # here: it imports test_status, which sets its own folders
+        os.environ.clear()
+        os.environ.update(env)
+        self.fa = on_computer(self, name="helper", wb="wb1", drop_keyed="tester", mod=ds)
+        os.environ.clear()
+        os.environ.update(env)
+        ds.resolve = self.saved["resolve"]
+        for k in ("http", "spawn_detached"):
+            self.saved.setdefault(k, getattr(ds, k))
+        self.posts, self.spawned = [], []
+
+        def http(method, path, key=None, body=None, **kw):
+            if method == "POST":
+                self.posts.append((path, body))
+                return {}
+            raise ds.urllib.error.URLError("offline test")
+        ds.http = http
+        ds.spawn_detached = lambda argv, cwd, env=None: self.spawned.append(list(argv))
+        self.folder = os.path.realpath(self.folder)
+        self.write_bots([{"id": PAR, "name": "Helper", "threadId": T1, "cwd": self.folder}])
+
+    def need_bot_line(self):
+        """The new names exist (red at the base by assertion, never by an import or attribute error)."""
+        self.assertIsInstance(getattr(ds, "STATUS_REMINDER_BOT", None), str,
+                              "parts/comp_l_4.py has no STATUS_REMINDER_BOT")
+        self.assertTrue(callable(getattr(ds, "bot_status_line", None)), "parts/comp_l_4.py has no bot_status_line")
+        self.assertNotEqual(ds.STATUS_REMINDER_BOT, ds.STATUS_REMINDER)
+
+    def prompt(self, text="go on with the work", sid=BOT_SID):
+        """One prompt through the UserPromptSubmit hook: (bot lines, STATUS_REMINDER lines) in what the AI is given."""
+        got = self.run_hook(ds.cmd_prompt, {"session_id": sid, "hook_event_name": "UserPromptSubmit", "prompt": text,
+                                            "cwd": self.folder})
+        ctx = ((got or {}).get("hookSpecificOutput") or {}).get("additionalContext") or ""
+        bot = getattr(ds, "STATUS_REMINDER_BOT", None)
+        return (ctx.count(bot) if isinstance(bot, str) else 0), ctx.count(ds.STATUS_REMINDER)
+
+    def status_set(self, doing):
+        """The agent answers the line: datastash status-set - with its JSON, then the background sender runs."""
+        self.spawned.clear()
+        orig = sys.stdin
+        sys.stdin = io.StringIO(json.dumps({"doing": doing}))
+        try:
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
+                try:
+                    rc = ds.cmd_status_set(["-"])
+                except SystemExit as e:
+                    rc = e.code
+        finally:
+            sys.stdin = orig
+        self.assertEqual(rc, 0, err.getvalue())
+        for argv in self.spawned:
+            i = argv.index("status-send")
+            ds.cmd_status_send(argv[i + 1:i + 3])
+
+
+class BotStatusEveryTurn(BotStatusBase):
+    def test_in_a_bot_folder_the_status_is_sent_at_every_turn_end(self):
+        """in a bot folder the status is sent at every turn end"""
+        self.need_bot_line()
+        self.assertIsNotNone(ds.bot_here(self.folder))
+        bots = reminds = 0
+        for i in range(4):
+            b, r = self.prompt(f"step {i + 1} of the work")
+            self.assertEqual((b, r), (1, 0), f"prompt {i + 1}: one bot status line, never also STATUS_REMINDER")
+            bots, reminds = bots + b, reminds + r
+            self.status_set(f"Turn {i + 1}: did step {i + 1}.")
+        self.assertEqual((bots, reminds), (4, 0))
+        sent = [b for p, b in self.posts if p == ds.STATUS_PATH]
+        self.assertEqual(len(sent), 4, self.posts)
+        self.assertEqual([b.get("doing") for b in sent], [f"Turn {i + 1}: did step {i + 1}." for i in range(4)])
+        # a turn whose STATUS_REMINDER is due gets that one line only, never the bot line on top
+        ds.status_remind_due(BOT_SID, self.fa["slug"])
+        self.assertEqual(self.prompt("and the next step"), (0, 1))
+
+
+class BotStatusNotGiven(BotStatusBase):
+    def test_the_status_line_is_not_given_where_it_must_not_be(self):
+        """the status line is not given in a folder the person said no to, while datastash has no status door, for a
+        private agent, in a main or dds-main-marked session, or outside a bot"""
+        self.need_bot_line()
+        self.assertEqual(self.prompt(), (1, 0), "control: a bot folder gets the line")
+        me = ds.this_session({"session_id": BOT_SID})
+
+        def no_line(why, undo):
+            self.assertEqual(self.prompt()[0], 0, why)
+            here = os.path.realpath(ds.session_here({"session_id": BOT_SID}))
+            in_bot = ds.bot_here(here) is not None
+            self.assertIsNone(ds.bot_status_line({"session_id": BOT_SID}, here, in_bot), why)
+            undo()
+            self.assertEqual(self.prompt()[0], 1, f"back after: {why}")
+
+        # the person's no to keeping (this computer's answer), with this folder never named: its agent is still here
+        # (a "no" record per folder now reads as left off, which folder_agent_here already covers)
+        was = ds.read_json(ds.CONSENT_PATH, {})
+        c = json.loads(json.dumps(was))
+        c.setdefault("keep", {}).pop(self.folder, None)
+        c["all"] = {"keep": False}
+        ds.write_private(ds.CONSENT_PATH, json.dumps(c))
+        self.assertFalse(ds.consent_for(self.folder))
+        self.assertFalse(ds.is_off(self.folder))
+        self.assertIsNotNone(ds.folder_agent_here(self.folder, me))
+        no_line("a folder the person said no to", lambda: ds.write_private(ds.CONSENT_PATH, json.dumps(was)))
+        ds.note_door(False)
+        no_line("datastash has no status door", lambda: ds.note_door(True))
+        ds.note_private({"private": True, "agent_id": PRIV_ID}, PRIV_ID, self.fa["slug"])
+        no_line("a private agent", lambda: ds.note_private({"private": False, "agent_id": PRIV_ID}, PRIV_ID))
+        main = ds._main_path(BOT_SID)
+        ds.write_private(main, json.dumps({"sid": BOT_SID, "pid": me["proc"][0], "start": me["proc"][1]}))
+        self.assertTrue(ds.is_main_session(me))
+        no_line("a main session", lambda: os.replace(main, main + ".gone"))
+        mark = ds._main_mark_path(BOT_SID)
+        ds.write_private(mark, "{}")
+        self.assertTrue(ds.main_marked(BOT_SID))
+        no_line("a dds-main-marked session", lambda: os.replace(mark, mark + ".gone"))
+        self.write_bots([{"id": PAR, "name": "Other bot", "threadId": T1,
+                          "cwd": os.path.realpath(harness.tmpdir(self, prefix="other-bot-"))}])
+        self.assertIsNone(ds.bot_here(self.folder))
+        no_line("outside a bot", lambda: self.write_bots([{"id": PAR, "name": "Helper", "threadId": T1,
+                                                           "cwd": self.folder}]))
 
 
 if __name__ == "__main__":
