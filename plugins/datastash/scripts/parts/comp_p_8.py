@@ -88,6 +88,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.0.147": ("New: type `dds delete my account` followed by the email you sign in with to permanently delete your datastash account and its workbooks. Only a line you type yourself does this; agents and AI apps can't.",),
     "1.0.146": ("`/datastash:uninstall` now uninstalls datastash from this computer only. Nothing in your account is deleted: your sign-in, workbooks and agents are kept, and a session left open afterwards creates no new agent, key or registration. Timers and mail for this computer's agents wait for the next install, which then names this computer's agents that are switched off or missing.",),
     "1.0.145": ("The key-reader check now judges only the command itself, never its description. A search or a commit message can mention a key-reader name if it is the only command in the call; anything chained, piped or redirected is still refused, and the refusal now names the check.",),
     "1.0.144": ("The shared file list now also carries a fingerprint (the git hash) of each tracked repo file your agents read, never the file itself, so other agents can tell if their copy is current. Files reached through a link are never fingerprinted.", "New: datastash linear-hook sets up Linear webhooks for your cards with your own Linear key. The key and the webhook secret are never shown."),
