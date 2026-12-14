@@ -36,10 +36,13 @@ RK = "read" + "_key"
 LT = "login" + "_token"
 AGENT_KEY = "ldgr_ag_" + "a" * 40
 PERSON_TOKEN = "dsat_" + "p" * 40
+SESSION_ID = "sess-995"
+CLAUDE_PROC = (61995, "start-995")  # the test's fake Claude Code process ([pid, start]), never the real one above
 for _k in ("DATASTASH_AGENT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PROJECT_DIR"):
     os.environ.pop(_k, None)
 
 _COPIES = [0]
+_ASIDE = [0]  # a fresh name for each set-aside start record (setUp may run again inside one test)
 
 
 def fresh_plugin():
@@ -68,7 +71,7 @@ class Base(unittest.TestCase):
         self.addCleanup(self._restore_env)
         self.folder = os.path.realpath(harness.tmpdir(self, prefix="proj-", dir=harness.CONF))
         os.environ["CLAUDE_PROJECT_DIR"] = self.folder
-        os.environ["CLAUDE_CODE_SESSION_ID"] = "sess-995"
+        os.environ["CLAUDE_CODE_SESSION_ID"] = SESSION_ID
 
         def fake_http(method, path, key=None, body=None, form=None, timeout=40, accept="application/json"):
             self.calls.append((method, path, key))
@@ -86,7 +89,9 @@ class Base(unittest.TestCase):
                 os.environ[k] = v
 
     def computer_run(self):
-        """The person's computer sign-in: no agent here, no agent key; ComputerCall is the credential."""
+        """The person's computer sign-in: no agent here, no agent key; ComputerCall is the credential. XLI-1027: the
+        real shape dogfood_on runs in (hooks and session commands): a Claude Code process above the call, whose session
+        (SESSION_ID) started in self.folder, as test/computer_fixture.py session_in() pins it."""
         ds = self.ds
         os.environ.pop("DATASTASH_AGENT", None)
         ds.computer_cred = lambda: True
@@ -94,7 +99,35 @@ class Base(unittest.TestCase):
         setattr(ds, LT, lambda force=False: PERSON_TOKEN)
         setattr(ds, RK, lambda s: None)
         ds.computer_headers = lambda project, sid: {}
-        ds._claude_chain = lambda: []
+        ds._claude_chain = lambda: [list(CLAUDE_PROC)]
+        self.pin_session(self.folder)
+
+    def pin_session(self, folder):
+        """The session's SessionStart pin for folder (earlier start records set aside first); put back after the test."""
+        ds = self.ds
+        ds.ensure_dirs()
+        for p in (ds.session_start_path(SESSION_ID), ds._process_start_path(CLAUDE_PROC)):
+            _ASIDE[0] += 1
+            aside = f"{p}.before-995-{_ASIDE[0]}"
+            had = os.path.exists(p)
+            if had:
+                os.replace(p, aside)
+            self.addCleanup(self._put_back, p, aside, had)
+        ds.pin_start(SESSION_ID, list(CLAUDE_PROC), folder)
+
+    @staticmethod
+    def _put_back(path, aside, had):
+        if had:
+            os.replace(aside, path)
+        elif os.path.exists(path):
+            os.unlink(path)
+
+    def no_claude_code(self):
+        """A run with no Claude Code above it, in a folder nothing names (no agent record, no session ran there)."""
+        self.ds._claude_chain = lambda: []
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        os.chdir(self.folder)
 
     def agent_run(self):
         """An agent run: DATASTASH_AGENT names an agent of this computer whose own key is here (no computer sign-in)."""
@@ -309,6 +342,44 @@ class TheCredential(Base):
                     self.assertEqual(self.feature_calls(), [], "with no computer sign-in nothing is asked")
                 elif got:
                     self.assertEqual(len(self.feature_calls()), 1, "True only from a ComputerCall answer")
+
+    def test_no_claude_code_in_a_folder_nothing_names_is_off(self):
+        """XLI-1027 (963 C2, fail closed): the computer's sign-in but no Claude Code session above the call, in a folder
+        nothing names (no agent record, no session ran there): no features on, nothing asked, never raises or prints."""
+        self.no_claude_code()
+        self.answer = ok({"features": ["x"]})
+        self.assertIs(self.ask("x"), False)
+        self.assertEqual(self.calls, [], "with no folder identity nothing is asked")
+
+    def test_key_pinned_session_is_off_and_never_reads_the_key(self):
+        """XLI-1027: the computer's sign-in, but this session is pinned to key mode (an agent's own key is here for its
+        folder): no features on, no request carries the agent's key, and the agent's key is never read."""
+        ds = self.ds
+        conf = ds.conf_path("web-app")
+        _ASIDE[0] += 1
+        aside = f"{conf}.before-995-{_ASIDE[0]}"
+        had = os.path.exists(conf)
+        if had:
+            os.replace(conf, aside)
+        self.addCleanup(self._put_back, conf, aside, had)
+        ds.write_private(conf, json.dumps(
+            {"name": "web-app", "workbook_id": "11111111-2222-3333-4444-555555555555", "projects": [self.folder]}))
+        ds._pin_mode(SESSION_ID, "key", "web-app")
+        self.assertEqual(ds.read_json(ds.session_start_path(SESSION_ID), {}).get("mode"), "key", "the session is keyed")
+        key_reads = []
+
+        def counted_read_key(s):
+            key_reads.append(s)
+            return AGENT_KEY if s == "web-app" else None
+        setattr(ds, RK, counted_read_key)
+        self.answer = ok({"features": ["x"]})
+        self.assertIs(self.ask("x"), False, "a key-mode session has no features on (an agent key is never sent)")
+        for _m, _p, key in self.calls:
+            self.assertNotEqual(key, AGENT_KEY, "no request carries the agent's own key")
+            self.assertNotIn(AGENT_KEY, repr(key), "no request carries the agent's own key")
+            headers = getattr(key, "headers", None) or {}
+            self.assertNotIn(AGENT_KEY, json.dumps(headers, default=str), "no header carries the agent's key")
+        self.assertEqual(len(key_reads), 0, f"dogfood_on reads no agent key (read {len(key_reads)} times)")
 
     def test_never_an_empty_credential(self):
         self.answer = ok({"features": ["x"]})
