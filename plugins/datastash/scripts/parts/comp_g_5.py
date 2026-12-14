@@ -2,7 +2,6 @@
 # Plan: ops/plans/xli-536-plan-v3.md sections 2.6 and 3 (T3-T5), review 3 L3. A computer long-polls the device API for a
 # file its person allowed; each file is saved in Desktop/datastash with no overwrite and no model turn.
 
-FILES_PATH = "/api/v1/device"  # the device API base the receiver's paths hang from (computer login only)
 FILES_POLL = "/files?wait=60"
 FILES_STATE_FILE = "files-state.json"  # {"served": bool}: false while the server answers 404/403 (the feature is off)
 FILES_SHOWN_FILE = "files-shown.json"  # the person lines waiting to be shown at the next prompt or turn end
@@ -179,36 +178,9 @@ def poll_once(http_get, state_dir, home=None, http_post=None, fails=None):
     return 1
 
 
-def _files_request(method, path, tok, obj=None, timeout=70):
-    """One call of the device API on the computer's login: (status, parsed json | bytes), or (0, {}) with no answer."""
-    if os.environ.get("DATASTASH_NO_NETWORK") == "1":
-        return 0, {}
-    headers = {"Accept": "application/json" if path.startswith("/files?") or method == "POST" else "*/*",
-               "User-Agent": USER_AGENT, "Authorization": "Bearer " + tok}
-    if PLUGIN_VERSION:
-        headers[VERSION_HEADER] = PLUGIN_VERSION
-    data = None
-    if obj is not None:
-        data = json.dumps(obj).encode()
-        headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(ORIGIN + FILES_PATH + path, data=data, method=method, headers=headers)
-    try:
-        with _opener.open(req, timeout=timeout) as r:
-            raw, status = r.read(), r.status
-    except urllib.error.HTTPError as e:
-        return e.code, {}
-    except (urllib.error.URLError, OSError, ValueError):
-        return 0, {}
-    if path.startswith("/files?") or method == "POST":
-        try:
-            return status, json.loads(raw.decode("utf-8", "replace") or "{}")
-        except ValueError:
-            return status, {}
-    return status, raw
-
-
 def files_receiver(state_dir, home):
-    """The receiver's thread: one per computer (the lock), the listener's backoff, only while this computer is signed in."""
+    """The receiver's thread: one per computer (the lock), the listener's backoff, only while this computer is signed in
+    (files_api answers 401 with no login, which backs the poll off)."""
     fails = {}
     lock = None  # held for as long as this process lives
     while True:
@@ -217,10 +189,9 @@ def files_receiver(state_dir, home):
             if lock is None:
                 ensure_dirs()
                 lock = acquire_files_lock(state_dir)
-            tok = login_token() if lock is not None else None
-            if tok is not None:
-                wait = poll_once(lambda p: _files_request("GET", p, tok, timeout=75), state_dir, home,
-                                 lambda p, o: _files_request("POST", p, tok, o), fails)
+            if lock is not None:
+                wait = poll_once(lambda p: files_api("GET", p, timeout=75), state_dir, home,
+                                 lambda p, o: files_api("POST", p, o), fails)
         except Exception:  # noqa: BLE001 — a receiver never stops the listener
             fails["n"] = fails.get("n", 0) + 1
             wait = min(BACKOFF_START * 2 ** (fails["n"] - 1), BACKOFF_MAX)
@@ -229,7 +200,7 @@ def files_receiver(state_dir, home):
 
 def start_files_receiver(live):
     """The G door: start this computer's receiver thread (called beside start_outbox_sender). It saves files only while
-    login_token() is not None; one receiver per computer by a lock; no wake, no stderr, no model turn."""
+    this computer is signed in (files_api); one receiver per computer by a lock; no wake, no stderr, no model turn."""
     if fcntl is None:
         return None
     t = threading.Thread(target=files_receiver, args=(STATE, HOME), daemon=True)
