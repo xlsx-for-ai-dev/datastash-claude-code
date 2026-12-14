@@ -102,6 +102,30 @@ def bot_folder(folder):
     return None
 
 
+_BOT_HERE = {}  # XLI-652 P2: {"key": (bots.json path, mtime_ns, size), "map": {real folder: bot_of answer}}
+
+
+def bot_here(folder):
+    """XLI-652 P2: bot_of(folder), cached until bots.json changes (its path, mtime_ns or size), so bots.json is read
+    once per change. None on any OSError (no MausBot, no bots.json) or no bot."""
+    try:
+        if not isinstance(folder, str) or not folder:
+            return None
+        path = os.path.join(mausbot_data_dir(), "bots.json")
+        st = os.stat(path)
+        want = os.path.realpath(folder)
+    except (OSError, ValueError):
+        return None
+    key = (path, st.st_mtime_ns, st.st_size)
+    if _BOT_HERE.get("key") != key:
+        _BOT_HERE.clear()
+        _BOT_HERE.update(key=key, map={})
+    if want not in _BOT_HERE["map"]:
+        _BOT_HERE["map"][want] = bot_of(want)
+    bot = _BOT_HERE["map"][want]
+    return dict(bot) if bot is not None else None
+
+
 def bridge_lock_path(s):
     return os.path.join(STATE, f"agent-{s}.mausbot-bridge.lock")
 
