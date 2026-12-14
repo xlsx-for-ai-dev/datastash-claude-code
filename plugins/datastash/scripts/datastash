@@ -511,6 +511,16 @@ def log_path(s):
     return os.path.join(STATE, f"agent-{s}.log")
 
 
+def _log_existing(s, line):
+    """XLI-1013: append a line to agent s's log only if it still exists (never creates the file or its folder)."""
+    try:
+        fd = os.open(log_path(s), os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "a") as f:
+            f.write(time.strftime("%Y-%m-%dT%H:%M:%S%z ") + line.replace("\n", " ")[:500] + "\n")
+    except OSError:
+        pass
+
+
 def write_private(path, text):
     """Write text to path atomically, readable by this user only."""
     d = os.path.dirname(path)
@@ -1710,18 +1720,28 @@ def computer_listen(inp, project, me, printer=None):
         if own:
             log(s, "listen: this session already listens; exits")
             return 0
+        if lock is None:
+            log(s, "listen: the lock is held by this session's previous process; waits for it to end")
     while lock is None:
         if printer is not None:
             printer(f'datastash: a listener for "{disp(agent["name"])}" is already running here; no watch needed.')
             return 0
         _sleep(COMPUTER_STANDBY_SECONDS, parent)
         if parent is not None and not _parent_alive(parent):
+            log(s, "listen: this session's Claude Code process ended; stops")
             return 0
         lock = _take_listener_lock(s, sid)
         if lock is None and _own_session_listens(s, sid, parent):
             log(s, "listen: this session listens now; the waiter exits")
             return 0
     stop = threading.Event()
+    old_term = None
+    if printer is None and threading.current_thread() is threading.main_thread():
+        def _term(*_):  # XLI-1013: a SIGTERM (a session end, an uninstall) says so in the log, then ends quietly
+            _log_existing(s, "listen: stopped by a signal (SIGTERM)")
+            _REMOVED_HERE.add(s)
+            sys.exit(0)
+        old_term = signal.signal(signal.SIGTERM, _term)
     try:
         log(s, f"listen: computer sign-in, session={sid[:8]}")
         start_outbox_sender(agent, {"key": True}, stop)  # XLI-612: the kept writes go out once datastash answers
@@ -1730,6 +1750,7 @@ def computer_listen(inp, project, me, printer=None):
         paging, beat_asked = False, 0.0  # XLI-681: the poll is the presence beat, as in _listen_loop
         while True:
             if parent is not None and not _parent_alive(parent):
+                log(s, "listen: this session's Claude Code process ended; stops")
                 return 0
             if not computer_cred():
                 log(s, "listen: no computer sign-in here any more; stops")
@@ -1773,6 +1794,9 @@ def computer_listen(inp, project, me, printer=None):
                 wait = COMPUTER_LISTEN_WAIT
                 continue
             if ids and time.time() - (st.get("last_wake") or 0) >= WAKE_MIN_SECONDS:
+                if parent is not None and not _parent_alive(parent):  # XLI-1013: the new session's listener announces these
+                    log(s, "listen: this session's Claude Code process ended; stops")
+                    return 0
                 now = time.time()
                 line = wake_text(agent, len(ids), ids)
                 announce_ids(agent, ids, now)
@@ -1781,9 +1805,12 @@ def computer_listen(inp, project, me, printer=None):
                 else:
                     print(line, file=sys.stderr)
                     sys.stderr.flush()
+                    log(s, f"listen: woke the session ({len(ids)} new)")
                     return 2
             wait = COMPUTER_LISTEN_WAIT
     finally:
+        if old_term is not None:
+            signal.signal(signal.SIGTERM, old_term)
         stop.set()
         os.close(lock)
 
