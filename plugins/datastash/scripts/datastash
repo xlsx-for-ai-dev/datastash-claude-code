@@ -6975,6 +6975,13 @@ def _prompt_hook(_args):
             remind = None
         if remind:
             told = told + [remind]
+        try:  # XLI-652 P3: in a bot folder, the folder agent's status at every turn end (never on top of the remind)
+            here = session_here(inp)
+            bot_line = None if remind else bot_status_line(inp, here, bot_here(here) is not None)
+        except Exception:  # noqa: BLE001
+            bot_line = None
+        if bot_line:
+            told = told + [bot_line]
         ctx = " ".join(x for x in [shown_note, ai, ctx if isinstance(ctx, str) else None] + told + [est_note, share_note, first] if x)
         if person or ctx:
             out = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ctx}}
