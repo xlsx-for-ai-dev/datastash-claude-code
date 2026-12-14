@@ -11400,7 +11400,12 @@ def _install_prompt(inp, shape, base):
         if computer_login_live():
             if mausbot_bots():  # XLI-660: bots.json read only here; the checker sets them up once it finds this typed
                 start_check(shape, "mausbot_setup", prompt, {})
-            line = " ".join(x for x in (ALREADY_SET_UP_LINE, _install_agents_line(ComputerCall(project_of(inp), _sid(inp)))) if x)
+            try:  # XLI-1025 (963 6a): who this session is through identity(); a failed lookup adds nothing
+                idn = identity(inp=inp, lookup=True)
+                agents = _install_agents_line(idn.call) if idn is not None and idn.call else ""
+            except Exception:  # noqa: BLE001  never changes the install's answer
+                agents = ""
+            line = " ".join(x for x in (ALREADY_SET_UP_LINE, agents) if x)
             return line, LOGIN_SHOWN_AI.format(line=_plain_typed(line)), False
         open_signin_ask(sid)  # XLI-579 fix 2: re-locked or revoked: the not-signed-in line; still nothing registered
         return with_mcp_note(SIGN_IN_FIRST_LINE), None, True
