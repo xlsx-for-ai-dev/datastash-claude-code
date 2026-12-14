@@ -55,6 +55,6 @@ def result_notes(inp):
 
 def _own_agent(inp):
     """This session's own agent (its local record with an agent_id; a key is not needed), or None."""
-    a = agent_for(project_of(inp), me=this_session(inp)) or session_agent(inp)
+    a = identity_agent(inp)  # XLI-963: the folder's keyed agent, else the session's own install's
     return a if a is not None and not is_person(a) and isinstance(a.get("agent_id"), str) \
         and re.fullmatch(GRANT_ID_RE, a["agent_id"].lower()) else None

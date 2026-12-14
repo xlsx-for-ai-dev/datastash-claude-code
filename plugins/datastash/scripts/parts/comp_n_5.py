@@ -62,7 +62,7 @@ def lookup_hook(inp):
     if main_root(os.path.realpath(here)) is not None or off_here(inp):
         return None  # XLI-328: nothing is counted in a folder the person left off
     try:
-        agent = agent_for(here)
+        agent = identity_agent(inp)
     except Exception:
         agent = None
     if agent is None and folder_agent_here(here, this_session(inp)) is not None:
@@ -192,7 +192,7 @@ def first_hook(inp):
     here = project_of(inp)
     if main_root(os.path.realpath(here)) is not None or off_here(inp) or private_here(inp):
         return None
-    agent = agent_for(here)
+    agent = identity_agent(inp)
     if agent is None or is_person(agent):
         return None
     path, now = _first_counts_path(agent), time.time()

@@ -144,6 +144,10 @@ def _status_check():
     still = login_step_wait(sid) == "timeout"  # card 1: this turn's own sign-in or install step shows its line now
     clean_check_wait(sid)  # XLI-489: this turn's typed setting change shows its line in this turn
     said = take_outcomes(sid) + take_gone_outcome(sid)  # the checker's line for the person (a refused phrase): no model turn
+    try:  # XLI-536: the files ask and saved-file lines (only while the server serves files), shown once
+        said = said + files_show_pending()
+    except Exception:  # noqa: BLE001  never in the session's way
+        pass
     if still and not said:
         said = [STILL_CHECKING_LINE]  # XLI-530 item 2: never nothing; the result follows at the next prompt
     msg = {"systemMessage": "datastash: " + (_plain_typed("\n".join(said)) if any("\n" in x for x in said)

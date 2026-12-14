@@ -931,6 +931,9 @@ def _status_verify(args):
         elif rec.get("kind") == "dismiss":
             for line in send_typed_clear(rec, v):  # XLI-517: only the person's own typed "clear N"
                 add_outcome(sid, line)
+        elif rec.get("kind") in FILES_KINDS:
+            for line in send_files_answer(rec, v):  # XLI-536: only the person's own typed files yes here / files no / off here
+                add_outcome(sid, line)
         elif rec.get("kind") in DDS_DELIVER_KINDS:
             for line in send_dds_delivery(rec, typed):  # XLI-439: only the person's own typed DDS update here only / also ...
                 add_outcome(sid, line)

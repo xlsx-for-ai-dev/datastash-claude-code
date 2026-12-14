@@ -24,7 +24,7 @@ def cmd_listen(_args, printer=None, forced=None):
             continue
         except Exception as e:  # noqa: BLE001
             log("listen", f"listen: unexpected {type(e).__name__} at start; starts over in {wait}s")
-        if _session_holds_lock(str(inp.get("session_id") or "")):
+        if _session_holds_lock(str(inp.get("session_id") or ""), parent):
             log("listen", "listen: this session already listens; the retry exits")
             return 0  # XLI-704: never a second, lock-less listener of the same session
         _sleep(wait * random.uniform(0.8, 1.2), parent)

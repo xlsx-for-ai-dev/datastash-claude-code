@@ -511,6 +511,16 @@ def log_path(s):
     return os.path.join(STATE, f"agent-{s}.log")
 
 
+def _log_existing(s, line):
+    """XLI-1013: append a line to agent s's log only if it still exists (never creates the file or its folder)."""
+    try:
+        fd = os.open(log_path(s), os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "a") as f:
+            f.write(time.strftime("%Y-%m-%dT%H:%M:%S%z ") + line.replace("\n", " ")[:500] + "\n")
+    except OSError:
+        pass
+
+
 def write_private(path, text):
     """Write text to path atomically, readable by this user only."""
     d = os.path.dirname(path)
@@ -1494,6 +1504,61 @@ def session_pin(me):
     return {"sid": None, "folder": got if isinstance(got, str) and os.path.isabs(got) else folder}
 
 
+def identity(folder=None, me=None, inp=None, lookup=False):
+    """XLI-963 6a (parts/comp_id_1): who this call is, or None (no computer sign-in and no keyed agent; with lookup, also
+    where C2 would refuse). A Claude Code process above: the session's pin (folder and DATASTASH_FOLDER ignored: a
+    session never moves). Else the carried session (the detached proof checker), else folder / DATASTASH_FOLDER (an
+    existing folder), else the cwd. Mode: a session pinned "key" stays key; else the computer's sign-in is folder mode,
+    else a keyed agent is key mode. Raises NoFolder (C2, a bad folder) before anything is sent."""
+    me = me if me is not None else this_session(inp)
+    chain, sid, named = _claude_chain(), None, False
+    if chain:
+        sme = {"sid": os.environ.get("CLAUDE_CODE_SESSION_ID"), "proc": chain[0], "chain": chain}
+        # as session_here: a hook never pins its cwd; a lookup that sends nothing writes no pin
+        pin = pinned_session(sme, adopt=not lookup) if inp is not None or lookup else session_pin(sme)
+        here, sid = (pin["folder"], pin["sid"]) if pin else (os.path.realpath(_named_folder(inp)), None)
+    elif _CARRIED:
+        here, sid, named = _CARRIED["folder"], _CARRIED["sid"], True
+    else:
+        folder = folder or os.environ.get("DATASTASH_FOLDER")
+        if folder and not (os.path.isabs(folder) and os.path.isdir(folder)):
+            if lookup:
+                return None
+            raise NoFolder(FOLDER_FLAG_LINE)
+        here, named = os.path.realpath(folder or os.getcwd()), bool(folder)
+    if inp is not None and not named:
+        here = os.path.realpath(project_of(inp))  # a hook's folder: session_here(inp) (the pin), as every hook reads it
+    rec = _start_rec(sid) if sid else None
+    pinned = rec.get("mode") if rec and rec.get("mode") in ID_MODES else None
+    cred = computer_cred()
+    unknown = cred and pinned != "key" and not chain and not named and main_root(here) is None and not is_off(here) \
+        and bool(folder_key(here)) and not os.path.exists(state_path(computer_agent(here)["slug"]))
+    if unknown:  # C2: a folder linked to a keyed agent is known; it goes as today (folder mode from the cwd)
+        owner = _resolve(here, me, linked=True)[0]
+        unknown = owner is None or is_person(owner)
+    agent = None
+    if pinned == "key" or not cred or unknown:
+        agent = agent_for(here, me=me) or session_agent(inp if inp is not None else {"session_id": me["sid"], "cwd": here})
+        if agent is None and pinned == "key" and re.fullmatch(r"[a-z0-9][a-z0-9\-]{0,63}", str(rec.get("slug"))):
+            c = read_json(conf_path(rec["slug"]), None)  # the pinned agent: under the sign-in agent_for knows no keyed one
+            agent = dict(c, slug=rec["slug"]) if isinstance(c, dict) and c.get("name") else None
+    if unknown and agent is None:  # C2: nothing names this call's folder
+        if lookup:
+            return None
+        raise NoFolder()
+    mode = "key" if pinned == "key" or not cred else "folder"
+    if mode == "key" and agent is None:
+        return None  # neither: not pinned, so a later sign-in or install counts
+    if mode == "folder":
+        call, agent = ComputerCall(here, sid), None
+        slug = computer_agent(here)["slug"]
+    else:
+        call, slug = read_key(agent["slug"]), agent["slug"]
+    if rec is not None and not lookup:  # a call that sends pins the mode; a hook's lookup never does
+        _pin_mode(sid, mode, slug)
+    return Identity(mode=mode, slug=slug, folder=here, sid=sid, call=call, agent=agent)
+
+
 HELPER_RECORD_WAIT = 2.5  # seconds the helper waits for its session's SessionStart record before working the folder out
 HELPER_RECORD_STEP = 0.1
 _helper_sleep = time.sleep  # TEST SEAM
@@ -1694,6 +1759,10 @@ def computer_listen(inp, project, me, printer=None):
     """The listener on the computer credential: long-polls this folder's agent's inbox (the sign-in plus the folder and
     session headers) and wakes the session (exit 2) on new messages, paced as the agent listener is. One listener per
     folder on this computer: another session in the same folder waits beside it and takes over when it ends."""
+    idn = identity(me=me, inp=inp)  # XLI-963: once, before the retry loop below (a refusal is never retried)
+    if idn is None or idn.mode != "folder":
+        return 0
+    project, call = idn.folder, idn.call  # the session's pinned folder, never the hook's cwd
     if main_root(project) is not None or is_main_session(me):
         return 0
     agent = computer_agent(project)
@@ -1710,18 +1779,28 @@ def computer_listen(inp, project, me, printer=None):
         if own:
             log(s, "listen: this session already listens; exits")
             return 0
+        if lock is None:
+            log(s, "listen: the lock is held by this session's previous process; waits for it to end")
     while lock is None:
         if printer is not None:
             printer(f'datastash: a listener for "{disp(agent["name"])}" is already running here; no watch needed.')
             return 0
         _sleep(COMPUTER_STANDBY_SECONDS, parent)
         if parent is not None and not _parent_alive(parent):
+            log(s, "listen: this session's Claude Code process ended; stops")
             return 0
         lock = _take_listener_lock(s, sid)
         if lock is None and _own_session_listens(s, sid, parent):
             log(s, "listen: this session listens now; the waiter exits")
             return 0
     stop = threading.Event()
+    old_term = None
+    if printer is None and threading.current_thread() is threading.main_thread():
+        def _term(*_):  # XLI-1013: a SIGTERM (a session end, an uninstall) says so in the log, then ends quietly
+            _log_existing(s, "listen: stopped by a signal (SIGTERM)")
+            _REMOVED_HERE.add(s)
+            sys.exit(0)
+        old_term = signal.signal(signal.SIGTERM, _term)
     try:
         log(s, f"listen: computer sign-in, session={sid[:8]}")
         start_outbox_sender(agent, {"key": True}, stop)  # XLI-612: the kept writes go out once datastash answers
@@ -1730,6 +1809,7 @@ def computer_listen(inp, project, me, printer=None):
         paging, beat_asked = False, 0.0  # XLI-681: the poll is the presence beat, as in _listen_loop
         while True:
             if parent is not None and not _parent_alive(parent):
+                log(s, "listen: this session's Claude Code process ended; stops")
                 return 0
             if not computer_cred():
                 log(s, "listen: no computer sign-in here any more; stops")
@@ -1739,7 +1819,7 @@ def computer_listen(inp, project, me, printer=None):
                 return 0
             try:
                 if agent["workbook_id"] is None:  # the inbox lives in the account's agent workbook
-                    agent["workbook_id"] = computer_workbook(ComputerCall(project, sid))
+                    agent["workbook_id"] = computer_workbook(call)
                     if agent["workbook_id"] is None:
                         raise ApiError(404, {"error": "no_agent_workbook"})
                     start_status_refresher(dict(agent, sid=sid))  # XLI-613: the status copy, read as this folder
@@ -1747,7 +1827,7 @@ def computer_listen(inp, project, me, printer=None):
                 beat_ask = None
                 if not paging and time.time() - beat_asked >= POLL_BEAT_MIN_SECONDS:
                     beat_ask, beat_asked = {"project": _project_name(agent["computer"])}, time.time()
-                items, nxt, more = fetch_page(agent, ComputerCall(project, sid), cur, wait,
+                items, nxt, more = fetch_page(agent, call, cur, wait,
                                               timeout=wait + 20 if wait else 20, beat=beat_ask)
             except NoStartFolder:  # XLI-668: no start folder for this session: it stops at once, never waits
                 log(s, "listen: no start folder for this session; stops")
@@ -1773,6 +1853,9 @@ def computer_listen(inp, project, me, printer=None):
                 wait = COMPUTER_LISTEN_WAIT
                 continue
             if ids and time.time() - (st.get("last_wake") or 0) >= WAKE_MIN_SECONDS:
+                if parent is not None and not _parent_alive(parent):  # XLI-1013: the new session's listener announces these
+                    log(s, "listen: this session's Claude Code process ended; stops")
+                    return 0
                 now = time.time()
                 line = wake_text(agent, len(ids), ids)
                 announce_ids(agent, ids, now)
@@ -1781,9 +1864,12 @@ def computer_listen(inp, project, me, printer=None):
                 else:
                     print(line, file=sys.stderr)
                     sys.stderr.flush()
+                    log(s, f"listen: woke the session ({len(ids)} new)")
                     return 2
             wait = COMPUTER_LISTEN_WAIT
     finally:
+        if old_term is not None:
+            signal.signal(signal.SIGTERM, old_term)
         stop.set()
         os.close(lock)
 
@@ -1843,6 +1929,49 @@ def http(method, path, key=None, body=None, form=None, timeout=40, accept="appli
         except (TypeError, ValueError):
             pass
         raise err
+
+
+def files_api(method, path, obj=None, timeout=70):
+    """XLI-536 P1: one call of the files routes of the device API (/api/v1/device + path) on this computer's login. Answers
+    (status, parsed json | bytes): json for the poll and every POST, the raw bytes of a file otherwise. No login is (401, {}),
+    no answer or no network is (0, {}). The token is never returned or logged."""
+    if os.environ.get("DATASTASH_NO_NETWORK") == "1" or gated():
+        return 0, {}
+    tok = login_token()
+    if tok is None:
+        return 401, {}
+    as_json = path.startswith("/files?") or method == "POST"
+    headers = {"Accept": "application/json" if as_json else "*/*", "User-Agent": USER_AGENT, "Authorization": "Bearer " + tok}
+    if PLUGIN_VERSION:
+        headers[VERSION_HEADER] = PLUGIN_VERSION
+    data = None
+    if obj is not None:
+        data = json.dumps(obj).encode()
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(ORIGIN + "/api/v1/device" + path, data=data, method=method, headers=headers)
+    try:
+        with _opener.open(req, timeout=timeout) as r:
+            raw, status = r.read(), r.status
+    except urllib.error.HTTPError as e:
+        return e.code, {}
+    except (urllib.error.URLError, OSError, ValueError):
+        return 0, {}
+    if not as_json:
+        return status, raw
+    try:
+        return status, json.loads(raw.decode("utf-8", "replace") or "{}")
+    except ValueError:
+        return status, {}
+
+
+def files_login():
+    """XLI-536 P2: (answer key, grant id) of this computer's login for the typed files answer, or None. Never printed."""
+    return read_answer_key()
+
+
+def files_answer_body(answer, ask_id, proof):
+    """XLI-536 P2: the body of the files answer POST (the typed proof beside the answer and the ask id)."""
+    return {"answer": answer, "ask_id": ask_id, "typed_proof": proof}
 
 
 def api_json(method, path, key, body=None, timeout=40):
@@ -1936,7 +2065,7 @@ def _links_into_main(agents, root):
 _part("comp_a_2")
 
 
-def _resolve(project_dir, me):
+def _resolve(project_dir, me, linked=False):
     agents = all_agents()
     person = _person_conf()
     if is_main_session(me):
@@ -1958,7 +2087,8 @@ def _resolve(project_dir, me):
         # dds api, the connector and status send the folder header). An agent keyed here before is no folder's agent any
         # more: nothing listens on it or writes as it. A folder the person linked stays the person's, as before.
         own = _link_owner(os.path.realpath(project_dir), agents, person) if project_dir else None
-        return (own if own is not None and is_person(own) else None), []
+        # linked (XLI-963 C2, identity() only): the folder's link owner, an agent too, to tell a linked folder from none
+        return (own if own is not None and (linked or is_person(own)) else None), []
     want = os.environ.get("DATASTASH_AGENT", "").strip()
     if want:
         s = slug(want)
@@ -3345,10 +3475,12 @@ def _listen_start(inp, printer, forced):
     project = project_of(inp)
     if forced is None and (off_here(inp) or is_off(project)):
         return 0  # XLI-328: no listener, hello, heartbeat, enroll or map from a folder the person left off
-    if forced is None and computer_cred() and main_root(project) is None and not is_main_session(me) \
-            and not main_marked(me.get("sid")):
+    # XLI-963 I2: a session pinned "key" keeps its keyed agent's listener when the computer signs in later
+    pinned = identity_agent(inp, me) if forced is None and computer_cred() else None
+    if pinned is None and forced is None and computer_cred() and main_root(project) is None \
+            and not is_main_session(me) and not main_marked(me.get("sid")):
         return computer_listen(inp, project, me, printer)  # XLI-556: this folder's agent on the computer's sign-in
-    agent = forced if forced is not None else listen_target(project, me=me)
+    agent = forced if forced is not None else pinned or listen_target(project, me=me)
     if agent is None and forced is None and folder_agent_here(project, me) is not None:
         # XLI-556 6d: the computer sign-in finished after this listener's first look (the session that typed the code):
         # this folder is its folder agent, never "no agent here"
@@ -3402,7 +3534,8 @@ def _listen_start(inp, printer, forced):
                     printer(t)
             except Exception:  # noqa: BLE001
                 pass
-        mine = None if (forced is not None or is_person(agent)) else (lambda: _still_mine(s, project, me))
+        mine = None if (forced is not None or pinned is not None or is_person(agent)) \
+            else (lambda: _still_mine(s, project, me))  # a pinned session never moves
         return _listen_loop(agent, s, session_id, printer, me, mine=mine, project=project)
     finally:
         os.close(lock)
@@ -3475,6 +3608,7 @@ def _listen_loop(agent, s, session_id, printer, me=None, mine=None, project=None
     # XLI-307: the project map of each linked git folder, mapped again only when HEAD moves (never for the person).
     start_map_refresher(agent, live)
     start_outbox_sender(agent, live)  # XLI-408: the kept writes go out in the background once datastash answers
+    start_files_receiver(live)  # XLI-536: a file an agent sends to the person's own computer is saved on the Desktop
     if not is_person(agent):
         start_waits_sender(agent, live, hello_stop)  # XLI-501: the measured waits go to the agent's own tabs (hook or watch)
 
@@ -4849,6 +4983,9 @@ _part("comp_h_13")
 
 
 def cmd_api(args):
+    folder = None
+    if args[:1] == ["--folder"] and len(args) > 1:  # XLI-963: a detached call names its folder (ignored in a session)
+        folder, args = args[1], args[2:]
     if len(args) < 2:
         die(API_USAGE)
     method, path = args[0].upper(), args[1]
@@ -4860,30 +4997,27 @@ def cmd_api(args):
     if posixpath.normpath(urllib.parse.unquote(path.split("?", 1)[0])).rstrip("/").lower() in NEW_NAME_PATHS \
             and isinstance(body, dict) and new_name_refused(body.get("name")):
         die(new_name_refused(body["name"]))
-    here = session_here()
     me = this_session()
+    idn = identity(folder, me=me)  # XLI-963: who this call is (the session's pin; detached: --folder, env, a known cwd)
+    here = idn.folder if idn is not None else session_here()
     if main_root(here) is not None:
         die('this is the person\'s "datastash main" folder: it never acts as an agent and never uses an agent key '
             "(the person uses the datastash connector here)")
     _no_agent_in_main(me, "uses an agent key (the person uses the datastash connector here)")
-    if computer_cred():  # XLI-556: this folder's agent, worked out by datastash from the computer's sign-in and folder
-        mark_agent_use(me, "api")
-        call = ComputerCall(here, me["sid"])
-        folder = kept_folder(call)
-        if folder is not None and outbox_keeps(method, path, body):  # XLI-612: kept as this folder's agent, sent once later
-            return outbox_call(computer_agent(here)["slug"], call, method, path, body, folder=folder)
-        return plain_call(method, path, call, body)
-    agent = agent_for(here, me=me)
-    if agent is None:
+    if idn is None:
         die("no agent is linked to this folder (datastash link NAME --workbook ID, or set DATASTASH_AGENT)")
     mark_agent_use(me, "api")
+    if idn.mode == "folder":  # XLI-556: this folder's agent, worked out by datastash from the computer's sign-in and folder
+        folder = kept_folder(idn.call)
+        if folder is not None and outbox_keeps(method, path, body):  # XLI-612: kept as this folder's agent, sent once later
+            return outbox_call(idn.slug, idn.call, method, path, body, folder=folder)
+        return plain_call(method, path, idn.call, body)
     auto_setup_check(here, me=me, stream=sys.stderr, once=True)  # once per session, outside the data frame
-    key = read_key(agent["slug"])
-    if key is None:
-        die(f"no usable key file for \"{agent['name']}\" ({key_path(agent['slug'])})")
+    if idn.call is None:
+        die(f"no usable key file for \"{idn.agent['name']}\" ({key_path(idn.slug)})")
     if outbox_keeps(method, path, body):  # XLI-408: kept on this computer when datastash can't be reached, sent once later
-        return outbox_call(agent["slug"], key, method, path, body)
-    return plain_call(method, path, key, body)
+        return outbox_call(idn.slug, idn.call, method, path, body)
+    return plain_call(method, path, idn.call, body)
 
 
 _part("comp_h_14")
@@ -4959,8 +5093,9 @@ def cmd_watch_once(args):
     after = _once_after(args)
     if not computer_cred():
         die(ONCE_NO_SIGNIN)
-    here, me = session_here(), this_session()
-    agent = folder_agent_here(here, me)
+    me = this_session()
+    idn = identity(me=me)  # XLI-963: once, before the retry loop below (a refusal is never retried)
+    agent = folder_agent_here(idn.folder, me) if idn is not None and idn.mode == "folder" else None
     if agent is None:
         die(ONCE_NO_AGENT)
     sid, s = me["sid"], agent["slug"]
@@ -4973,14 +5108,14 @@ def cmd_watch_once(args):
             die(ONCE_NO_AGENT)
         try:
             if not looked:  # review H1: the startup workbook lookup backs off with the wait, as computer_listen does
-                agent["workbook_id"] = computer_workbook(ComputerCall(here, sid))
+                agent["workbook_id"] = computer_workbook(idn.call)
                 if agent["workbook_id"] is None:
                     die(ONCE_NO_WORKBOOK)
                 looked = True
                 mem = _once_memory(agent) if after is None else None
                 baseline = after if after is not None else (mem["last_id"] if mem else None)
                 cursor = mem["cursor"] if mem else None
-            items, cursor_next, more = fetch_page(agent, ComputerCall(here, sid), cursor, wait)
+            items, cursor_next, more = fetch_page(agent, idn.call, cursor, wait)
         except NoStartFolder:
             raise
         except (ApiError, ValueError, urllib.error.URLError, httpclient.HTTPException, OSError) as e:
@@ -5672,12 +5807,12 @@ def _own_proof(inp, name, args):
             and _proof_server(inp, name):
         # XLI-530 item 6: this agent's own session reading or marking an inbox with no agent_id: datastash answers this
         # agent's own inbox only, never every inbox through the person's connection (the person's main view has none)
-        agent = agent_for(project_of(inp), me=this_session(inp))
+        agent = identity_agent(inp)
         return read_proof(agent["slug"]) if agent is not None and isinstance(agent.get("agent_id"), str) else None
     aid = args.get("agent_id")
     if tool in NO_PROOF_TOOLS or not isinstance(aid, str) or not aid.strip() or not _proof_server(inp, name):
         return None
-    agent = agent_for(project_of(inp), me=this_session(inp))
+    agent = identity_agent(inp)
     own = agent.get("agent_id") if agent is not None else None
     if not isinstance(own, str) or own.strip().lower() != aid.strip().lower():
         return None
@@ -5691,7 +5826,7 @@ def _own_register_proof(inp, args):
     """XLI-472: this session's agent's proof for a register naming exactly that agent (its name, ignoring case and
     spaces), or None. Another name (a new agent, a helper, another folder's agent) goes out with no proof, as before."""
     want = args.get("name")
-    agent = agent_for(project_of(inp), me=this_session(inp))
+    agent = identity_agent(inp)
     own = agent.get("name") if agent is not None else None
     if not isinstance(want, str) or not isinstance(own, str) or not own.strip() or want.strip().lower() != own.strip().lower():
         return None
@@ -5807,12 +5942,37 @@ KEY_FUNC_DENY = ("datastash (key-reader check): this call names one of datastash
                  "tool call reads a datastash key that way: use the datastash command instead (`datastash status`); a "
                  "search or commit message can mention it if it is the only command in the call. This is not the "
                  "config-folder check: no protected path was named.")
+# XLI-991: the plugin-loader check: a loader word and a reference to the plugin script anywhere in one text (no parsing)
+KEY_LOADER_RE = re.compile(r"sourcefileloader|spec_from_file_location|spec_from_loader|load_source|exec_module|importlib"
+                           r"|runpy|py_compile|compileall|__loader__|\.get_(?:data|code)\b")  # in the squashed text
+KEY_LOADER_WORD_RE = re.compile(r"\b(?:run_path|run_module|load_module|imp\.\w+|pdb|pythoninspect)\b")
+KEY_LOADER_I_RE = re.compile(r"python[0-9.]*\s+(?:-\S+\s+)*-i\b")  # case kept: -I (isolated mode) is not -i
+KEY_EXEC_RE = re.compile(r"(?:(?<![\w.])|(?<=builtins\.))(?:exec|compile)\s*\(")
+KEY_READ_RE = re.compile(r"\bread\w*\s*\(")
+KEY_SCRIPT_RE = re.compile(r"stash|claude_plugin_root|\.claude/?plugins|scripts/?[*?\[{]")
+KEY_COMMIT_RUN_OPTS = ("--edit", "--gpg-sign", "--template", "--trailer", "--exec")
+KEY_LOADER_DENY = ("datastash (plugin-loader check): this call loads datastash's own plugin script as a module "
+                   "(SourceFileLoader, importlib, runpy, or exec or compile of its text), or writes a file that does, so "
+                   "it could read a key. No tool call loads the plugin: run the datastash command instead (`datastash "
+                   "status`), or run its tests. A search or commit message can mention it if it is the only command in "
+                   "the call; in a file, describe it in words. This is not the config-folder check: no protected path "
+                   "was named.")
+
+
+def _key_loader_hit(text):
+    """XLI-991: True when the text has a loader word (or exec/compile of a read) and names the plugin script."""
+    t = str(text)
+    s, low = re.sub(r"\s", "", _key_squash(t)), t.lower()
+    return bool(KEY_LOADER_RE.search(s) or KEY_LOADER_WORD_RE.search(low) or KEY_LOADER_I_RE.search(t)
+                or (KEY_EXEC_RE.search(low) and KEY_READ_RE.search(low))) and KEY_SCRIPT_RE.search(s) is not None
 
 
 def _key_lone_mention(cmd):
-    """XLI-992: True only when the whole command is one simple command (no ; & | newline, $ or backtick, ( ), redirect
-    or wildcard outside quotes) that is grep or rg (no --pre, --pre-glob) or git commit -m/-F (no -c, --exec,
-    --template). Anything else, or anything not split cleanly, keeps the key-reader check."""
+    """XLI-992: True only when the whole command is one simple command (no ; & | newline, backtick, $ outside single
+    quotes, ( ), redirect, { or wildcard outside quotes) that is grep or rg (no --pre, --pre-glob, --hostname-bin) or git
+    commit -m/-F (no -c, -e, -S, --exec, --template, --edit, --gpg-sign, --trailer or an abbreviation of them). Anything
+    else, or anything not split cleanly, keeps the key-reader check. XLI-991: commit.gpgSign or a hook in the repo's
+    config can still run a program; that program's own writing is what gets judged."""
     q, esc = "", False
     for c in cmd:
         if esc:
@@ -5825,16 +5985,17 @@ def _key_lone_mention(cmd):
             q = "" if c == q else q
         elif c in "'\"":
             q = c
-        elif c in ";&|<>()*?[":
+        elif c in ";&|<>()*?[{":
             return False
     try:
         w = shlex.split(cmd) if not (q or esc) else []
     except ValueError:
         return False
     if w[:1] in (["grep"], ["rg"]):
-        return not any(x.startswith("--pre") for x in w)
+        return not any(x.startswith(("--pre", "--hostname-bin")) for x in w)
     return tuple(w[:2]) == ("git", "commit") and any(re.match(r"-[a-zA-Z]*[mF]|--(?:message|file)\b", x) for x in w) \
-        and not any(re.match(r"-[^-]*c|--(?:exec|template)", x) for x in w)
+        and not any(re.match(r"-[^-]*[ceS]|--(?:exec|template)", x) or (x.startswith("--") and len(x.split("=")[0]) > 2
+                    and any(o.startswith(x.split("=")[0]) for o in KEY_COMMIT_RUN_OPTS)) for x in w)
 # Text written into a file (a script run later) that names the folder, other than a listener log
 KEY_FOLDER_TEXT_RE = re.compile(r"/\.config/datastash(?!/state/agent-[a-z0-9@][a-z0-9@\-]{0,99}\.log(?:\.1)?(?![\w./-]))"
                                 r"|/\.xlsx-for-ai(?![\w-])", re.I)
@@ -6097,8 +6258,10 @@ def _key_text_deny(text, cwd, roots, recurse_tool=False, ancestors=True, why=Non
             if k == "holds" and recursive:
                 return deny("holds")
             named = named or (os.path.lexists(f) and f not in bases)
-    if recursive and not named:  # a search with no folder named searches where it runs
-        return any(_key_class(b, roots) is not None for b in bases) and deny("here")
+    if recursive and not named and any(_key_class(b, roots) is not None for b in bases):
+        return deny("here")  # a search with no folder named searches where it runs
+    if keyfunc and _key_loader_hit(text):  # XLI-991: last, so every reason refused before keeps its reason
+        return deny("loader")
     return False
 
 
@@ -6278,13 +6441,22 @@ def key_path_deny(inp):
         if hit and name in KEY_TEXT_ADVICE_TOOLS and not path_hit \
                 and KEY_NAME_RE.search(json.dumps(_key_text_free(args))) is None:
             advice = KEY_ADVICE_TEXT  # XLI-524: after the decision; only the file's text named the path
+        # XLI-991: after the advice (none added): a written field that is not a string (null is absent), then the loader
+        fields = [args.get(k) for k in ("content", "new_string", "new_source")]
+        fields += [e.get("new_string") for e in args["edits"] if isinstance(e, dict)] \
+            if isinstance(args.get("edits"), list) else []
+        hit = hit or any(v is not None and not isinstance(v, str) for v in fields)
+        if not hit and any(_key_loader_hit(w) for w in written):
+            hit = True
+            why.append("loader")
     else:
         ancestors = name not in ("Bash", "Monitor")  # those two: a literal name only (see _key_text_deny)
         cmd = args.get("command")  # XLI-730: only the Bash command's file-name test skips its mention text
         masked = _mention_mask(cmd) if name == "Bash" and isinstance(cmd, str) else None
         # XLI-992: Bash and Monitor: the key-reader check reads only the command, unless it is a lone search or commit
         lone = not ancestors and isinstance(cmd, str) and _key_lone_mention(cmd)
-        hit = any(_key_text_deny(x, cwd, roots, ancestors=ancestors, why=why,
+        bad = not ancestors and "command" in args and not isinstance(cmd, str)  # XLI-991: refused (KEY_DENY)
+        hit = bad or any(_key_text_deny(x, cwd, roots, ancestors=ancestors, why=why,
                                  name_text=masked if masked is not None and x is cmd else None,
                                  keyfunc=ancestors or (x is cmd and not lone))
                   for x in _strings(args, []))
@@ -6297,7 +6469,8 @@ def key_path_deny(inp):
     if not hit:
         return None
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                   "permissionDecisionReason": (KEY_FUNC_DENY if why[-1:] == ["keyfunc"] else KEY_DENY)
+                                   "permissionDecisionReason": {"keyfunc": KEY_FUNC_DENY, "loader": KEY_LOADER_DENY}.get(
+                                       why[-1] if why else "", KEY_DENY)
                                    + (" " + advice if advice else "")}}
 
 
@@ -6688,6 +6861,7 @@ def _prompt_hook(_args):
             ctx = (who_prompt_context(inp)  # 1.0.21 (card 8e): "who are you", from the Setup tab, shown by the plugin
                    or standing_prompt_context(inp)
                    or timers_prompt_context(inp)  # 1.0.18: "turn off timers" / "turn on timers"
+                   or files_prompt_context(inp)  # XLI-536: "files yes here", "files no", "dds files off here"
                    or ab_prompt_context(inp)  # XLI-501: "datastash dds off for a day" / "datastash dds on"
                    or self_update_prompt_context(inp) or onboard_prompt_context(inp)
                    or cli_step_prompt_context(inp)  # XLI-489: datastash off NAME, time-per-card off, logout
@@ -6755,6 +6929,10 @@ def _prompt_hook(_args):
             left = take_step_outcomes(sid) if sid else []
         except Exception:  # noqa: BLE001  the next Stop hook still shows it
             left = []
+        try:  # XLI-536: the files ask and saved-file lines (only while the server serves files), shown once
+            left = left + files_show_pending()
+        except Exception:  # noqa: BLE001  never in the person's way
+            pass
         if left:
             shown = _plain_typed("\n".join(left)) if any("\n" in x for x in left) else " ".join(left)
             person = "datastash: " + shown + (f"\n\n{person}" if person else "")
@@ -7583,33 +7761,32 @@ def cmd_status_set(args):
     if fcntl is None:  # Windows (no file locking): no agent status there yet, as before 0.3.0; no local copy
         print("agent status isn't kept on this computer yet (Windows); nothing was saved.")
         return 0
-    cur = os.path.realpath(session_here())
-    here = os.path.realpath(opts["--project"]) if opts.get("--project") else cur
     me = this_session()
+    idn = identity(me=me)  # XLI-963: once, outside the lookup's try below (a refusal is never swallowed)
+    cur = os.path.realpath(idn.folder if idn is not None else session_here())
+    here = os.path.realpath(opts["--project"]) if opts.get("--project") else cur
     _no_agent_in_main(me, "writes an agent status")
     if main_root(here) is not None:
         die('this is the person\'s "datastash main" folder: it has no agent status')
-    if computer_cred():  # XLI-556: the status of this folder's agent, worked out by datastash from the computer's sign-in
+    if idn is not None and idn.mode == "folder":  # XLI-556: this folder's agent, worked out by datastash from the sign-in
         if opts.get("--project") and folder_key(here) != folder_key(cur):
             die("--project works only for this folder's own agent; that folder is another agent")
         agent = dict(computer_agent(cur), sid=me["sid"])
         try:
-            agent["workbook_id"] = computer_workbook(ComputerCall(cur, me["sid"]))
+            agent["workbook_id"] = computer_workbook(idn.call)
         except (ApiError, urllib.error.URLError, httpclient.HTTPException, OSError):
             agent["workbook_id"] = None
         if not agent["workbook_id"]:
             die("datastash can't tell this folder's agent workbook right now; nothing was saved. Try again shortly.")
         return _status_set_as(agent, here, me, opts)
-    agent = agent_for(cur, me=me)
-    if agent is None and not opts.get("--project"):  # 1.0.18 real e2e: the home folder's agent (it has no link) or
-        agent = session_agent({"session_id": me["sid"], "cwd": cur})  # this session's own install's, so no link is made
+    agent = idn.agent if idn is not None else None  # the folder's keyed agent, else this session's own install's
     if agent is None or is_person(agent):
         die("no agent is linked to this folder")
     if opts.get("--project"):
         other = resolve(here)[0]
         if other is None or is_person(other) or other["slug"] != agent["slug"]:
             die(f'--project works only for this folder\'s own agent ("{disp(agent["name"])}"); {here} is not one of its folders')
-    if read_key(agent["slug"]) is None:
+    if idn.call is None:
         die(f"no usable key file for \"{agent['name']}\" ({key_path(agent['slug'])})")
     return _status_set_as(agent, here, me, opts)
 
@@ -7710,8 +7887,9 @@ def _status_remind(inp, sid):
     if is_main_session(me):
         return None
     here = project_of(inp)
-    agent = agent_for(here, me=me)
-    if agent is None or read_key(agent["slug"]) is None:
+    idn = identity(me=me, inp=inp, lookup=True)  # XLI-963: a keyed agent with its key (folder mode has none here)
+    agent = idn.agent if idn is not None and idn.call else None
+    if agent is None:
         return None
     if not consent_for(linked_folder(agent, here)):
         return None
@@ -10688,6 +10866,39 @@ def _install_agents_line(key):
 _part("comp_u_2")
 
 
+def _account_delete_count(email):
+    """XLI-987: the count_only call of the typed account delete (a short timeout): datastash's answer, or None when this
+    computer has no live login. Raises what api_json raises."""
+    tok = login_token()
+    if not tok:
+        return None
+    try:
+        return api_json("POST", ACCOUNT_DELETE_PATH, tok, body={"email": email, "count_only": True}, timeout=8)
+    finally:
+        tok = None
+
+
+def _account_delete_post(email, account_id, clean_line, prompt_id, typed_ms, run_id, secret):
+    """XLI-987: the typed account delete, signed by this computer's login itself (door grant:G, agent id G, action
+    account_delete:<account id>) over the sha256 of the CLEANED line. datastash's answer, or "not_signed_in". The key and
+    the token are dropped right after use."""
+    tok, login = login_token(), read_answer_key()
+    if not tok or login is None or not re.fullmatch(GRANT_ID_RE, str(login[1]).lower()):
+        return "not_signed_in"
+    grant = str(login[1]).lower()
+    iat = int(time.time() * 1000)
+    proof = typed_sync_proof(login[0], f"grant:{grant}", grant, f"{ACCOUNT_DELETE_ACTION}:{account_id}", prompt_id,
+                             clean_line, min(typed_ms, iat), iat)
+    login = None
+    log("uninstall", "account delete: sent")
+    try:
+        return api_json("POST", ACCOUNT_DELETE_PATH, tok, timeout=120,
+                        body={"email": email, "run_id": run_id,
+                              "secret_sha256": hashlib.sha256(secret.encode()).hexdigest(), "typed_proof": proof})
+    finally:
+        tok = None
+
+
 def _agent_remove(rec, typed_ms):
     name = (rec.get("data") or {}).get("name")
     if not isinstance(name, str) or not name:
@@ -11204,10 +11415,10 @@ _part("comp_i_9")
 
 
 def _own(inp):
-    """This session's agent with its key: the folder's, else the session's own (session_agent)."""
-    a = agent_for(project_of(inp), me=this_session(inp))
-    a = a if a is not None and isinstance(a.get("agent_id"), str) and read_key(a["slug"]) else None
-    return a if a is not None else session_agent(inp)
+    """This session's agent with its key: the folder's, else the session's own (identity(), key mode)."""
+    idn = identity(inp=inp, lookup=True)
+    a = idn.agent if idn is not None and idn.call else None
+    return a if a is not None and isinstance(a.get("agent_id"), str) else None
 
 
 _part("comp_i_10")
@@ -11221,7 +11432,12 @@ def _install_prompt(inp, shape, base):
         if computer_login_live():
             if mausbot_bots():  # XLI-660: bots.json read only here; the checker sets them up once it finds this typed
                 start_check(shape, "mausbot_setup", prompt, {})
-            line = " ".join(x for x in (ALREADY_SET_UP_LINE, _install_agents_line(ComputerCall(project_of(inp), _sid(inp)))) if x)
+            try:  # XLI-1025 (963 6a): who this session is through identity(); a failed lookup adds nothing
+                idn = identity(inp=inp, lookup=True)
+                agents = _install_agents_line(idn.call) if idn is not None and idn.call else ""
+            except Exception:  # noqa: BLE001  never changes the install's answer
+                agents = ""
+            line = " ".join(x for x in (ALREADY_SET_UP_LINE, agents) if x)
             return line, LOGIN_SHOWN_AI.format(line=_plain_typed(line)), False
         open_signin_ask(sid)  # XLI-579 fix 2: re-locked or revoked: the not-signed-in line; still nothing registered
         return with_mcp_note(SIGN_IN_FIRST_LINE), None, True
@@ -13256,7 +13472,7 @@ def who_prompt_context(inp):
     if got is None:
         return None
     here = project_of(inp)
-    agent = agent_for(here, me=this_session(inp)) if here else None
+    agent = identity_agent(inp) if here else None
     if agent is None:
         agent = next((a for a in all_agents() if not is_person(a) and read_key(a["slug"])), None)
         if agent is None:
@@ -13439,6 +13655,11 @@ def command_table():
 
 # --- XLI-545 (owner: "dds and datastash are interchangeable"): ONE table of every line a person types, in both forms.
 _part("comp_h_25")
+_part("comp_id_1")
+# XLI-536 P1: the receiver and safe save of a file an agent sends to this computer
+_part("comp_g_5")
+# XLI-536 P2: the ask, the typed files answers, dds files off here
+_part("comp_g_6")
 
 
 if __name__ == "__main__":
