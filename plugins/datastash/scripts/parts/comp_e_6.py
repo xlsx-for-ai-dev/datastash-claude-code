@@ -42,7 +42,7 @@ def _jobs_who(inp):
     if not isinstance(inp, dict) or off_here(inp):
         return None
     agent = _own_agent(inp)
-    if agent is None:
+    if agent is None and identity(inp=inp, lookup=True) is not None:  # XLI-963: no folder agent where C2 would refuse
         agent = folder_agent_here(project_of(inp), this_session(inp))
     if agent is None or not JOBS_SLUG_RE.fullmatch(str(agent.get("slug") or "")):
         return None

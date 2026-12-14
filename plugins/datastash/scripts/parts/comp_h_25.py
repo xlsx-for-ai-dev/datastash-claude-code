@@ -102,8 +102,8 @@ def run_refusing(fn, args):
     """XLI-668: a command whose call would leave its session's start folder unknown is refused with the fixed line."""
     try:
         return fn(args)
-    except NoStartFolder:
-        print(NO_START_FOLDER_LINE, file=sys.stderr)
+    except NoStartFolder as e:  # XLI-963: NoFolder (a subclass) prints its own line
+        print(e.body.get("message") or NO_START_FOLDER_LINE, file=sys.stderr)
         return 1
 
 
