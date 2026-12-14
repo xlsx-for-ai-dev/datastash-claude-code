@@ -3,8 +3,8 @@
 one helper in the main script, dogfood_on(name), asks datastash which dogfood features are on for the caller's own
 account (GET /api/v1/features: 200 {"features": [names]}, 401 {"error": "unauthorized"}) through the existing request
 helper, api_json("GET", "/api/v1/features", key):
-- the credential is the one the plugin already sends: the agent's own key in an agent run, else the computer's sign-in
-  (ComputerCall(here, sid)); no new key reading;
+- the credential is the computer's sign-in only (ComputerCall(here, sid)); an agent's own key is never sent or read
+  (XPM ruling: the old-key ratchet is frozen), so a run with no computer sign-in is "no features on" (False);
 - one network call per process: the first answer (or failure) is kept for the life of the process;
 - True only when name is in a well-formed features list (a list of strings under "features");
 - False on [], a missing name, 401, 500, a timeout or URLError, GoneError (uninstalled or gated), ApiError, bad JSON,
@@ -13,6 +13,7 @@ helper, api_json("GET", "/api/v1/features", key):
 Each test loads its own fresh copy of the plugin (a fresh process, as far as the cache goes). http() is stubbed: no
 network, no real key (test/harness.py's throwaway HOME and folders). Protected names are joined at run time.
 Run: python3 -I test/test_xli995.py"""
+import ast
 import importlib.machinery
 import importlib.util
 import io
@@ -26,6 +27,7 @@ from contextlib import redirect_stderr, redirect_stdout
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import plugin_source  # noqa: E402  (the one way a test reads the script's text or AST)
 import harness  # noqa: E402  (a throwaway HOME, datastash folder and Claude Code folder; no network; enforced)
 
 BIN = os.path.join(HERE, "..", "plugins", "datastash", "scripts", "datastash")
@@ -271,13 +273,42 @@ class TheCredential(Base):
         self.assertEqual(len(calls), 1)
         self.assertIsInstance(calls[0][2], self.ds.ComputerCall, "on the computer's sign-in the key is a ComputerCall")
 
-    def test_agent_run_sends_the_agents_own_key(self):
-        self.agent_run()
-        self.answer = ok({"features": ["x"]})
-        self.assertIs(self.ask("x"), True)
-        calls = self.feature_calls()
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][2], AGENT_KEY, "an agent run sends the agent's own key")
+    def test_agent_key_run_never_sends_the_agents_key(self):
+        """XPM ruling (the old-key ratchet is frozen): dogfood_on asks on the computer's sign-in only. A run that has an
+        agent's own key never sends it and never reads it: with no computer sign-in it is "no features on" (False,
+        failing closed); with one it may ask on that sign-in (a ComputerCall) and nothing else."""
+        self.helper()  # red by assertion as a whole test, not only in its subtests
+        for signed_in in (False, True):
+            with self.subTest(computer_sign_in=signed_in):
+                self.setUp()
+                self.agent_run()
+                if signed_in:
+                    self.ds.computer_cred = lambda: True
+                    self.ds.signed_in = lambda: True
+                    setattr(self.ds, LT, lambda force=False: PERSON_TOKEN)
+                    self.ds.computer_headers = lambda project, sid: {}
+                key_reads = []
+
+                def counted_read_key(s, _reads=key_reads):
+                    _reads.append(s)
+                    return AGENT_KEY if s == "web-app" else None
+                setattr(self.ds, RK, counted_read_key)
+                self.answer = ok({"features": ["x"]})
+                got = self.ask("x")
+                self.assertIn(got, (True, False))
+                for _m, _p, key in self.calls:
+                    self.assertNotEqual(key, AGENT_KEY, "no request carries the agent's own key")
+                    self.assertNotIn(AGENT_KEY, repr(key), "no request carries the agent's own key")
+                    headers = getattr(key, "headers", None) or {}
+                    self.assertNotIn(AGENT_KEY, json.dumps(headers, default=str), "no header carries the agent's key")
+                for _m, _p, key in self.feature_calls():
+                    self.assertIsInstance(key, self.ds.ComputerCall, "the features route is asked on the sign-in only")
+                self.assertEqual(key_reads, [], "dogfood_on reads no agent key (no new key-reading call)")
+                if not signed_in:
+                    self.assertIs(got, False, "an agent run with no computer sign-in fails closed: no features on")
+                    self.assertEqual(self.feature_calls(), [], "with no computer sign-in nothing is asked")
+                elif got:
+                    self.assertEqual(len(self.feature_calls()), 1, "True only from a ComputerCall answer")
 
     def test_never_an_empty_credential(self):
         self.answer = ok({"features": ["x"]})
@@ -288,10 +319,10 @@ class TheCredential(Base):
 
 class InTheMainFile(unittest.TestCase):
     def test_defined_in_the_main_script(self):
-        with open(BIN, encoding="utf-8") as f:
-            text = f.read()
-        self.assertIn("def dogfood_on(", text, "dogfood_on is defined in the main script (key code stays in main)")
-        self.assertIn(FEATURES_PATH, text)
+        _main, main_tree = plugin_source.plugin_trees()[0]  # the main script, never a part file
+        top = [n.name for n in main_tree.body if isinstance(n, ast.FunctionDef)]
+        self.assertTrue("dogfood_on" in top, "dogfood_on is defined in the main script (key code stays in main)")
+        self.assertIn(FEATURES_PATH, plugin_source.plugin_source())
 
 
 if __name__ == "__main__":
