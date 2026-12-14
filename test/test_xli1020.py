@@ -16,7 +16,6 @@ key-reader names are written literally here, on purpose (XLI-991 plan section 14
 under test. Each input is test data, never run. On base (a166392) every DENY case fails by assertion; the PASS and
 KeepTheirReason cases pass on base and after.
 Run: python3 -m pytest -q test/test_xli1020.py"""
-import multiprocessing
 import os
 import sys
 import time
@@ -84,10 +83,9 @@ PASS_WRITES = (
     "m = regex.exec(stash)\n",
 )
 # Review 2 (security-review-2.md). B1: option-word padding after python3 must be judged fast (a hook that times out lets
-# the call go ahead, so this timing class stays for good). Each call runs in a forked child that the test waits on for
-# WAIT seconds at most, so a slow regex fails the test by assertion and never hangs the suite.
+# the call go ahead, so this timing class stays for good). Each call is timed in-process with time.monotonic(); a call
+# slower than BOUND (well under the hook's timeout) fails the test by assertion.
 BOUND = 1.0  # seconds the hook entry may take for one padded call
-WAIT = 3.0   # seconds the test waits on the child before it fails the case
 PAD_X, PAD_W, PAD_MIX = "-X " * 40, "-W " * 40, "-X -W " * 20
 TIMING_BASH = (
     "python3 " + PAD_X + SCRIPT, "python3 " + PAD_W + SCRIPT, "python3 " + PAD_MIX + SCRIPT,
@@ -137,30 +135,10 @@ class Base(kg.GuardBase):
                 ("Edit", {"file_path": f, "old_string": "a", "new_string": text}))
 
     def bounded(self, name, ti):
-        """(reason, seconds) of one call through the real hook entry, run in a forked child; fails (by assertion) when
-        the child has not answered within WAIT seconds."""
-        ctx = multiprocessing.get_context("fork")
-        rx, tx = ctx.Pipe(duplex=False)
-
-        def child():
-            t0 = time.monotonic()
-            try:
-                r = ("ok", self.why(name, ti))
-            except BaseException as e:  # noqa: BLE001 - sent back, the parent fails on it
-                r = ("error", repr(e))
-            tx.send((r, time.monotonic() - t0))
-
-        p = ctx.Process(target=child, daemon=True)
-        p.start()
-        got = rx.poll(WAIT)
-        res = rx.recv() if got else None
-        if p.is_alive():
-            p.terminate()
-        p.join(WAIT)
-        self.assertTrue(got, f"the hook entry gave no decision within {WAIT}s (a hook timeout lets the call go ahead)")
-        (kind, reason), secs = res
-        self.assertEqual(kind, "ok", reason)
-        return reason, secs
+        """(reason, seconds) of one call through the real hook entry, timed in-process with time.monotonic()."""
+        t0 = time.monotonic()
+        reason = self.why(name, ti)
+        return reason, time.monotonic() - t0
 
     def everywhere(self, form, ref):
         """Bash python3 -c, a Write and an Edit of the text, and an MCP code tool."""
