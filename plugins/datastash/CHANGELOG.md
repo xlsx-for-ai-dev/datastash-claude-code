@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.1.4**: In MausBot, your bot chats now save just what you typed, without MausBot's own notes, and a bot no longer shows a startup message when it starts.
 - **1.1.3**: Fewer false stops: datastash no longer blocks ordinary commands and files that only mention it; it still guards your sign-in key.
 - **1.1.2**: In MausBot, each bot's agent now updates its status at every turn, so your agents' status stays current.
 - **1.1.1**: In MausBot, each bot now has its own agent. A bot's new agent is named after the bot; an agent a bot already has keeps its name.
