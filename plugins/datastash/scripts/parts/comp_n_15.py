@@ -54,7 +54,7 @@ def chat_auto_save(s, sid, tp, wait=CHAT_AUTO_WAIT, folder=None):
             return "busy"  # another hook's job is saving this session now
         if wait:
             time.sleep(wait)
-        ex = last_exchange(tp)
+        ex = last_exchange(tp, bot=folder is not None and bot_here(folder) is not None)
         if ex is None:
             return "nothing new"
         pid, user, reply = ex
