@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.1.3**: Fewer false stops: datastash no longer blocks ordinary commands and files that only mention it; it still guards your sign-in key.
 - **1.1.2**: In MausBot, each bot's agent now updates its status at every turn, so your agents' status stays current.
 - **1.1.1**: In MausBot, each bot now has its own agent. A bot's new agent is named after the bot; an agent a bot already has keeps its name.
 - **1.1.0**: New: type `dds delete my account` followed by the email you sign in with to permanently delete your datastash account and its workbooks; only a line you type yourself does this. A resumed session's agent wakes up for new mail again; each session stays one agent, so a folder no longer gets extra agents; cards with similar names (08-AR-9, AR-9) are no longer mixed up.
