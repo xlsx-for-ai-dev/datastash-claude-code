@@ -1904,6 +1904,39 @@ def http(method, path, key=None, body=None, form=None, timeout=40, accept="appli
         raise err
 
 
+def files_api(method, path, obj=None, timeout=70):
+    """XLI-536 P1: one call of the files routes of the device API (/api/v1/device + path) on this computer's login. Answers
+    (status, parsed json | bytes): json for the poll and every POST, the raw bytes of a file otherwise. No login is (401, {}),
+    no answer or no network is (0, {}). The token is never returned or logged."""
+    if os.environ.get("DATASTASH_NO_NETWORK") == "1" or gated():
+        return 0, {}
+    tok = login_token()
+    if tok is None:
+        return 401, {}
+    as_json = path.startswith("/files?") or method == "POST"
+    headers = {"Accept": "application/json" if as_json else "*/*", "User-Agent": USER_AGENT, "Authorization": "Bearer " + tok}
+    if PLUGIN_VERSION:
+        headers[VERSION_HEADER] = PLUGIN_VERSION
+    data = None
+    if obj is not None:
+        data = json.dumps(obj).encode()
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(ORIGIN + "/api/v1/device" + path, data=data, method=method, headers=headers)
+    try:
+        with _opener.open(req, timeout=timeout) as r:
+            raw, status = r.read(), r.status
+    except urllib.error.HTTPError as e:
+        return e.code, {}
+    except (urllib.error.URLError, OSError, ValueError):
+        return 0, {}
+    if not as_json:
+        return status, raw
+    try:
+        return status, json.loads(raw.decode("utf-8", "replace") or "{}")
+    except ValueError:
+        return status, {}
+
+
 def api_json(method, path, key, body=None, timeout=40):
     status, _ctype, text = http(method, path, key=key, body=body, timeout=timeout)
     try:
@@ -3506,6 +3539,7 @@ def _listen_loop(agent, s, session_id, printer, me=None, mine=None, project=None
     # XLI-307: the project map of each linked git folder, mapped again only when HEAD moves (never for the person).
     start_map_refresher(agent, live)
     start_outbox_sender(agent, live)  # XLI-408: the kept writes go out in the background once datastash answers
+    start_files_receiver(live)  # XLI-536: a file an agent sends to the person's own computer is saved on the Desktop
     if not is_person(agent):
         start_waits_sender(agent, live, hello_stop)  # XLI-501: the measured waits go to the agent's own tabs (hook or watch)
 
@@ -13505,6 +13539,8 @@ def command_table():
 # --- XLI-545 (owner: "dds and datastash are interchangeable"): ONE table of every line a person types, in both forms.
 _part("comp_h_25")
 _part("comp_id_1")
+# XLI-536 P1: the receiver and safe save of a file an agent sends to this computer
+_part("comp_g_5")
 
 
 if __name__ == "__main__":
