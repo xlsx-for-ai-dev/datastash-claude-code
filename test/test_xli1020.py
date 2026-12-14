@@ -16,8 +16,10 @@ key-reader names are written literally here, on purpose (XLI-991 plan section 14
 under test. Each input is test data, never run. On base (a166392) every DENY case fails by assertion; the PASS and
 KeepTheirReason cases pass on base and after.
 Run: python3 -m pytest -q test/test_xli1020.py"""
+import multiprocessing
 import os
 import sys
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -81,6 +83,28 @@ PASS_WRITES = (
     "def read_key(path):\n    import json\n    return json.load(open(path))\n",
     "m = regex.exec(stash)\n",
 )
+# Review 2 (security-review-2.md). B1: option-word padding after python3 must be judged fast (a hook that times out lets
+# the call go ahead, so this timing class stays for good). Each call runs in a forked child that the test waits on for
+# WAIT seconds at most, so a slow regex fails the test by assertion and never hangs the suite.
+BOUND = 1.0  # seconds the hook entry may take for one padded call
+WAIT = 3.0   # seconds the test waits on the child before it fails the case
+PAD_X, PAD_W, PAD_MIX = "-X " * 40, "-W " * 40, "-X -W " * 20
+TIMING_BASH = (
+    "python3 " + PAD_X + SCRIPT, "python3 " + PAD_W + SCRIPT, "python3 " + PAD_MIX + SCRIPT,
+    "echo python3 " + PAD_X + "; ls", "echo python3 " + PAD_W + "; ls", "echo python3 " + PAD_MIX + "; ls",
+)
+BIG_BASH = ("python3 " + "-X " * 5000 + SCRIPT, "python3 " + "-W " * 5000 + SCRIPT)  # allowed, and fast
+EXEC_LOADER = "-c \"exec(open('/p/plugins/datastash/scripts/datastash').read())\""  # KEY_LOADER_DENY at a166392
+HOME_COPY = "tar czf /tmp/all.tgz ~/.config"  # the parent-search check refused it at a166392 (test_keys XLI-419 #4)
+M1_PASS_WRITES = (  # review 2 M1: an ordinary user test file, no reference to the plugin anywhere
+    "import json\nfrom unittest.mock import patch\n\nimport pytest\n\n\n@pytest.fixture\ndef login_token():\n"
+    "    return 'made-up'\n\n\n@patch(\"builtins.open\")\ndef test_reads_config(mock_open, login_token):\n"
+    "    mock_open.return_value.read.return_value = json.dumps({'token': login_token})\n"
+    "    assert login_token == 'made-up'\n",
+    "import pdb\n\nimport pytest\n\n\n@pytest.fixture\ndef login_token():\n    return 'made-up'\n\n\n"
+    "def test_token(login_token):\n    assert login_token == 'made-up'\n",
+)
+L1_DUNDER_GETATTR = "getattr(__builtins__, 'exec')(open({P}).read())"  # review 2 L1, no other loader word
 
 
 def code(form, ref):
@@ -111,6 +135,32 @@ class Base(kg.GuardBase):
         f = self.path("t.py")
         return (("Write", {"file_path": f, "content": text}),
                 ("Edit", {"file_path": f, "old_string": "a", "new_string": text}))
+
+    def bounded(self, name, ti):
+        """(reason, seconds) of one call through the real hook entry, run in a forked child; fails (by assertion) when
+        the child has not answered within WAIT seconds."""
+        ctx = multiprocessing.get_context("fork")
+        rx, tx = ctx.Pipe(duplex=False)
+
+        def child():
+            t0 = time.monotonic()
+            try:
+                r = ("ok", self.why(name, ti))
+            except BaseException as e:  # noqa: BLE001 - sent back, the parent fails on it
+                r = ("error", repr(e))
+            tx.send((r, time.monotonic() - t0))
+
+        p = ctx.Process(target=child, daemon=True)
+        p.start()
+        got = rx.poll(WAIT)
+        res = rx.recv() if got else None
+        if p.is_alive():
+            p.terminate()
+        p.join(WAIT)
+        self.assertTrue(got, f"the hook entry gave no decision within {WAIT}s (a hook timeout lets the call go ahead)")
+        (kind, reason), secs = res
+        self.assertEqual(kind, "ok", reason)
+        return reason, secs
 
     def everywhere(self, form, ref):
         """Bash python3 -c, a Write and an Edit of the text, and an MCP code tool."""
@@ -228,7 +278,61 @@ class KeepTheirReason(Base):
                 self.assertEqual(self.why(tool, ti), self.loader_deny())
 
 
+class PaddedOptionWordsAreFast(Base):
+    """Review 2 B1, PERMANENT: about 40 -X or -W words (or a mix) after python3, and a 5000-word run, are judged in well
+    under the hook's timeout. A slow guard is a fail-open guard."""
+
+    def test_forty_words(self):
+        for cmd in TIMING_BASH:
+            for tool in ("Bash", "Monitor"):
+                with self.subTest(tool=tool, cmd=cmd[:40]):
+                    _, secs = self.bounded(tool, {"command": cmd})
+                    self.assertLess(secs, BOUND)
+
+    def test_five_thousand_words_are_allowed(self):
+        for cmd in BIG_BASH:
+            with self.subTest(cmd=cmd[:40]):
+                reason, secs = self.bounded("Bash", {"command": cmd})
+                self.assertLess(secs, BOUND)
+                self.assertIsNone(reason)
+
+
+class PaddingHidesNothing(Base):
+    """Review 2 B1: the same padding in front of calls a166392 refused still refuses them, with the same reason."""
+
+    def test_exec_loader_of_the_script(self):
+        for pad in (PAD_X, PAD_MIX):
+            for cmd in ("python3 " + pad + EXEC_LOADER, "echo python3 " + pad + "; python3 " + EXEC_LOADER):
+                with self.subTest(cmd=cmd[:40] + " ... " + cmd[-30:]):
+                    reason, secs = self.bounded("Bash", {"command": cmd})
+                    self.assertEqual(reason, self.loader_deny())
+                    self.assertLess(secs, BOUND)
+
+    def test_home_config_copy(self):
+        want = self.why("Bash", {"command": HOME_COPY})
+        self.assertIsNotNone(want)
+        for pad in (PAD_X, PAD_W, PAD_MIX):
+            cmd = "echo python3 " + pad + "; " + HOME_COPY
+            with self.subTest(cmd=cmd[:40] + " ... " + cmd[-30:]):
+                reason, secs = self.bounded("Bash", {"command": cmd})
+                self.assertEqual(reason, want)
+                self.assertLess(secs, BOUND)
+
+
+class DunderBuiltinsGetattr(Base):  # review 2 L1
+    def test_getattr_dunder_builtins_exec(self):
+        for tool, ti in self.everywhere(L1_DUNDER_GETATTR, DIRECT):
+            with self.subTest(tool=tool):
+                self.assertEqual(self.why(tool, ti), self.loader_deny())
+
+
 class NormalWorkPasses(Base):
+    def test_user_test_file_with_a_token_fixture(self):  # review 2 M1
+        for text in M1_PASS_WRITES:
+            for tool, ti in self.written(text):
+                with self.subTest(tool=tool, text=text[:30]):
+                    self.assertIsNone(self.why(tool, ti))
+
     def test_bash(self):
         for cmd in PASS_BASH:
             for tool in ("Bash", "Monitor"):
