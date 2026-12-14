@@ -6,3 +6,6 @@ C	sign
 C	login_store
 C	logout
 G	start_files_receiver
+G	files_prompt_context
+G	files_show_pending
+G	files_kind

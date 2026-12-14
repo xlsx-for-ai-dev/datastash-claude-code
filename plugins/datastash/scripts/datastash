@@ -1878,6 +1878,16 @@ def files_api(method, path, obj=None, timeout=70):
         return status, {}
 
 
+def files_login():
+    """XLI-536 P2: (answer key, grant id) of this computer's login for the typed files answer, or None. Never printed."""
+    return read_answer_key()
+
+
+def files_answer_body(answer, ask_id, proof):
+    """XLI-536 P2: the body of the files answer POST (the typed proof beside the answer and the ask id)."""
+    return {"answer": answer, "ask_id": ask_id, "typed_proof": proof}
+
+
 def api_json(method, path, key, body=None, timeout=40):
     status, _ctype, text = http(method, path, key=key, body=body, timeout=timeout)
     try:
@@ -6690,6 +6700,7 @@ def _prompt_hook(_args):
             ctx = (who_prompt_context(inp)  # 1.0.21 (card 8e): "who are you", from the Setup tab, shown by the plugin
                    or standing_prompt_context(inp)
                    or timers_prompt_context(inp)  # 1.0.18: "turn off timers" / "turn on timers"
+                   or files_prompt_context(inp)  # XLI-536: "files yes here", "files no", "dds files off here"
                    or ab_prompt_context(inp)  # XLI-501: "datastash dds off for a day" / "datastash dds on"
                    or self_update_prompt_context(inp) or onboard_prompt_context(inp)
                    or cli_step_prompt_context(inp)  # XLI-489: datastash off NAME, time-per-card off, logout
@@ -6757,6 +6768,10 @@ def _prompt_hook(_args):
             left = take_step_outcomes(sid) if sid else []
         except Exception:  # noqa: BLE001  the next Stop hook still shows it
             left = []
+        try:  # XLI-536: the files ask and saved-file lines (only while the server serves files), shown once
+            left = left + files_show_pending()
+        except Exception:  # noqa: BLE001  never in the person's way
+            pass
         if left:
             shown = _plain_typed("\n".join(left)) if any("\n" in x for x in left) else " ".join(left)
             person = "datastash: " + shown + (f"\n\n{person}" if person else "")
@@ -13443,6 +13458,8 @@ def command_table():
 _part("comp_h_25")
 # XLI-536 P1: the receiver and safe save of a file an agent sends to this computer
 _part("comp_g_5")
+# XLI-536 P2: the ask, the typed files answers, dds files off here
+_part("comp_g_6")
 
 
 if __name__ == "__main__":
