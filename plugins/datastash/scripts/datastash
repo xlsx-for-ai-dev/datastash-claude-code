@@ -5782,7 +5782,7 @@ KEY_LOADER_WORD_RE = re.compile(r"\b(?:run_path|run_module|load_module|imp\.\w+|
 KEY_LOADER_I_RE = re.compile(r"python[0-9.]*\s+(?:-\S+\s+)*-i\b")  # case kept: -I (isolated mode) is not -i
 KEY_EXEC_RE = re.compile(r"(?:(?<![\w.])|(?<=builtins\.))(?:exec|compile)\s*\(")
 KEY_READ_RE = re.compile(r"\bread\w*\s*\(")
-KEY_SCRIPT_RE = re.compile(r"stash|claude_plugin_root|claude_config_dir|\.claude/?plugins|scripts/?[*?\[{]")
+KEY_SCRIPT_RE = re.compile(r"stash|claude_plugin_root|\.claude/?plugins|scripts/?[*?\[{]")
 KEY_COMMIT_RUN_OPTS = ("--edit", "--gpg-sign", "--template", "--trailer", "--exec")
 KEY_LOADER_DENY = ("datastash (plugin-loader check): this call loads datastash's own plugin script as a module "
                    "(SourceFileLoader, importlib, runpy, or exec or compile of its text), or writes a file that does, so "
