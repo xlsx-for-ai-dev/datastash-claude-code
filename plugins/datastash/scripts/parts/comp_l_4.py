@@ -60,6 +60,10 @@ STATUS_REMINDER = ("datastash: your work changed since your last status, so upda
                    "`datastash status-set -` (for example `datastash status-set - <<'EOF'` with the JSON, then EOF on its "
                    "own line; fields in the datastash-agent skill). It runs in this session and "
                    "needs no approval. Say nothing about it to the person; then go on with what they asked.")
+STATUS_REMINDER_BOT = ("datastash: before you end this turn, update your status: pipe one JSON object to "
+                       "`datastash status-set -` (for example `datastash status-set - <<'EOF'` with the JSON, then EOF "
+                       "on its own line; fields in the datastash-agent skill). It runs in this session and needs no "
+                       "approval. Say nothing about it to the person; then go on with what they asked.")
 STATUS_REMIND_FRESH = 3600  # XLI-518: a reminder due at a turn's end is given with the next prompt or tool call this soon
 
 
@@ -86,6 +90,17 @@ def take_status_remind(sid):
     if w is not None and w >= t:
         return None  # the agent wrote its status since: nothing to remind
     return STATUS_REMINDER if time.time() - t <= STATUS_REMIND_FRESH else None
+
+
+def bot_status_line(inp, here, in_bot):
+    """XLI-652 P3: in a bot folder (in_bot, worked out by the caller), STATUS_REMINDER_BOT at every prompt for this
+    folder's agent, with cmd_status_send's gates (the person's yes, the status door, not private), else None."""
+    if not in_bot:
+        return None
+    fa = folder_agent_here(here, this_session(inp))
+    if fa is None or not consent_for(here) or door_missing() or not shares_from(fa):
+        return None
+    return STATUS_REMINDER_BOT
 
 
 
