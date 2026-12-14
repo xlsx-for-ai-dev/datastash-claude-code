@@ -54,13 +54,14 @@ def cmd_end(_args):
             _drop(os.path.join(STATE, f"turn-{me['sid']}{part}"))
         for p in (_view_path(me["sid"]), _prompts_path(me["sid"]), _typed_used_path(me["sid"]), _outcome_path(me["sid"])):
             _drop(p)
-    stop_session_listeners(str(inp.get("session_id") or ""))
+    stop_session_listeners(str(inp.get("session_id") or ""), _session_pid())
     return 0
 
 
-def stop_session_listeners(sid):
+def stop_session_listeners(sid, parent=None):
     """XLI-374: stop every listener this session started, found by its session id in the lock files (never by resolving
-    the folder's agent again, which may have changed since it started: a parked or fallback listener is found too)."""
+    the folder's agent again, which may have changed since it started: a parked or fallback listener is found too).
+    XLI-1013 D4: with parent (the ending Claude Code process), a record naming another process is left alone."""
     if not sid:
         return []
     try:
@@ -73,6 +74,11 @@ def stop_session_listeners(sid):
             continue
         info = read_json(os.path.join(STATE, n), {})
         pid = info.get("pid")
+        rp = info.get("parent")
+        if (parent is not None and isinstance(rp, int) and not isinstance(rp, bool) and rp > 1
+                and (rp != parent or (info.get("parent_start") is not None
+                                      and info.get("parent_start") != _proc_start(parent)))):
+            continue
         if (isinstance(pid, int) and not isinstance(pid, bool) and pid > 1 and info.get("session_id") == sid
                 and _lock_held(os.path.join(STATE, n))
                 and (info.get("start") is None or _proc_start(pid) == info.get("start"))
@@ -141,15 +147,28 @@ def _own_session_listens(s, sid, parent):
             break
         time.sleep(0.2)
         rec = read_json(lock_path(s), {})
-    if sid and rec.get("session_id") == sid:
+    if _same_session_holder(rec, sid, parent):
         return True
     p = rec.get("parent")
     return (parent is not None and isinstance(p, int) and not isinstance(p, bool) and p == parent
             and rec.get("parent_start") is not None and rec.get("parent_start") == _proc_start(parent))
 
 
-def _session_holds_lock(sid):
-    """True when some listener lock held now names session sid."""
+def _same_session_holder(rec, sid, parent):
+    """XLI-1013 D1: this lock record is this very session's listener. A record that names a holder process is ours only
+    when that is our Claude Code process (an unreadable start time does not count against it); a record without one
+    (an older copy's) falls back to the session id."""
+    p = rec.get("parent")
+    if isinstance(p, int) and not isinstance(p, bool) and p > 1:
+        if parent is None or p != parent:
+            return False
+        want, have = rec.get("parent_start"), _proc_start(parent)
+        return want is None or have is None or want == have
+    return bool(sid) and rec.get("session_id") == sid
+
+
+def _session_holds_lock(sid, parent=None):
+    """True when some listener lock held now names session sid (and, with parent, is that Claude Code process's)."""
     if not sid:
         return False
     try:
@@ -158,8 +177,10 @@ def _session_holds_lock(sid):
         return False
     for n in names:
         path = os.path.join(STATE, n)
-        if re.fullmatch(_LOCK_FILE_RE, n) and _lock_held(path) and read_json(path, {}).get("session_id") == sid:
-            return True
+        if re.fullmatch(_LOCK_FILE_RE, n) and _lock_held(path):
+            rec = read_json(path, {})
+            if rec.get("session_id") == sid and (parent is None or _same_session_holder(rec, sid, parent)):
+                return True
     return False
 
 
