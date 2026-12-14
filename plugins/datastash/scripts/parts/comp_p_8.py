@@ -88,6 +88,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.1.2": ("MausBot now saves every turn.",),
     "1.1.1": ("In MausBot, each bot now has its own agent. A bot's new agent is named after the bot; an agent a bot already has keeps its name.",),
     "1.1.0": ("New: type `dds delete my account` followed by the email you sign in with to permanently delete your datastash account and its workbooks. Only a line you type yourself does this; agents and AI apps can't.", "After you resume a session, its agent wakes up for new mail again.", "Each session now stays one agent from start to finish, so a folder no longer gets extra agents.", "Cards with similar names, like 08-AR-9 and AR-9, are no longer mixed up."),
     "1.0.146": ("`/datastash:uninstall` now uninstalls datastash from this computer only. Nothing in your account is deleted: your sign-in, workbooks and agents are kept, and a session left open afterwards creates no new agent, key or registration. Timers and mail for this computer's agents wait for the next install, which then names this computer's agents that are switched off or missing.",),
