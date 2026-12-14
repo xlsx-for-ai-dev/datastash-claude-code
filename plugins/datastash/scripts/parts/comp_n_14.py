@@ -19,18 +19,23 @@ _NOT_CHAT_RE = re.compile(r"\s*<(command-(message|name|args)|local-command-[a-z]
                           r"task-notification|system-reminder|user-prompt-submit-hook)\b")
 
 
-def last_exchange(tp):
+def last_exchange(tp, bot=False):
     """(prompt id, the person's last typed message, the assistant's last visible text after it) from a transcript, or
     None when the turn has no visible text after the typed message (EPM 11-25: then nothing is saved and the exchange is
     not marked answered). The visible text is the LAST run of assistant text blocks in the turn: text the turn shows
     after its last tool call, else the last text it showed before one. Tool calls and results, thinking, meta and
-    side-chain entries are never read."""
+    side-chain entries are never read. bot (XLI-652 P4, a MausBot bot's folder): the typed message is bot_turn_text's,
+    and None from it on the newest typed entry saves nothing."""
     entries = _jsonl_tail(tp, CHAT_AUTO_READ)
-    at = None
+    at = typed = None
     for i in range(len(entries) - 1, -1, -1):
         t = _typed_text(entries[i])
+        if bot and t is not None:
+            t = bot_turn_text(t)
+            if t is None:
+                return None
         if t is not None and t.strip() and not _NOT_CHAT_RE.match(t):
-            at = i
+            at, typed = i, t
             break
     if at is None:
         return None
@@ -62,7 +67,7 @@ def last_exchange(tp):
                 last = run
     if not last:
         return None
-    return pid, _typed_text(e).strip(), "\n\n".join(last)
+    return pid, typed.strip(), "\n\n".join(last)
 
 
 def _chat_folder_sess(inp):
