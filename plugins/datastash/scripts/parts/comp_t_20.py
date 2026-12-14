@@ -28,11 +28,22 @@ REMEMBER_USAGE = ('usage: datastash remember "FACT"   (saves the fact in the Tea
                   "a fact with a -h or --help word in it goes after --: datastash remember -- \"use -h for help\")")
 
 
-def card_of_session(here):
+HELD_CARD_RE = re.compile(r"(?<![A-Za-z0-9])(?:(\d{1,4})-)?([A-Za-z]{2,10})-(\d{1,7})(?![0-9])")
+
+
+def held_card(text):
+    """XLI-1018: the first full card key ("08-AR-9" is its own card, not "AR-9"; "xli-378e" -> "XLI-378"), or None."""
+    for m in HELD_CARD_RE.finditer(text if isinstance(text, str) else ""):
+        if m.group(2).lower() not in TPC_NOT_CARD:
+            return f"{m.group(1) + '-' if m.group(1) else ''}{m.group(2).upper()}-{int(m.group(3))}"
+    return None
+
+
+def card_of_session(here, pick=tpc_card):
     """This session's card: DATASTASH_CARD, else the card id in the folder's git branch, else None."""
-    c = tpc_card(os.environ.get("DATASTASH_CARD", ""))
+    c = pick(os.environ.get("DATASTASH_CARD", ""))
     if c is None and here and os.path.isdir(here):
-        c = tpc_card(_git(here, "rev-parse", "--abbrev-ref", "HEAD"))
+        c = pick(_git(here, "rev-parse", "--abbrev-ref", "HEAD"))
     return c
 
 
