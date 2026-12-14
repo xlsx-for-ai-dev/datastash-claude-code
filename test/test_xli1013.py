@@ -49,7 +49,8 @@ class Base(unittest.TestCase):
     PATCHED = ("_session_pid", "computer_agent", "main_root", "is_main_session", "main_marked", "computer_cred",
                "start_outbox_sender", "fetch_page", "apply_page", "load_state", "_project_name", "_parent_alive",
                "_sleep", "log", "announce_ids", "wake_text", "_is_listener", "hook_input", "this_session",
-               "hook_heartbeat", "_listen_start")
+               "hook_heartbeat", "_listen_start", "_claude_chain")
+    PROC = [60001, "start-1026"]  # XLI-1026: a fake Claude Code process above the listener (never signalled)
 
     def setUp(self):
         self.saved = {k: getattr(ds, k) for k in self.PATCHED}
@@ -81,6 +82,14 @@ class Base(unittest.TestCase):
         ds.this_session = lambda inp=None: {"sid": SID}
         ds.hook_heartbeat = lambda *a, **k: None
         ds._is_listener = lambda pid: True
+        # XLI-1026: a real listener is a hook Claude Code starts, so a Claude Code process is always above it and its
+        # SessionStart pinned the folder. Fake both (as computer_fixture.session_in does), so a detached run
+        # (run-sets.sh, setsid -f) sees the same chain as a real hook-started listener.
+        ds._claude_chain = lambda: [list(self.PROC)]
+        for p in (ds.session_start_path(SID), ds._process_start_path(self.PROC)):
+            if os.path.exists(p):
+                os.replace(p, p + ".before")
+        ds.pin_start(SID, list(self.PROC), FOLDER)
 
         def fetch(*a, **k):
             self.fetches.append(1)
