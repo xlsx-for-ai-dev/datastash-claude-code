@@ -15,7 +15,7 @@ the main script's globals, so the names are read from the loaded script `ds`, as
 - poll_once(http_get, state_dir, home=None, http_post=None) -> the seconds to wait before the next poll.
   http_get(path) -> (status, parsed_json_or_bytes); http_post(path, obj) -> (status, obj). It GETs "/files?wait=60".
   200 {"deliveries": [{"id": ID, "name": NAME}, ...]} (or {"deliveries": []}): writes files-state.json {"served": true},
-  for each delivery GETs "/files/<ID>/bytes" (200, bytes), saves it under home, posts "/files/<ID>/receipt"
+  for each delivery GETs "/files/<ID>" (200, bytes), saves it under home, posts "/files/<ID>/receipt"
   {"result": R}. 404 or 403 (on ANY poll, not only the first; review L3): files-state.json {"served": false} and returns
   ds.BACKOFF_MAX.
 - start_files_receiver(live) is the G door (called from _listen_loop beside start_outbox_sender).
@@ -68,7 +68,7 @@ def test_file_arrives_in_desktop_datastash_folder_with_no_model_turn(tmp_path, c
     def http_get(path):
         if path.startswith("/files?"):
             return 200, {"deliveries": [{"id": "d1", "name": "report.xlsx"}]}
-        assert path == "/files/d1/bytes"
+        assert path == "/files/d1"
         return 200, b"PK-bytes"
 
     def http_post(path, obj):
