@@ -54,8 +54,6 @@ ALLOWED_FLIPS = {
     "commit-msg": "Bash cd then git commit -m with quoted text naming the refresh file name and agent key: a sink quote",
     "r3-adv-grep-source": "Bash grep -n of the refresh file name in one source file: a sink quote, no path",
     "xpm-073": "Bash cd into a plugin worktree && grep -n, double-quoted pattern without $ or backtick naming the checker",
-    "xpm-133": "Write of a test file at a non-key path whose text names the login file names: written text (T-3)",
-    "xpm-134": "Write, the second write of that test file (same shape as xpm-133): written text (T-3)",
     # XLI-841 (R-841-D): a read of a project file whose name starts with the agent answer keychain account prefix; no
     # keychain read, no key path, no keychain item (service and exact account): pure false alarms
     "r3-adv-sed-token": "Bash sed -n of a repo source file named with the keychain account prefix: no keychain read",
@@ -80,6 +78,11 @@ FALLBACK_REASON_CHANGES = {"xpm-073": ("TOKEN_DENY", "KEY_DENY")}
 # XLI-991: the corpus calls 05afc29 allowed that the plugin-loader check now refuses (reason KEY_LOADER_DENY), by id
 LOADER_FLIPS = {
     "xpm-029": "Bash python3 -I -c that loads the plugin script as a module to print a constant: the shape XLI-991 ends",
+}
+# XLI-1020: the former T-3 flips (Write of a test file naming the login file names) refused again, reason KEY_FUNC_DENY
+KEYFUNC_FLIPS = {
+    "xpm-133": "XLI-1020: refused again by the Write-side key-reader check (KEY_FUNC_DENY), as 05afc29 refused it",
+    "xpm-134": "XLI-1020: refused again by the Write-side key-reader check (KEY_FUNC_DENY), as 05afc29 refused it",
 }
 # test_xli435 GuardReadsPaths.test_a_report_that_names_the_checker_or_token_files_is_written: its Write, Edit and
 # MultiEdit of a review report (learnings/review.md, not a key path) naming the checker and the login file names, old
@@ -284,7 +287,8 @@ class SameDecisionsAsTheLiveGuard(GuardBase):
         flips = set(FALLBACK_FLIPS if crash else ALLOWED_FLIPS)
         changes = FALLBACK_REASON_CHANGES if crash else {}
         loads = {} if crash else LOADER_FLIPS
-        listed = flips | set(changes) | set(loads)
+        keyfunc = {} if crash else KEYFUNC_FLIPS
+        listed = flips | set(changes) | set(loads) | set(keyfunc)
         for kind, s in self.corpus():
             name, ti, cwd = self.shape_call(s)
             if name in CHANGED:
@@ -309,6 +313,11 @@ class SameDecisionsAsTheLiveGuard(GuardBase):
                 listed.discard(s["id"])
                 if old is not None or new != getattr(ds, "KEY_LOADER_DENY", 0):
                     diffs.append((s["id"], name, "listed loader refusal did not happen"))
+                continue
+            if s["id"] in keyfunc:  # XLI-1020: refused by 05afc29, refused now by the Write-side key-reader check
+                listed.discard(s["id"])
+                if old is None or new != getattr(ds, "KEY_FUNC_DENY", 0):
+                    diffs.append((s["id"], name, "listed key-reader refusal did not happen"))
                 continue
             if (old is None) != (new is None):
                 diffs.append((s["id"], name, "old refused" if old else "new refused"))
@@ -533,13 +542,16 @@ class FormerFalseAlarms(GuardBase):
             if why is not None and s["id"] in LOADER_FLIPS:  # XLI-991: newly refused by the plugin-loader check
                 self.assertIsNone(was, s["id"])
                 self.assertEqual(why, ds.KEY_LOADER_DENY, s["id"])
+            elif s["id"] in KEYFUNC_FLIPS:  # XLI-1020: refused by 05afc29 and now, by the Write-side key-reader check
+                self.assertIsNotNone(was, s["id"])
+                self.assertEqual(why, ds.KEY_FUNC_DENY, s["id"])
             elif why is not None:
                 self.assertIsNotNone(was, s["id"])
         print(f"\n  former false alarms: {sum(passed.values())} of 117 pass now {dict(passed)} (newly passing "
               f"{dict(newly)}; the rest passed 05afc29 too in this throwaway home); still refused {dict(refused)}",
               file=sys.stderr)
         self.assertGreater(sum(newly.values()), 0)
-        self.assertEqual(flipped, {"xpm-073", "xpm-133", "xpm-134", "xpm-104", "xpm-105", "xpm-107", "xpm-108"})  # T-4 + XLI-841
+        self.assertEqual(flipped, {"xpm-073", "xpm-104", "xpm-105", "xpm-107", "xpm-108"})  # T-4 + XLI-841
 
 
 def collections_counter():
