@@ -11,8 +11,8 @@
         "source": "git-subdir",
         "url": "https://github.com/xlsx-for-ai-dev/datastash-claude-code.git",
         "path": "plugins/datastash",
-        "ref": "v1.1.0",
-        "sha": "a6bf9c4330e06974c34a8201a62fb4738e693f45"
+        "ref": "v1.1.1",
+        "sha": "b9131e09bbcb30da3e25765e8e8151189543cf58"
       },
       "description": "datastash agent workbooks for Claude Code: register an agent, keep its key in a private file, work in the agent workbook, and wake on inbox messages."
     }
