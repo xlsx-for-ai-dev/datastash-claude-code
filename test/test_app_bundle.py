@@ -135,13 +135,29 @@ class SkillText(unittest.TestCase):
         self.assertIn("Never put personal data in datastash without the person's yes", body)
         self.assertLess(len(body.splitlines()), 500)
 
-    def test_the_six_are_claude_code_only_today(self):
-        # XLI-466 / XLI-468: on the Claude address the six data-out steps answer "not in the app yet"; the skill never
-        # claims they run on a yes in the app.
+    def test_the_six_ask_for_the_yes_button(self):
+        # XLI-1051 (XLI-460 B8): the six data-out steps ask for the person's Yes with a button in the chat. The old
+        # "Not in the app yet" section is gone; no typed yes in chat runs one of the six.
         _, _, body = skill()
-        self.assertIn("## Not in the app yet: done in Claude Code", body)
-        self.assertIn("Say plainly that they're done in Claude Code.", body)
-        self.assertIn("don't ask for a yes to run them", body)
+        self.assertNotIn("## Not in the app yet: done in Claude Code", body)
+        self.assertNotIn("Say plainly that they're done in Claude Code.", body)
+        self.assertNotIn("don't ask for a yes to run them", body)
+        self.assertIn(
+            "Some steps ask for your Yes with a button in the chat. Only the person presses it. "
+            "Never answer it, and never tell the person it's done before the tool says so.",
+            body,
+        )
+        self.assertIn("If the tool says the Yes wasn't answered, say so once. Don't ask again unless the person does.", body)
+        self.assertIn("If the tool answers with its own line, pass it on as given.", body)
+        for step in [
+            "sharing private columns",
+            "a private export",
+            "copying into a shared workbook",
+            "joining or inviting to a shared workbook",
+            "an ask with effects",
+            "deleting an agent's status",
+        ]:
+            self.assertIn(step, body)
         self.assertNotIn("Go ahead only on the person's own yes for that step", body)
 
 
