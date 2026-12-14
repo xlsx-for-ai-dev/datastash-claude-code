@@ -88,6 +88,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.1.4": ("In MausBot, saved bot chats now leave out most of the text MausBot adds to what you typed, and a bot no longer shows a startup message when it starts.",),
     "1.1.3": ("Fewer false stops: datastash no longer blocks ordinary commands and files that only mention it; it still guards your sign-in key.",),
     "1.1.2": ("In MausBot, each bot's agent now updates its status at every turn, so your agents' status stays current.",),
     "1.1.1": ("In MausBot, each bot now has its own agent. A bot's new agent is named after the bot; an agent a bot already has keeps its name.",),
