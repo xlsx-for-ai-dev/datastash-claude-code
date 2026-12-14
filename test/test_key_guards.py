@@ -77,6 +77,10 @@ FALLBACK_FLIPS = ("commit-msg", "r3-adv-grep-source")
 # With the key guard forced to fail, xpm-073 stays refused but its reason changes, exactly: old TOKEN_DENY (the word test)
 # -> new KEY_DENY with no advice line (the unchanged fall-back text check: its cd path names the plugin folder).
 FALLBACK_REASON_CHANGES = {"xpm-073": ("TOKEN_DENY", "KEY_DENY")}
+# XLI-991: the corpus calls 05afc29 allowed that the plugin-loader check now refuses (reason KEY_LOADER_DENY), by id
+LOADER_FLIPS = {
+    "xpm-029": "Bash python3 -I -c that loads the plugin script as a module to print a constant: the shape XLI-991 ends",
+}
 # test_xli435 GuardReadsPaths.test_a_report_that_names_the_checker_or_token_files_is_written: its Write, Edit and
 # MultiEdit of a review report (learnings/review.md, not a key path) naming the checker and the login file names, old
 # refused by the key guard's name test on the written text, now allowed (T-3). Each is seen 3 times (once per guard).
@@ -279,7 +283,8 @@ class SameDecisionsAsTheLiveGuard(GuardBase):
         same_kinds, diffs, counts = set(), [], {}
         flips = set(FALLBACK_FLIPS if crash else ALLOWED_FLIPS)
         changes = FALLBACK_REASON_CHANGES if crash else {}
-        listed = flips | set(changes)
+        loads = {} if crash else LOADER_FLIPS
+        listed = flips | set(changes) | set(loads)
         for kind, s in self.corpus():
             name, ti, cwd = self.shape_call(s)
             if name in CHANGED:
@@ -299,6 +304,11 @@ class SameDecisionsAsTheLiveGuard(GuardBase):
                 was, now = (getattr(ds, n) for n in changes[s["id"]])
                 if old != was or new != now:
                     diffs.append((s["id"], name, "listed reason change did not happen"))
+                continue
+            if s["id"] in loads:  # XLI-991: allowed by 05afc29, refused now by the plugin-loader check
+                listed.discard(s["id"])
+                if old is not None or new != getattr(ds, "KEY_LOADER_DENY", 0):
+                    diffs.append((s["id"], name, "listed loader refusal did not happen"))
                 continue
             if (old is None) != (new is None):
                 diffs.append((s["id"], name, "old refused" if old else "new refused"))
@@ -520,7 +530,10 @@ class FormerFalseAlarms(GuardBase):
                 if name not in CHANGED:  # only hand-back reports and the XLI-730 T-4 list pass where 05afc29 refused
                     self.assertIn(s["id"], ALLOWED_FLIPS, s["id"])
                     flipped.add(s["id"])
-            if why is not None:
+            if why is not None and s["id"] in LOADER_FLIPS:  # XLI-991: newly refused by the plugin-loader check
+                self.assertIsNone(was, s["id"])
+                self.assertEqual(why, ds.KEY_LOADER_DENY, s["id"])
+            elif why is not None:
                 self.assertIsNotNone(was, s["id"])
         print(f"\n  former false alarms: {sum(passed.values())} of 117 pass now {dict(passed)} (newly passing "
               f"{dict(newly)}; the rest passed 05afc29 too in this throwaway home); still refused {dict(refused)}",
