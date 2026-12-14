@@ -5778,11 +5778,13 @@ KEY_FUNC_DENY = ("datastash (key-reader check): this call names one of datastash
 # XLI-991: the plugin-loader check: a loader word and a reference to the plugin script anywhere in one text (no parsing)
 KEY_LOADER_RE = re.compile(r"sourcefileloader|spec_from_file_location|spec_from_loader|load_source|exec_module|importlib"
                            r"|runpy|py_compile|compileall|__loader__|\.get_(?:data|code)\b")  # in the squashed text
-KEY_LOADER_WORD_RE = re.compile(r"\b(?:run_path|run_module|load_module|imp\.\w+|pdb|pythoninspect)\b")
-KEY_LOADER_I_RE = re.compile(r"python[0-9.]*\s+(?:-\S+\s+)*-i\b")  # case kept: -I (isolated mode) is not -i
-KEY_EXEC_RE = re.compile(r"(?:(?<![\w.])|(?<=builtins\.))(?:exec|compile)\s*\(")
-KEY_READ_RE = re.compile(r"\bread\w*\s*\(")
-KEY_SCRIPT_RE = re.compile(r"stash|claude_plugin_root|\.claude/?plugins|scripts/?[*?\[{]")
+KEY_LOADER_WORD_RE = re.compile(r"\b(?:run_path|run_module|load_module|imp\.\w+|pdb|pythoninspect|builtins|runsource"
+                                r"|runcode|runctx|interactiveinterpreter|interactiveconsole)\b")  # XLI-1020: whole words
+# XLI-1020: python's option words before the script; -X/-W skip their own argument; case kept (-I is not -i)
+KEY_LOADER_I_RE = re.compile(r"python[0-9.]*\s+(?:(?:-[A-Za-z]*[XW]|--check-hash-based-pycs)\s+\S+\s+|-\S+\s+)*"
+                             r"-[A-VYZabd-ln-z]*i")
+KEY_EXEC_RE = re.compile(r"(?:(?<![\w.])|(?<=builtins\.)|(?<=builtins__\.))(?:exec|compile)\s*\(")
+KEY_SCRIPT_RE = re.compile(r"stash|claude_plugin_root|claude_config|\.claude/?plugins|scripts/?[*?\[{]")
 KEY_COMMIT_RUN_OPTS = ("--edit", "--gpg-sign", "--template", "--trailer", "--exec")
 KEY_LOADER_DENY = ("datastash (plugin-loader check): this call loads datastash's own plugin script as a module "
                    "(SourceFileLoader, importlib, runpy, or exec or compile of its text), or writes a file that does, so "
@@ -5792,12 +5794,28 @@ KEY_LOADER_DENY = ("datastash (plugin-loader check): this call loads datastash's
                    "was named.")
 
 
+def _key_loader_parts(text):
+    """XLI-1020: (a loader word or exec/compile, the plugin script named), each half read on the raw text and on its
+    NFKC form (Python reads identifiers so), so nothing refused before passes."""
+    word = ref = False
+    for t in (str(text), unicodedata.normalize("NFKC", str(text))):
+        s, low = re.sub(r"\s", "", _key_squash(t)), t.lower()
+        word = word or bool(KEY_LOADER_RE.search(s) or KEY_LOADER_WORD_RE.search(low) or KEY_LOADER_I_RE.search(t)
+                            or KEY_EXEC_RE.search(low))
+        ref = ref or KEY_SCRIPT_RE.search(s) is not None
+    return word, ref
+
+
 def _key_loader_hit(text):
-    """XLI-991: True when the text has a loader word (or exec/compile of a read) and names the plugin script."""
+    """XLI-991: True when the text has a loader word (or exec/compile) and names the plugin script."""
+    return all(_key_loader_parts(text))
+
+
+def _key_write_func_hit(text):
+    """XLI-1020 (XLI-991 review 2 Q3): written text naming a key reader next to a word that runs code, with a loader
+    word or the plugin script named too."""
     t = str(text)
-    s, low = re.sub(r"\s", "", _key_squash(t)), t.lower()
-    return bool(KEY_LOADER_RE.search(s) or KEY_LOADER_WORD_RE.search(low) or KEY_LOADER_I_RE.search(t)
-                or (KEY_EXEC_RE.search(low) and KEY_READ_RE.search(low))) and KEY_SCRIPT_RE.search(s) is not None
+    return bool(KEY_FUNC_RE.search(t) and KEY_RUN_RE.search(t.lower())) and any(_key_loader_parts(t))
 
 
 def _key_lone_mention(cmd):
@@ -6278,10 +6296,16 @@ def key_path_deny(inp):
         fields = [args.get(k) for k in ("content", "new_string", "new_source")]
         fields += [e.get("new_string") for e in args["edits"] if isinstance(e, dict)] \
             if isinstance(args.get("edits"), list) else []
-        hit = hit or any(v is not None and not isinstance(v, str) for v in fields)
-        if not hit and any(_key_loader_hit(w) for w in written):
+        bad = "edits" in args and args["edits"] is not None and not (isinstance(args["edits"], list)
+                                                                      and all(isinstance(e, dict) for e in args["edits"]))
+        hit = hit or bad or any(v is not None and not isinstance(v, str) for v in fields)  # XLI-1020 L-A: KEY_DENY
+        texts = written + ["\n".join(written)]  # XLI-1020 L1: the written fields together too
+        if not hit and any(_key_loader_hit(w) for w in texts):
             hit = True
             why.append("loader")
+        elif not hit and any(_key_write_func_hit(w) for w in texts):
+            hit = True
+            why.append("keyfunc")  # XLI-1020 Q3: KEY_FUNC_DENY
     else:
         ancestors = name not in ("Bash", "Monitor")  # those two: a literal name only (see _key_text_deny)
         cmd = args.get("command")  # XLI-730: only the Bash command's file-name test skips its mention text
@@ -6293,6 +6317,9 @@ def key_path_deny(inp):
                                  name_text=masked if masked is not None and x is cmd else None,
                                  keyfunc=ancestors or (x is cmd and not lone))
                   for x in _strings(args, []))
+        if not hit and ancestors and _key_loader_hit("\n".join(_strings(args, []))):  # XLI-1020 L1: fields together
+            hit = True
+            why.append("loader")
         # XLI-530 (1.0.94): chosen after the decision, from the check that refused: the line only when the command
         # really names a protected path (not a keychain read, a key function, a wildcard or the word cap)
         advice = KEY_ADVICE_NAMES if not ancestors and why and why[-1] in KEY_PATH_REASONS else None
