@@ -1,0 +1,21 @@
+{
+  "about": "XLI-987 rule A: the typed account-delete line, cleaned the same way by the plugin (Python) and x-live (JS). clean is the cleaned line, or null when the line is refused (non-ASCII, a bad email, or not the phrase). email is the email taken from the cleaned line, or null.",
+  "cases": [
+    {"name": "plain dds", "line": "dds delete my account bob@example.com", "clean": "dds delete my account bob@example.com", "email": "bob@example.com"},
+    {"name": "plain datastash", "line": "datastash delete my account bob@example.com", "clean": "datastash delete my account bob@example.com", "email": "bob@example.com"},
+    {"name": "mixed case", "line": "DDS Delete My Account Bob@Example.COM", "clean": "dds delete my account bob@example.com", "email": "bob@example.com"},
+    {"name": "extra spaces", "line": "dds   delete  my    account   bob@example.com", "clean": "dds delete my account bob@example.com", "email": "bob@example.com"},
+    {"name": "tabs", "line": "dds\tdelete\tmy account\t bob@example.com", "clean": "dds delete my account bob@example.com", "email": "bob@example.com"},
+    {"name": "leading and trailing spaces", "line": "   dds delete my account bob@example.com   ", "clean": "dds delete my account bob@example.com", "email": "bob@example.com"},
+    {"name": "plus and dots", "line": "dds delete my account bob.smith+x@mail.example.co.uk", "clean": "dds delete my account bob.smith+x@mail.example.co.uk", "email": "bob.smith+x@mail.example.co.uk"},
+    {"name": "cyrillic look-alike a", "line": "dds delete my account bоb@example.com", "clean": null, "email": null},
+    {"name": "full-width at", "line": "dds delete my account bob＠example.com", "clean": null, "email": null},
+    {"name": "non-ASCII in the phrase", "line": "dds délete my account bob@example.com", "clean": null, "email": null},
+    {"name": "no email", "line": "dds delete my account", "clean": null, "email": null},
+    {"name": "two emails", "line": "dds delete my account bob@example.com amy@example.com", "clean": null, "email": null},
+    {"name": "not an email", "line": "dds delete my account bob", "clean": null, "email": null},
+    {"name": "words after", "line": "dds delete my account bob@example.com please", "clean": null, "email": null},
+    {"name": "other phrase", "line": "dds delete account bob@example.com", "clean": null, "email": null},
+    {"name": "ascii look-alike rn for m", "line": "dds delete my account bob@exarnple.com", "clean": "dds delete my account bob@exarnple.com", "email": "bob@exarnple.com"}
+  ]
+}
