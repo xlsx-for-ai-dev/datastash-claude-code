@@ -45,6 +45,7 @@ TYPED_COMMANDS = (
     ("dds estimates off", "datastash estimates off", "estimates_off"),
     ("dds estimate XLI-1", "datastash estimate XLI-1", "estimate_cards"),
     ("dds estimate recalc", "datastash estimate recalc", "estimate_recalc"),
+    ("dds files off here", "datastash files off here", "files_off_here"),
 )
 
 
@@ -54,6 +55,8 @@ def typed_command_kind(text):
     try:
         if not isinstance(text, str) or not text.strip() or len(text) > 2000:
             return None
+        if files_kind(text) == "files_off_here":  # XLI-536 P2
+            return "files_off_here"
         if INSTALL_EMAIL_RE.fullmatch(text):
             return "install_email"
         if INSTALL_RE.fullmatch(text):

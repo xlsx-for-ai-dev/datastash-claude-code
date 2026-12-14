@@ -48,7 +48,7 @@ def save_delivered_file(home, name, body):
     "saved", "refused_type" (the last extension, lower case, is not on the allow-list) or "failed" (no Desktop, or the
     folder is a symlink or not a folder). Never overwrites: a same name becomes "name (2).ext". Prints nothing."""
     base = clean_basename(name)
-    shown = base or (re.split(r"[/\\]", name)[-1] if isinstance(name, str) else "") or "this file"
+    shown = base or _files_clean(re.split(r"[/\\]", name)[-1] if isinstance(name, str) else "", FILES_NAME_MAX) or "this file"
     if base is None or os.path.splitext(base)[1].lower() not in FILES_ALLOWED:
         return _files_result("refused_type", None, FILES_REFUSED_TYPE_LINE.format(name=shown))
     failed = _files_result("failed", None, FILES_NO_DESKTOP_LINE)
@@ -133,8 +133,7 @@ def _files_set_served(state_dir, served):
 def _files_show_later(state_dir, line):
     """Keep a person line for the next prompt or turn end (the hooks that show it read files-shown.json)."""
     path = os.path.join(state_dir, FILES_SHOWN_FILE)
-    cur = read_json(path, [])
-    cur = [x for x in cur if isinstance(x, str)] if isinstance(cur, list) else []
+    cur = _files_read_list(path)  # a list (read_json answers a dict only, so a second line overwrote the first)
     write_private(path, json.dumps((cur + [line])[-FILES_SHOWN_MAX:]))
 
 
@@ -155,6 +154,10 @@ def poll_once(http_get, state_dir, home=None, http_post=None, fails=None):
         return min(BACKOFF_START * 2 ** (fails["n"] - 1), BACKOFF_MAX)
     fails["n"] = 0
     _files_set_served(state_dir, True)
+    try:  # XLI-536 P2: the ask this computer is asked to answer (or none), kept for the hooks
+        files_hold_ask(state_dir, data.get("ask"))
+    except OSError:
+        pass
     items = data.get("deliveries")
     for item in items if isinstance(items, list) else []:
         did = item.get("id") if isinstance(item, dict) else None
@@ -169,7 +172,7 @@ def poll_once(http_get, state_dir, home=None, http_post=None, fails=None):
                 http_post("/files/" + did + "/receipt", {"result": r["result"], "saved_name": r["saved_name"]})
             except Exception:  # noqa: BLE001 — the saved file stays; the server just does not hear of it
                 pass
-        agent = item.get("agent") if isinstance(item.get("agent"), str) and item.get("agent") else FILES_DEFAULT_AGENT
+        agent = _files_clean(item.get("agent")) or FILES_DEFAULT_AGENT  # P1 review LOW 2: a name the server sent
         line = (FILES_SAVED_LINE.format(agent=agent, name=r["saved_name"]) if r["result"] == "saved" else r["line"])
         try:
             _files_show_later(state_dir, line)
