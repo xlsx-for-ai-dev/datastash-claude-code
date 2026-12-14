@@ -2005,7 +2005,18 @@ def _dogfood_names():
     try:
         if not computer_cred():
             return frozenset()
-        feats = api_json("GET", FEATURES_PATH, ComputerCall(session_here(), this_session()["sid"]), timeout=10)
+        # XLI-1027: only a pinned session (Claude Code above, or the carried one) that is not pinned to key mode, found
+        # from its pin with no key read; else off (C2's no-folder lookup can read a key, so it is never reached here)
+        chain = _claude_chain()
+        pin = pinned_session({"sid": os.environ.get("CLAUDE_CODE_SESSION_ID"), "proc": chain[0], "chain": chain},
+                             adopt=False) if chain else _CARRIED or None
+        rec = _start_rec(pin["sid"]) if pin else None
+        if rec is None or rec.get("mode") == "key":
+            return frozenset()
+        idn = identity(lookup=True)  # XLI-1027 (963 6a): the call through identity(); a lookup pins nothing
+        if idn is None or idn.mode != "folder" or not isinstance(idn.call, ComputerCall):
+            return frozenset()  # no folder identity (C2 included): off; an agent key is never sent
+        feats = api_json("GET", FEATURES_PATH, idn.call, timeout=10)
         feats = feats.get("features") if isinstance(feats, dict) else None
         if not isinstance(feats, list) or not all(isinstance(f, str) for f in feats):
             return frozenset()
