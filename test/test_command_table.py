@@ -269,5 +269,19 @@ class FixedPath(unittest.TestCase):
         self.assertTrue(ds._CLEAN_DS_PREFIX.match("dds status --all"))
 
 
+class FilesOffHereRow(unittest.TestCase):
+    """XLI-536 P2: dds files off here is one row of the table, in both forms, and overlaps no other command."""
+
+    def test_dds_files_off_here_is_a_row_in_both_forms(self):
+        rows = {d: (long_form, kind) for d, long_form, kind in ds.TYPED_COMMANDS}
+        self.assertIn("dds files off here", rows)
+        self.assertEqual(rows["dds files off here"], ("datastash files off here", "files_off_here"))
+        for typed in ("dds files off here", "datastash files off here", "  DDS FILES OFF HERE "):
+            self.assertEqual(ds.typed_command_kind(typed), "files_off_here", typed)
+        self.assertEqual(ds.typed_command_kind("dds off here"), "here_off")
+        self.assertIsNone(ds.typed_command_kind("dds files off"))
+        self.assertIsNone(ds.typed_command_kind("please dds files off here"))
+
+
 if __name__ == "__main__":
     unittest.main()
