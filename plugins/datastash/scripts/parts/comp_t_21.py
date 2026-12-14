@@ -3,8 +3,8 @@ def _held_card_asked(inp, here):
     folder agent's edit with no card makes no workbook call."""
     ti = inp.get("tool_input") if isinstance(inp.get("tool_input"), dict) else {}
     if inp.get("tool_name") in SPAWN_TOOLS:
-        return tpc_card(ti.get("description")) is not None
-    return card_of_session(here) is not None
+        return held_card(ti.get("description")) is not None
+    return card_of_session(here, held_card) is not None
 
 
 def held_card_deny(inp):
@@ -17,7 +17,7 @@ def held_card_deny(inp):
         return None
     ti = inp.get("tool_input") if isinstance(inp.get("tool_input"), dict) else {}
     if tool in SPAWN_TOOLS:
-        card = tpc_card(ti.get("description"))
+        card = held_card(ti.get("description"))
     else:
         if inp.get("agent_id"):
             return None  # a subagent's card is its description, checked when it was started
@@ -26,7 +26,7 @@ def held_card_deny(inp):
     if agent is None:
         return None
     if card is None:
-        card = card_of_session(here)
+        card = card_of_session(here, held_card)
     if card is None:
         return None
     holder = held_cached(agent, key, card, fresh=0 if tool in SPAWN_TOOLS else HELD_CHECK_SECONDS)
@@ -70,7 +70,7 @@ def session_extras(agent, key, here, out):
     """The session start's held-card line and remembered facts (in a helper thread): out["lines"]."""
     lines = []
     try:
-        card = card_of_session(here)
+        card = card_of_session(here, held_card)
         holder = held_cached(agent, key, card, fresh=0) if card else None
         if holder:
             lines.append(held_line(card, holder))
