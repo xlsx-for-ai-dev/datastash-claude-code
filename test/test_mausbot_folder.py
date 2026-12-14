@@ -297,9 +297,9 @@ class BridgeUnchanged(FolderBase):
         self.assertEqual(woke, [HID])
         self.assertEqual(self.calls["mausbot_bot"] - before, 2, "_bridge_hold's re-check asks mausbot_bot")
 
-        # none of the four callers ever asks bot_of (it is only for bot_here, P2)
+        # XLI-652 ruling 6: in P2 folder_key asks bot_here (so bot_of) on any folder, so bot_of's count is not pinned;
+        # the four callers' answers and their mausbot_bot asks above are
         self.assertTrue(callable(getattr(ds, "bot_of", None)), "parts/comp_m.py has no bot_of(folder)")
-        self.assertEqual(self.calls["bot_of"], 0, "a bridge caller asked bot_of")
 
 
 if __name__ == "__main__":
