@@ -346,6 +346,25 @@ class BotStatusEveryTurn(BotStatusBase):
         ds.status_remind_due(BOT_SID, self.fa["slug"])
         self.assertEqual(self.prompt("and the next step"), (0, 1))
 
+    # XLI-1069 (XLI-1066 option A): the bot line names the "doing" field status-set needs, so the first call saves.
+    # The approved text, character for character; STATUS_REMINDER (not a bot) stays as it was at 1ef8dba1.
+    BOT_LINE_1069 = ("datastash: before you end this turn, update your status: pipe one JSON object with a \"doing\" "
+                     "field (two or three plain sentences: what you are doing, why, and where it stands) to "
+                     "`datastash status-set -` (for example `datastash status-set - <<'EOF'` with the JSON, then EOF "
+                     "on its own line; other fields in the datastash-agent skill). It runs in this session and needs "
+                     "no approval. Say nothing about it to the person; then go on with what they asked.")
+    REMINDER_AT_BASE = ("datastash: your work changed since your last status, so update it now: pipe one JSON object "
+                        "to `datastash status-set -` (for example `datastash status-set - <<'EOF'` with the JSON, then "
+                        "EOF on its own line; fields in the datastash-agent skill). It runs in this session and needs "
+                        "no approval. Say nothing about it to the person; then go on with what they asked.")
+
+    def test_the_bot_status_line_names_the_doing_field(self):
+        """the bot status line names the doing field; the other reminder is unchanged"""
+        self.need_bot_line()
+        self.assertEqual(ds.STATUS_REMINDER, self.REMINDER_AT_BASE, "STATUS_REMINDER must not change")
+        self.assertEqual(ds.STATUS_REMINDER_BOT, self.BOT_LINE_1069, "STATUS_REMINDER_BOT is not the approved text")
+        self.assertEqual(self.prompt("step 1 of the work"), (1, 0), "a bot prompt gives the new line once")
+
 
 class BotStatusNotGiven(BotStatusBase):
     def test_the_status_line_is_not_given_where_it_must_not_be(self):
