@@ -39,7 +39,9 @@ def burn_hour_rows(paths, agent, now):
                     d = json.loads(line)
                     m, h = d.get("message") or {}, _burn_hour(d.get("timestamp"))
                     u, model, mid = m.get("usage"), m.get("model"), m.get("id") or d.get("requestId")
-                except (ValueError, AttributeError):
+                    tools = [c["id"] for c in m.get("content") or () if isinstance(c, dict)
+                             and c.get("type") == "tool_use" and isinstance(c.get("id"), str)]
+                except (ValueError, AttributeError, TypeError):
                     continue
                 if d.get("type") != "assistant" or not isinstance(u, dict) or not isinstance(model, str) or not model \
                         or model.startswith("<") or not isinstance(mid, str) or not mid or h is None:
@@ -53,8 +55,7 @@ def burn_hour_rows(paths, agent, now):
                         if isinstance(v, int) and not isinstance(v, bool) and v > got.get(k, 0):
                             got[k] = v
                 rec["fast"] = rec.get("fast") or u.get("speed") == "fast"
-                rec["tools"].update(c["id"] for c in m.get("content") or () if isinstance(c, dict)
-                                    and c.get("type") == "tool_use" and isinstance(c.get("id"), str))
+                rec["tools"].update(tools)
             if fh:
                 fh.close()
         rows = {}
