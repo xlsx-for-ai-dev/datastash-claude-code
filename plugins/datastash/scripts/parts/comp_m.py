@@ -445,6 +445,8 @@ MAUSBOT_ACCOUNTS_FAILED_LINE = ("datastash could not be added to these Claude ac
                                 "bots cannot use datastash yet: {names}.")
 MAUSBOT_ACCOUNT_SECONDS = 120  # per Claude Code plugin call for one account (marketplace add clones the repo)
 MAUSBOT_MARKETPLACE_SOURCE = "xlsx-for-ai-dev/datastash-claude-code"  # the README's marketplace source
+# XLI-1056: an account uninstall could not clean (kept in the record). DRAFT for the owner (plan P6b, ruling 1).
+MAUSBOT_ACCOUNTS_LEFT_LINE = "datastash could not be taken out of these Claude accounts your MausBot bots use: {names}."
 
 
 def mausbot_record_path():
@@ -908,12 +910,52 @@ def _mausbot_mcp_take_back(path, info):
         _bot_settings_write(path, obj, got[1])
 
 
+def _account_take_back(d, info):
+    """XLI-1056: take back out of one named account exactly what the install record says it added, with Claude Code's
+    own plugin commands (claude_account_env(d), cwd = the plugin's state folder, never a bot folder). The marketplace
+    goes only when the install added it, no "@datastash" plugin is left there and no call failed (ruling 13). True when
+    done (also when d is no folder any more); False when a call was not 0 (127: no claude). Never raises."""
+    if not os.path.isabs(d) or not os.path.isdir(d):
+        return True
+    plugins = os.path.join(d, "plugins")
+    try:
+        ensure_dirs()
+        env = claude_account_env(d)
+        if info.get("plugin") is True and _account_has_plugin(d):
+            if _run_claude(["plugin", "uninstall", PLUGIN_ID, "--scope", "user"], cwd=STATE, env=env,
+                           timeout=MAUSBOT_ACCOUNT_SECONDS) != 0:
+                return False
+        left = read_json(os.path.join(plugins, "installed_plugins.json"), {}).get("plugins")
+        if info.get("marketplace") is True and MARKETPLACE_NAME in read_json(
+                os.path.join(plugins, "known_marketplaces.json"), {}) and not (isinstance(left, dict) and any(
+                k.endswith("@" + MARKETPLACE_NAME) and v for k, v in left.items())):
+            return _run_claude(["plugin", "marketplace", "remove", MARKETPLACE_NAME], cwd=STATE, env=env,
+                               timeout=MAUSBOT_ACCOUNT_SECONDS) == 0
+    except OSError as e:
+        log("uninstall", f"mausbot: account not changed ({type(e).__name__})")
+        return False
+    return True
+
+
+def _un_mausbot_accounts(rec, run):
+    """XLI-1056: each recorded account (absolute path keys only) taken back; the ones left, for the record. Their names
+    go on the run as one line."""
+    accts = rec.get("accounts") if isinstance(rec.get("accounts"), dict) else {}
+    kept = {d: info for d, info in accts.items() if isinstance(d, str) and os.path.isabs(d) and isinstance(info, dict)
+            and not _account_take_back(d, info)}
+    if kept:
+        run["mausbot_accounts_line"] = MAUSBOT_ACCOUNTS_LEFT_LINE.format(
+            names=", ".join(str(i.get("name") or d) for d, i in kept.items()))
+    return kept
+
+
 def _un_mausbot(run):
     """The uninstall step: the entries the install record names, then the switch when the record says datastash turned it
     on. Safe to run again; MausBot not answering never stops the uninstall (its line is carried on the run)."""
     rec = read_json(mausbot_record_path(), None)
     if not isinstance(rec, dict):
         return "ok"
+    kept = _un_mausbot_accounts(rec, run)
     files = rec.get("files") if isinstance(rec.get("files"), dict) else {}
     for path, info in files.items():
         if isinstance(path, str) and os.path.isabs(path) and os.path.basename(path) == "settings.json":
@@ -933,8 +975,13 @@ def _un_mausbot(run):
         base = _mausbot_base()
         if base is None or _mausbot_switch(base, False) != "off":
             run["mausbot_line"] = MAUSBOT_NO_ANSWER_LINE
-            write_private(mausbot_record_path(), json.dumps({"files": {}, "mcp": mcp, "switch_ours": True}))
+            out = {"files": {}, "mcp": mcp, "switch_ours": True}
+            write_private(mausbot_record_path(), json.dumps(dict(out, accounts=kept) if kept else out))
             return "ok"
+    if kept:  # XLI-1056: an account left keeps the record (999's keys too)
+        write_private(mausbot_record_path(), json.dumps({"files": {}, "mcp": mcp, "switch_ours": False,
+                                                         "accounts": kept}))
+        return "ok"
     _drop(mausbot_record_path())
     return "ok"
 
