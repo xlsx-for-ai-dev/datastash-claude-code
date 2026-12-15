@@ -3685,6 +3685,8 @@ def _listen_loop(agent, s, session_id, printer, me=None, mine=None, project=None
     start_files_receiver(live)  # XLI-536: a file an agent sends to the person's own computer is saved on the Desktop
     if not is_person(agent):
         start_waits_sender(agent, live, hello_stop)  # XLI-501: the measured waits go to the agent's own tabs (hook or watch)
+    if printer is None and not is_person(agent) and not agent.get("via"):
+        start_burn_hourly(agent, project, live, hello_stop)  # XLI-1083: hourly burn rows and alerts (dogfood, R16)
 
     def pause(seconds):
         _sleep(seconds, parent)
