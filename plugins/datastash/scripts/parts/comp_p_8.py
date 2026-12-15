@@ -88,6 +88,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.1.10": ("Folder agents now stay in your oldest agent workbook, so making a new agent workbook no longer moves them.",),
     "1.1.9": ("MausBot: bots with no folder of their own now get datastash too, and a bot's status reminder now says what to write, so its first save works.",),
     "1.1.8": ("In the Claude app, steps that need your Yes, like sharing private columns or deleting an agent's status, now show a Yes button in the chat. Claude waits for your Yes and never says a step is done before datastash confirms it.",),
     "1.1.7": ("Each folder keeps one agent: if an old agent key stops working, datastash tells you how to fix it and never makes a second agent. To tell your computers apart, folder sign-ins now send this computer's name and your user name; they're kept out of our logs.",),
