@@ -133,8 +133,10 @@ class SwitchOff(tfk.FleetKey):
     def test_claim_file_adds_no_header(self):
         with open(os.path.join(self.folder, ".datastash-claim"), "w") as f:
             f.write("SPM\n")
-        self.assertEqual(sorted(ds._folder_headers(self.folder, SID)), sorted([ds.FOLDER_HEADER, ds.SESSION_HEADER]))
-        self.assertEqual(sorted(ds._detached_headers(self.folder)), [ds.FOLDER_HEADER])
+        facts = ("DDS-Host", "DDS-OS-User")  # XLI-1057: this computer's facts (test_xli963_6b_facts.py), no claim header
+        self.assertEqual(sorted(h for h in ds._folder_headers(self.folder, SID) if h not in facts),
+                         sorted([ds.FOLDER_HEADER, ds.SESSION_HEADER]))
+        self.assertEqual(sorted(h for h in ds._detached_headers(self.folder) if h not in facts), [ds.FOLDER_HEADER])
 
     def test_computer_signin_start_with_leftover_adopted_starts_no_helper_and_moves_nothing(self):
         ds._save_login(tfk.REFRESH, tfk.ACCESS, 900, tfk.LOGIN_ANSWER, tfk.GRANT, computer=True)
