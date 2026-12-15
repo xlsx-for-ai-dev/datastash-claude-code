@@ -21,7 +21,8 @@ D1 = ("- Typed dds commands work here: when the person's own message starts with
       "\"dds\" for the one call that answers it (\"dds status\", \"dds show asks\", \"dds do N\", \"dds no to N\", "
       "\"dds N: <answer>\", \"dds clear N\", \"dds stats\", \"dds update\" and the rest) and send their message as "
       "person_words. They need the dds prefix: if the person types a bare \"do 3\", ask them to type \"dds do 3\".")
-D2 = ("- Not in Codex yet: \"dds main\", \"dds install\", \"dds status of AGENT\", \"dds full context of N\", "
+# XLI-1079 (XLI-899c, plan v3 section 8 L6, owner O1): D2 no longer names "dds main"; dds main now works in Codex.
+D2 = ("- Not in Codex yet: \"dds install\", \"dds status of AGENT\", \"dds full context of N\", "
       "\"dds more of N\", the background inbox wake-ups and the `datastash` command run in Claude Code only. When the "
       "person asks for one, say only \"That runs in Claude Code.\"")
 OLD = "\"dds status\", \"do N\""
