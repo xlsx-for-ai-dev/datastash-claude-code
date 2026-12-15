@@ -221,6 +221,7 @@ import base64
 import difflib
 import errno
 import fnmatch
+import functools
 import hashlib
 import hmac
 import http.client as httpclient
@@ -1094,6 +1095,7 @@ LOGIN_PREVIOUS_FILE = os.path.join(CONF, "login.previous")  # the earlier sign-i
 FOLDER_HEADER = "DDS-Folder"
 FOLDER_NAME_HEADER = "DDS-Folder-Name"  # XLI-652 P2: a MausBot bot's agent name (bot_name_header), sent with DDS-Folder
 SESSION_HEADER = "DDS-Session"
+HOST_HEADER, OS_USER_HEADER = "DDS-Host", "DDS-OS-User"  # XLI-1057: host_facts, only beside DDS-Folder
 DDS_SESSION_RE = r"[A-Za-z0-9._:-]{8,128}"
 COMPUTER_SESSIONS = "computer-session-"  # STATE/computer-session-<pid>-<start>.json: {sid, folder} of a Claude Code process
 LABEL_JOIN = " · "  # datastash's label of a folder agent whose folder name is shared: "FOLDER · COMPUTER"
@@ -1197,6 +1199,36 @@ def folder_header_value(folder):
     return urllib.parse.quote(folder, safe="-_.!~*'()")
 
 
+@functools.lru_cache(maxsize=None)
+def host_facts():
+    """XLI-1057 (XLI-963 6b A): DDS-Host (the short host name; on macOS its LocalHostName) and DDS-OS-User (the effective
+    uid's user), encoded as DDS-Folder, sent only with DDS-Folder. Once per process; never logged or kept. A value that is
+    empty, has a control char, is a dotted IP or is over the server's limit (UTF-16 units) is left out; any error: {}."""
+    def ok(v, most):
+        return v and not re.search(r"[\x00-\x1f\x7f]", v) and len(v.encode("utf-16-le")) // 2 <= most
+    try:
+        host = ""
+        if sys.platform == "darwin":
+            try:
+                got = subprocess.run(["scutil", "--get", "LocalHostName"], capture_output=True, text=True, timeout=2)
+                host = got.stdout.strip() if got.returncode == 0 else ""
+            except (OSError, subprocess.SubprocessError, ValueError):
+                host = ""
+        host = host or socket.gethostname().strip()
+        host = "" if re.fullmatch(r"[0-9.]+", host) else host.split(".")[0].strip()
+        try:
+            import pwd
+            user = pwd.getpwuid(os.geteuid()).pw_name
+        except (ImportError, KeyError, AttributeError):
+            import getpass
+            user = getpass.getuser()
+        user = user.strip()
+        return {k: folder_header_value(v) for k, v, most in ((HOST_HEADER, host, 255), (OS_USER_HEADER, user, 64))
+                if ok(v, most)}
+    except Exception:  # noqa: never raises: a fact is never worth a refused call
+        return {}
+
+
 def computer_headers(project, sid):
     """The folder and session headers for a call from project (a folder) in session sid. XLI-668: inside a Claude Code
     session, project and sid are ignored: the session's pinned start folder and its own session id are sent
@@ -1223,7 +1255,7 @@ def _detached_headers(project):
     fk = folder_key(here)
     if not fk:
         raise NoStartFolder()
-    head = {FOLDER_HEADER: folder_header_value(fk)}
+    head = {FOLDER_HEADER: folder_header_value(fk), **host_facts()}
     name = bot_name_header(fk)
     if name is not None:
         head[FOLDER_NAME_HEADER] = name
@@ -1239,7 +1271,7 @@ def _folder_headers(project, sid):
     fk = folder_key(project)
     if not fk:
         return {}
-    head = {FOLDER_HEADER: folder_header_value(fk)}
+    head = {FOLDER_HEADER: folder_header_value(fk), **host_facts()}
     if isinstance(sid, str) and re.fullmatch(DDS_SESSION_RE, sid):
         head[SESSION_HEADER] = sid
     name = bot_name_header(fk)
@@ -1263,7 +1295,7 @@ class FolderCall(ComputerCall):
     so it goes out as that same folder agent whatever session sends it (no session header: a later session is never it)."""
 
     def __init__(self, folder):  # noqa: super is not called: the folder was worked out when the write was kept
-        self.headers = {FOLDER_HEADER: folder_header_value(folder)}
+        self.headers = {FOLDER_HEADER: folder_header_value(folder), **host_facts()}
         name = bot_name_header(folder)
         if name is not None:
             self.headers[FOLDER_NAME_HEADER] = name
