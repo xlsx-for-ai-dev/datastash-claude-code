@@ -10,6 +10,10 @@ priced as ops/tools/agent-burn.py PRICES (USD per million: opus-5-5 4/20/0.20, s
 input for 5 min, 2 x for 1 h; fast 2 x). woken None (S2b decides it). Never raises, never prints.
 burn_files(folder, now): the transcripts of <CLAUDE_DIR>/projects/<folder> (folder = the name _cc_project_folder gives)
 touched in the 48 h, each session's main file then its subagents' (tpc_files).
+burn_send(agent, key, rows, now): upsert the rows by "key" into "Agent burn: <agent name>" in the agent's own workbook
+(R15), then one where-delete of hour < now's hour - 48 h.
+XLI-1088 (S2a-2): agent {name, workbook_id} (R20); the tab is made first if missing, idempotent (R21); never raises, never
+prints, answers "written" when all went, else another short word the caller can count, like write_setup_row (R22).
 Expected answers are worked by hand from those prices. Planted throwaway transcripts in the harness HOME only.
 Premise probes (P*) document tpc_read at the base (R14: S2a has its own reader) and pass there.
 Run: python3 -I -m pytest -q test/test_xli1082.py"""
@@ -245,6 +249,125 @@ class Files(unittest.TestCase):
         self.assertEqual(self.files(name, NOW), [])
         self.assertEqual(self.files("-home-u-no-such-folder", NOW), [])
         self.assertEqual(self.files(None, NOW), [])
+
+
+SEND_MISSING = "the plugin has no burn_send(agent, key, rows, now) (XLI-1088)"
+TABS_PATH = "/api/v1/agent/tabs"
+AGENT = {"name": "XPM", "workbook_id": "wb-1"}
+SEND_ROWS = [{"key": "2026-12-15T16:00:00Z|XPM|opus", "hour": "2026-12-15T16:00:00Z", "agent": "XPM", "model": "opus",
+              "input_tokens": 1, "cache_read_tokens": 0, "cache_write_tokens": 0, "output_tokens": 2,
+              "est_usd": 0.1, "tool_calls": 0, "woken": None},
+             {"key": "2026-12-15T17:00:00Z|XPM|opus", "hour": "2026-12-15T17:00:00Z", "agent": "XPM", "model": "opus",
+              "input_tokens": 3, "cache_read_tokens": 0, "cache_write_tokens": 0, "output_tokens": 4,
+              "est_usd": 0.2, "tool_calls": 1, "woken": None}]
+
+
+class Send(unittest.TestCase):
+    """Only mcp_tool and api_json are faked. A tab is made as the other parts make one (POST /api/v1/agent/tabs, 409 =
+    already there); the fake keeps the tabs it made, so a second make of the same tab answers 409."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ds = load()
+
+    def setUp(self):
+        self.calls, self.tabs, self.made, self.refuse = [], set(), [], {}
+
+        def fake_tool(key, name, args, timeout=60, **kw):
+            self.calls.append((name, json.loads(json.dumps(args))))
+            how = self.refuse.get(name)
+            if how == "raise":
+                raise self.ds.ApiError(403, {"error": "forbidden"})
+            if how == "is_err":
+                return True, {"error": "refused", "message": "no"}
+            return False, {}
+
+        def fake_api(method, path, key, body=None, timeout=40):
+            self.calls.append(("api " + method + " " + path, body))
+            if path.split("?")[0] == TABS_PATH and method == "GET":
+                return {"tabs": [{"workbook_id": w, "name": n} for w, n in sorted(self.tabs)]}
+            if path == TABS_PATH and method == "POST":
+                if self.refuse.get("tab"):
+                    raise self.ds.ApiError(403, {"error": "forbidden"})
+                t = ((body or {}).get("workbook_id"), (body or {}).get("name"))
+                if t in self.tabs:
+                    raise self.ds.ApiError(409, {"error": "exists"})
+                self.tabs.add(t)
+                self.made.append(t)
+            return {}
+        for n, f in (("mcp_tool", fake_tool), ("api_json", fake_api)):
+            self.addCleanup(setattr, self.ds, n, getattr(self.ds, n))
+            setattr(self.ds, n, f)
+
+    def send(self, agent, rows=SEND_ROWS):
+        self.assertTrue(hasattr(self.ds, "burn_send"), SEND_MISSING)
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            try:
+                got = self.ds.burn_send(agent, "k", rows, NOW)
+            except Exception as e:  # noqa: BLE001
+                self.fail(f"R22: burn_send raised {type(e).__name__} ({e})")
+        self.assertEqual(out.getvalue() + err.getvalue(), "", "R22: burn_send printed")
+        return got
+
+    def assertRefusalCounted(self, got, what):
+        self.assertIsInstance(got, str, f"R22: {what}: the result is a short word the caller can count, got {got!r}")
+        self.assertTrue(got, f"R22: {what}: an empty result")
+        self.assertNotEqual(got, "written", f"R22: {what}: answered \"written\", so the refusal cannot be counted")
+
+    def test_s1_upsert_by_key_then_one_prune(self):
+        got = self.send(dict(AGENT))
+        self.assertEqual(got, "written", "R22: all calls went, so the result is \"written\"")
+        names = [c[0] for c in self.calls]
+        ups = [a for n, a in self.calls if n == "ledger_rows_upsert"]
+        dels = [a for n, a in self.calls if n == "ledger_rows_delete"]
+        self.assertEqual(self.made, [("wb-1", "Agent burn: XPM")], "R21: the missing tab is made in the agent's own")
+        self.assertTrue(ups, "R20: no upsert")
+        for a in ups:
+            self.assertEqual((a.get("workbook_id"), a.get("tab"), a.get("key")), ("wb-1", "Agent burn: XPM", "key"),
+                             "R20: upsert by key into the agent's own tab")
+        self.assertEqual([r for a in ups for r in a.get("rows") or []], SEND_ROWS, "R20: the rows as given")
+        self.assertEqual(dels, [{"workbook_id": "wb-1", "tab": "Agent burn: XPM",
+                                 "where": {"lt": ["hour", "2026-12-13T18:00:00Z"]}}],
+                         "R20: one where-delete of hour < now-48 h")
+        make = names.index("api POST " + TABS_PATH)
+        first_up = names.index("ledger_rows_upsert")
+        self.assertLess(make, first_up, "R21: the tab is made before the first write")
+        last_up = max(i for i, n in enumerate(names) if n == "ledger_rows_upsert")
+        self.assertGreater(names.index("ledger_rows_delete"), last_up, "R20: prune after upsert")
+
+    def test_s2_tab_made_when_missing_and_once(self):
+        first = self.send(dict(AGENT))
+        n_first = len([n for n, _a in self.calls if n == "ledger_rows_upsert"])
+        second = self.send(dict(AGENT))
+        self.assertEqual(self.made, [("wb-1", "Agent burn: XPM")],
+                         "R21: made when missing, and a second run makes no second tab")
+        self.assertEqual((first, second), ("written", "written"), "R21: a tab already there is no refusal (409)")
+        self.assertGreater(len([n for n, _a in self.calls if n == "ledger_rows_upsert"]), n_first,
+                           "R21: the second run still writes its rows")
+
+    def test_s3_refused_upsert_counted(self):
+        for how in ("is_err", "raise"):
+            self.calls, self.refuse = [], {"ledger_rows_upsert": how}
+            self.assertRefusalCounted(self.send(dict(AGENT)), f"refused upsert ({how})")
+            self.assertIn("ledger_rows_upsert", [c[0] for c in self.calls], "R22: the upsert was not tried")
+
+    def test_s4_refused_tab_create_counted(self):
+        self.refuse = {"tab": True}
+        self.assertRefusalCounted(self.send(dict(AGENT)), "refused tab create")
+        self.assertIn("api POST " + TABS_PATH, [c[0] for c in self.calls], "R21: the tab make was not tried")
+
+    def test_s5_refused_prune_counted(self):
+        for how in ("is_err", "raise"):
+            self.calls, self.refuse = [], {"ledger_rows_delete": how}
+            self.assertRefusalCounted(self.send(dict(AGENT)), f"refused prune ({how})")
+            self.assertIn("ledger_rows_delete", [c[0] for c in self.calls], "R22: the prune was not tried")
+
+    def test_s6_bad_agent_no_call(self):
+        for agent in ({"name": "XPM"}, {"name": "XPM", "workbook_id": None}, None, "XPM", ["XPM", "wb-1"]):
+            self.calls = []
+            self.assertRefusalCounted(self.send(agent), f"bad agent {agent!r}")
+            self.assertEqual(self.calls, [], f"R20: a bad agent {agent!r} makes no call")
 
 
 if __name__ == "__main__":
