@@ -165,7 +165,7 @@ def duplicate_connectors(project=None):
     connector: [{name, scope, where, own_auth}]. Reads only Claude Code's config files (no secrets)."""
     want = _url_sig(CONNECTOR_URL)
     project = os.path.realpath(project or session_here())
-    out = []
+    out, bot = [], bot_mcp_entry(fixed_command_dir())  # XLI-999: a MausBot bot's own entry is datastash's, not by hand
 
     def add(servers, scope, where):
         if not isinstance(servers, dict):
@@ -175,7 +175,7 @@ def duplicate_connectors(project=None):
             # plus a url with no type too), never a duplicate of the connector
             if not isinstance(cfg, dict) or cfg.get("type") not in ("http", "sse") or not isinstance(cfg.get("url"), str):
                 continue
-            if _url_sig(cfg.get("url")) == want:
+            if _url_sig(cfg.get("url")) == want and not (scope == "project" and cfg == bot):
                 own = bool(cfg.get("headersHelper")) or bool(cfg.get("headers"))
                 out.append({"name": str(name), "scope": scope, "where": where, "own_auth": own,
                             "cfg": _dup_readd_cfg(cfg)})
