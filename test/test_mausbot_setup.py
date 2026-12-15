@@ -8,6 +8,9 @@ finds MausBot and, in the detached checker only (never in the hook):
 - XLI-999: writes a datastash-only connector entry (http, the plugin's URL, headersHelper = the fixed launcher) into the
   .mcp.json of each non-Chief bot's set folder and workspaces/<botId> (when it exists), keeping the person's own servers;
   a different datastash entry or an unsafe file is left as it is and the bot named;
+- XLI-1055: the same entry in each existing conversation folder task-workspaces/<botId>/<threadId> of a non-Chief bot at
+  the install, and in a new one at a bot session start (SessionStart) when the install set that bot up; nothing for a
+  bot never set up; no line to the person; an earlier install's switch stays on while a conversation got no entry;
 - never turns on MausBot's "Also use my Claude Code MCP servers" switch (features.claudeUserMcp); an earlier install's
   switch (recorded as ours) is turned back off once through MausBot's local API (loopback only, no proxy, no redirects,
   no key read or sent), and only when every set-up non-Chief bot got its entry; a switch the person turned on is his;
@@ -43,6 +46,8 @@ BOT_A = "a0a0a0a0-0000-4000-8000-0000000000a1"
 BOT_B = "b0b0b0b0-0000-4000-8000-0000000000b2"
 BOT_C = "c0c0c0c0-0000-4000-8000-0000000000c3"
 BOT_H = "d0d0d0d0-0000-4000-8000-0000000000d4"
+BOT_N = "e1e1e1e1-0000-4000-8000-0000000000e5"  # XLI-1055: a bot with no folder set (each conversation its own folder)
+BOT_L = "f2f2f2f2-0000-4000-8000-0000000000f6"  # XLI-1055: a no-folder bot made after the install
 
 
 class FakeMausBot:
@@ -210,6 +215,47 @@ class MausMixin:
 
     def record(self):
         return ds.read_json(ds.mausbot_record_path(), None)
+
+    # -- XLI-1055: a bot with no folder set runs each conversation in task-workspaces/<botId>/<threadId>
+    def with_note_bot(self, more=()):
+        """bots.json as set up, plus Note bot (no folder set; MausBot's workspaces/<botId> exists) and `more` rows."""
+        self.note = self.workspace(BOT_N)
+        self.bots([{"id": BOT_A, "name": "Shop bot", "cwd": self.bot_a, "threadId": "t1"},
+                   {"id": BOT_B, "name": "Mail bot", "cwd": self.bot_b},
+                   {"id": BOT_C, "name": "Chief", "chiefOfStaff": True},
+                   {"id": BOT_H, "name": "Hidden bot", "cwd": self.bot_h, "hidden": True},
+                   {"id": BOT_N, "name": "Note bot"}] + list(more))
+
+    def thread(self, bid, tid):
+        """A conversation folder task-workspaces/<botId>/<threadId>, made now (as MausBot makes it: empty)."""
+        d = os.path.join(self.omb, "task-workspaces", bid, tid)
+        os.makedirs(d, exist_ok=True)
+        return os.path.realpath(d)
+
+    def bot_session_start(self, folder, sid="b1"):
+        """The real SessionStart hook (cmd_check) of a bot turn's own Claude Code process, started in `folder`; its
+        output. The test's own session (its folder) is put back after."""
+        saved, chain = os.environ.get("CLAUDE_PROJECT_DIR"), ds._claude_chain
+        os.environ["CLAUDE_PROJECT_DIR"] = folder
+        self.session_in(folder, sid)
+        try:
+            with loopback_only():
+                return self.hook(ds.cmd_check, {"session_id": sid, "hook_event_name": "SessionStart", "cwd": folder,
+                                                "source": "startup"})
+        finally:
+            ds._claude_chain = chain
+            if saved is None:
+                os.environ.pop("CLAUDE_PROJECT_DIR", None)
+            else:
+                os.environ["CLAUDE_PROJECT_DIR"] = saved
+
+    def no_maus_line(self, out):
+        """No MausBot line reaches the person (or the model) from a bot's session start."""
+        said = json.dumps(out or {})
+        for name in ("MAUSBOT_SET_UP_LINE", "MAUSBOT_SWITCH_OFF_LINE", "MAUSBOT_NOT_SET_UP_LINE",
+                     "MAUSBOT_NO_ANSWER_LINE"):
+            self.assertNotIn(head(getattr(ds, name)), said, name)
+        self.assertNotIn("MausBot", said)
 
     def earlier(self, ours):
         """An earlier install's record: switch_ours as given (True: that install turned the switch on)."""
@@ -778,6 +824,151 @@ class SignedIn(MausMixin, p2.Base):
             self.assertTrue(srv.features["claudeUserMcp"])
             self.assertIs(self.record()["switch_ours"], True)
             self.assertFalse(os.path.lexists(self.mcp_file(self.bot_b)))
+
+    # -- XLI-1055 (XLI-999 card B; card titles word for word)
+    def test_a_new_conversation_of_a_set_up_bot_gets_the_datastash_only_connector_at_its_session_start(self):
+        """a new conversation of a set-up bot gets the datastash-only connector at its session start"""
+        self.with_note_bot()
+        srv = self.mausbot()
+        self.install()
+        self.assertEqual(self.mcp_servers(self.note), {"datastash": self.conn})  # card A: the bot's own folder
+        t = self.thread(BOT_N, "t-new")  # a conversation MausBot starts after the install
+        self.assertFalse(os.path.lexists(self.mcp_file(t)))
+        out = self.bot_session_start(t)
+        self.assertTrue(os.path.isfile(self.mcp_file(t)), "no .mcp.json written at the conversation's session start")
+        self.assertEqual(read(self.mcp_file(t)), {"mcpServers": {"datastash": self.conn}})
+        self.assertEqual(mode_of(self.mcp_file(t)), 0o600)
+        self.assertEqual(self.record()["mcp"].get(self.mcp_file(t)),
+                         {"entry": self.conn, "file_absent": True, "servers_absent": True})
+        self.no_maus_line(out)
+        # the next session start in the same conversation: nothing more
+        before, rec_before = raw(self.mcp_file(t)), raw(ds.mausbot_record_path())
+        self.no_maus_line(self.bot_session_start(t, sid="b2"))
+        self.assertEqual(raw(self.mcp_file(t)), before)
+        self.assertEqual(raw(ds.mausbot_record_path()), rec_before)
+        self.assertEqual(srv.patches(), [])  # the switch is never touched at a session start
+
+    def test_a_conversation_of_a_bot_that_was_never_set_up_gets_nothing(self):
+        """a conversation of a bot that was never set up gets nothing"""
+        self.with_note_bot()
+        self.mausbot()
+        with self.subTest("no install at all"):
+            t = self.thread(BOT_N, "t-none")
+            self.no_maus_line(self.bot_session_start(t))
+            self.assertFalse(os.path.lexists(self.mcp_file(t)))
+            self.assertIsNone(self.record())
+        self.install()
+        rec = raw(ds.mausbot_record_path())
+        with self.subTest("a bot made after the install"):
+            self.with_note_bot(more=[{"id": BOT_L, "name": "Late bot"}])
+            self.workspace(BOT_L)
+            t = self.thread(BOT_L, "t-late")
+            self.no_maus_line(self.bot_session_start(t))
+            self.assertFalse(os.path.lexists(self.mcp_file(t)))
+            self.assertEqual(raw(ds.mausbot_record_path()), rec)
+        with self.subTest("the Chief's conversation"):
+            t = self.thread(BOT_C, "t-chief")
+            self.bot_session_start(t)
+            self.assertFalse(os.path.lexists(self.mcp_file(t)))
+            self.assertEqual(raw(ds.mausbot_record_path()), rec)
+        with self.subTest("a hidden bot's conversation"):
+            t = self.thread(BOT_H, "t-hidden")
+            self.bot_session_start(t)
+            self.assertFalse(os.path.lexists(self.mcp_file(t)))
+            self.assertEqual(raw(ds.mausbot_record_path()), rec)
+        # the same session start in a conversation of the bot the install did set up: it gets its entry
+        t = self.thread(BOT_N, "t-set-up")
+        self.bot_session_start(t)
+        self.assertEqual(self.mcp_servers(t), {"datastash": self.conn})
+
+    def test_uninstall_removes_the_conversation_folders_entries_too(self):
+        """uninstall removes the conversation folders' entries too"""
+        self.with_note_bot()
+        self.mausbot()
+        old = self.thread(BOT_N, "t-old")  # there at the install
+        mine = self.thread(BOT_N, "t-mine")  # there at the install, with the person's own server
+        mine_before = {"mcpServers": {"my-notes": {"type": "stdio", "command": "notes-server"}}}
+        with open(self.mcp_file(mine), "w") as f:
+            json.dump(mine_before, f)
+        self.install()
+        new = self.thread(BOT_N, "t-new")  # started after the install
+        self.bot_session_start(new)
+        for t in (old, mine, new):
+            self.assertEqual((self.mcp_servers(t) or {}).get("datastash"), self.conn, t)
+        lines, _steps, run = self.uninstall()
+        self.assertEqual(run["state"], "done")
+        self.assertNotIn(NO_ANSWER, lines)
+        for t in (old, new):
+            self.assertFalse(os.path.lexists(self.mcp_file(t)), t)  # the files datastash made are gone
+            self.assertTrue(os.path.isdir(t), t)  # the conversation folders stay
+        self.assertEqual(read(self.mcp_file(mine)), mine_before)  # the person's own server stays
+        self.assertFalse(os.path.lexists(self.mcp_file(self.note)))
+        self.assertIsNone(self.record())
+
+    def test_the_install_writes_the_connector_into_each_existing_conversation_of_a_no_folder_bot(self):
+        """the install writes the connector into each existing conversation of a no-folder bot"""
+        self.with_note_bot()
+        self.mausbot()
+        t1, t2 = self.thread(BOT_N, "t1"), self.thread(BOT_N, "t2")
+        t2_before = {"mcpServers": {"my-notes": {"type": "stdio", "command": "notes-server"}}, "note": "mine"}
+        with open(self.mcp_file(t2), "w") as f:
+            json.dump(t2_before, f, indent=2)
+        os.chmod(self.mcp_file(t2), 0o640)
+        chief_t, hidden_t = self.thread(BOT_C, "t1"), self.thread(BOT_H, "t1")
+        self.install()
+        self.assertTrue(os.path.isfile(self.mcp_file(t1)), "no .mcp.json written in an existing conversation folder")
+        self.assertEqual(read(self.mcp_file(t1)), {"mcpServers": {"datastash": self.conn}})
+        self.assertEqual(mode_of(self.mcp_file(t1)), 0o600)
+        b = read(self.mcp_file(t2))  # the person's server and key kept, in order, the mode kept
+        self.assertEqual(list(b), ["mcpServers", "note"])
+        self.assertEqual(list(b["mcpServers"]), ["my-notes", "datastash"])
+        self.assertEqual(b["mcpServers"]["datastash"], self.conn)
+        self.assertEqual(mode_of(self.mcp_file(t2)), 0o640)
+        rec = self.record()["mcp"]
+        self.assertEqual(rec.get(self.mcp_file(t1)), {"entry": self.conn, "file_absent": True, "servers_absent": True})
+        self.assertEqual(rec.get(self.mcp_file(t2)), {"entry": self.conn, "file_absent": False, "servers_absent": False})
+        for t in (chief_t, hidden_t):  # never the Chief or a hidden bot
+            self.assertFalse(os.path.lexists(self.mcp_file(t)), t)
+            self.assertNotIn(self.mcp_file(t), rec)
+        self.assertTrue(line_naming(self.lines(), ds.MAUSBOT_SET_UP_LINE, "Note bot"), self.lines())
+
+    def test_an_earlier_installs_switch_stays_on_when_a_conversation_got_no_entry(self):
+        """an earlier install's switch stays on when a conversation got no entry"""
+        self.with_note_bot()
+        self.thread(BOT_N, "t-ok")
+        bad = self.thread(BOT_N, "t-bad")
+        with open(self.mcp_file(bad), "w") as f:
+            f.write('{"mcpServers": ')  # malformed: left as it is, so this conversation gets no entry
+        self.earlier(True)
+        srv = self.mausbot(on=True)
+        self.install()
+        self.assertEqual(srv.patches(), [])
+        self.assertTrue(srv.features["claudeUserMcp"])
+        self.assertIs(self.record()["switch_ours"], True)
+        self.assertEqual(raw(self.mcp_file(bad)), b'{"mcpServers": ')
+        self.assertEqual(self.mcp_servers(self.note), {"datastash": self.conn})  # the bot's own folder: as usual
+        # the person fixes that file: the next install gives it the entry and takes the switch back once
+        ds._drop(self.mcp_file(bad))
+        ds._drop(ds._outcome_path("s1"))
+        self.install()
+        self.assertEqual(self.mcp_servers(bad), {"datastash": self.conn})
+        self.assertEqual(srv.patches(), [{"features": {"claudeUserMcp": False}}])
+        self.assertIs(self.record()["switch_ours"], False)
+
+    def test_a_bot_session_start_with_nothing_to_do_writes_nothing(self):
+        """a bot session start with nothing to do writes nothing"""
+        self.with_note_bot()
+        self.mausbot()
+        self.install()
+        t = self.thread(BOT_N, "t-had")
+        with open(self.mcp_file(t), "w") as f:
+            json.dump({"mcpServers": {"datastash": self.conn}}, f)  # the exact entry is there already
+        for folder in (t, self.note, self.bot_b):
+            files = [self.mcp_file(folder), ds.mausbot_record_path()]
+            before = {p: (raw(p), os.stat(p).st_mtime_ns) for p in files}
+            out = self.bot_session_start(folder)
+            self.assertEqual({p: (raw(p), os.stat(p).st_mtime_ns) for p in files}, before, folder)
+            self.no_maus_line(out)
 
 
 class CodeCompletesInstall(MausMixin, t556.Computer):
