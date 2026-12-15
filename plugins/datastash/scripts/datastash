@@ -7303,6 +7303,13 @@ def _login_poll_loop(p, interval, deadline):
 _part("comp_s_7")
 
 
+def bot_mcp_entry(d):
+    """XLI-999: datastash's connector entry for a bot folder's .mcp.json; its headers come from the fixed launcher in d.
+    Key/token code, so it stays in this main file (keyscan guard); parts/comp_m.py and comp_n.py call it by name."""
+    return {"type": "http", "url": CONNECTOR_URL,
+            "headersHelper": 'python3 "' + os.path.join(d, "datastash") + '" token --header'}
+
+
 def cmd_token(args):
     """The datastash connector's headersHelper. Always exits 0. Prints the login's 15-minute token when there is one;
     otherwise (not signed in, sign-in waiting, refresh failed, keychain unreadable, anything else): in the device mode

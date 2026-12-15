@@ -593,12 +593,6 @@ def _mausbot_entry(folder):
     return "ours", absent
 
 
-def bot_mcp_entry(d):
-    """XLI-999: datastash's connector entry for a bot folder's .mcp.json; its headers come from the fixed launcher in d."""
-    return {"type": "http", "url": CONNECTOR_URL,
-            "headersHelper": 'python3 "' + os.path.join(d, "datastash") + '" token --header'}
-
-
 def _mausbot_mcp(folder, entry):
     """Add datastash's connector entry to one folder's .mcp.json. ("ours", its record) when written now, ("had", None)
     when the exact entry is there, ("missing", None) for a missing folder, ("left", None) when the file is left as it is
