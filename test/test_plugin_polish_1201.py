@@ -363,7 +363,10 @@ class ReviewLows(MovedOnComputer, Base):
         self.assertIn("/datastash:install", ds.HEAL_AGAIN_STEPS)
         src = plugin_source()
         self.assertNotIn("folder then gets its new agent by itself", src)
-        self.assertEqual(src.count("HEAL_AGAIN_STEPS.format("), 2)
+        # XLI-1058 (6b slice B): the refusal's own site (in _replace_why_not) is gone with the fresh agent; the refusal
+        # now names its step through the W6 stop line (test_refused_key_heals, test_xli963_6b), doctor's line keeps this
+        self.assertEqual(src.count("HEAL_AGAIN_STEPS.format("), 1)
+        self.assertNotIn("def _replace_why_not(", src)
 
     def test_the_key_heal_help_names_the_prompt_hook(self):
         buf = io.StringIO()
