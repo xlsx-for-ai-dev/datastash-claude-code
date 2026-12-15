@@ -9739,7 +9739,7 @@ _part("comp_s_15")
 
 
 def key_heal(agent, here):
-    """XLI-516: "fixed", "replaced", "refused" (datastash's no; doctor says why), "later" (no answer: next session start),
+    """XLI-516: "fixed", "refused" (datastash's no; doctor says why; XLI-1058: never a fresh agent), "later" (no answer: next session start),
     "private" (never asked: the plain notice only), "busy", "none" or "served" (XLI-723: never asked: the computer
     sign-in serves this agent, or datastash did not say). Never prints a key."""
     s = agent["slug"]
@@ -9777,11 +9777,8 @@ def key_heal(agent, here):
         if isinstance(m, dict) and _num_ok(m.get("tries")) and m["tries"] >= HEAL_TRIES:
             _heal_told(agent, code, "the plugin asks again at the next session start")
         return "later"
-    stop = _replace_why_not(agent, here, digest, code, shut)
-    if stop is None:
-        if _heal_replace(agent, here, digest, code) is not None:
-            return "replaced"
-        stop = "the plugin tried once to give this folder a fresh agent, and it did not finish"
+    # XLI-1058 (XLI-963 6b slice B): a clear no never makes a fresh agent (the XLI-516 replace is gone): the stop line
+    stop = HEAL_STOP_LINE.format(old=disp(agent["name"])) if code in HEAL_REPLACE_CODES else ""
     _heal_result(s, "refused", why=_heal_why(code), stop=stop or None, code=code)
     _heal_told(agent, _heal_why(code), stop or None)
     return "refused"
@@ -9860,108 +9857,12 @@ def _heal_ask(agent):
     return "fixed", None, shut
 
 
-def _own_folder(agent, here):
-    """The agent's own linked folder holding `here` (the longest), or None (a parent's, the home folder's, a guess)."""
-    rp, best = os.path.realpath(here), None
-    for p in agent.get("projects") or []:
-        if isinstance(p, str) and p and _within(rp, os.path.realpath(p)):
-            if best is None or len(os.path.realpath(p)) > len(best):
-                best = os.path.realpath(p)
-    return best
-
-
-def _replace_why_not(agent, here, digest, code, shut):
-    """None when the folder may get a fresh agent by itself; else why not, in plain words ("" for a code that never
-    replaces)."""
-    if code not in HEAL_REPLACE_CODES:
-        return ""
-    if shut or agent_private(agent):
-        return "the plugin never replaces a private agent by itself"
-    f = _own_folder(agent, here)
-    if f is None:
-        return "the plugin gives a fresh agent only in the agent's own linked folder"
-    if is_off(f) or is_private(f) or main_root(f) is not None or _folder_uninstalled(f) or throwaway_folder(f) \
-            or not linkable(f):
-        return "the plugin never replaces an agent in a private, off or main folder"
-    if not email_login():
-        return "this computer is not signed in to datastash"
-    rec = read_json(_replace_mark_path(f), {})
-    if isinstance(rec, dict) and rec:  # XLI-516 review M4: once per folder, ever, until the person installs here
-        done = ("this folder already got a fresh agent from the plugin once" if rec.get("state") == "done" else
-                "the plugin tried once to give this folder a fresh agent, and it did not finish")
-        # XLI-518 (516 review LOW): the same step as doctor's line
-        return f"{done}, so it makes no other; " + HEAL_AGAIN_STEPS.format(old=disp(agent["name"]))
-    return None
-
-
-# XLI-518 (516 review LOW): doctor's line and the refusal line name the same step. `datastash remove OLD` keeps that
-# folder out of the session start's own setup (XLI-511), so the person's /datastash:install there sets it up again.
+# XLI-518 (516 review LOW): doctor's line names this step. `datastash remove OLD` keeps that folder out of the session
+# start's own setup (XLI-511), so the person's /datastash:install there sets it up again.
 HEAL_AGAIN_STEPS = "to set this folder up again, type **dds remove {old}**, then **/datastash:install** in its folder"
-
-
-def _heal_replace(agent, here, digest, code):
-    """The folder's FRESH agent (its config), or None. The mark goes first (at most one try per folder, ever, until the
-    person's own install there)."""
-    f = _own_folder(agent, here)
-    old, olds = agent["name"], agent["slug"]
-    mark = {"digest": digest, "folder": f, "old": old, "old_slug": olds, "why": _heal_why(code), "code": code,
-            "state": "trying", "at": int(time.time())}
-    write_private(_replace_mark_path(f), json.dumps(mark))
-    with _FolderSetupLock(f) as held:
-        line = _login_install(old, f, auto=True, fresh_only=True) if held else INSTALL_FAILED_LINE
-    new = None
-    if _login_done(line):
-        rec = read_json(_made_path(f), None)
-        aid = rec.get("agent_id") if isinstance(rec, dict) and rec.get("folder") == f else None
-        new = next((a for a in all_agents() if isinstance(aid, str) and isinstance(a.get("agent_id"), str)
-                    and a["agent_id"].lower() == aid and a["slug"] != olds), None)
-    if new is None:
-        log(olds, "key heal: no fresh agent for its folder; nothing on datastash changed for this agent")
-        write_private(_replace_mark_path(f), json.dumps(dict(mark, state="failed")))
-        return None
-    try:  # XLI-516 review M3: a replacement is never the XLI-515 clean-up's to unlink (its made record says so)
-        made = read_json(_made_path(f), None)
-        if isinstance(made, dict) and made.get("folder") == f:
-            write_private(_made_path(f), json.dumps(dict(made, replaces=olds)))
-    except OSError:
-        pass
-    moved = _move_status(olds, new)
-    _stop_listener(olds)
-    try:
-        _trash_agent_files(olds)  # moved, never deleted
-    except OSError as e:
-        log(olds, f"key heal: local files not moved ({type(e).__name__})")
-    clear_notices(notice_causes({"slug": olds}))
-    write_private(_replace_mark_path(f), json.dumps(dict(mark, state="done", new=new["name"], new_slug=new["slug"],
-                                                         status_moved=moved, done_at=int(time.time()))))
-    with ConfLock(new["slug"]):
-        c = read_json(conf_path(new["slug"]), {})
-        if isinstance(c, dict) and c:
-            c["replaces"] = old  # XLI-516: kept on this computer only
-            write_private(conf_path(new["slug"]), json.dumps(c, indent=2))
-    raise_notice(notice_cause("replaced", new["slug"]), notice_text("replaced", agent=new, names=[old, _heal_why(code)]))
-    log(new["slug"], f"key heal: this folder's fresh agent (replaces {olds})")
-    if moved:
-        try:
-            resend_unsent(new["slug"])  # the status kept while the old key was refused, as the new agent's
-        except Exception:  # noqa: BLE001
-            pass
-    return new
-
-
-def _move_status(olds, new):
-    """The newest status kept for the old agent and never sent: kept again as the new agent's (its workbook), unsent."""
-    out = read_json(_outbox_path(olds), None)
-    if not isinstance(out, dict) or not isinstance(out.get("body"), dict) or os.path.exists(_outbox_path(new["slug"])):
-        return False
-    if read_json(_sent_path(olds), {}).get("seq") == out.get("seq"):
-        return False  # it went out already
-    wb = new.get("workbook_id")
-    if not (isinstance(wb, str) and wb):
-        return False
-    write_private(_outbox_path(new["slug"]), json.dumps(dict(out, seq=secrets.token_hex(6),
-                                                             body=dict(out["body"], workbook_id=wb))))
-    return True
+# XLI-1058 (XLI-963 6b slice B), W6 in XPM's words: a refused key's stop line (the plugin never makes a second agent)
+HEAL_STOP_LINE = ("datastash won't make a second agent for this folder. Start Claude Code in this folder to use its own "
+                  "agent. To stop this notice, type: **dds remove {old}**")
 
 
 def own_rekey(agent, refused):
