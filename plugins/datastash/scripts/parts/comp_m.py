@@ -431,11 +431,11 @@ def mausbot_wake(s, bot):
 # wake: no key is read or sent), only when every non-Chief bot got its entry. The install record says what was ours,
 # so the uninstall takes back exactly that.
 # XLI-999 lines: DRAFT for the owner (plan section 4).
-MAUSBOT_SET_UP_LINE = ("MausBot bots set up for datastash: {names}. Each bot reaches datastash through its own datastash "
-                       "connector; your other MCP servers stay out of your bots.")
-MAUSBOT_SWITCH_OFF_LINE = ("datastash turned MausBot's Also use my Claude Code MCP servers switch back off, so your bots no "
-                           "longer get your other MCP servers.")
-MAUSBOT_NOT_SET_UP_LINE = "Not set up (settings or connector file left as it was): {names}."
+MAUSBOT_SET_UP_LINE = ("MausBot bots set up for datastash: {names}. Each bot gets its own datastash connector and none "
+                       "of your other MCP servers.")
+MAUSBOT_SWITCH_OFF_LINE = ('datastash turned off MausBot\'s "Also use my Claude Code MCP servers" switch, so your bots '
+                           "don't get your other MCP servers.")
+MAUSBOT_NOT_SET_UP_LINE = "Not set up, left as they were: {names}."
 MAUSBOT_NO_ANSWER_LINE = "MausBot did not answer, so its Also use my Claude Code MCP servers switch is still on."
 MAUSBOT_SETTINGS_MAX = 1024 * 1024  # a bot settings file larger than this is left as it is
 
