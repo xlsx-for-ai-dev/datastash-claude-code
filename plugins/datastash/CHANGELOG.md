@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.1.5**: MausBot: each bot now gets its own datastash connector and none of your other MCP servers.
 - **1.1.4**: In MausBot, saved bot chats now leave out most of the text MausBot adds to what you typed, and a bot no longer shows a startup message when it starts.
 - **1.1.3**: Fewer false stops: datastash no longer blocks ordinary commands and files that only mention it; it still guards your sign-in key.
 - **1.1.2**: In MausBot, each bot's agent now updates its status at every turn, so your agents' status stays current.
