@@ -9,8 +9,16 @@ account's real path and cwd = the plugin's own state folder (never a bot folder)
 and records {"plugin", "marketplace", "name"} per account next to XLI-999's record keys. An account that already has
 datastash costs no call; a recorded account is skipped only when its record says plugin true. claude missing or failing:
 one fixed line, the rest of the install goes on. Nothing of MausBot's config.json but driver, name and folder is read.
+XLI-1056 (P6b, class TakeBack): uninstall takes back exactly what the record says the install added, per recorded
+account with CLAUDE_CONFIG_DIR = the account and cwd = the plugin's state folder (never a bot folder):
+  claude plugin uninstall datastash@datastash --scope user   (record plugin true, still listed)
+  claude plugin marketplace remove datastash                  (record marketplace true, still known, no "@datastash"
+                                                               plugin left there, and never after a failed uninstall)
+An account that could not be cleaned is kept in the record (with 999's "mcp") and named in one line.
 The `claude` these tests run is a fake: an executable test script in a made-up temp bin folder first on PATH (call log,
-writes known_marketplaces.json / installed_plugins.json, FAKE_CLAUDE_FAIL "add" or "install" makes that call exit 1).
+writes known_marketplaces.json / installed_plugins.json, FAKE_CLAUDE_FAIL "add", "install", "uninstall" or "remove" makes
+that call exit 1, only for the account FAKE_CLAUDE_FAIL_DIR when set). Its uninstall run from a folder with
+.claude/settings.json empties that file's enabledPlugins (the spike's trap).
 The real Claude Code is never run; every path is a made-up temp path.
 Run: python3 -I test/test_mausbot_accounts.py"""
 import json
@@ -31,6 +39,8 @@ read, head, line_naming = tms.read, tms.head, tms.line_naming
 SOURCE = "xlsx-for-ai-dev/datastash-claude-code"  # the README's marketplace source
 ADD = ["plugin", "marketplace", "add", SOURCE]
 INSTALL = ["plugin", "install", "datastash@datastash", "--scope", "user"]
+UNINSTALL = ["plugin", "uninstall", "datastash@datastash", "--scope", "user"]  # XLI-1056
+REMOVE = ["plugin", "marketplace", "remove", "datastash"]  # XLI-1056
 
 ACCT_WORK = "claude-1a1a1a1a-0000-4000-8000-00000000a001"
 ACCT_CHIEF = "claude-2b2b2b2b-0000-4000-8000-00000000a002"
@@ -58,6 +68,8 @@ with open(os.environ["FAKE_CLAUDE_LOG"], "a") as f:
     f.write(json.dumps({{"argv": args, "config_dir": d, "cwd": os.getcwd(),
                         "key_seen": any(KEY in v for v in os.environ.values())}}) + "\\n")
 fail = os.environ.get("FAKE_CLAUDE_FAIL", "")
+if os.environ.get("FAKE_CLAUDE_FAIL_DIR") and os.environ["FAKE_CLAUDE_FAIL_DIR"] != d:
+    fail = ""
 plugins = os.path.join(d, "plugins") if d else None
 
 
@@ -67,7 +79,39 @@ def put(name, obj):
         json.dump(obj, f)
 
 
-if plugins and args[:3] == ["plugin", "marketplace", "add"]:
+def get(name):
+    try:
+        with open(os.path.join(plugins, name)) as f:
+            got = json.load(f)
+    except (OSError, ValueError):
+        return {{}}
+    return got if isinstance(got, dict) else {{}}
+
+
+if plugins and args[:2] == ["plugin", "uninstall"]:
+    if fail == "uninstall":
+        sys.exit(1)
+    here = os.path.join(os.getcwd(), ".claude", "settings.json")  # the spike's trap: the cwd's enabledPlugins emptied
+    try:
+        with open(here) as f:
+            obj = json.load(f)
+        if isinstance(obj, dict) and "enabledPlugins" in obj:
+            obj["enabledPlugins"] = {{}}
+            with open(here, "w") as f:
+                json.dump(obj, f)
+    except (OSError, ValueError):
+        pass
+    got = get("installed_plugins.json")
+    if isinstance(got.get("plugins"), dict):
+        got["plugins"].pop(args[2], None)
+        put("installed_plugins.json", got)
+elif plugins and args[:3] == ["plugin", "marketplace", "remove"]:
+    if fail == "remove":
+        sys.exit(1)
+    got = get("known_marketplaces.json")
+    got.pop(args[3], None)
+    put("known_marketplaces.json", got)
+elif plugins and args[:3] == ["plugin", "marketplace", "add"]:
     if fail == "add":
         sys.exit(1)
     put("known_marketplaces.json", {{"datastash": {{"source": {{"source": "github", "repo": args[3]}},
@@ -82,17 +126,18 @@ sys.exit(0)
 '''
 
 
-class Accounts(tms.MausMixin, p2.Base):
-    """On the computer's live sign-in: the typed /datastash:install, with MausBot bots on Claude accounts."""
+class AccountsBase(tms.MausMixin, p2.Base):
+    """On the computer's live sign-in: MausBot bots on Claude accounts, the fake claude (setup and helpers only)."""
 
     def setUp(self):
         super().setUp()
         self.maus_setup()
-        envs = ("PATH", "FAKE_CLAUDE_LOG", "FAKE_CLAUDE_FAIL", "CLAUDE_CONFIG_DIR")
+        envs = ("PATH", "FAKE_CLAUDE_LOG", "FAKE_CLAUDE_FAIL", "FAKE_CLAUDE_FAIL_DIR", "CLAUDE_CONFIG_DIR")
         saved = {k: os.environ.get(k) for k in envs}
         self.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
                                  for k, v in saved.items()])
         os.environ.pop("FAKE_CLAUDE_FAIL", None)
+        os.environ.pop("FAKE_CLAUDE_FAIL_DIR", None)
         tmp = os.path.realpath(harness.tmpdir(self, prefix="fake-claude-"))
         self.fake_bin, self.no_bin = os.path.join(tmp, "bin"), os.path.join(tmp, "empty-bin")
         os.makedirs(self.fake_bin)
@@ -180,6 +225,10 @@ class Accounts(tms.MausMixin, p2.Base):
         tmpl = getattr(ds, name, None)
         self.assertIsInstance(tmpl, str, f"ds.{name} (the DRAFT line) is missing")
         return tmpl
+
+
+class Accounts(AccountsBase):
+    """On the computer's live sign-in: the typed /datastash:install, with MausBot bots on Claude accounts."""
 
     # -- the card's test title 1 (install half, reworded for route (b))
     def test_a_bot_on_a_named_mausbot_account_gets_datastash_added_to_that_account(self):
@@ -336,6 +385,159 @@ class Accounts(tms.MausMixin, p2.Base):
         self.assertNotIn(KEY, json.dumps(self.record()))
         self.assertNotIn(KEY, json.dumps(self.lines()))
         self.no_key_anywhere(srv)
+
+
+class TakeBack(AccountsBase):
+    """XLI-1056 (P6b): uninstall takes datastash back out of the second Claude accounts the install added it to."""
+
+    def take_back(self):
+        """The uninstall (MausMixin's run: the main account's own plugin steps faked ok); its lines, its run and the
+        fake claude's calls made during it."""
+        first = len(self.claude_calls())
+        lines, _steps, run = self.uninstall()
+        return lines, run, self.claude_calls()[first:]
+
+    def by_account(self, calls):
+        out = {}
+        for c in calls:
+            out.setdefault(c["config_dir"], []).append(c["argv"])
+        return out
+
+    def plugin_file(self, d, name):
+        return os.path.join(d, "plugins", name)
+
+    def left_line(self):
+        return self.line_const("MAUSBOT_ACCOUNTS_LEFT_LINE")
+
+    # -- the card's test title 1 (uninstall half, reworded)
+    def test_a_bot_on_a_named_mausbot_account_loses_datastash_at_uninstall(self):
+        """a bot on a named MausBot account loses datastash at uninstall"""
+        self.mausbot()
+        self.work_on_shop_bot()
+        self.install()
+        info = self.account_record().get(self.work)
+        self.assertEqual((info or {}).get("plugin"), True, self.record())  # P6a's install added both
+        self.assertEqual((info or {}).get("marketplace"), True, self.record())
+        lines, run, calls = self.take_back()
+        self.assertEqual([c["argv"] for c in calls], [UNINSTALL, REMOVE], calls)
+        bot_folders = {self.bot_a, self.bot_b, self.chief, self.bot_h}
+        for c in calls:
+            self.assertEqual(c["config_dir"], self.work)
+            self.assertEqual(os.path.realpath(c["cwd"]), os.path.realpath(ds.STATE))
+            self.assertNotIn(os.path.realpath(c["cwd"]), bot_folders)
+        # the bot folders' settings end exactly as XLI-999's bot-folder take-back leaves them (the trap empties them)
+        self.assertEqual(read(self.settings(self.bot_a)), self.a_before)
+        self.assertEqual(read(self.settings(self.bot_b)), {})
+        self.assertEqual(read(self.settings(self.chief)), {})
+        self.assertNotIn("datastash@datastash", read(self.plugin_file(self.work, "installed_plugins.json"))["plugins"])
+        self.assertNotIn("datastash", read(self.plugin_file(self.work, "known_marketplaces.json")))
+        self.assertEqual(run["state"], "done")
+        self.assertNotIn(ACCOUNT_LINE_WORDS, json.dumps(lines))
+        self.assertIsNone(self.record())  # nothing of any key left
+
+    # -- kept green (ruling 11): green before the build, must stay green
+    def test_an_account_the_person_set_up_himself_is_left_alone(self):
+        """an account the person set up himself is left alone"""
+        self.mausbot()
+        had = self.account_dir("had-acct-")
+        os.makedirs(os.path.join(had, "plugins"))
+        installed = {"version": 2, "plugins": {"datastash@datastash": [
+            {"scope": "user", "version": "1.2.3", "installPath": os.path.join(had, "plugins", "cache", "x")}]}}
+        known = {"datastash": {"source": {"source": "github", "repo": SOURCE}}}
+        with open(self.plugin_file(had, "installed_plugins.json"), "w") as f:
+            json.dump(installed, f)
+        with open(self.plugin_file(had, "known_marketplaces.json"), "w") as f:
+            json.dump(known, f)
+        before = {n: tms.raw(self.plugin_file(had, n)) for n in ("installed_plugins.json", "known_marketplaces.json")}
+        self.accounts({ACCT_HAD: self.instance("Set up account", had), ACCT_WORK: self.instance("Work account", self.work)},
+                      {tms.BOT_A: ACCT_HAD, tms.BOT_B: ACCT_WORK})
+        self.install()
+        got = self.by_account(self.claude_calls())
+        self.assertEqual(got.get(self.work), [ADD, INSTALL])  # the control: the other account was set up
+        self.assertNotIn(had, got)
+        _lines, run, calls = self.take_back()
+        self.assertNotIn(had, self.by_account(calls), calls)
+        self.assertEqual(run["state"], "done")
+        for n, b in before.items():
+            self.assertEqual(tms.raw(self.plugin_file(had, n)), b, n)
+
+    def test_a_marketplace_the_person_added_himself_stays(self):
+        """a marketplace the person added himself stays (ruling 13: also never with another "@datastash" plugin left in
+        that account, and never after a failed plugin uninstall)"""
+        self.mausbot()
+        own = self.account_dir("own-market-acct-")  # the person added the marketplace before the install
+        os.makedirs(os.path.join(own, "plugins"))
+        with open(self.plugin_file(own, "known_marketplaces.json"), "w") as f:
+            json.dump({"datastash": {"source": {"source": "github", "repo": SOURCE}}}, f)
+        other = self.account_dir("other-plugin-acct-")  # the install added the marketplace; he adds a plugin of it
+        broken = self.account_dir("broken-acct-")  # the install added both; the plugin uninstall fails there
+        bot_d = os.path.realpath(harness.tmpdir(self, prefix="bot-"))
+        self.accounts({ACCT_OWN: self.instance("Own market account", own),
+                       ACCT_WORK: self.instance("Other plugin account", other),
+                       ACCT_PLAIN: self.instance("Broken account", broken)},
+                      {tms.BOT_A: ACCT_OWN, tms.BOT_B: ACCT_WORK, BOT_D: ACCT_PLAIN},
+                      more=[{"id": BOT_D, "name": "Bot d1", "cwd": bot_d}])
+        self.install()
+        got = self.by_account(self.claude_calls())
+        self.assertEqual((got.get(own), got.get(other), got.get(broken)), ([INSTALL], [ADD, INSTALL], [ADD, INSTALL]))
+        rec = self.account_record()
+        self.assertEqual([(rec.get(d) or {}).get("marketplace") for d in (own, other, broken)], [False, True, True], rec)
+        inst = read(self.plugin_file(other, "installed_plugins.json"))
+        inst["plugins"]["sheets@datastash"] = [{"scope": "user", "version": "1.0.0", "installPath": "/x"}]
+        with open(self.plugin_file(other, "installed_plugins.json"), "w") as f:
+            json.dump(inst, f)
+        os.environ["FAKE_CLAUDE_FAIL"], os.environ["FAKE_CLAUDE_FAIL_DIR"] = "uninstall", broken
+        _lines, run, calls = self.take_back()
+        got = self.by_account(calls)
+        self.assertEqual((got.get(own), got.get(other), got.get(broken)), ([UNINSTALL], [UNINSTALL], [UNINSTALL]),
+                         calls)
+        for d in (own, other, broken):
+            self.assertIn("datastash", read(self.plugin_file(d, "known_marketplaces.json")), d)
+        self.assertNotIn("datastash@datastash", read(self.plugin_file(own, "installed_plugins.json"))["plugins"])
+        self.assertIn("sheets@datastash", read(self.plugin_file(other, "installed_plugins.json"))["plugins"])
+        self.assertEqual(run["state"], "done")
+        self.assertEqual(sorted(self.account_record()), [broken])  # the failed one is kept for a later run
+
+    def test_uninstall_with_no_claude_command_still_finishes_and_keeps_the_account_and_999s_mcp_record(self):
+        """uninstall with no claude command still finishes and keeps the account and 999's mcp record"""
+        self.mausbot()
+        self.work_on_shop_bot()
+        self.install()
+        rec = self.record()
+        self.assertTrue(rec.get("mcp"), rec)
+        info = (rec.get("accounts") or {}).get(self.work)
+        self.assertIsInstance(info, dict, rec)
+        self.no_claude()
+        lines, run, calls = self.take_back()
+        self.assertEqual(calls, [])
+        self.assertEqual(run["state"], "done")
+        self.assertNotIn("Traceback", json.dumps(lines))
+        left = self.left_line()
+        self.assertEqual(len([ln for ln in lines if ln.startswith(head(left))]), 1, lines)
+        self.assertTrue(line_naming(lines, left, "Work account"), lines)
+        self.assertEqual(read(self.settings(self.bot_a)), self.a_before)  # XLI-999's take-back still ran
+        self.assertEqual(read(self.mcp_file(self.bot_a)), self.a_mcp_before)
+        after = self.record()
+        self.assertIsInstance(after, dict, "the record was dropped with an account left")
+        self.assertEqual((after.get("accounts") or {}).get(self.work), info)
+        self.assertEqual(after.get("mcp"), rec["mcp"])
+
+    def test_uninstall_twice_runs_no_second_claude_call(self):
+        """uninstall twice runs no second claude call"""
+        self.mausbot()
+        self.work_on_shop_bot()
+        self.install()
+        _lines, _run, calls = self.take_back()
+        self.assertTrue(calls, "the first uninstall made no claude call (the control)")
+        files = {n: tms.raw(self.plugin_file(self.work, n)) for n in ("installed_plugins.json", "known_marketplaces.json")}
+        _lines, run, again = self.take_back()
+        self.assertEqual(again, [])
+        self.assertEqual(run["state"], "done")
+        first = len(self.claude_calls())
+        self.assertEqual(ds._un_mausbot({}), "ok")  # the step itself again (a stopped run re-runs every step)
+        self.assertEqual(self.claude_calls()[first:], [])
+        for n, b in files.items():
+            self.assertEqual(tms.raw(self.plugin_file(self.work, n)), b, n)
 
 
 if __name__ == "__main__":
