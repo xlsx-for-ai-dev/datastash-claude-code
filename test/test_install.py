@@ -1755,6 +1755,31 @@ class Commands(unittest.TestCase):
         self.assertEqual(ds.show_name("a\u202eb\x07c\n"), "abc")
 
 
+class MausBotReadme(unittest.TestCase):
+    """XLI-1000 (XLI-401 P7): the README's "## MausBot" section, the owner's text. It names the typed /datastash:install
+    and /datastash:uninstall and each bot's own datastash connector; the owner cut Ask mode, guest turns and other
+    engines from it, so they stay out of the section."""
+
+    def section(self):
+        with open(os.path.join(HERE, "..", "README.md"), encoding="utf-8") as f:
+            lines = f.read().split("\n")
+        self.assertTrue("## MausBot" in lines, 'README.md has no "## MausBot" section')
+        start = lines.index("## MausBot") + 1
+        end = next((i for i in range(start, len(lines)) if lines[i].startswith("## ")), len(lines))
+        return "\n".join(lines[start:end])
+
+    def test_the_section_names_install_uninstall_and_the_bot_connector(self):
+        text = self.section()
+        self.assertIn("`/datastash:install`", text)
+        self.assertIn("`/datastash:uninstall`", text)
+        self.assertIn("each bot gets its own datastash connector", text)
+
+    def test_the_section_leaves_out_what_the_owner_cut(self):
+        text = self.section().lower()
+        for cut in ("ask mode", "guest turn", "codex", "grok", "cursor"):
+            self.assertNotIn(cut, text)
+
+
 class ReinstallKeepsTheName(Base):
     """1.0.16 (owner's Mac, 11-25): /datastash:install right after an uninstall in the same session brought back
     "agent", not the session's own agent's name. The uninstall leaves a non-secret record of the names it removed; the
