@@ -83,7 +83,7 @@ def _uninstall_here_run():
 def _un_mausbot_lines(run):
     """XLI-660: the MausBot step's own line (MausBot did not answer), carried on the run, once."""
     line = run.get("mausbot_line")
-    return [line] if line == MAUSBOT_NO_ANSWER_LINE else []
+    return [x for x in (line if line == MAUSBOT_NO_ANSWER_LINE else None, run.get("mausbot_accounts_line")) if x]
 
 
 def uninstall_ask(inp, shape, base):

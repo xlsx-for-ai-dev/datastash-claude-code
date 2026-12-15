@@ -615,6 +615,17 @@ one is read for the next save. The note counts as told only once it was shown. C
 output, including the rewritten call input with the chat_key (and an agent's proof), into the session's own transcript
 file; the tool call recorded there keeps the model's original input.
 
+## MausBot
+Your MausBot bots on Claude can use datastash.
+- Sign-in: sign in once in a terminal. Every bot uses it; you never sign in inside a bot.
+- Setup: with MausBot open, type `/datastash:install` in your own Claude Code. It sets up every bot. A bot you add later is set up at your next session start.
+- Connector: each bot gets its own datastash connector and none of your other MCP servers. The Chief bot gets none.
+- MausBot's "Also use my Claude Code MCP servers" switch: datastash keeps it off. If you turned it on yourself, it's left alone.
+- Other Claude accounts: if a bot uses another Claude account, setup adds datastash there too. If it can't, it names the account; type `/datastash:install` again to retry.
+- Not in a bot: signing in, and dds words like "dds sync". Type those in your own Claude Code.
+- First turn: in a bot with no folder, the first turn of a new chat has no datastash. It works from the second turn.
+- Uninstall: `/datastash:uninstall` removes it from every bot and account, and turns the switch back off if datastash turned it on. Anything you changed yourself stays. If MausBot doesn't answer, you're told; type it again later to finish.
+
 ## datastash main: the person's own session
 
 "datastash main" is the person's own Claude Code session (terminal or VS Code), not an agent. Activity from all their

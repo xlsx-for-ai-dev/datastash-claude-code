@@ -64,6 +64,13 @@ CLAUDE_FOLDER_HELPER = '''CLAUDE_FOLDER_SRC = \'\'\'def claude_folder(home):
     return os.path.join(home, ".claude"), False
 \'\'\'
 '''
+# XLI-997 (XPM ruling 12-15): the second and last exception, the helper in scripts/parts/comp_m.py that only builds the
+# environment for running claude on a second Claude account's config folder (it reads nothing), pinned by its exact
+# text: the secret-store guard lets the banned name through only inside it, and only in comp_m.py.
+CLAUDE_ACCOUNT_HELPER = '''def claude_account_env(d):
+    """XLI-997: the environment for running claude on the Claude account folder d (builds it only; reads nothing)."""
+    return dict(os.environ, CLAUDE_CONFIG_DIR=d)
+'''
 
 
 class Stop(BaseException):
@@ -3155,6 +3162,14 @@ class Transition(Base):
                     # which config folder Claude Code uses, pinned here by its exact text (any edit to it fails)
                     self.assertEqual(text.count(CLAUDE_FOLDER_HELPER), 1, f"{n}: the claude_folder helper is not as pinned")
                     low = text.replace(CLAUDE_FOLDER_HELPER, "").lower()
+                if n == "comp_m.py" and os.path.basename(d) == "parts":
+                    # XLI-997: the second exception, the pinned claude_account_env helper (builds an env, reads nothing)
+                    self.assertEqual(text.count(CLAUDE_ACCOUNT_HELPER), 1,
+                                     f"{n}: the claude_account_env helper is not as pinned")
+                    low = text.replace(CLAUDE_ACCOUNT_HELPER, "").lower()
+                else:
+                    self.assertNotIn(CLAUDE_ACCOUNT_HELPER, text,
+                                     f"{n}: the claude_account_env helper belongs in comp_m.py only")
                 for b in banned:
                     if n == "hours_count.py" and b == "claude_config" + "_dir":
                         # 1.0.18: the local hours counter finds each Claude config folder's projects/ transcripts (and
@@ -4609,13 +4624,16 @@ class ConfigFolderGuard(unittest.TestCase):
         "x = open(os.path.join(*[{V}, {S}])).read()",
     ]
     SPELLINGS = {"plain": '".' + 'cred' + 'entials.json"', "glued": '".cred" + "entials.json"'}
-    VIA = {"constant": "CLAUDE_DIR", "helper": "claude_folder(HOME)[0]"}
+    VIA = {"constant": "CLAUDE_DIR", "helper": "claude_folder(HOME)[0]",
+           "account": 'claude_account_env(HOME)["CLAUDE_CONFIG_DIR"]'}  # XLI-997: through the second helper
 
     def caught(self, text):
-        """The secret-store guard's check of scripts/datastash (Transition.test_the_plugin_never_references_claude_codes_
-        secret_stores), on this text."""
+        """The secret-store guard's check of scripts/datastash and parts/comp_m.py (Transition.test_the_plugin_never_
+        references_claude_codes_secret_stores), on this text. XLI-997: the claude_account_env helper is let through
+        at most once (the guard itself requires it exactly once, in comp_m.py)."""
         self.assertEqual(text.count(CLAUDE_FOLDER_HELPER), 1)
-        low = text.replace(CLAUDE_FOLDER_HELPER, "").lower()
+        self.assertLessEqual(text.count(CLAUDE_ACCOUNT_HELPER), 1)
+        low = text.replace(CLAUDE_FOLDER_HELPER, "").replace(CLAUDE_ACCOUNT_HELPER, "").lower()
         return any(b in low for b in self.BANNED)
 
     BANNED = ("cred" + "entials", "mcp" + "oauth", "claudeai" + "oauth", "claude code-" + "cred", "claude-code-" + "cred",
@@ -4636,13 +4654,14 @@ class ConfigFolderGuard(unittest.TestCase):
                 got = {}
                 for vname, v in self.VIA.items():
                     got[vname] = self.caught(base + "\n\ndef planted():\n    " + p.format(V=v, S=s) + "\n")
-                rows.append(f"probe {i} ({sname}): constant={'CAUGHT' if got['constant'] else 'missed'} "
-                            f"helper={'CAUGHT' if got['helper'] else 'missed'}")
-                if got["constant"] and not got["helper"]:
+                rows.append(f"probe {i} ({sname}): " + " ".join(
+                    f"{vname}={'CAUGHT' if c else 'missed'}" for vname, c in got.items()))
+                if got["constant"] and not all(got.values()):
                     gaps.append(rows[-1])
         print("\n" + "\n".join(rows))
         self.assertEqual(gaps, [])
         self.assertTrue(any("helper=CAUGHT" in r for r in rows))
+        self.assertTrue(any("account=CAUGHT" in r for r in rows))
 
     def test_an_edit_to_the_helper_fails_the_guard(self):
         base = plugin_source()
@@ -4654,6 +4673,37 @@ class ConfigFolderGuard(unittest.TestCase):
     def test_the_banned_name_outside_the_helper_still_fails(self):
         base = plugin_source()
         self.assertTrue(self.caught(base + '\n\nX = os.environ.get("CLAUDE_CONFIG_DIR")\n'))
+
+    # XLI-997: the same three for the second pinned helper, claude_account_env in parts/comp_m.py
+    def account_base(self):
+        base = plugin_source()
+        self.assertEqual(base.count(CLAUDE_ACCOUNT_HELPER), 1, "the claude_account_env helper is not in the program")
+        return base
+
+    def test_an_edit_to_the_account_helper_fails_the_guard(self):
+        base = self.account_base()
+        self.assertFalse(self.caught(base))
+        edited = base.replace("dict(os.environ, CLAUDE_CONFIG_DIR=d)", "dict(os.environ, CLAUDE_CONFIG_DIR=d)  # x", 1)
+        self.assertNotEqual(edited, base)
+        self.assertTrue(self.caught(edited))
+
+    def test_the_banned_name_outside_both_helpers_still_fails(self):
+        base = self.account_base()
+        self.assertTrue(self.caught(base + '\n\nX = os.environ.get("CLAUDE_CONFIG_DIR")\n'))
+        self.assertTrue(self.caught(base + "\n\ndef other(d):\n    return dict(os.environ, CLAUDE_CONFIG_DIR=d)\n"))
+
+    def test_a_second_copy_of_the_account_helper_fails_the_guard(self):
+        base = self.account_base()
+        with self.assertRaises(AssertionError):
+            self.caught(base + "\n\n" + CLAUDE_ACCOUNT_HELPER)
+
+    def test_a_planted_read_through_the_account_helper_is_caught(self):
+        base = self.account_base()
+        for p in self.PROBES:
+            for s in self.SPELLINGS.values():
+                with self.subTest(probe=p, spelling=s):
+                    planted = base + "\n\ndef planted():\n    " + p.format(V=self.VIA["account"], S=s) + "\n"
+                    self.assertTrue(self.caught(planted))
 
 
 if __name__ == "__main__":
