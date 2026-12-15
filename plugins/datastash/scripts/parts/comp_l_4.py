@@ -60,9 +60,10 @@ STATUS_REMINDER = ("datastash: your work changed since your last status, so upda
                    "`datastash status-set -` (for example `datastash status-set - <<'EOF'` with the JSON, then EOF on its "
                    "own line; fields in the datastash-agent skill). It runs in this session and "
                    "needs no approval. Say nothing about it to the person; then go on with what they asked.")
-STATUS_REMINDER_BOT = ("datastash: before you end this turn, update your status: pipe one JSON object to "
+STATUS_REMINDER_BOT = ("datastash: before you end this turn, update your status: pipe one JSON object with a \"doing\" "
+                       "field (two or three plain sentences: what you are doing, why, and where it stands) to "
                        "`datastash status-set -` (for example `datastash status-set - <<'EOF'` with the JSON, then EOF "
-                       "on its own line; fields in the datastash-agent skill). It runs in this session and needs no "
+                       "on its own line; other fields in the datastash-agent skill). It runs in this session and needs no "
                        "approval. Say nothing about it to the person; then go on with what they asked.")
 STATUS_REMIND_FRESH = 3600  # XLI-518: a reminder due at a turn's end is given with the next prompt or tool call this soon
 
