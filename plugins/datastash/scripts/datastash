@@ -3080,6 +3080,10 @@ def cmd_check(_args):
     setup_state_kick(project, me=me, inp=inp, agent=agent)  # XLI-508: the setup state, kept and carried by the status
     put_on_path()
     mausbot_conversation_kick(project)  # XLI-1055: before the duplicate check, which skips datastash's own bot entry
+    try:  # XLI-998: a MausBot bot added after the typed install is set up now (never in a bot's session)
+        upd = " ".join(x for x in (upd, mausbot_autosetup(project)) if x) or None
+    except Exception:  # noqa: BLE001
+        pass
     dup = None
     try:  # XLI-454: a hand-configured server at the connector's URL makes Claude Code drop the plugin's connector
         dup = duplicate_ai_line(*remove_duplicate_connectors(  # XLI-455: the confirm check has its own hard limit
