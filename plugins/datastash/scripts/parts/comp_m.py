@@ -453,8 +453,8 @@ def mausbot_record_path():
 
 
 def mausbot_bots():
-    """Every MausBot bot that is not hidden, the Chief too: [{id, name, folder, chief}] (folder: its real path; chief:
-    the Chief bot), [] when there is no MausBot or bots.json can't be read. Read only; the same parsing as mausbot_bot."""
+    """Every MausBot bot that is not hidden, the Chief too: [{id, name, folder, chief, own}] (folder: its real path;
+    chief: the Chief bot; own: no folder set, MausBot's workspaces/<id>), [] when there is no MausBot or bots.json can't be read. Read only; the same parsing as mausbot_bot."""
     try:
         data = mausbot_data_dir()
         with open(os.path.join(data, "bots.json"), encoding="utf-8") as f:
@@ -468,13 +468,13 @@ def mausbot_bots():
         bid = b.get("id")
         if not (isinstance(bid, str) and re.fullmatch(MAUSBOT_ID_RE, bid)):
             continue
-        cwd = b.get("cwd") if isinstance(b.get("cwd"), str) and os.path.isabs(b["cwd"]) else \
-            os.path.join(data, "workspaces", bid)
+        own = not (isinstance(b.get("cwd"), str) and os.path.isabs(b["cwd"]))  # XLI-1065: no folder set
+        cwd = os.path.join(data, "workspaces", bid) if own else b["cwd"]
         name = re.sub(r"[\x00-\x1f\x7f]", "", str(b.get("name") or ""))[:100].strip() or bid
         sel = b.get("modelSelection") if isinstance(b.get("modelSelection"), dict) else {}
         inst = sel.get("instanceId")
         out.append({"id": bid, "name": name, "folder": os.path.realpath(cwd),
-                    "chief": b.get("chief") is True or b.get("chiefOfStaff") is True,
+                    "chief": b.get("chief") is True or b.get("chiefOfStaff") is True, "own": own,
                     "instance": inst if isinstance(inst, str) and re.fullmatch(MAUSBOT_ID_RE, inst) else None})
     return out
 
@@ -646,6 +646,21 @@ def _bot_claude_dir(folder, make):
     except OSError:
         return None
     return d
+
+
+def _mausbot_room(b):
+    """XLI-1065: a bot with no folder set works in MausBot's workspaces/<id>, which MausBot makes only at a turn. Make
+    that one missing leaf (0700, MausBot's own mode) under a real workspaces folder (never a link), so the bot is set
+    up before its first turn. Never a set folder, never a parent, never the Chief. Never raises."""
+    ws = os.path.join(mausbot_data_dir(), "workspaces")
+    path = os.path.join(ws, b["id"])
+    if not b.get("own") or b["chief"] or os.path.islink(ws) or not os.path.isdir(ws) \
+            or b["folder"] != os.path.realpath(path) or os.path.lexists(path):
+        return
+    try:
+        os.mkdir(path, 0o700)
+    except OSError as e:
+        log("status", f"mausbot room: not made ({type(e).__name__})")
 
 
 def _mausbot_entry(folder):
@@ -825,6 +840,7 @@ def _mausbot_autosetup(here):
         if b["chief"] or (isinstance(files, dict) and path in files) or mausbot_set_up(b["folder"]):
             continue  # set up already: by any install's settings entry, or its connector (XLI-1055's check)
         try:
+            _mausbot_room(b)
             got, absent = _mausbot_entry(b["folder"])
             retry, ours = retry or got == "missing", got == "ours"
             if ours:
@@ -872,9 +888,12 @@ def _mausbot_setup():
     entry = bot_mcp_entry(d) if d else None
     done, left, seen, new, new_mcp, cut = [], [], {}, {}, {}, False
     for b in bots:
+        if b["chief"]:
+            continue  # XLI-1065: the Chief is not set up and never named (an older install's entry stays recorded)
         folder = b["folder"]
         if folder not in seen:
             try:
+                _mausbot_room(b)
                 seen[folder] = _mausbot_entry(folder)
             except OSError as e:
                 log("status", f"mausbot setup: settings not written ({type(e).__name__})")
@@ -898,7 +917,7 @@ def _mausbot_setup():
                 mcp[path] = new_mcp[path] = conn[-1][1]
         no_conn = any(c[0] == "left" for c in conn)
         cut = cut or no_conn
-        if got == "left" or no_conn:
+        if got in ("left", "missing") or no_conn:  # XLI-1065: a missing folder is named too
             left.append(b["name"])
         elif got in ("ours", "had"):
             done.append(b["name"])
