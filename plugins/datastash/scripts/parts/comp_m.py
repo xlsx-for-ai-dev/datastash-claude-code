@@ -438,6 +438,13 @@ MAUSBOT_SWITCH_OFF_LINE = ('datastash turned off MausBot\'s "Also use my Claude 
 MAUSBOT_NOT_SET_UP_LINE = "Not set up, left as they were: {names}."
 MAUSBOT_NO_ANSWER_LINE = "MausBot did not answer, so its Also use my Claude Code MCP servers switch is still on."
 MAUSBOT_SETTINGS_MAX = 1024 * 1024  # a bot settings file larger than this is left as it is
+# XLI-997: a bot on a second Claude account (a named account) gets datastash added to that account. Lines: DRAFT for
+# the owner (plan P6a, ruling 1).
+MAUSBOT_ACCOUNTS_LINE = "datastash was also added to the other Claude accounts your MausBot bots use: {names}."
+MAUSBOT_ACCOUNTS_FAILED_LINE = ("datastash could not be added to these Claude accounts your MausBot bots use, so their "
+                                "bots cannot use datastash yet: {names}.")
+MAUSBOT_ACCOUNT_SECONDS = 120  # per Claude Code plugin call for one account (marketplace add clones the repo)
+MAUSBOT_MARKETPLACE_SOURCE = "xlsx-for-ai-dev/datastash-claude-code"  # the README's marketplace source
 
 
 def mausbot_record_path():
@@ -463,9 +470,89 @@ def mausbot_bots():
         cwd = b.get("cwd") if isinstance(b.get("cwd"), str) and os.path.isabs(b["cwd"]) else \
             os.path.join(data, "workspaces", bid)
         name = re.sub(r"[\x00-\x1f\x7f]", "", str(b.get("name") or ""))[:100].strip() or bid
+        sel = b.get("modelSelection") if isinstance(b.get("modelSelection"), dict) else {}
+        inst = sel.get("instanceId")
         out.append({"id": bid, "name": name, "folder": os.path.realpath(cwd),
-                    "chief": b.get("chief") is True or b.get("chiefOfStaff") is True})
+                    "chief": b.get("chief") is True or b.get("chiefOfStaff") is True,
+                    "instance": inst if isinstance(inst, str) and re.fullmatch(MAUSBOT_ID_RE, inst) else None})
     return out
+
+
+def _no_cc_cf(s):
+    """s without Unicode control (Cc) and format (Cf) characters."""
+    return "".join(ch for ch in s if unicodedata.category(ch) not in ("Cc", "Cf"))
+
+
+def _account_dir(raw):
+    """XLI-997: an instance's configDir as MausBot reads it (resolveClaudeConfigDir): trimmed, "~" or "~/" against HOME,
+    absolute with no Cc or Cf character; its real path, or None."""
+    d = raw.strip()
+    d = HOME + d[1:] if d == "~" or d.startswith("~/") else d
+    return os.path.realpath(d) if os.path.isabs(d) and _no_cc_cf(d) == d else None
+
+
+def claude_dirs():
+    """XLI-645 helper (as the launcher's): the main Claude folders, this account's (claude_folder) then ~/.claude, read
+    now (Claude Code's config-folder setting may change after load)."""
+    return [claude_folder(HOME)[0], os.path.join(HOME, ".claude")]
+
+
+def claude_account_env(d):
+    """XLI-997: the environment for running claude on the Claude account folder d (builds it only; reads nothing)."""
+    return dict(os.environ, CLAUDE_CONFIG_DIR=d)
+
+
+def mausbot_accounts(bots):
+    """XLI-997: [{dir, name}] of each named Claude account a non-Chief bot uses: a config.json instance with driver
+    "claudeAgent" and a configDir that is an existing folder other than the main Claude folder (this account's or
+    ~/.claude). Only `instances` and in each only driver, displayName and config.configDir are read; [] when
+    config.json can't be read. Read only."""
+    got = _bot_settings_read(os.path.join(mausbot_data_dir(), "config.json"))
+    insts = got[0].get("instances") if got else None
+    if not isinstance(insts, dict):
+        return []
+    main = {os.path.realpath(d) for d in claude_dirs()}
+    out = {}
+    for iid in dict.fromkeys(b["instance"] for b in bots if b["instance"] and not b["chief"]):
+        i = insts.get(iid)
+        cfg = i.get("config") if isinstance(i, dict) and i.get("driver") == "claudeAgent" else None
+        raw = cfg.get("configDir") if isinstance(cfg, dict) else None
+        d = _account_dir(raw) if isinstance(raw, str) else None
+        if d is None or d in main or d in out or not os.path.isdir(d):
+            continue
+        name = i.get("displayName") if isinstance(i.get("displayName"), str) else ""
+        out[d] = _no_cc_cf(name).strip()[:60] or iid
+    return [{"dir": d, "name": n} for d, n in out.items()]
+
+
+def _account_has_plugin(d):
+    """True when the account's installed_plugins.json lists datastash with a user-scope entry."""
+    rows = read_json(os.path.join(d, "plugins", "installed_plugins.json"), {}).get("plugins")
+    rows = rows.get(PLUGIN_ID) if isinstance(rows, dict) else None
+    return isinstance(rows, list) and any(isinstance(r, dict) and r.get("scope") == "user" for r in rows)
+
+
+def _account_add(acct):
+    """XLI-997: add datastash to one named account with Claude Code's own plugin commands (route (b): Claude Code's
+    config-folder setting = the account (claude_account_env), cwd = the plugin's state folder, never a bot folder).
+    ("had", None) when it has datastash already (no call); else ("ours" or "failed", {"plugin", "marketplace",
+    "name"}): "failed" when any call was not 0 (127: no claude). Never raises."""
+    d = acct["dir"]
+    if _account_has_plugin(d):
+        return "had", None
+    add = put = 1
+    try:
+        ensure_dirs()
+        env = claude_account_env(d)
+        add = None if MARKETPLACE_NAME in read_json(os.path.join(d, "plugins", "known_marketplaces.json"), {}) else \
+            _run_claude(["plugin", "marketplace", "add", MAUSBOT_MARKETPLACE_SOURCE], cwd=STATE, env=env,
+                        timeout=MAUSBOT_ACCOUNT_SECONDS)
+        put = _run_claude(["plugin", "install", PLUGIN_ID, "--scope", "user"], cwd=STATE, env=env,
+                          timeout=MAUSBOT_ACCOUNT_SECONDS)
+    except OSError as e:
+        log("status", f"mausbot setup: account not set up ({type(e).__name__})")
+    log("status", f"mausbot setup: account calls answered {add} {put}")
+    return ("failed" if add or put else "ours"), {"plugin": put == 0, "marketplace": add == 0, "name": acct["name"]}
 
 
 def _mausbot_base():
@@ -744,19 +831,38 @@ def _mausbot_setup():
             done.append(b["name"])
     # an earlier install's switch (ours) goes back off once, only when every non-Chief bot got its connector entry
     switch = _mausbot_switch(base, False) if rec.get("switch_ours") is True and entry and not cut else None
+    # XLI-997: each named account; a recorded one is skipped only when its record says the plugin is installed
+    accts = rec.get("accounts") if isinstance(rec.get("accounts"), dict) else {}
+    added, failed, new_acc = [], [], {}
+    for a in mausbot_accounts(bots):
+        old = accts.get(a["dir"])
+        got, info = ("had", None) if isinstance(old, dict) and old.get("plugin") is True else _account_add(a)
+        if info:
+            new_acc[a["dir"]] = info
+        (failed if got == "failed" else added).append(a["name"])
 
     def merge(now):  # the switch is ours until a take-back turned it off
         files = dict(now["files"]) if isinstance(now.get("files"), dict) else {}
         for path, info in new.items():
             files.setdefault(path, info)
-        return {"files": files, "mcp": _merged_mcp(now, new_mcp),
-                "switch_ours": switch != "off" and now.get("switch_ours") is True}
+        out = {"files": files, "mcp": _merged_mcp(now, new_mcp),
+               "switch_ours": switch != "off" and now.get("switch_ours") is True}
+        acc = dict(now["accounts"]) if isinstance(now.get("accounts"), dict) else {}
+        for d, info in new_acc.items():  # a flag set by any install stays set
+            old = acc.get(d) if isinstance(acc.get(d), dict) else {}
+            acc[d] = {"plugin": old.get("plugin") is True or info["plugin"],
+                      "marketplace": old.get("marketplace") is True or info["marketplace"], "name": info["name"]}
+        return dict(out, accounts=acc) if acc else out
     _mausbot_record_merge(merge)
     lines = [MAUSBOT_SET_UP_LINE.format(names=", ".join(done))] if done else []
     if rec.get("switch_ours") is True and entry and not cut:
         lines.append(MAUSBOT_SWITCH_OFF_LINE if switch == "off" else MAUSBOT_NO_ANSWER_LINE)
     if left:
         lines.append(MAUSBOT_NOT_SET_UP_LINE.format(names=", ".join(left)))
+    if added:
+        lines.append(MAUSBOT_ACCOUNTS_LINE.format(names=", ".join(added)))
+    if failed:
+        lines.append(MAUSBOT_ACCOUNTS_FAILED_LINE.format(names=", ".join(failed)))
     return lines
 
 
