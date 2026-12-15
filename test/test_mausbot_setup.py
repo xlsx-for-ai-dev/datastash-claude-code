@@ -4,7 +4,9 @@ After the one terminal sign-in, the typed install (or the typed code that comple
 finds MausBot and, in the detached checker only (never in the hook):
 - merges {"enabledPlugins": {"datastash@datastash": true}} into each bot folder's .claude/settings.json, keeping every
   other key, the key order and the file's mode; a malformed, symlinked or non-object settings file (or a symlinked .claude
-  folder) is left untouched and the bot named; a missing bot folder is skipped; hidden bots are skipped, the Chief is not;
+  folder) is left untouched and the bot named; a missing set bot folder is never made and the bot named; hidden bots
+  and the Chief are skipped (XLI-1065: the Chief gets no settings entry and no name); XLI-1065: a bot with no folder set
+  has its MausBot folder workspaces/<botId> made (that one leaf, 0700, never through a link) and is set up;
 - XLI-999: writes a datastash-only connector entry (http, the plugin's URL, headersHelper = the fixed launcher) into the
   .mcp.json of each non-Chief bot's set folder and workspaces/<botId> (when it exists), keeping the person's own servers;
   a different datastash entry or an unsafe file is left as it is and the bot named;
@@ -226,6 +228,16 @@ class MausMixin:
                    {"id": BOT_H, "name": "Hidden bot", "cwd": self.bot_h, "hidden": True},
                    {"id": BOT_N, "name": "Note bot"}] + list(more))
 
+    def with_roomless_note_bot(self):
+        """XLI-1065: bots.json as set up plus Note bot (no folder set) whose MausBot folder workspaces/<botId> is NOT
+        made (MausBot makes it only lazily). That folder's path (not there yet)."""
+        self.bots([{"id": BOT_A, "name": "Shop bot", "cwd": self.bot_a, "threadId": "t1"},
+                   {"id": BOT_B, "name": "Mail bot", "cwd": self.bot_b},
+                   {"id": BOT_C, "name": "Chief", "chiefOfStaff": True},
+                   {"id": BOT_H, "name": "Hidden bot", "cwd": self.bot_h, "hidden": True},
+                   {"id": BOT_N, "name": "Note bot"}])
+        return os.path.join(os.path.realpath(self.omb), "workspaces", BOT_N)
+
     def thread(self, bid, tid):
         """A conversation folder task-workspaces/<botId>/<threadId>, made now (as MausBot makes it: empty)."""
         d = os.path.join(self.omb, "task-workspaces", bid, tid)
@@ -329,7 +341,7 @@ class SignedIn(MausMixin, p2.Base):
         srv = self.mausbot()
         out = self.install()
         self.assertIn(ds.ALREADY_SET_UP_LINE, json.dumps(out))  # the hook's own line is unchanged
-        for folder in (self.bot_a, self.bot_b, self.chief):
+        for folder in (self.bot_a, self.bot_b):  # XLI-1065: not the Chief
             self.assertTrue(self.has_entry(folder), folder)
         # bot A: every other key kept, in order; the file's mode kept
         a = read(self.settings(self.bot_a))
@@ -349,7 +361,7 @@ class SignedIn(MausMixin, p2.Base):
         self.assertNotIn(OLD_SET_UP_TAIL, json.dumps(lines))
         rec = self.record()
         self.assertIsNot(rec.get("switch_ours"), True)
-        self.assertEqual(sorted(rec["files"]), sorted(self.settings(f) for f in (self.bot_a, self.bot_b, self.chief)))
+        self.assertEqual(sorted(rec["files"]), sorted(self.settings(f) for f in (self.bot_a, self.bot_b)))
         self.assertFalse(rec["files"][self.settings(self.bot_a)]["plugins_absent"])
         self.assertTrue(rec["files"][self.settings(self.bot_b)]["plugins_absent"])
         self.assertEqual(stat.S_IMODE(os.stat(ds.mausbot_record_path()).st_mode), 0o600)
@@ -363,7 +375,6 @@ class SignedIn(MausMixin, p2.Base):
         self.assertEqual(list(read(self.settings(self.bot_a))), list(self.a_before))
         self.assertEqual(stat.S_IMODE(os.stat(self.settings(self.bot_a)).st_mode), 0o640)
         self.assertEqual(read(self.settings(self.bot_b)), {})  # the file stays; only what install wrote goes
-        self.assertEqual(read(self.settings(self.chief)), {})
         # XLI-999: the connector entries go too (the person's own server stays; the file install made is gone)
         self.assertEqual(read(self.mcp_file(self.bot_a)), self.a_mcp_before)
         self.assertFalse(os.path.lexists(self.mcp_file(self.bot_b)))
@@ -422,7 +433,8 @@ class SignedIn(MausMixin, p2.Base):
         self.assertEqual(raw(self.settings(self.chief)), b"[1, 2]")
         self.assertEqual(os.listdir(real_claude), [])
         self.assertFalse(os.path.exists(gone))  # a missing bot folder is never made
-        self.assertIn(ds.MAUSBOT_NOT_SET_UP_LINE.format(names="Shop bot, Mail bot, Chief, Link bot"), self.lines())
+        # XLI-1065: the Chief is never named; a missing set folder is
+        self.assertIn(ds.MAUSBOT_NOT_SET_UP_LINE.format(names="Shop bot, Mail bot, Link bot, Gone bot"), self.lines())
         self.assertEqual(srv.patches(), [])  # no bot set up: the switch is not turned on
         self.assertEqual((self.record() or {}).get("files", {}), {})
 
@@ -596,7 +608,7 @@ class SignedIn(MausMixin, p2.Base):
         self.assertFalse(srv.features["claudeUserMcp"])
         rec = self.record()
         self.assertIs(rec["switch_ours"], False)
-        self.assertEqual(sorted(rec["files"]), sorted(self.settings(f) for f in (self.bot_a, self.bot_b, self.chief)))
+        self.assertEqual(sorted(rec["files"]), sorted(self.settings(f) for f in (self.bot_a, self.bot_b)))
         self.assertEqual(sorted(rec.get("mcp") or {}), sorted(self.mcp_file(f) for f in (self.bot_a, self.bot_b)))
         self.assertTrue(line_naming(self.lines(), ds.MAUSBOT_SET_UP_LINE, "Shop bot, Mail bot"), self.lines())
 
@@ -608,7 +620,7 @@ class SignedIn(MausMixin, p2.Base):
         self.install()
         rec = self.record()
         self.assertIsNot(rec.get("switch_ours"), True)
-        self.assertEqual(sorted(rec["files"]), sorted(self.settings(f) for f in (self.bot_a, self.bot_b, self.chief)))
+        self.assertEqual(sorted(rec["files"]), sorted(self.settings(f) for f in (self.bot_a, self.bot_b)))
         self.assertFalse(rec["files"][self.settings(self.bot_a)]["plugins_absent"])
         self.assertTrue(rec["files"][self.settings(self.bot_b)]["plugins_absent"])
         mcp = rec.get("mcp") or {}
@@ -650,10 +662,10 @@ class SignedIn(MausMixin, p2.Base):
         self.assertEqual(read(self.settings(self.bot_b)), {"enabledPlugins": {ENTRY: False}})
         self.assertEqual(read(self.settings(self.bot_a)), self.a_before)
 
-    def test_hidden_bots_are_skipped_the_chief_bot_is_set_up(self):
+    def test_hidden_bots_are_skipped_the_chief_bot_is_not_set_up(self):
         self.mausbot()
         self.install()
-        self.assertTrue(self.has_entry(self.chief))
+        self.assertFalse(self.has_entry(self.chief))  # XLI-1065 ruling 1 (b)
         self.assertFalse(os.path.exists(os.path.join(self.bot_h, ".claude")))
         self.assertFalse(os.path.lexists(self.mcp_file(self.bot_h)))  # XLI-999: no connector for a hidden bot
         self.assertNotIn("Hidden bot", json.dumps(self.lines()))
@@ -769,7 +781,6 @@ class SignedIn(MausMixin, p2.Base):
         """the Chief bot gets no datastash connector"""
         self.mausbot()
         self.install()
-        self.assertTrue(self.has_entry(self.chief))  # its settings entry as today
         self.assertFalse(os.path.lexists(self.mcp_file(self.chief)))
         self.assertNotIn(self.mcp_file(self.chief), self.record().get("mcp") or {})
         self.assertEqual(self.mcp_servers(self.bot_b), {"datastash": self.conn})
@@ -970,6 +981,103 @@ class SignedIn(MausMixin, p2.Base):
             self.assertEqual({p: (raw(p), os.stat(p).st_mtime_ns) for p in files}, before, folder)
             self.no_maus_line(out)
 
+    # -- XLI-1065 (plan titles word for word)
+    def test_the_install_sets_up_a_bot_with_no_folder_before_its_first_turn(self):
+        """the install sets up a bot with no folder before its first turn"""
+        room = self.with_roomless_note_bot()
+        self.mausbot()
+        self.install()
+        self.assertTrue(os.path.isdir(room), "the no-folder bot's MausBot folder was not made")
+        self.assertEqual(mode_of(room), 0o700)
+        self.assertEqual(read(self.settings(room)), {"enabledPlugins": {ENTRY: True}})
+        self.assertEqual(mode_of(self.settings(room)), 0o600)
+        self.assertEqual(read(self.mcp_file(room)), {"mcpServers": {"datastash": self.conn}})
+        rec = self.record()
+        self.assertIn(self.settings(room), rec["files"])
+        self.assertIn(self.mcp_file(room), rec.get("mcp") or {})
+        self.assertTrue(line_naming(self.lines(), ds.MAUSBOT_SET_UP_LINE, "Note bot"), self.lines())
+        self.assertEqual(sorted(os.listdir(room)), [".claude", ".mcp.json"])  # no MEMORY.md, no memory/
+
+    def test_a_no_folder_bots_first_conversation_gets_the_connector_at_its_session_start(self):
+        """a no-folder bot's first conversation gets the connector at its session start"""
+        self.with_roomless_note_bot()
+        self.mausbot()
+        self.install()
+        t = self.thread(BOT_N, "t1")
+        out = self.bot_session_start(t)
+        self.assertEqual((self.record().get("mcp") or {}).get(self.mcp_file(t)),
+                         {"entry": self.conn, "file_absent": True, "servers_absent": True},
+                         "the no-folder bot's conversation got no recorded connector")
+        self.assertEqual(read(self.mcp_file(t)), {"mcpServers": {"datastash": self.conn}})
+        self.no_maus_line(out)
+
+    def test_a_bot_whose_set_folder_is_missing_is_named_and_its_folder_is_never_made(self):
+        """a bot whose set folder is missing is named and its folder is never made"""
+        gone = os.path.join(os.path.realpath(harness.tmpdir(self, prefix="gone-parent-")), "gone-bot")
+        self.bots([{"id": BOT_A, "name": "Shop bot", "cwd": self.bot_a, "threadId": "t1"},
+                   {"id": BOT_B, "name": "Mail bot", "cwd": self.bot_b},
+                   {"id": BOT_C, "name": "Chief", "chiefOfStaff": True},
+                   {"id": BOT_L, "name": "Gone bot", "cwd": gone}])
+        self.mausbot()
+        self.install()
+        self.assertFalse(os.path.lexists(gone))
+        lines = self.lines()
+        self.assertTrue(line_naming(lines, ds.MAUSBOT_NOT_SET_UP_LINE, "Gone bot"), lines)
+        self.assertFalse(line_naming(lines, ds.MAUSBOT_SET_UP_LINE, "Gone bot"), lines)
+        rec = self.record()
+        self.assertNotIn(self.settings(gone), rec.get("files") or {})
+        self.assertNotIn(self.mcp_file(gone), rec.get("mcp") or {})
+
+    def test_the_chief_gets_no_settings_entry_and_is_never_named(self):
+        """the Chief gets no settings entry and is never named"""
+        chief = os.path.realpath(self.chief)
+        self.mausbot()
+        self.install()
+        self.assertFalse(os.path.lexists(self.settings(chief)), "the Chief got a settings file")
+        rec = self.record()
+        for p in list(rec.get("files") or {}) + list(rec.get("mcp") or {}):
+            self.assertFalse(p.startswith(chief + os.sep), p)
+        self.assertNotIn("Chief", json.dumps(self.lines()))
+        # a settings file the Chief has already stays byte for byte
+        os.makedirs(os.path.join(chief, ".claude"))
+        with open(self.settings(chief), "w") as f:
+            json.dump({"model": "opus"}, f)
+        before = raw(self.settings(chief))
+        ds._drop(ds._outcome_path("s1"))
+        self.install()
+        self.assertEqual(raw(self.settings(chief)), before)
+        self.assertNotIn(self.settings(chief), self.record().get("files") or {})
+        self.assertNotIn("Chief", json.dumps(self.lines()))
+
+    def test_uninstall_takes_back_a_made_folders_entries_and_keeps_the_folder(self):
+        """uninstall takes back a made folder's entries and keeps the folder"""
+        room = self.with_roomless_note_bot()
+        self.mausbot()
+        self.install()
+        self.assertTrue(os.path.isdir(room), "the no-folder bot's MausBot folder was not made")
+        _lines, _steps, run = self.uninstall()
+        self.assertEqual(run["state"], "done")
+        self.assertEqual(read(self.settings(room)), {})  # the file stays; only the entry goes
+        self.assertFalse(os.path.lexists(self.mcp_file(room)))
+        self.assertTrue(os.path.isdir(room))
+        self.assertIsNone(self.record())
+
+    def test_a_workspaces_folder_that_is_a_link_is_never_written_into(self):
+        """a workspaces folder that is a link is never written into"""
+        ws = os.path.join(self.omb, "workspaces")
+        holder = harness.tmpdir(self, prefix="moved-ws-")
+        os.rename(ws, os.path.join(holder, "workspaces"))  # the Chief's folder moved out first (plan review LOW)
+        target = os.path.realpath(harness.tmpdir(self, prefix="linked-ws-"))
+        os.symlink(target, ws)
+        self.with_roomless_note_bot()
+        self.mausbot()
+        self.install()
+        self.assertEqual(os.listdir(target), [])  # nothing made or written through the link
+        lines = self.lines()
+        self.assertTrue(line_naming(lines, ds.MAUSBOT_NOT_SET_UP_LINE, "Note bot"), lines)
+        self.assertFalse(line_naming(lines, ds.MAUSBOT_SET_UP_LINE, "Note bot"), lines)
+        self.assertTrue(self.has_entry(self.bot_b))  # the other bots: as usual
+
 
 class CodeCompletesInstall(MausMixin, t556.Computer):
     """The typed code that completes a typed /datastash:install EMAIL (not signed in yet)."""
@@ -989,7 +1097,7 @@ class CodeCompletesInstall(MausMixin, t556.Computer):
         with loopback_only():
             self.check(pid)
         self.assertTrue(ds.computer_cred())
-        for folder in (self.bot_a, self.bot_b, self.chief):
+        for folder in (self.bot_a, self.bot_b):  # XLI-1065: not the Chief
             self.assertTrue(self.has_entry(folder), folder)
         self.assertEqual(self.mcp_servers(self.bot_b), {"datastash": self.conn})  # XLI-999
         self.assertEqual(srv.patches(), [])  # XLI-999: the switch is left off
