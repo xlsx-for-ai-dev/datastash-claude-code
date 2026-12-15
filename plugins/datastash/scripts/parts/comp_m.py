@@ -438,15 +438,14 @@ MAUSBOT_SWITCH_OFF_LINE = ('datastash turned off MausBot\'s "Also use my Claude 
 MAUSBOT_NOT_SET_UP_LINE = "Not set up, left as they were: {names}."
 MAUSBOT_NO_ANSWER_LINE = "MausBot did not answer, so its Also use my Claude Code MCP servers switch is still on."
 MAUSBOT_SETTINGS_MAX = 1024 * 1024  # a bot settings file larger than this is left as it is
-# XLI-997: a bot on a second Claude account (a named account) gets datastash added to that account. Lines: DRAFT for
-# the owner (plan P6a, ruling 1).
-MAUSBOT_ACCOUNTS_LINE = "datastash was also added to the other Claude accounts your MausBot bots use: {names}."
-MAUSBOT_ACCOUNTS_FAILED_LINE = ("datastash could not be added to these Claude accounts your MausBot bots use, so their "
-                                "bots cannot use datastash yet: {names}.")
+# XLI-997: a bot on a second Claude account (a named account) gets datastash added to that account. Lines: the
+# owner's wording (through XPM, 12-15).
+MAUSBOT_ACCOUNTS_LINE = "datastash is now also set up in the other Claude accounts your bots use: {names}."
+MAUSBOT_ACCOUNTS_FAILED_LINE = "Couldn't add datastash to these Claude accounts, so their bots can't use it yet: {names}."
 MAUSBOT_ACCOUNT_SECONDS = 120  # per Claude Code plugin call for one account (marketplace add clones the repo)
 MAUSBOT_MARKETPLACE_SOURCE = "xlsx-for-ai-dev/datastash-claude-code"  # the README's marketplace source
-# XLI-1056: an account uninstall could not clean (kept in the record). DRAFT for the owner (plan P6b, ruling 1).
-MAUSBOT_ACCOUNTS_LEFT_LINE = "datastash could not be taken out of these Claude accounts your MausBot bots use: {names}."
+# XLI-1056: an account uninstall could not clean (kept in the record). The owner's wording (through XPM, 12-15).
+MAUSBOT_ACCOUNTS_LEFT_LINE = "Couldn't remove datastash from these Claude accounts: {names}."
 
 
 def mausbot_record_path():
