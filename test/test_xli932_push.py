@@ -382,7 +382,8 @@ class Credential(PushBase):
         self.assertGreaterEqual(len(self.srv.calls), 4)
         for c in self.srv.calls:
             self.assertIsInstance(c["key"], ds.FolderCall, f"{c['method']} {c['path']}: not a FolderCall")
-            self.assertEqual(c["key"].headers, head)
+            self.assertEqual({k: v for k, v in c["key"].headers.items() if k not in ("DDS-Host", "DDS-OS-User")},
+                             head)  # XLI-1057: the folder call's host facts aside (test_xli963_6b_facts.py)
 
     def test_t15_every_network_call_has_a_timeout_of_20_seconds_or_less(self):
         self.full_round()

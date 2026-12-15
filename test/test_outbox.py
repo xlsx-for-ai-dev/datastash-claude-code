@@ -570,7 +570,8 @@ class FolderAgentOffline(MovedOnComputer, Base):
         [(m, p, key)] = creds
         self.assertEqual((m, p), ("POST", "/api/v1/agent/rows"))
         self.assertTrue(isinstance(key, ds.ComputerCall), key)  # the computer's sign-in, never an agent key
-        self.assertEqual(key.headers, want)  # that same folder agent
+        self.assertEqual({k: v for k, v in key.headers.items() if k not in ("DDS-Host", "DDS-OS-User")},
+                         want)  # that same folder agent (XLI-1057: its host facts aside, test_xli963_6b_facts.py)
         self.assertEqual(ds.outbox_send(self.ob())["sent"], 0)  # sent once: nothing left, nothing doubled
         self.assertEqual(len(self.fake.applied), 1)
 

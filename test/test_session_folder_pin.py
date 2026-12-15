@@ -32,6 +32,30 @@ MISMATCH = {"error": "session_folder_mismatch", "code": "session_folder_mismatch
                        "in. To work as this folder's agent, start a new Claude Code session in it. Nothing changed."}
 
 
+def no_host_facts(test):
+    """XLI-1057: this computer's host and OS user cannot be read here (the lookups raise), so a folder call carries no
+    DDS-Host / DDS-OS-User and these tests keep comparing the folder and session headers exactly, before and after
+    1057. The facts themselves are pinned in test/test_xli963_6b_facts.py."""
+    import getpass
+    import pwd
+    import socket
+    from unittest import mock
+
+    def fail(*_a, **_k):
+        raise OSError("XLI-1057 test: no host or user here")
+    for target, name in ((socket, "gethostname"), (pwd, "getpwuid"), (getpass, "getuser")):
+        p = mock.patch.object(target, name, fail)
+        p.start()
+        test.addCleanup(p.stop)
+
+    def forget():  # a per-process cached answer (only when the helper exists and is cached that way)
+        clear = getattr(getattr(ds, "host_facts", None), "cache_clear", None)
+        if callable(clear):
+            clear()
+    forget()
+    test.addCleanup(forget)
+
+
 def git(*args, cwd=None):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, timeout=30,
                    env=dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
@@ -44,6 +68,7 @@ class Pin(tes.EmailSignIn):
     def setUp(self):
         super().setUp()
         ds.computer_cred = lambda: True  # this file covers the computer sign-in's headers
+        no_host_facts(self)  # XLI-1057: the folder and session headers only (the facts: test_xli963_6b_facts.py)
         ds._FOLDER_KEYS.clear()
         self.addCleanup(ds._FOLDER_KEYS.clear)
         for k in ("_claude_chain", "_proc_cwd", "_helper_sleep", "HELPER_RECORD_WAIT", "login_token", "fleet_join"):

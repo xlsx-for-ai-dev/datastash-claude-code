@@ -29,6 +29,11 @@ WB_OLD = "5a5a5a5a-6b6b-4c7c-8d8d-9e9e9e9e9e9e"
 
 REAL_HTTP = ds.http  # before any Base.setUp replaces it
 SID = "0f9c2a7e-1b2c-4d5e-8f90-123456789abc"
+
+
+def no_facts(head):
+    """XLI-1057: a folder call's headers without DDS-Host / DDS-OS-User (pinned in test/test_xli963_6b_facts.py)."""
+    return {k: v for k, v in head.items() if k not in ("DDS-Host", "DDS-OS-User")}
 NEW_REFRESH, NEW_ACCESS = "dsrt_" + "n" * 40, "dsat_" + "m" * 40
 
 
@@ -141,8 +146,8 @@ class Computer(tes.EmailSignIn):
         self.signed_in_by_code()
         _m, _p, cred, _b = self.call_api(self.folder)
         self.assertIsInstance(cred, ds.ComputerCall)
-        self.assertEqual(cred.headers, {"DDS-Folder": urllib.parse.quote(os.path.realpath(self.folder), safe="-_.!~*'()"),
-                                        "DDS-Session": SID})
+        self.assertEqual(no_facts(cred.headers), {"DDS-Folder": urllib.parse.quote(os.path.realpath(self.folder),
+                                                                                   safe="-_.!~*'()"), "DDS-Session": SID})
 
     def test_a_git_subfolder_and_a_worktree_are_the_repos_agent_and_a_plain_subfolder_is_its_own(self):
         repo = os.path.realpath(self.folder)
@@ -164,7 +169,7 @@ class Computer(tes.EmailSignIn):
         self.session_started(ds.MAIN_DIR, SID)  # XLI-668: a session that started in the main folder
         self.assertEqual(ds.computer_headers(ds.MAIN_DIR, SID), {})
         self.session_started(self.folder, "short")  # XLI-668: a session whose id datastash would refuse
-        self.assertEqual(ds.computer_headers(self.folder, "short"), {"DDS-Folder": ds.folder_header_value(
+        self.assertEqual(no_facts(ds.computer_headers(self.folder, "short")), {"DDS-Folder": ds.folder_header_value(
             os.path.realpath(self.folder))})  # a session id datastash would refuse is not sent
 
     def test_http_sends_the_live_token_and_the_headers_never_an_agent_key(self):
@@ -203,7 +208,7 @@ class Computer(tes.EmailSignIn):
         with redirect_stdout(out):
             self.assertEqual(ds.cmd_token(["--header"]), 0)
         head = json.loads(out.getvalue())
-        self.assertEqual(head, {"Authorization": "Bearer " + ACCESS, "DDS-Session": SID,
+        self.assertEqual(no_facts(head), {"Authorization": "Bearer " + ACCESS, "DDS-Session": SID,
                                 "DDS-Folder": ds.folder_header_value(os.path.realpath(self.folder))})
 
     def test_the_listener_polls_the_folders_inbox_with_the_headers_and_wakes_once(self):
@@ -415,8 +420,8 @@ class Computer(tes.EmailSignIn):
                 ds.note_session_folder({"session_id": SID, "cwd": self.folder}, self.folder)
         ds._helper_sleep = sleep
         ds._proc_cwd = lambda pid: self.fail("the record came: no folder of its own is worked out")
-        self.assertEqual(self.helper_headers(), {"Authorization": "Bearer " + ACCESS, "DDS-Folder": folder,
-                                                 "DDS-Session": SID})
+        self.assertEqual(no_facts(self.helper_headers()), {"Authorization": "Bearer " + ACCESS, "DDS-Folder": folder,
+                                                           "DDS-Session": SID})
         # 2. no record at all (a session started before the sign-in): the folder of the Claude Code process itself
         os.rename(ds._proc_map_path([4242, "start-A"]), os.path.join(os.path.dirname(self.folder), "moved-record"))
         for n in os.listdir(ds.STATE):  # XLI-668: nor the start records step 1 wrote
@@ -424,7 +429,7 @@ class Computer(tes.EmailSignIn):
                 os.replace(os.path.join(ds.STATE, n), os.path.join(ds.STATE, n + ".step1"))
         ds.HELPER_RECORD_WAIT, ds._helper_sleep = 0, lambda _s: None
         ds._proc_cwd = lambda pid: self.folder if pid == 4242 else None
-        self.assertEqual(self.helper_headers(), {"Authorization": "Bearer " + ACCESS, "DDS-Folder": folder})
+        self.assertEqual(no_facts(self.helper_headers()), {"Authorization": "Bearer " + ACCESS, "DDS-Folder": folder})
         # never a folder header for the person's "datastash main" folder or a folder left off
         os.makedirs(ds.MAIN_DIR, exist_ok=True)
         ds._proc_cwd = lambda pid: ds.MAIN_DIR
