@@ -9,10 +9,11 @@ Now, on a computer signed in by the emailed code or a fleet key:
 - When: the listener's refused call (mid-session, at once), the next prompt after a refused send or status, and every
   session start. Two asks per refusal per session at most: the second only after a failure that may pass (not
   reached, 5xx, no answer), a short wait later; then the next session start.
-- ELSE REPLACE: when datastash says this sign-in can't have that agent (agent_not_found, agent_bound, has_key,
-  not_allowed: never retried), the folder gets a fresh agent through the plugin's own setup (the -2 name, its made
-  record), the old agent's local files go to the trash (never deleted), its kept status goes out as the new agent's,
-  the listener starts again on it, and doctor and a one-time notice say so with one typed command.
+- NEVER A SECOND AGENT (XLI-1058, XLI-963 6b slice B; was XLI-516's "ELSE REPLACE"): when datastash says this sign-in
+  can't have that agent (agent_not_found, agent_bound, has_key, not_allowed: never retried), the plugin registers
+  nothing (no "-2" agent, no made record), the old agent's files and kept status stay as they are, the listener does
+  not restart on another agent, and doctor and a one-time notice say "refused" with the stop line (W6, DRAFT), which
+  names the one typed step that removes the old keyed agent (**dds remove OLD**).
 - Never in a private, off or main folder, never for a private agent, never off this computer's login, at most one
   fresh agent per folder ever (until the person installs there). No notice or doctor line asks the person to say a sentence.
 No network; a throwaway HOME and config folder, enforced by test/harness.py.
@@ -101,6 +102,20 @@ class Heal(NewFolderKey):
     def registers(self):
         return [c for c in self.calls if c[1] == ds.AGENT_REGISTER_PATH]
 
+    def assert_stopped(self, name=NAME):
+        """XLI-1058: refused, nothing made: no register POST, no "-2" agent here, the one stop line naming the step."""
+        self.assertEqual(self.registers(), [])  # zero register POSTs: no fresh agent asked for
+        self.assertEqual(sorted(a["slug"] for a in ds.all_agents()), [name])  # no new agent config here
+        self.assertFalse(os.path.exists(ds.conf_path(name + "-2")))
+        self.assertEqual(ds.take_notices([ds.notice_cause("replaced", name + "-2")]), [])
+        told = ds.take_notices([ds.notice_cause("keyheal", name)])
+        self.assertEqual(len(told), 1)  # the stop line, once
+        self.assertIn(f"**dds remove {name}**", told[0])  # W6 (DRAFT) names the step that removes the old agent
+        self.assertNotIn("fresh agent", told[0])
+        self.assertNotIn("\n", told[0])
+        self.assertNotIn(RECITE, told[0])
+        return told[0]
+
     def sends(self, s):
         return [a for a, _cwd in self.spawned if "status-send" in a and s in a]
 
@@ -140,90 +155,69 @@ class Ask(Heal):
 
 
 class Replace(Heal):
-    def test_the_real_case_agent_not_found_gets_a_fresh_agent(self):
+    """XLI-1058 (XLI-963 6b slice B): a clear no from datastash never makes a fresh agent any more (XLI-516's replace
+    path is gone). Each test states the new outcome: "refused", zero register POSTs, the stop line."""
+
+    def test_the_real_case_agent_not_found_is_refused_and_makes_no_agent(self):
         """helploom-live: on, not switched off, device login, no id or proof here; datastash: agent_not_found."""
         self.signed_in()
         self.keep_status()
         self.heal_pickup = False
         self.refused_key((404, {"code": "agent_not_found", "message": "No agent with that agent_id was registered by "
                                                                       "this connection."}), PICKUP_OK)
-        self.assertEqual(self.heal(), "replaced")
-        new = ds.agent_for(self.folder)
-        self.assertEqual((new["name"], new["agent_id"], new["workbook_id"]), (NAME + "-2", NEW, WB2))
-        self.assertEqual(ds.read_key(NAME + "-2"), FRESHKEY)
-        self.assertEqual(ds.read_json(ds.conf_path(NAME + "-2"), {}).get("replaces"), NAME)
-        (reg,) = self.registers()
-        self.assertEqual(reg[3]["name"], NAME + "-2")  # the clash suffix; never the old agent's id
-        self.assertNotIn("agent_id", reg[3])
-        self.assertEqual(ds.read_json(ds._made_path(self.folder), {}).get("agent_id"), NEW)  # XLI-515's made record
-        # the old agent: its files moved to the trash, never deleted; nothing on datastash changed for it
-        old_key = os.path.basename(ds.key_path(NAME))
-        self.assertFalse(os.path.exists(ds.key_path(NAME)))
-        trashed = [n for _d, _s, ns in os.walk(ds.spare_trash_dir()) for n in ns]
-        self.assertIn(old_key, trashed)
+        self.assertEqual(self.heal(), "refused")
+        self.assertEqual(len(self.key_calls()), 1)  # the ask only: no fresh agent's first key
+        self.assertEqual(ds.agent_for(self.folder)["slug"], NAME)  # the old agent stays this folder's
+        self.assertEqual(ds.read_key(NAME), KEY)  # its key file stays here, never trashed
+        self.assertIsNone(ds.read_key(NAME + "-2"))
+        self.assertIsNone(ds.read_json(ds._made_path(self.folder), None))  # no made record: nothing was made
+        self.assertFalse(os.path.exists(ds._replace_mark_path(self.folder)))  # no replace try was ever started
         self.assertFalse([c for c in self.calls if c[1] in (ds.UNINSTALL_SELF_PATH, ds.AGENT_REMOVE_PATH)])
-        # its kept status goes out as the new agent's
-        out = ds.read_json(ds._outbox_path(NAME + "-2"), {})
-        self.assertEqual((out["body"]["workbook_id"], out["body"]["doing"]), (WB2, "fixing the build"))
-        self.assertEqual(len(self.sends(NAME + "-2")), 1)
-        # told once, quietly: the one-time notice and doctor, one plain line, one typed command
-        told = ds.take_notices([ds.notice_cause("replaced", NAME + "-2")])
-        self.assertEqual(len(told), 1)
-        self.assertIn(f'now works as datastash agent "{NAME}-2"', told[0])
-        self.assertIn(f"**dds remove {NAME}**", told[0])
-        self.assertEqual(ds.take_notices([ds.notice_cause("replaced", NAME + "-2")]), [])
+        # its kept status stays the old agent's (no "-2" outbox), unsent while the key is refused
+        self.assertEqual(ds.read_json(ds._outbox_path(NAME), {})["body"]["workbook_id"], WB)
+        self.assertFalse(os.path.exists(ds._outbox_path(NAME + "-2")))
+        self.assertEqual(self.sends(NAME + "-2"), [])
+        # told once, quietly: the stop line names the one typed step; doctor says refused with the same step
+        self.assert_stopped()
         lines = self.doctor()
-        self.assertEqual([k for k, _t in lines], ["ok"])
-        self.assertIn(f'now works as "{NAME}-2", because "{NAME}" can\'t be reached from this sign-in', lines[0][1])
-        self.assertIn(f"type **dds remove {NAME}**", lines[0][1])
+        self.assertEqual([k for k, _t in lines], ["problem"])
+        self.assertIn("datastash refuses its key and won't give this sign-in a new one", lines[0][1])
+        self.assertIn(f"**dds remove {NAME}**", lines[0][1])
+        self.assertNotIn("now works as", lines[0][1])
         self.assertNotIn(RECITE, lines[0][1])
 
-    def test_once_per_folder_a_refused_replacement_gets_no_third_agent(self):
-        """Review M4: the replacement's own key is refused later with a clear no: no "-3"; one plain line."""
+    def test_a_refused_key_asked_again_never_makes_a_second_or_third_agent(self):
+        """Was review M4 (no "-3" after a replacement): now no "-2" either, at any later session start."""
         self.signed_in()
         self.heal_pickup = False
-        self.refused_key((404, {"code": "agent_not_found"}), PICKUP_OK)
-        self.assertEqual(self.heal(), "replaced")
-        n = len(self.registers())
-        new = ds.agent_for(self.folder)
-        ds.set_flag(new, "key_refused", 1)
-        self.answers[ds.AGENT_REGISTER_PATH] = (200, {"agent_id": "00000000-0000-0000-0000-0000000000cc",
-                                                      "name": NAME + "-3", "registered": True,
-                                                      "notes_tabs": [{"workbook_id": WB2}]})
-        self.assertEqual(ds.key_heal(new, self.folder), "refused")  # not on the login's list: agent_not_found
-        self.assertEqual(len(self.registers()), n)  # never a "-3"
-        self.assertEqual(ds.agent_for(self.folder)["slug"], NAME + "-2")
-        self.assertFalse(any(a["slug"] == NAME + "-3" for a in ds.all_agents()))
-        told = ds.take_notices([ds.notice_cause("keyheal", NAME + "-2")])
-        self.assertEqual(len(told), 1)
-        self.assertIn("already got a fresh agent from the plugin once", told[0])
-        self.assertNotIn("\n", told[0])
-        self.assertNotIn(RECITE, told[0])
-        # a new session asks again (two tries), but still never replaces
-        self.assertTrue(ds.key_heal_kick(self.start_inp("s-next")))
-        self.assertEqual(ds.key_heal(new, self.folder), "refused")
-        self.assertEqual(len(self.registers()), n)
-
-    def test_after_a_failed_replacement_the_line_never_says_a_fresh_agent_was_made(self):
-        """Review LOW: no agent was made, so the next refusal says the try did not finish, never "already got one"."""
-        self.signed_in()
-        self.heal_pickup = False
-        self.saved.setdefault("_login_install", ds._login_install)
-        ds._login_install = lambda *a, **k: ds.INSTALL_FAILED_LINE
         self.refused_key((404, {"code": "agent_not_found"}))
         self.assertEqual(self.heal(), "refused")
-        self.assertEqual(ds.read_json(ds._replace_mark_path(self.folder), {}).get("state"), "failed")
-        ds.take_notices([ds.notice_cause("keyheal", NAME)])
-        n = len(self.registers())
-        self.assertEqual(self.heal(), "refused")  # the next refusal: no second try
-        self.assertEqual(len(self.registers()), n)
-        told = ds.take_notices([ds.notice_cause("keyheal", NAME)])
-        self.assertEqual(len(told), 1)
-        self.assertIn("tried once to give this folder a fresh agent, and it did not finish", told[0])
-        self.assertNotIn("already got a fresh agent", told[0])
-        self.assertNotIn("\n", told[0])
+        self.assert_stopped()
+        self.assertTrue(ds.key_heal_kick(self.start_inp("s-next")))  # a new session asks again (two tries) ...
+        self.assertEqual(self.heal(), "refused")
+        self.assertEqual(self.registers(), [])  # ... and still registers nothing
+        self.assertEqual(ds.agent_for(self.folder)["slug"], NAME)
+        self.assertFalse(any(a["slug"] in (NAME + "-2", NAME + "-3") for a in ds.all_agents()))
 
-    def test_agent_bound_has_key_and_not_allowed_replace_too_never_retried(self):
+    def test_the_stop_line_never_says_a_fresh_agent_was_tried_or_made(self):
+        """Was the failed-replacement line: now the setup is never even called, and the line names the step."""
+        self.signed_in()
+        self.heal_pickup = False
+        tried = []
+        self.saved.setdefault("_login_install", ds._login_install)
+        ds._login_install = lambda *a, **k: (tried.append(a), ds.INSTALL_FAILED_LINE)[1]
+        self.refused_key((404, {"code": "agent_not_found"}))
+        self.assertEqual(self.heal(), "refused")
+        self.assertEqual(tried, [])  # the plugin's own setup is never called for a refused key
+        self.assertFalse(os.path.exists(ds._replace_mark_path(self.folder)))
+        told = self.assert_stopped()
+        self.assertNotIn("tried once", told)
+        self.assertNotIn("already got", told)
+        self.assertEqual(self.heal(), "refused")  # the next refusal: the same, still nothing tried
+        self.assertEqual(tried, [])
+        self.assertEqual(self.registers(), [])
+
+    def test_agent_bound_has_key_and_not_allowed_are_refused_too_never_retried(self):
         for code in ("agent_bound", "has_key", "not_allowed"):
             with self.subTest(code=code):
                 self.tearDown()
@@ -231,25 +225,30 @@ class Replace(Heal):
                 self.signed_in()
                 self.heal_pickup = False
                 self.refused_key((409 if code == "has_key" else 403, {"code": code}), PICKUP_OK)
-                self.assertEqual(self.heal(), "replaced")
-                self.assertEqual(ds.agent_for(self.folder)["slug"], NAME + "-2")
-                self.assertEqual(len(self.key_calls()), 2)  # the ask, then the fresh agent's first key: no retry
+                self.assertEqual(self.heal(), "refused")
+                self.assertEqual(ds.agent_for(self.folder)["slug"], NAME)
+                self.assertEqual(len(self.key_calls()), 1)  # the ask only: no retry, no fresh agent's first key
+                self.assert_stopped()
 
     def test_an_agent_missing_from_the_login_list_is_agent_not_found(self):
         self.signed_in()
         self.heal_pickup = False
         self.answers[ds.AGENTS_LIST_PATH][1]["agents"][0]["name"] = "someone-else"
         self.refused_key(PICKUP_OK)
-        self.assertEqual(self.heal(), "replaced")
-        self.assertEqual(len(self.key_calls()), 1)  # only the fresh agent's first key
+        self.assertEqual(self.heal(), "refused")
+        self.assertEqual(self.key_calls(), [])  # not on the list: no key ask, and no fresh agent's first key
+        self.assertEqual(ds.read_json(ds._heal_mark_path(NAME), {}).get("code"), "agent_not_found")
+        self.assert_stopped()
 
     def test_already_sent_status_is_not_sent_again(self):
         self.signed_in()
         self.keep_status(sent=True)
         self.heal_pickup = False
         self.refused_key((404, {"code": "agent_not_found"}), PICKUP_OK)
-        self.assertEqual(self.heal(), "replaced")
-        self.assertFalse(os.path.exists(ds._outbox_path(NAME + "-2")))
+        self.assertEqual(self.heal(), "refused")
+        self.assertFalse(os.path.exists(ds._outbox_path(NAME + "-2")))  # no new agent to move it to
+        self.assertEqual(self.sends(NAME), [])  # and the old agent's sent status is not sent again
+        self.assert_stopped()
 
     def test_never_loops_one_fresh_agent_try_per_folder_per_refused_key(self):
         self.signed_in()
@@ -257,7 +256,7 @@ class Replace(Heal):
         self.refused_key((404, {"code": "agent_not_found"}))
         self.assertEqual(self.heal(), "refused")
         n = len(self.registers())
-        self.assertGreaterEqual(n, 1)
+        self.assertEqual(n, 0)  # XLI-1058: no fresh agent try at all (was: at least one register)
         self.assertEqual(self.heal(), "refused")  # the next session start: asked again, never a second fresh agent
         self.assertEqual(len(self.registers()), n)
         self.assertEqual(ds.agent_for(self.folder)["slug"], NAME)  # the old one stays as it was
@@ -455,19 +454,33 @@ class MidSession(Heal):
         self.assertEqual(len(self.sends(NAME)), 1)
         self.assertEqual(ds._read_notices(), {})  # healed: nobody told
 
-    def test_the_listener_starts_again_on_a_fresh_agent(self):
+    def test_the_listener_never_starts_again_on_a_fresh_agent(self):
+        """XLI-1058: a clear no mid-session makes no agent: no restart on a "-2", the listener parks on its own."""
         self.signed_in()
         self.heal_pickup = False
         self.refused_key((404, {"code": "agent_not_found"}), PICKUP_OK)
+        polls = []
+
+        class Parked(BaseException):
+            pass
 
         def fetch(agent, key, cursor, wait, timeout=None, beat=None):
+            polls.append(key)
             if key == KEY:
                 raise ds.ApiError(401, {})
             raise Done()
-        self.assertEqual(self.listen(fetch), ds.LISTEN_RESTART)
-        self.assertEqual(ds.listen_target(self.folder)["slug"], NAME + "-2")
-        with self.assertRaises(Done):
-            self.listen(fetch)  # the same session's listener, on the fresh agent's key
+        ds._sleep = lambda sec, parent: (_ for _ in ()).throw(Parked())
+        rc = None
+        with redirect_stderr(io.StringIO()):
+            try:
+                rc = self.listen(fetch)
+            except Parked:
+                pass
+        self.assertNotEqual(rc, ds.LISTEN_RESTART)  # never starts again on another agent
+        self.assertEqual(ds.listen_target(self.folder)["slug"], NAME)
+        self.assertEqual(set(polls), {KEY})  # only the old key: no fresh agent's key to poll with
+        self.assertEqual(self.registers(), [])
+        self.assertEqual(sorted(a["slug"] for a in ds.all_agents()), [NAME])
 
     def test_no_loop_the_listener_parks_after_two_asks(self):
         self.signed_in()

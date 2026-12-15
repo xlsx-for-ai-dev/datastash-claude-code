@@ -12,7 +12,13 @@ _own_register_proof, cmd_status_set, _own, _own_agent, lookup_hook, first_hook, 
 _status_remind; computer_listen x2 and cmd_watch_once x2 for ComputerCall; the key reads of cmd_api, cmd_status_set,
 _status_remind and _own), plus identity()'s own pairs (one call each of agent_for, session_agent, read_key and
 ComputerCall, in the function named identity). The plugin's detached jobs (_status_cred, cmd_status_send, outbox_send)
-keep theirs. The creators half (_next_name( / AGENT_REGISTER_PATH) is 6b.
+keep theirs.
+XLI-1058 (6b slice B): the creators half. The scan also counts every call of _next_name( (a "-N" name maker) and
+every Load of the names AGENT_REGISTER_PATH / AGENT_KEY_PATH / PICKUP_PATH (an ast.Name read anywhere, a call's
+argument included; the assignments are Store and not counted; HOOK_PICKUP_PATH is another name), in a branch of its
+own apart from the call branch. Their pairs are the scan after slice B (XLI-516's _replace_why_not / _heal_replace
+pairs gone). MAX_PAIRS rose ONCE here, to the after-B count; every later slice only lowers it (slice C / 7p remove the
+key-mode creators).
 Run: python3 -m pytest -q test/test_xli963_identity_senders.py"""
 import ast
 import collections
@@ -26,13 +32,16 @@ sys.path.insert(0, HERE)  # -I leaves the test folder off the path
 from plugin_source import plugin_trees  # noqa: E402
 
 BASELINE = os.path.join(HERE, "identity_senders_baseline.json")
-NAMES = ("agent_for", "read_key", "ComputerCall", "FolderCall", "session_agent")
-MAX_PAIRS = 106  # the baseline's pair count when it was written; it may only go down
+CALL_NAMES = ("agent_for", "read_key", "ComputerCall", "FolderCall", "session_agent", "_next_name")
+LOAD_NAMES = ("AGENT_REGISTER_PATH", "AGENT_KEY_PATH", "PICKUP_PATH")  # XLI-1058: creators' routes, any read of the name
+NAMES = CALL_NAMES + LOAD_NAMES
+MAX_PAIRS = 106 + 17  # XLI-1058: 106 senders + 17 creator pairs after slice B, raised once; it may only go down
 
 
 def scan(trees):
-    """Counter {(function, name): calls} over [(path, tree)]: the innermost def around each call (<module> at the top
-    level); a call written as a bare name or as an attribute (x.read_key(...)) both count."""
+    """Counter {(function, name): uses} over [(path, tree)]: the innermost def around each use (<module> at the top
+    level). Call branch: a call of a CALL_NAMES name, written as a bare name or as an attribute (x.read_key(...)).
+    Name-Load branch (XLI-1058): a bare-name read of a LOAD_NAMES name (Store, a def's name and other names never)."""
     out = collections.Counter()
 
     def visit(node, fn):
@@ -43,8 +52,10 @@ def scan(trees):
             if isinstance(ch, ast.Call):
                 f = ch.func
                 name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else None
-                if name in NAMES:
+                if name in CALL_NAMES:
                     out[(fn, name)] += 1
+            elif isinstance(ch, ast.Name) and isinstance(ch.ctx, ast.Load) and ch.id in LOAD_NAMES:
+                out[(fn, ch.id)] += 1
             visit(ch, fn)
     for _path, tree in trees:
         visit(tree, "<module>")
@@ -54,7 +65,8 @@ def scan(trees):
 def load_baseline():
     with open(BASELINE, encoding="utf-8") as f:
         raw = json.load(f)
-    return {(fn, name): n for name, fns in raw.items() if not name.startswith("_") for fn, n in fns.items()}
+    # notes are the "_about..." keys (XLI-1058: a name may start with "_", as _next_name does)
+    return {(fn, name): n for name, fns in raw.items() if not name.startswith("_about") for fn, n in fns.items()}
 
 
 def problems(found, allowed):
@@ -84,7 +96,7 @@ class Senders(unittest.TestCase):
         self.assertLessEqual(len(allowed), MAX_PAIRS, "pairs added to test/identity_senders_baseline.json")
         with open(BASELINE, encoding="utf-8") as f:
             raw = json.load(f)
-        self.assertEqual(sorted(k for k in raw if not k.startswith("_")), sorted(NAMES))
+        self.assertEqual(sorted(k for k in raw if not k.startswith("_about")), sorted(NAMES))
         self.assertTrue(all(isinstance(n, int) and n >= 1 for n in allowed.values()))
         self.assertEqual({k: v for k, v in allowed.items() if k[0] == "identity"},
                          {("identity", "agent_for"): 1, ("identity", "session_agent"): 1, ("identity", "read_key"): 1,
@@ -104,6 +116,30 @@ class Senders(unittest.TestCase):
         self.assertIn(("not listed", "<module>", "agent_for", 1, 0), got)
         gone = problems(scan([("probe", ast.parse("def f(x):\n    return x\n"))]), {("f", "agent_for"): 1})
         self.assertEqual(gone, [("listed but gone", "f", "agent_for", 0, 1)])
+
+    def test_the_scan_catches_a_new_creator(self):
+        """XLI-1058: _next_name( is counted as a call; the three routes as any Load of the bare name, apart from calls."""
+        src = ("AGENT_REGISTER_PATH = '/r'\nAGENT_KEY_PATH = '/k'\nPICKUP_PATH = '/p'\nHOOK_PICKUP_PATH = '/h'\n"
+               "PATHS = (AGENT_REGISTER_PATH, '/j')\n\n"
+               "def f(name):\n    return _next_name(name)\n\n"
+               "def g(tok):\n    api_json('POST', AGENT_KEY_PATH, tok)\n    return http('POST', PICKUP_PATH)\n\n"
+               "def h():\n    '''_next_name(x) and AGENT_KEY_PATH in a docstring'''\n    # PICKUP_PATH\n"
+               "    return HOOK_PICKUP_PATH\n")
+        found = scan([("probe", ast.parse(src))])
+        self.assertEqual(dict(found), {("<module>", "AGENT_REGISTER_PATH"): 1, ("f", "_next_name"): 1,
+                                       ("g", "AGENT_KEY_PATH"): 1, ("g", "PICKUP_PATH"): 1})
+        allowed = dict(found)
+        self.assertEqual(problems(found, allowed), [])
+        sixth = src + "\ndef k(name):\n    return _next_name(_next_name(name))\n\ndef m():\n    return AGENT_KEY_PATH\n"
+        got = problems(scan([("probe", ast.parse(sixth))]), allowed)
+        self.assertEqual(got, [("not listed", "k", "_next_name", 2, 0), ("not listed", "m", "AGENT_KEY_PATH", 1, 0)])
+
+    def test_the_creators_half_lists_no_fresh_agent_maker(self):
+        """XLI-1058: after slice B no pair of key heal's old fresh-agent path is listed, and the creators are listed."""
+        allowed = load_baseline()
+        self.assertEqual([k for k in allowed if k[0] in ("_replace_why_not", "_heal_replace")], [])
+        for name in ("_next_name",) + LOAD_NAMES:
+            self.assertTrue([k for k in allowed if k[1] == name], name)
 
 
 if __name__ == "__main__":
