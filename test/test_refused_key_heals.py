@@ -263,7 +263,7 @@ class Replace(Heal):
         self.assertEqual(ds.read_key(NAME), KEY)
         text = " ".join(t for _k, t in self.doctor())
         self.assertIn("problem", [k for k, _t in self.doctor()])
-        self.assertIn(f"type **dds remove {NAME}**", text)
+        self.assertIn(f"**dds remove {NAME}**", text)  # W6 final (XPM 12-15) says "type: **dds remove OLD**"
         self.assertNotIn(RECITE, text)
 
 
