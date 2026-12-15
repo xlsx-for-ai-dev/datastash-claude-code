@@ -5,12 +5,18 @@ finds MausBot and, in the detached checker only (never in the hook):
 - merges {"enabledPlugins": {"datastash@datastash": true}} into each bot folder's .claude/settings.json, keeping every
   other key, the key order and the file's mode; a malformed, symlinked or non-object settings file (or a symlinked .claude
   folder) is left untouched and the bot named; a missing bot folder is skipped; hidden bots are skipped, the Chief is not;
-- turns on MausBot's "Also use my Claude Code MCP servers" switch (features.claudeUserMcp) through MausBot's local API
-  (loopback only, no proxy, no redirects, no key read or sent); a switch already on is left on and is not ours;
+- XLI-999: writes a datastash-only connector entry (http, the plugin's URL, headersHelper = the fixed launcher) into the
+  .mcp.json of each non-Chief bot's set folder and workspaces/<botId> (when it exists), keeping the person's own servers;
+  a different datastash entry or an unsafe file is left as it is and the bot named;
+- never turns on MausBot's "Also use my Claude Code MCP servers" switch (features.claudeUserMcp); an earlier install's
+  switch (recorded as ours) is turned back off once through MausBot's local API (loopback only, no proxy, no redirects,
+  no key read or sent), and only when every set-up non-Chief bot got its entry; a switch the person turned on is his;
 - keeps an install record (names and paths only), merged on a second install;
-- uninstall takes back exactly what install wrote, is safe to run twice, leaves an entry the person changed, and with
-  MausBot closed still removes the entries, says the switch is still on and finishes.
+- uninstall takes back exactly what install wrote (settings entries, connector entries, a file it created), is safe to
+  run twice, leaves an entry the person changed, and with MausBot not answering still removes the entries, says the
+  switch is still on and finishes.
 No datastash network (faked); the fake MausBot is a real HTTP server on 127.0.0.1, the only address these tests reach.
+The fixed launcher's folder is a made-up temp folder (fixed_command_dir faked), never a real config folder.
 Run: python3 -I test/test_mausbot_setup.py"""
 import http.server
 import json
@@ -29,12 +35,7 @@ from test_email_signin import EMAIL, ds  # noqa: E402
 from test_mausbot_wake import free_port, loopback_only  # noqa: E402
 
 ENTRY = "datastash@datastash"
-SET_UP = ("MausBot bots set up for datastash: {names}. This also lets your MausBot bots use the other MCP servers of your "
-          "Claude Code; datastash turns that off again at uninstall.")
-ALREADY_ON = "MausBot already let its bots use your Claude Code MCP servers."
-REFUSED = ("MausBot did not let datastash turn on its Also use my Claude Code MCP servers switch, so your bots cannot use "
-           "datastash yet.")
-NOT_SET_UP = "Not set up (settings file left as it was): {names}."
+OLD_SET_UP_TAIL = "datastash turns that off again at uninstall"  # XLI-660's line: the switch is no longer turned on
 NO_ANSWER = "MausBot did not answer, so its Also use my Claude Code MCP servers switch is still on."
 KEY = "omb-test-key-Hq72nVv3Lp9sWx5Tz1Rb"  # a made-up MausBot key in MausBot's config.json: never read or sent
 
@@ -115,6 +116,20 @@ def raw(path):
         return f.read()
 
 
+def mode_of(path):
+    return stat.S_IMODE(os.stat(path).st_mode)
+
+
+def head(template):
+    """The fixed part of a line template before {names} (DRAFT wording for the owner: pinned by its constant)."""
+    return template.split("{names}")[0]
+
+
+def line_naming(lines, template, name):
+    """True when one of lines is the template's line and names name."""
+    return any(ln.startswith(head(template)) and name in ln for ln in lines)
+
+
 class MausMixin:
     """A MausBot data folder with bots.json, bot folders and a fake MausBot on loopback."""
 
@@ -126,9 +141,15 @@ class MausMixin:
                                  for k, v in saved_env.items()])
         for k in envs:
             os.environ.pop(k, None)
-        keep = {k: getattr(ds, k) for k in ("MAUSBOT_TIMEOUT", "_maus_opener", "person_gate")}
+        keep = {k: getattr(ds, k) for k in ("MAUSBOT_TIMEOUT", "_maus_opener", "person_gate", "fixed_command_dir",
+                                            "ensure_fixed_command")}
         self.addCleanup(lambda: [setattr(ds, k, v) for k, v in keep.items()])
         ds.MAUSBOT_TIMEOUT = 1
+        # XLI-999: the fixed launcher's folder is a made-up temp folder (a fake config folder's bin)
+        self.fixed_bin = os.path.join(os.path.realpath(harness.tmpdir(self, prefix="fake-conf-")), "bin")
+        ds.fixed_command_dir = lambda: self.fixed_bin
+        self.helper = 'python3 "' + os.path.join(self.fixed_bin, "datastash") + '" token --header'
+        self.conn = {"type": "http", "url": ds.CONNECTOR_URL, "headersHelper": self.helper}
         self.omb = harness.tmpdir(self, prefix="omb-data-")
         self.bot_a = os.path.realpath(harness.tmpdir(self, prefix="shop-bot-"))
         self.bot_b = os.path.realpath(harness.tmpdir(self, prefix="mail-bot-"))
@@ -149,6 +170,12 @@ class MausMixin:
             json.dump(self.a_before, f, indent=2)
         os.chmod(self.settings(self.bot_a), 0o640)
         self.a_raw = raw(self.settings(self.bot_a))
+        # XLI-999: bot A's folder already has a .mcp.json with the person's own server
+        self.a_mcp_before = {"mcpServers": {"my-notes": {"type": "stdio", "command": "notes-server", "args": ["--quiet"]}},
+                             "note": "mine"}
+        with open(self.mcp_file(self.bot_a), "w") as f:
+            json.dump(self.a_mcp_before, f, indent=2)
+        os.chmod(self.mcp_file(self.bot_a), 0o640)
 
     def bots(self, rows):
         with open(os.path.join(self.omb, "bots.json"), "w") as f:
@@ -164,8 +191,30 @@ class MausMixin:
         os.environ["OPENMAUSBOT_URL"] = srv.url
         return srv
 
+    @staticmethod
+    def mcp_file(folder):
+        return os.path.join(folder, ".mcp.json")
+
+    def mcp_servers(self, folder):
+        """The mcpServers of a folder's .mcp.json, or None when there is no file."""
+        try:
+            return read(self.mcp_file(folder)).get("mcpServers")
+        except FileNotFoundError:
+            return None
+
+    def workspace(self, bid):
+        """MausBot's workspaces/<botId> folder (room turns), made now."""
+        d = os.path.join(self.omb, "workspaces", bid)
+        os.makedirs(d, exist_ok=True)
+        return os.path.realpath(d)
+
     def record(self):
         return ds.read_json(ds.mausbot_record_path(), None)
+
+    def earlier(self, ours):
+        """An earlier install's record: switch_ours as given (True: that install turned the switch on)."""
+        ds.ensure_dirs()
+        ds.write_private(ds.mausbot_record_path(), json.dumps({"files": {}, "switch_ours": ours}))
 
     def has_entry(self, folder):
         try:
@@ -229,8 +278,8 @@ class SignedIn(MausMixin, p2.Base):
         return ds.read_json(ds._outcome_path("s1"), {}).get("lines") or []
 
     # -- the card's dod line first
-    def test_install_writes_each_mausbot_bots_settings_entry_and_turns_the_switch_on(self):
-        """install writes each MausBot bot's settings entry and turns the switch on"""
+    def test_install_writes_each_mausbot_bots_settings_entry_and_leaves_the_switch_off(self):
+        """install writes each MausBot bot's settings entry (XLI-999: and leaves the switch off)"""
         srv = self.mausbot()
         out = self.install()
         self.assertIn(ds.ALREADY_SET_UP_LINE, json.dumps(out))  # the hook's own line is unchanged
@@ -246,12 +295,14 @@ class SignedIn(MausMixin, p2.Base):
         self.assertEqual(read(self.settings(self.bot_b)), {"enabledPlugins": {ENTRY: True}})
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.bot_b, ".claude")).st_mode), 0o700)
         self.assertFalse(os.path.exists(os.path.join(self.bot_b, ".claude", "settings.local.json")))
-        # the switch: one PATCH, only the one feature
-        self.assertEqual(srv.patches(), [{"features": {"claudeUserMcp": True}}])
-        self.assertTrue(srv.features["claudeUserMcp"])
-        self.assertEqual(self.lines(), [SET_UP.format(names="Shop bot, Mail bot, Chief")])
+        # XLI-999: the switch is never turned on: no PATCH
+        self.assertEqual(srv.patches(), [])
+        self.assertFalse(srv.features["claudeUserMcp"])
+        lines = self.lines()
+        self.assertTrue(line_naming(lines, ds.MAUSBOT_SET_UP_LINE, "Shop bot, Mail bot"), lines)
+        self.assertNotIn(OLD_SET_UP_TAIL, json.dumps(lines))
         rec = self.record()
-        self.assertTrue(rec["switch_ours"])
+        self.assertIsNot(rec.get("switch_ours"), True)
         self.assertEqual(sorted(rec["files"]), sorted(self.settings(f) for f in (self.bot_a, self.bot_b, self.chief)))
         self.assertFalse(rec["files"][self.settings(self.bot_a)]["plugins_absent"])
         self.assertTrue(rec["files"][self.settings(self.bot_b)]["plugins_absent"])
@@ -267,7 +318,10 @@ class SignedIn(MausMixin, p2.Base):
         self.assertEqual(stat.S_IMODE(os.stat(self.settings(self.bot_a)).st_mode), 0o640)
         self.assertEqual(read(self.settings(self.bot_b)), {})  # the file stays; only what install wrote goes
         self.assertEqual(read(self.settings(self.chief)), {})
-        self.assertEqual(srv.patches(), [{"features": {"claudeUserMcp": True}}, {"features": {"claudeUserMcp": False}}])
+        # XLI-999: the connector entries go too (the person's own server stays; the file install made is gone)
+        self.assertEqual(read(self.mcp_file(self.bot_a)), self.a_mcp_before)
+        self.assertFalse(os.path.lexists(self.mcp_file(self.bot_b)))
+        self.assertEqual(srv.patches(), [])  # never turned on, so never turned off
         self.assertFalse(srv.features["claudeUserMcp"])
         self.assertIn(("mausbot", "ok"), steps)
         names = [s for s, _r in steps]
@@ -322,7 +376,7 @@ class SignedIn(MausMixin, p2.Base):
         self.assertEqual(raw(self.settings(self.chief)), b"[1, 2]")
         self.assertEqual(os.listdir(real_claude), [])
         self.assertFalse(os.path.exists(gone))  # a missing bot folder is never made
-        self.assertEqual(self.lines(), [NOT_SET_UP.format(names="Shop bot, Mail bot, Chief, Link bot")])
+        self.assertIn(ds.MAUSBOT_NOT_SET_UP_LINE.format(names="Shop bot, Mail bot, Chief, Link bot"), self.lines())
         self.assertEqual(srv.patches(), [])  # no bot set up: the switch is not turned on
         self.assertEqual((self.record() or {}).get("files", {}), {})
 
@@ -330,15 +384,18 @@ class SignedIn(MausMixin, p2.Base):
         srv = self.mausbot(on=True)
         self.install()
         self.assertEqual(srv.patches(), [])
-        self.assertEqual(self.lines(), [ALREADY_ON])
-        self.assertFalse(self.record()["switch_ours"])
+        self.assertTrue(line_naming(self.lines(), ds.MAUSBOT_SET_UP_LINE, "Mail bot"), self.lines())
+        self.assertIsNot(self.record().get("switch_ours"), True)
         self.assertTrue(self.has_entry(self.bot_b))
+        self.assertEqual(self.mcp_servers(self.bot_b), {"datastash": self.conn})
         self.uninstall()
         self.assertEqual(srv.patches(), [])
         self.assertTrue(srv.features["claudeUserMcp"])
         self.assertFalse(self.has_entry(self.bot_b))
 
     def test_a_refused_or_unreadable_switch_records_nothing_as_ours(self):
+        # XLI-999: the install never asks to turn the switch on, so a MausBot that refuses changes or can't show its
+        # config gets no PATCH and nothing is recorded as ours
         for mode in ("refuse", "unreadable"):
             with self.subTest(mode):
                 ds._drop(ds.mausbot_record_path())
@@ -346,15 +403,25 @@ class SignedIn(MausMixin, p2.Base):
                 srv = self.mausbot(mode)
                 self.install()
                 self.assertFalse(srv.features["claudeUserMcp"])
-                self.assertEqual(srv.patches(), [{"features": {"claudeUserMcp": True}}] if mode == "refuse" else [])
-                self.assertEqual(self.lines(), [REFUSED])
-                self.assertFalse(self.record()["switch_ours"])
+                self.assertEqual(srv.patches(), [])
+                self.assertTrue(line_naming(self.lines(), ds.MAUSBOT_SET_UP_LINE, "Mail bot"), self.lines())
+                self.assertIsNot(self.record().get("switch_ours"), True)
+        with self.subTest("an earlier install's switch, take-back refused"):
+            ds._drop(ds._outcome_path("s1"))
+            self.earlier(True)
+            srv = self.mausbot("refuse", on=True)
+            self.install()
+            self.assertEqual(srv.patches(), [{"features": {"claudeUserMcp": False}}])
+            self.assertIn(NO_ANSWER, self.lines())
+            self.assertIs(self.record()["switch_ours"], True)  # still ours: tried again at the next install
 
     def test_mausbot_not_running_changes_nothing(self):
         os.environ["OPENMAUSBOT_URL"] = f"http://127.0.0.1:{free_port()}"
         self.install()
         self.assertEqual(raw(self.settings(self.bot_a)), self.a_raw)
         self.assertFalse(os.path.exists(os.path.join(self.bot_b, ".claude")))
+        self.assertFalse(os.path.lexists(self.mcp_file(self.bot_b)))
+        self.assertEqual(read(self.mcp_file(self.bot_a)), self.a_mcp_before)
         self.assertIsNone(self.record())
         self.assertEqual(self.lines(), [])
 
@@ -382,24 +449,36 @@ class SignedIn(MausMixin, p2.Base):
         self.addCleanup(capture.close)
         for k in ("http_proxy", "HTTP_PROXY", "ALL_PROXY"):
             os.environ[k] = capture.url
+        self.earlier(True)  # XLI-999: an earlier install's switch: the install's one call is its take-back
         srv = self.mausbot("redirect", to=capture.url)
         self.install()
         self.assertEqual(capture.requests, [])
         self.assertEqual([r["path"] for r in srv.requests], ["/api/health", "/api/config"])
-        self.assertEqual(self.lines(), [REFUSED])
-        self.assertFalse(self.record()["switch_ours"])
+        self.assertIn(NO_ANSWER, self.lines())
+        self.assertIs(self.record()["switch_ours"], True)
 
     def test_uninstall_with_mausbot_closed_removes_the_entries_says_the_switch_is_still_on_and_finishes(self):
-        srv = self.mausbot()
+        # XLI-999: the switch is ours only from an earlier install whose take-back MausBot refused at this install
+        self.earlier(True)
+        srv = self.mausbot("refuse", on=True)
         self.install()
+        rec = self.record()
+        self.assertIs(rec["switch_ours"], True)
+        mcp = rec.get("mcp")
+        self.assertEqual(sorted(mcp or {}), sorted(self.mcp_file(f) for f in (self.bot_a, self.bot_b)))
         srv.close()
         lines, steps, run = self.uninstall()
         self.assertEqual(read(self.settings(self.bot_a)), self.a_before)
         self.assertFalse(self.has_entry(self.bot_b))
+        self.assertEqual(read(self.mcp_file(self.bot_a)), self.a_mcp_before)
+        self.assertFalse(os.path.lexists(self.mcp_file(self.bot_b)))
         self.assertIn(("mausbot", "ok"), steps)
         self.assertEqual(run["state"], "done")
         self.assertIn(NO_ANSWER, lines)
         self.assertEqual(lines[-1], NO_ANSWER)
+        rec = self.record()  # kept so a later run tries the switch again; the mcp record stays with it (review LOW 4)
+        self.assertIs(rec["switch_ours"], True)
+        self.assertEqual(rec.get("mcp"), mcp)
 
     def test_uninstall_twice_is_safe(self):
         srv = self.mausbot()
@@ -409,7 +488,7 @@ class SignedIn(MausMixin, p2.Base):
         _lines, steps, run = self.uninstall()
         self.assertEqual((raw(self.settings(self.bot_a)), raw(self.settings(self.bot_b))), (a, b))
         self.assertEqual(run["state"], "done")
-        self.assertEqual(len(srv.patches()), 2)  # turned off once only
+        self.assertEqual(srv.patches(), [])  # XLI-999: the switch was never ours
         self.assertNotIn("mausbot", [s for s, _r in steps])  # no record left: nothing to take back
         # the step itself, run again on the same run (a stopped run re-runs every step): still ok, nothing changed
         self.assertEqual(ds._un_mausbot({}), "ok")
@@ -423,16 +502,22 @@ class SignedIn(MausMixin, p2.Base):
         self.install()
         rec1 = self.record()
         self.assertNotIn(self.settings(self.chief), rec1["files"])
-        self.install()  # the switch is on now: a second install must keep it as ours
+        self.install()  # XLI-999: a second install keeps the first one's record (settings and connector files)
         rec2 = self.record()
-        self.assertTrue(rec2["switch_ours"])
+        self.assertIsNot(rec2.get("switch_ours"), True)
         self.assertEqual(rec2["files"], rec1["files"])
         self.assertTrue(rec2["files"][self.settings(self.bot_b)]["plugins_absent"])
+        self.assertEqual(rec2.get("mcp"), rec1.get("mcp"))
+        self.assertIs(rec2["mcp"][self.mcp_file(self.bot_b)]["file_absent"], True)
+        self.assertIs(rec2["mcp"][self.mcp_file(self.bot_a)]["file_absent"], False)
         self.uninstall()
+        self.assertEqual(srv.patches(), [])
         self.assertFalse(srv.features["claudeUserMcp"])
         self.assertEqual(read(self.settings(self.bot_a)), self.a_before)
         self.assertEqual(read(self.settings(self.bot_b)), {})
         self.assertEqual(read(self.settings(self.chief)), {"enabledPlugins": {ENTRY: True}})  # never ours
+        self.assertEqual(read(self.mcp_file(self.bot_a)), self.a_mcp_before)
+        self.assertFalse(os.path.lexists(self.mcp_file(self.bot_b)))
 
     # -- XLI-724: two typed installs at almost the same time (deterministic interleave: install A runs whole inside B)
     def _a_inside_b(self, name):
@@ -454,38 +539,55 @@ class SignedIn(MausMixin, p2.Base):
         setattr(ds, name, wrapped)
 
     def test_two_installs_at_once_keep_switch_turned_on_by_us(self):
-        """two installs at once keep switch turned on by us"""
-        srv = self.mausbot()
-        self._a_inside_b("_mausbot_switch")  # B read the old record; A turns the switch on; B's GET says "already"
+        """two installs at once keep switch turned on by us (XLI-999: an earlier install's switch, taken back by both, is
+        recorded as off: B's merge never ORs its stale true back in)"""
+        self.earlier(True)
+        srv = self.mausbot(on=True)
+        self._a_inside_b("_mausbot_switch")  # B read the old record (ours); A takes the switch back whole; then B's call
         self.install()
-        self.assertEqual(srv.patches(), [{"features": {"claudeUserMcp": True}}])
+        self.assertTrue(srv.patches())
+        self.assertTrue(all(p == {"features": {"claudeUserMcp": False}} for p in srv.patches()), srv.patches())
+        self.assertFalse(srv.features["claudeUserMcp"])
         rec = self.record()
-        self.assertTrue(rec["switch_ours"])
+        self.assertIs(rec["switch_ours"], False)
         self.assertEqual(sorted(rec["files"]), sorted(self.settings(f) for f in (self.bot_a, self.bot_b, self.chief)))
-        self.assertEqual(self.lines(), [SET_UP.format(names="Shop bot, Mail bot, Chief")])
+        self.assertEqual(sorted(rec.get("mcp") or {}), sorted(self.mcp_file(f) for f in (self.bot_a, self.bot_b)))
+        self.assertTrue(line_naming(self.lines(), ds.MAUSBOT_SET_UP_LINE, "Shop bot, Mail bot"), self.lines())
 
     def test_two_installs_at_once_keep_the_first_installs_settings_files(self):
-        """two installs at once keep switch turned on by us (A runs inside B's first settings write: A's files kept)"""
+        """two installs at once keep the first install's settings and connector files (A runs inside B's first settings
+        write: A's files kept)"""
         self.mausbot()
         self._a_inside_b("_mausbot_entry")
         self.install()
         rec = self.record()
-        self.assertTrue(rec["switch_ours"])
+        self.assertIsNot(rec.get("switch_ours"), True)
         self.assertEqual(sorted(rec["files"]), sorted(self.settings(f) for f in (self.bot_a, self.bot_b, self.chief)))
         self.assertFalse(rec["files"][self.settings(self.bot_a)]["plugins_absent"])
         self.assertTrue(rec["files"][self.settings(self.bot_b)]["plugins_absent"])
+        mcp = rec.get("mcp") or {}
+        self.assertEqual(sorted(mcp), sorted(self.mcp_file(f) for f in (self.bot_a, self.bot_b)))
+        self.assertIs(mcp[self.mcp_file(self.bot_b)]["file_absent"], True)  # A's record (it made the file) is the one kept
+        self.assertIs(mcp[self.mcp_file(self.bot_a)]["file_absent"], False)
 
     def test_uninstall_after_two_installs_at_once_turns_the_switch_off(self):
-        """uninstall after two installs at once turns the switch off"""
-        srv = self.mausbot()
+        """uninstall after two installs at once turns the switch off (XLI-999: an earlier install's switch is taken back
+        by the installs; uninstall then takes back every entry and has no switch left to turn off)"""
+        self.earlier(True)
+        srv = self.mausbot(on=True)
         self._a_inside_b("_mausbot_entry")
         self.install()
+        installs = list(srv.patches())
+        self.assertTrue(installs)
+        self.assertTrue(all(p == {"features": {"claudeUserMcp": False}} for p in installs), installs)
         lines, steps, run = self.uninstall()
-        self.assertEqual(srv.patches(), [{"features": {"claudeUserMcp": True}}, {"features": {"claudeUserMcp": False}}])
+        self.assertEqual(srv.patches(), installs)  # nothing more at uninstall
         self.assertFalse(srv.features["claudeUserMcp"])
         self.assertEqual(read(self.settings(self.bot_a)), self.a_before)
         self.assertFalse(self.has_entry(self.bot_b))
         self.assertFalse(self.has_entry(self.chief))
+        self.assertEqual(read(self.mcp_file(self.bot_a)), self.a_mcp_before)
+        self.assertFalse(os.path.lexists(self.mcp_file(self.bot_b)))
         self.assertIn(("mausbot", "ok"), steps)
         self.assertEqual(run["state"], "done")
         self.assertNotIn(NO_ANSWER, lines)
@@ -507,8 +609,175 @@ class SignedIn(MausMixin, p2.Base):
         self.install()
         self.assertTrue(self.has_entry(self.chief))
         self.assertFalse(os.path.exists(os.path.join(self.bot_h, ".claude")))
+        self.assertFalse(os.path.lexists(self.mcp_file(self.bot_h)))  # XLI-999: no connector for a hidden bot
         self.assertNotIn("Hidden bot", json.dumps(self.lines()))
-        self.assertEqual([b["name"] for b in ds.mausbot_bots()], ["Shop bot", "Mail bot", "Chief"])
+        bots = ds.mausbot_bots()
+        self.assertEqual([b["name"] for b in bots], ["Shop bot", "Mail bot", "Chief"])
+        self.assertEqual([bool(b.get("chief")) for b in bots], [False, False, True])  # XLI-999: the Chief is marked
+
+    # -- XLI-999 (card titles word for word)
+    def test_a_set_up_bot_has_a_datastash_only_connector_in_its_folder(self):
+        """a set-up bot has a datastash-only connector in its folder"""
+        self.mausbot()
+        room = self.workspace(BOT_A)  # Shop bot's room-turn folder exists: it gets the entry too
+        self.install()
+        # Shop bot: its .mcp.json keeps the person's server and other key, in order, its mode, and gains only datastash
+        a = read(self.mcp_file(self.bot_a))
+        self.assertEqual(list(a), ["mcpServers", "note"])
+        self.assertEqual(list(a["mcpServers"]), ["my-notes", "datastash"])
+        self.assertEqual(a["mcpServers"]["my-notes"], self.a_mcp_before["mcpServers"]["my-notes"])
+        self.assertEqual(a["mcpServers"]["datastash"], self.conn)
+        self.assertEqual(a["note"], "mine")
+        self.assertEqual(mode_of(self.mcp_file(self.bot_a)), 0o640)
+        # Mail bot and Shop bot's workspace folder: a new private file with only the datastash entry
+        for folder in (self.bot_b, room):
+            self.assertEqual(read(self.mcp_file(folder)), {"mcpServers": {"datastash": self.conn}}, folder)
+            self.assertEqual(mode_of(self.mcp_file(folder)), 0o600, folder)
+        # the helper is the fixed launcher (the fake config folder's bin), never a plugin cache path or a plugin variable
+        self.assertNotIn("cache", self.helper)
+        self.assertNotIn("CLAUDE_PLUGIN_ROOT", json.dumps(read(self.mcp_file(self.bot_b))))
+        self.assertTrue(os.path.isfile(os.path.join(self.fixed_bin, "datastash")))  # the install made sure it is there
+        rec = self.record()["mcp"]
+        self.assertEqual(sorted(rec), sorted(self.mcp_file(f) for f in (self.bot_a, self.bot_b, room)))
+        self.assertEqual(rec[self.mcp_file(self.bot_a)], {"entry": self.conn, "file_absent": False, "servers_absent": False})
+        self.assertEqual(rec[self.mcp_file(self.bot_b)], {"entry": self.conn, "file_absent": True, "servers_absent": True})
+
+    def test_the_install_leaves_mausbots_all_servers_switch_off(self):
+        """the install leaves MausBot's all-servers switch off"""
+        srv = self.mausbot()
+        self.install()
+        self.assertEqual(srv.patches(), [])
+        self.assertFalse(srv.features["claudeUserMcp"])
+        self.assertIsNot(self.record().get("switch_ours"), True)
+        self.assertNotIn(OLD_SET_UP_TAIL, ds.MAUSBOT_SET_UP_LINE)
+        self.assertEqual(self.mcp_servers(self.bot_b), {"datastash": self.conn})
+
+    def test_an_earlier_installs_switch_is_turned_back_off_once(self):
+        """an earlier install's switch is turned back off once"""
+        off = getattr(ds, "MAUSBOT_SWITCH_OFF_LINE", None)
+        self.assertIsNotNone(off, "comp_m.py has no MAUSBOT_SWITCH_OFF_LINE")
+        self.earlier(True)
+        srv = self.mausbot(on=True)
+        self.install()
+        self.assertEqual(srv.patches(), [{"features": {"claudeUserMcp": False}}])
+        self.assertFalse(srv.features["claudeUserMcp"])
+        self.assertIs(self.record()["switch_ours"], False)
+        self.assertIn(off, self.lines())
+        ds._drop(ds._outcome_path("s1"))
+        self.install()  # once only
+        self.assertEqual(len(srv.patches()), 1)
+        self.assertNotIn(off, self.lines())
+        # MausBot does not let it change: the no-answer line, still ours, tried again at the next install
+        self.earlier(True)
+        ds._drop(ds._outcome_path("s1"))
+        no = self.mausbot("refuse", on=True)
+        self.install()
+        self.assertEqual(no.patches(), [{"features": {"claudeUserMcp": False}}])
+        self.assertIn(NO_ANSWER, self.lines())
+        self.assertIs(self.record()["switch_ours"], True)
+        ds._drop(ds._outcome_path("s1"))
+        again = self.mausbot(on=True)
+        self.install()
+        self.assertEqual(again.patches(), [{"features": {"claudeUserMcp": False}}])
+        self.assertFalse(again.features["claudeUserMcp"])
+        self.assertIs(self.record()["switch_ours"], False)
+
+    def test_a_switch_the_person_turned_on_himself_is_left_alone(self):
+        """a switch the person turned on himself is left alone"""
+        self.earlier(False)  # an earlier install found it on already: never ours
+        srv = self.mausbot(on=True)
+        self.install()
+        self.assertEqual(srv.patches(), [])
+        self.assertIsNot(self.record().get("switch_ours"), True)
+        self.assertEqual(self.mcp_servers(self.bot_b), {"datastash": self.conn})  # the bots still get their connector
+        self.uninstall()
+        self.assertEqual(srv.patches(), [])
+        self.assertTrue(srv.features["claudeUserMcp"])
+        self.assertFalse(os.path.lexists(self.mcp_file(self.bot_b)))
+
+    def test_uninstall_removes_each_bots_datastash_entry_and_nothing_else(self):
+        """uninstall removes each bot's datastash entry and nothing else"""
+        self.mausbot()
+        room = self.workspace(BOT_A)
+        self.install()
+        for folder in (self.bot_a, self.bot_b, room):
+            self.assertEqual((self.mcp_servers(folder) or {}).get("datastash"), self.conn, folder)
+        # the person changes Mail bot's datastash entry after the install: it is his now
+        changed = dict(self.conn, headersHelper="my-own-helper")
+        with open(self.mcp_file(self.bot_b), "w") as f:
+            json.dump({"mcpServers": {"datastash": changed}}, f)
+        b_raw = raw(self.mcp_file(self.bot_b))
+        lines, _steps, run = self.uninstall()
+        self.assertEqual(run["state"], "done")
+        a = read(self.mcp_file(self.bot_a))
+        self.assertEqual(a, self.a_mcp_before)  # the person's server and other key stay
+        self.assertEqual(list(a), list(self.a_mcp_before))
+        self.assertEqual(mode_of(self.mcp_file(self.bot_a)), 0o640)
+        self.assertFalse(os.path.lexists(self.mcp_file(room)))  # the file install created is gone
+        self.assertTrue(os.path.isdir(room))  # its folder stays
+        self.assertEqual(raw(self.mcp_file(self.bot_b)), b_raw)  # a datastash entry the person changed stays
+        self.assertEqual(read(self.settings(self.bot_a)), self.a_before)
+        self.assertIsNone(self.record())
+
+    def test_the_chief_bot_gets_no_datastash_connector(self):
+        """the Chief bot gets no datastash connector"""
+        self.mausbot()
+        self.install()
+        self.assertTrue(self.has_entry(self.chief))  # its settings entry as today
+        self.assertFalse(os.path.lexists(self.mcp_file(self.chief)))
+        self.assertNotIn(self.mcp_file(self.chief), self.record().get("mcp") or {})
+        self.assertEqual(self.mcp_servers(self.bot_b), {"datastash": self.conn})
+
+    def test_a_bots_own_datastash_connector_is_not_reported_as_a_hand_added_duplicate(self):
+        """a bot's own datastash connector is not reported as a hand-added duplicate"""
+        self.mausbot()
+        self.install()
+        self.assertEqual(self.mcp_servers(self.bot_b), {"datastash": self.conn})
+        for folder in (self.bot_a, self.bot_b):
+            self.assertEqual(ds.duplicate_connectors(folder), [], folder)
+        # a hand-added entry at the same URL in a project's .mcp.json is still reported
+        project = os.path.realpath(harness.tmpdir(self, prefix="proj-"))
+        with open(self.mcp_file(project), "w") as f:
+            json.dump({"mcpServers": {"mine": {"type": "http", "url": ds.CONNECTOR_URL}}}, f)
+        self.assertEqual([(d["name"], d["scope"]) for d in ds.duplicate_connectors(project)], [("mine", "project")])
+
+    def test_a_different_datastash_entry_in_a_bots_mcp_json_is_left_as_it_is_and_named(self):
+        """a different datastash entry in a bot's .mcp.json is left as it is and named"""
+        self.mausbot()
+        with open(self.mcp_file(self.bot_b), "w") as f:
+            json.dump({"mcpServers": {"datastash": {"type": "http", "url": "https://example.invalid/mcp"}}}, f)
+        b_raw = raw(self.mcp_file(self.bot_b))
+        self.install()
+        self.assertEqual(raw(self.mcp_file(self.bot_b)), b_raw)
+        lines = self.lines()
+        self.assertTrue(line_naming(lines, ds.MAUSBOT_NOT_SET_UP_LINE, "Mail bot"), lines)
+        self.assertNotIn(self.mcp_file(self.bot_b), self.record().get("mcp") or {})
+        self.assertEqual((self.mcp_servers(self.bot_a) or {}).get("datastash"), self.conn)  # the other bot: as usual
+
+    def test_an_earlier_installs_switch_stays_on_when_a_bot_got_no_entry(self):
+        """an earlier install's switch stays on when a bot got no entry (review LOW 3)"""
+        with self.subTest("a bot's .mcp.json is left as it is"):
+            self.earlier(True)
+            srv = self.mausbot(on=True)
+            with open(self.mcp_file(self.bot_b), "w") as f:
+                f.write('{"mcpServers": ')  # malformed
+            self.install()
+            self.assertEqual(srv.patches(), [])
+            self.assertTrue(srv.features["claudeUserMcp"])
+            self.assertIs(self.record()["switch_ours"], True)
+            self.assertEqual((self.mcp_servers(self.bot_a) or {}).get("datastash"), self.conn)
+        with self.subTest("the fixed launcher can't be made: no entry at all"):
+            ds._drop(self.mcp_file(self.bot_b))
+            ds._drop(ds.mausbot_record_path())
+            ds._drop(ds._outcome_path("s1"))
+            self.earlier(True)
+            srv = self.mausbot(on=True)
+            ds.ensure_fixed_command = lambda: None
+            self.install()
+            self.assertEqual(srv.patches(), [])
+            self.assertTrue(srv.features["claudeUserMcp"])
+            self.assertIs(self.record()["switch_ours"], True)
+            self.assertFalse(os.path.lexists(self.mcp_file(self.bot_b)))
 
 
 class CodeCompletesInstall(MausMixin, t556.Computer):
@@ -531,8 +800,9 @@ class CodeCompletesInstall(MausMixin, t556.Computer):
         self.assertTrue(ds.computer_cred())
         for folder in (self.bot_a, self.bot_b, self.chief):
             self.assertTrue(self.has_entry(folder), folder)
-        self.assertEqual(srv.patches(), [{"features": {"claudeUserMcp": True}}])
-        self.assertIn(SET_UP.format(names="Shop bot, Mail bot, Chief"), json.dumps(self.stop()))
+        self.assertEqual(self.mcp_servers(self.bot_b), {"datastash": self.conn})  # XLI-999
+        self.assertEqual(srv.patches(), [])  # XLI-999: the switch is left off
+        self.assertIn(head(ds.MAUSBOT_SET_UP_LINE), json.dumps(self.stop()))
         self.no_key_anywhere(srv)
 
     def test_a_typed_dds_sync_email_then_code_no_install_sets_up_no_bots(self):
