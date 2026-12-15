@@ -55,7 +55,7 @@ FREEZE1_PARTS = ["comp_h", "comp_m", "comp_a", "comp_a_2", "comp_a_3", "comp_a_4
                  "comp_f_4", "comp_f_5", "comp_u", "comp_u_2", "comp_u_3", "comp_s_17", "comp_n_9", "comp_n_10",
                  "comp_i_5", "comp_i_6", "comp_i_7", "comp_i_8", "comp_i_9", "comp_i_10", "comp_i_11", "comp_i_12",
                  "comp_i_13", "comp_i_14", "comp_i_15", "comp_n_11", "comp_n_12", "comp_n_13", "comp_n_14",
-                 "comp_n_15", "comp_e", "comp_e_2", "comp_e_3", "comp_e_4", "comp_burn_1", "comp_e_5", "comp_e_6", "comp_e_7",
+                 "comp_n_15", "comp_e", "comp_e_2", "comp_e_3", "comp_e_4", "comp_burn_1", "comp_burn_2", "comp_e_5", "comp_e_6", "comp_e_7",
                  "comp_e_8", "comp_e_9", "comp_e_10", "comp_e_11", "comp_h_24", "comp_e_12", "comp_e_13", "comp_p_8",
                  "comp_p_9", "comp_r_2", "comp_i_16", "comp_i_17", "comp_t_17", "comp_t_18", "comp_t_19", "comp_a_24",
                  "comp_a_25",
