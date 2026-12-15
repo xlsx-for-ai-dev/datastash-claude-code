@@ -194,6 +194,19 @@ class HourRows(unittest.TestCase):
         self.assertEqual((r["output_tokens"], r["tool_calls"]), (2000, 0), "the copy of m1 not added to m2's hour")
         self.assertAlmostEqual(r["est_usd"], USD, places=4)
 
+    def test_h12_non_list_content_line_skipped_not_the_whole_read(self):
+        # R24: a line whose message.content is a number or true is skipped; the other rows still come out.
+        num, true = msg("n7", "2026-12-15T16:05:00Z"), msg("t1", "2026-12-15T16:30:00Z")
+        num["message"]["content"], true["message"]["content"] = 7, True
+        got = self.call([plant("h12.jsonl", [num, msg("m1", "2026-12-15T16:10:00Z", tools=1), true])])
+        self.assertEqual(list(got), ["2026-12-15T16:00:00Z|A|opus"],
+                         "R24: a content 7 / true line must not wipe the good message's row")
+        r = got["2026-12-15T16:00:00Z|A|opus"]
+        # m1 only: (1000*4 + 2000*20 + 100000*0.20 + 10000*4*1.25) / 1e6 = (4000 + 40000 + 20000 + 50000) / 1e6 = 0.114
+        self.assertEqual((r["input_tokens"], r["output_tokens"], r["cache_read_tokens"], r["cache_write_tokens"],
+                          r["tool_calls"]), (1000, 2000, 100000, 10000, 1), "R24: the bad lines add nothing")
+        self.assertAlmostEqual(r["est_usd"], 0.114, places=4, msg="R24: m1's price only")
+
 
 class Files(unittest.TestCase):
     @classmethod
