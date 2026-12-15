@@ -22,26 +22,42 @@ def _burn_usd(model, u, fast):
     return usd * (2.0 if fast else 1.0)
 
 
-def burn_hour_rows(paths, agent, now):
+def _burn_lines(path, fails):
+    """The lines of path; an error opening or reading it (OSError) ends them and appends path to fails (a list)."""
+    fh = None
+    try:
+        fh = open(path, errors="replace")
+        yield from fh
+    except OSError:
+        if isinstance(fails, list):
+            fails.append(path)
+    finally:
+        if fh is not None:
+            fh.close()
+
+
+def burn_hour_rows(paths, agent, now, fails=None):
     """One row per (whole UTC hour, model family) of the 48 h before now's hour, the running hour left out, summed over
     paths (main transcripts first: a message id counts once, from the first file that has it; streaming repeats keep the
-    largest value per usage field). woken is None (S2b). Never raises or prints."""
+    largest value per usage field). woken is None (S2b). Never raises or prints. XLI-1083 (R25): each file that cannot be
+    opened or read to its end (OSError, or a line nested past the recursion limit) is appended to fails when fails is a
+    list (one counted read failure); the other files still count."""
     from datetime import timedelta
     try:
         end = _burn_hour(now)
         start, msgs = end - timedelta(hours=BURN_HISTORY_HOURS), {}
         for path in paths if isinstance(paths, (list, tuple)) else ():
-            try:
-                fh = open(path, errors="replace") if isinstance(path, str) else None
-            except OSError:
-                fh = None
-            for line in fh or ():
+            for line in _burn_lines(path, fails) if isinstance(path, str) else ():
                 try:
                     d = json.loads(line)
                     m, h = d.get("message") or {}, _burn_hour(d.get("timestamp"))
                     u, model, mid = m.get("usage"), m.get("model"), m.get("id") or d.get("requestId")
                     tools = [c["id"] for c in m.get("content") or () if isinstance(c, dict)
                              and c.get("type") == "tool_use" and isinstance(c.get("id"), str)]
+                except RecursionError:
+                    if isinstance(fails, list):
+                        fails.append(path)
+                    break
                 except (ValueError, AttributeError, TypeError):
                     continue
                 if d.get("type") != "assistant" or not isinstance(u, dict) or not isinstance(model, str) or not model \
@@ -57,8 +73,6 @@ def burn_hour_rows(paths, agent, now):
                             got[k] = v
                 rec["fast"] = rec.get("fast") or u.get("speed") == "fast"
                 rec["tools"].update(tools)
-            if fh:
-                fh.close()
         rows = {}
         for rec in msgs.values():
             if not start <= rec["h"] < end:
@@ -172,3 +186,92 @@ def burn_woken(s, rows, now):
         return out
     except Exception:
         return [dict(r, woken=None) if isinstance(r, dict) else r for r in rows] if isinstance(rows, list) else []
+
+
+# XLI-1083 (XLI-909 S3): the hourly wiring in the hook listener, behind dogfood_on("burn-notices") (R6, R16).
+BURN_SENT = "burn-sent-{s}.json"  # in STATE, mode 600: {"ran": last judged hour handled, "sent": [[agent, rule, hour]]}
+BURN_FIRST, BURN_EVERY = 30, 600  # the thread's first look after a listener starts, then about every 10 min
+
+
+def _burn_alert(agent, key, s, n, to):
+    """One inbox alert for notice n (numbers only, R28's default words for idle); True when it went (R5)."""
+    usd, base, hour, rule = n.get("usd") or 0.0, n.get("baseline"), n["hour"], n["rule"]
+    text = f"{rule}: {usd:.2f} USD in the hour from {hour}" + (f" (usual hour {base:.2f} USD)" if base else "") \
+        + ("; burn the agent's records cannot explain" if rule == "idle" else "")
+    try:
+        api_json("POST", INBOX_PATH, key, body={
+            "workbook_id": agent["workbook_id"], "to": to, "subject": f"Burn alert ({rule}): {usd:.2f} USD, {hour}",
+            "message": text, "kind": "alert",
+            "idempotency_key": f"burn|{s}|{rule}|{hour}" + ("|person" if to == "person" else "")}, timeout=30)
+        return True
+    except Exception:  # noqa: BLE001  a refused or unanswered send: no sent entry, tried again that hour
+        return False
+
+
+def burn_hourly(agent, key, folder, now):
+    """Once per whole hour per agent (R40, a "ran" marker): gate dogfood_on("burn-notices") (R16), read the folder's
+    transcripts, write "Agent burn: <name>" (burn_send) and send each notice burn_notices finds as an inbox alert to the
+    agent's own name, an idle one also to the person (R5). Any read failure: status read_failed, no write, no notice
+    (R25, R37). The sent list keeps each notice's judged hour (R9), 48 h. Never raises or prints (R22)."""
+    from datetime import timedelta
+    res = {"status": "off", "read_failures": 0, "rows": 0, "write": None, "notices": 0, "sent": 0}
+    try:
+        s = agent.get("slug") if isinstance(agent, dict) else None
+        if not isinstance(s, str) or not re.fullmatch(r"[a-z0-9][a-z0-9\-]{0,63}", s) or _burn_hour(now) is None:
+            return res
+        path, judged = os.path.join(STATE, BURN_SENT.format(s=s)), _burn_hour(now) - timedelta(hours=1)
+        d = read_json(path, {})
+        ran = d.get("ran") if isinstance(d.get("ran"), str) else None
+        sent = [list(e) for e in (d.get("sent") if isinstance(d.get("sent"), list) else ())
+                if isinstance(e, list) and len(e) == 3 and all(isinstance(x, str) for x in e)
+                and _burn_hour(e[2]) is not None and _burn_hour(e[2]) >= judged - timedelta(hours=BURN_HISTORY_HOURS)]
+        if ran == judged.strftime("%Y-%m-%dT%H:00:00Z"):
+            res["status"] = "done"  # this hour was handled: no read, no call
+            return res
+        went = True
+        if dogfood_on("burn-notices"):
+            fails = []
+            rows = burn_hour_rows(burn_files(folder, now), agent.get("name"), now, fails)
+            res.update(read_failures=len(fails), rows=len(rows))
+            if fails:
+                res["status"] = "read_failed"
+                log(s, f"burn: read_failed files={len(fails)}")
+                return res
+            rows = burn_woken(s, rows, now)
+            res["write"] = burn_send(agent, key, rows, now)
+            for n in burn_notices(rows, now, sent) if res["write"] != "bad_agent" else ():
+                ok = all([_burn_alert(agent, key, s, n, to) for to in [n["agent"]] + (["person"] * (n["rule"] == "idle"))])
+                res["notices"] += 1
+                if ok:
+                    sent.append([n["agent"], n["rule"], n["hour"]])
+                    res["sent"] += 1
+                went = went and ok
+            res["status"] = "done"
+        ensure_dirs()
+        write_private(path, json.dumps({"ran": judged.strftime("%Y-%m-%dT%H:00:00Z") if went else ran, "sent": sent}))
+        log(s, f"burn: {res['status']} rows={res['rows']} write={res['write']} notices={res['notices']} sent={res['sent']}")
+        return res
+    except Exception:  # noqa: BLE001
+        return res
+
+
+def burn_thread(agent, folder, live, stop):
+    """The hook listener's hourly look: about BURN_FIRST s after it starts, then about every BURN_EVERY s, with the
+    listener's live key (no new key read); burn_hourly itself runs once per whole hour."""
+    from datetime import datetime, timezone
+    wait = BURN_FIRST
+    while not stop.wait(wait * random.uniform(0.9, 1.1)):
+        wait = BURN_EVERY
+        if live.get("key"):
+            burn_hourly(agent, live["key"], folder, datetime.now(timezone.utc))
+
+
+def start_burn_hourly(agent, project, live, stop):
+    folder = _cc_project_folder(project)
+    if not folder or is_person(agent) or agent.get("via"):
+        return None
+    try:
+        threading.Thread(target=burn_thread, args=(agent, folder, live, stop), daemon=True, name="datastash-burn").start()
+    except Exception:  # noqa: BLE001
+        return None
+    return stop
