@@ -1777,8 +1777,8 @@ def _folder_identity_lookup(here, me=None):
 
 def computer_workbook(call, timeout=30):
     """The account's agent workbook for a folder agent (its inbox lives there), by one connector call on the computer's
-    sign-in (ledger_workbook_list; datastash makes the free one on a folder agent's first tool call). None when it
-    can't be told. timeout: XLI-615's held lookup bounds it (HELD_TIMEOUT)."""
+    sign-in (ledger_workbook_list; datastash makes the free one on a folder agent's first tool call). The one marked
+    first_agent_workbook (the oldest, XLI-1070), else the first agent item. None when it can't be told. timeout: XLI-615's held lookup bounds it (HELD_TIMEOUT)."""
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "ledger_workbook_list", "arguments": {}}}
     _st, _ct, text = http("POST", "/mcp", key=call, body=body, timeout=timeout, accept="application/json, text/event-stream")
     try:
@@ -1787,7 +1787,9 @@ def computer_workbook(call, timeout=30):
         return None
     # The page is under "items" (a re-locked sign-in still answers "workbooks"); each has workbook_id or workbookId.
     page = (got.get("items") or got.get("workbooks") or []) if isinstance(got, dict) else []
-    for w in page if isinstance(page, list) else []:
+    page = page if isinstance(page, list) else []
+    # XLI-1070: the marked item first (a stable sort keeps the rest in order), so a newer agent workbook never wins.
+    for w in sorted(page, key=lambda w: not (isinstance(w, dict) and w.get("first_agent_workbook") is True)):
         if not isinstance(w, dict) or w.get("agent_workbook") is not True:
             continue
         wid = w.get("workbook_id") or w.get("workbookId")
