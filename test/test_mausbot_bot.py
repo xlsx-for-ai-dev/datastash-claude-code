@@ -231,15 +231,19 @@ class OutsideUnchanged(BotBase):
         other = os.path.realpath(harness.tmpdir(self, prefix="other-bot-"))
         expect = {plain: plain, repo: repo, sub: repo}
 
+        def no_facts(head):  # XLI-1057: the folder call's host facts aside (test_xli963_6b_facts.py)
+            return {k: v for k, v in head.items() if k not in ("DDS-Host", "DDS-OS-User")}
+
         def check(why):
             ds._FOLDER_KEYS.clear()
             for f, key in expect.items():
                 self.assertEqual(ds.folder_key(f), key, (why, f))
                 v = ds.folder_header_value(key)
-                self.assertEqual(ds._detached_headers(f), {ds.FOLDER_HEADER: v}, (why, f))
-                self.assertEqual(ds._folder_headers(f, SID), {ds.FOLDER_HEADER: v, ds.SESSION_HEADER: SID}, (why, f))
-                self.assertEqual(ds._folder_headers(f, None), {ds.FOLDER_HEADER: v}, (why, f))
-                self.assertEqual(ds.FolderCall(key).headers, {ds.FOLDER_HEADER: v}, (why, f))
+                self.assertEqual(no_facts(ds._detached_headers(f)), {ds.FOLDER_HEADER: v}, (why, f))
+                self.assertEqual(no_facts(ds._folder_headers(f, SID)), {ds.FOLDER_HEADER: v, ds.SESSION_HEADER: SID},
+                                 (why, f))
+                self.assertEqual(no_facts(ds._folder_headers(f, None)), {ds.FOLDER_HEADER: v}, (why, f))
+                self.assertEqual(no_facts(ds.FolderCall(key).headers), {ds.FOLDER_HEADER: v}, (why, f))
                 if callable(getattr(ds, "bot_here", None)):
                     self.assertIsNone(ds.bot_here(f), (why, f))
                 if callable(getattr(ds, "bot_name_header", None)):

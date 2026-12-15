@@ -244,7 +244,8 @@ class Bridge(BridgeBase):
         for c in inbox.calls:  # as the folder agent only: DDS-Folder, no session, no presence beat
             self.assertIsInstance(c["key"], ds.FolderCall)
             self.assertIn(ds.FOLDER_HEADER, c["key"].headers)  # XLI-652 ruling 6: DDS-Folder-Name may join it
-            self.assertLessEqual(set(c["key"].headers), {ds.FOLDER_HEADER, "DDS-Folder-Name"})
+            self.assertLessEqual(set(c["key"].headers), {ds.FOLDER_HEADER, "DDS-Folder-Name",
+                                                         "DDS-Host", "DDS-OS-User"})  # XLI-1057: the folder call's facts
             if "DDS-Folder-Name" in c["key"].headers:
                 self.assertEqual(c["key"].headers["DDS-Folder-Name"],
                                  ds.bot_name_header(ds.kept_folder(c["key"])))
