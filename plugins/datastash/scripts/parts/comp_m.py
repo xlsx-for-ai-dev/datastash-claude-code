@@ -424,11 +424,12 @@ def mausbot_wake(s, bot):
 
 # XLI-660: the person's typed /datastash:install (or the typed code that completes a typed /datastash:install EMAIL) sets
 # up every MausBot bot, in the checker only: the bot folder's .claude/settings.json gets the datastash plugin's
-# enabledPlugins entry, and (XLI-999) each non-Chief bot's set folder and workspaces/<botId> get a datastash-only
-# connector entry in .mcp.json, which MausBot copies into the bot's strict MCP config. MausBot's "Also use my Claude Code
-# MCP servers" switch (features.claudeUserMcp) is never turned on; an earlier install's switch (recorded as ours) is
-# turned back off once through its local API (loopback only, as the wake: no key is read or sent), only when every
-# non-Chief bot got its entry. The install record says what was ours, so the uninstall takes back exactly that.
+# enabledPlugins entry, and (XLI-999) each non-Chief bot's set folder and workspaces/<botId> (XLI-1055: and each of its
+# conversation folders) get a datastash-only connector entry in .mcp.json, which MausBot copies into the bot's strict
+# MCP config. MausBot's "Also use my Claude Code MCP servers" switch (features.claudeUserMcp) is never turned on; an
+# earlier install's switch (recorded as ours) is turned back off once through its local API (loopback only, as the
+# wake: no key is read or sent), only when every non-Chief bot got its entry. The install record says what was ours,
+# so the uninstall takes back exactly that.
 # XLI-999 lines: DRAFT for the owner (plan section 4).
 MAUSBOT_SET_UP_LINE = ("MausBot bots set up for datastash: {names}. Each bot reaches datastash through its own datastash "
                        "connector; your other MCP servers stay out of your bots.")
@@ -615,6 +616,83 @@ def _mausbot_mcp(folder, entry):
     return "ours", {"entry": entry, "file_absent": got[1] is None, "servers_absent": servers is None}
 
 
+def _mausbot_threads(bid):
+    """XLI-1055: each existing conversation folder task-workspaces/<bid>/<threadId> of a bot (real paths; a symlink or
+    a name MausBot never makes is skipped); [] when there are none."""
+    tw = os.path.realpath(os.path.join(mausbot_data_dir(), "task-workspaces", bid))
+    try:
+        names = sorted(os.listdir(tw))
+    except OSError:
+        return []
+    return [os.path.join(tw, t) for t in names if re.fullmatch(MAUSBOT_ID_RE, t)
+            and not os.path.islink(os.path.join(tw, t)) and os.path.isdir(os.path.join(tw, t))]
+
+
+def _merged_mcp(now, new_mcp):
+    """The record's "mcp" with new_mcp's paths added; a path recorded already keeps its first record."""
+    mcp = dict(now["mcp"]) if isinstance(now.get("mcp"), dict) else {}
+    for path, info in new_mcp.items():
+        mcp.setdefault(path, info)
+    return mcp
+
+
+def _mausbot_record_merge(change):
+    """XLI-724: two writers at once (two typed installs, or an install and a bot's session start). Under a short lock
+    (never around a network call or a bot file write), re-read the install record and write change(record now). No
+    lock where locking fails: written as before."""
+    ensure_dirs()
+    lock = None
+    if fcntl is not None:
+        try:
+            lock = os.open(os.path.join(STATE, "mausbot-setup.lock"),
+                           os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        except OSError as e:
+            log("status", f"mausbot setup: record written without its lock ({type(e).__name__})")
+            if lock is not None:
+                os.close(lock)
+                lock = None
+    try:
+        now = read_json(mausbot_record_path(), {})
+        write_private(mausbot_record_path(), json.dumps(change(now if isinstance(now, dict) else {})))
+    finally:
+        if lock is not None:
+            os.close(lock)
+
+
+def mausbot_set_up(bot_dir):
+    """XLI-1055: the one "already set up" check. The connector entry the install record holds for the bot whose own
+    folder (bot_folder) is bot_dir, or None when the install did not set that bot's connector up. Read only."""
+    rec = read_json(mausbot_record_path(), None)
+    mcp = rec.get("mcp") if isinstance(rec, dict) else None
+    info = mcp.get(os.path.join(os.path.realpath(bot_dir), ".mcp.json")) if isinstance(mcp, dict) and bot_dir else None
+    return info["entry"] if isinstance(info, dict) and isinstance(info.get("entry"), dict) else None
+
+
+def mausbot_conversation_kick(here):
+    """XLI-1055, SessionStart: in a conversation folder task-workspaces/<botId>/<threadId> of a bot the install set up
+    (never the Chief or a hidden bot: bot_here), write datastash's connector entry when the folder's .mcp.json has none,
+    and add it to the install record. When .mcp.json names datastash already: one small file read, nothing more. Never
+    raises, never a line. Limit: MausBot starts a new conversation's first turn before this runs."""
+    try:
+        if not isinstance(here, str) or not os.path.isabs(here):
+            return
+        want, tw = os.path.realpath(here), os.path.realpath(os.path.join(mausbot_data_dir(), "task-workspaces"))
+        if os.path.dirname(os.path.dirname(want)) != tw:
+            return
+        got = _bot_settings_read(os.path.join(want, ".mcp.json"))
+        servers = got[0].get("mcpServers") if got else None
+        if got is None or (servers is not None and (not isinstance(servers, dict) or "datastash" in servers)):
+            return
+        entry = mausbot_set_up(bot_folder(want)) if bot_here(want) is not None else None
+        state, info = _mausbot_mcp(want, entry) if entry else (None, None)
+        if state == "ours":
+            new = {os.path.join(want, ".mcp.json"): info}
+            _mausbot_record_merge(lambda now: dict(now, mcp=_merged_mcp(now, new)))
+    except Exception as e:  # noqa: BLE001  never in the session's way
+        log("status", f"mausbot conversation: {type(e).__name__}")
+
+
 def mausbot_setup():
     """The checker, on the person's typed install: set every MausBot bot up (see above). The person's lines; [] when there
     is no MausBot (no bots, or its local API does not answer). Never raises."""
@@ -654,7 +732,8 @@ def _mausbot_setup():
         got = seen[folder][0]
         conn = []
         room = os.path.realpath(os.path.join(mausbot_data_dir(), "workspaces", b["id"]))
-        for f in [] if b["chief"] else [folder] + ([room] if room != folder and os.path.isdir(room) else []):
+        for f in [] if b["chief"] else [folder] + ([room] if room != folder and os.path.isdir(room) else []) + \
+                _mausbot_threads(b["id"]):
             try:
                 conn.append(_mausbot_mcp(f, entry) if entry else ("left", None))
             except OSError as e:
@@ -671,35 +750,14 @@ def _mausbot_setup():
             done.append(b["name"])
     # an earlier install's switch (ours) goes back off once, only when every non-Chief bot got its connector entry
     switch = _mausbot_switch(base, False) if rec.get("switch_ours") is True and entry and not cut else None
-    ensure_dirs()
-    # XLI-724: two typed installs at once. Under a short lock (never around the network call or the settings writes),
-    # re-read the record and merge: the switch is ours until a take-back turned it off, and a second install's new
-    # entries are added only for paths the other one has not recorded. No lock where locking fails: written as before.
-    lock = None
-    if fcntl is not None:
-        try:
-            lock = os.open(os.path.join(STATE, "mausbot-setup.lock"),
-                           os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-            fcntl.flock(lock, fcntl.LOCK_EX)
-        except OSError as e:
-            log("status", f"mausbot setup: record written without its lock ({type(e).__name__})")
-            if lock is not None:
-                os.close(lock)
-                lock = None
-    try:
-        now = read_json(mausbot_record_path(), {})
-        now = now if isinstance(now, dict) else {}
+
+    def merge(now):  # the switch is ours until a take-back turned it off
         files = dict(now["files"]) if isinstance(now.get("files"), dict) else {}
         for path, info in new.items():
             files.setdefault(path, info)
-        mcp = dict(now["mcp"]) if isinstance(now.get("mcp"), dict) else {}
-        for path, info in new_mcp.items():
-            mcp.setdefault(path, info)
-        ours = switch != "off" and now.get("switch_ours") is True
-        write_private(mausbot_record_path(), json.dumps({"files": files, "mcp": mcp, "switch_ours": ours}))
-    finally:
-        if lock is not None:
-            os.close(lock)
+        return {"files": files, "mcp": _merged_mcp(now, new_mcp),
+                "switch_ours": switch != "off" and now.get("switch_ours") is True}
+    _mausbot_record_merge(merge)
     lines = [MAUSBOT_SET_UP_LINE.format(names=", ".join(done))] if done else []
     if rec.get("switch_ours") is True and entry and not cut:
         lines.append(MAUSBOT_SWITCH_OFF_LINE if switch == "off" else MAUSBOT_NO_ANSWER_LINE)
