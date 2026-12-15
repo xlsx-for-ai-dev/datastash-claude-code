@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.1.7**: Each folder keeps one agent: if an old agent key stops working, datastash tells you how to fix it and never makes a second agent. To tell your computers apart, folder sign-ins now send this computer's name and your user name; they're kept out of our logs.
 - **1.1.6**: MausBot: new bots get datastash at your next session start, and bots on other Claude accounts get it too. Uninstall removes it from those accounts.
 - **1.1.5**: MausBot: each bot now gets its own datastash connector and none of your other MCP servers.
 - **1.1.4**: In MausBot, saved bot chats now leave out most of the text MausBot adds to what you typed, and a bot no longer shows a startup message when it starts.
