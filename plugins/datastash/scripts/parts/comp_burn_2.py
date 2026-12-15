@@ -5,6 +5,7 @@ BURN_PRICES = (("opus-5-5", 4.0, 20.0, 0.20), ("opus", 5.0, 25.0, 0.50), ("sonne
                ("haiku", 1.0, 5.0, 0.10))  # (model id part, USD per million input, output, cache read), first match wins
 BURN_SUMS = (("input_tokens", "input_tokens"), ("cache_read_tokens", "cache_read_input_tokens"),
              ("cache_write_tokens", "cache_creation_input_tokens"), ("output_tokens", "output_tokens"))
+BURN_TAB = "Agent burn: {name}"
 
 
 def _burn_usd(model, u, fast):
@@ -96,3 +97,30 @@ def burn_files(folder, now):
         return out
     except Exception:
         return []
+
+
+def burn_send(agent, key, rows, now):
+    """Make "Agent burn: <name>" in the agent's own workbook if it is missing (R21; a 409 means it is there), upsert rows
+    by "key" (R15, R20), then one where-delete of the hours before the 48 h window. Never raises, never prints (R22):
+    "written" when every call went through, "bad_agent" when agent is not a dict or has no workbook_id (no call made),
+    "refused" when any call was refused (an error flag or a raised error); the rest is then not tried."""
+    from datetime import timedelta
+    if not isinstance(agent, dict) or not agent.get("workbook_id"):
+        return "bad_agent"
+    try:
+        wb, tab = agent["workbook_id"], BURN_TAB.format(name=_clean(agent.get("name"), 64))
+        cut = (_burn_hour(now) - timedelta(hours=BURN_HISTORY_HOURS)).strftime("%Y-%m-%dT%H:00:00Z")
+        try:
+            api_json("POST", "/api/v1/agent/tabs", key, body={"workbook_id": wb, "name": tab, "key_column": "key",
+                                                              "columns": [{"name": "key", "type": "text"}]}, timeout=30)
+        except ApiError as e:
+            if e.status != 409:
+                return "refused"
+        for tool, args in (("ledger_rows_upsert", {"rows": list(rows), "key": "key"}),
+                           ("ledger_rows_delete", {"where": {"lt": ["hour", cut]}})):
+            is_err, _body = mcp_tool(key, tool, {"workbook_id": wb, "tab": tab, **args}, timeout=60)
+            if is_err:
+                return "refused"
+        return "written"
+    except Exception:
+        return "refused"
