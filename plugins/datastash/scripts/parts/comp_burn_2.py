@@ -132,6 +132,7 @@ def burn_woken(s, rows, now):
     an idle stretch counts once it closes (R27). True: a notice or subagent span overlaps H, an idle wait ends in H (the
     person typed), or a job started before h+1h and has no ended or ended after h. False only when one idle wait runs
     from h or before to h+1h or later and nothing is True. Else None (R4), and None for the running hour on (R17).
+    An "ask" wait is ignored (R32). A jobs file that exists but is not good (R33) makes no hour False; an absent one is no jobs.
     These records cover only this agent's own session, while burn_hour_rows sums every session in the folder (R28), so
     burn in an hour marked False may come from another session. Never raises or prints (R22): a bad slug, file or row
     reads as nothing; a non-dict row is passed through unchanged."""
@@ -148,10 +149,16 @@ def burn_woken(s, rows, now):
                 spans.append((a, b))
             elif w.get("label") == "idle":
                 idle.append((a, b))
-        for j in _jobs_read(s)["jobs"].values():
+        jd = read_json(_jobs_path(s), None)
+        bad = jd is None and os.path.exists(_jobs_path(s))
+        jobs = jd.get("jobs") if jd is not None else {}
+        bad = bad or not isinstance(jobs, dict)
+        for j in jobs.values() if isinstance(jobs, dict) else ():
             a, b = (j.get("started"), j.get("ended")) if isinstance(j, dict) else (None, None)
             if _waits_num(a) and (b is None or _waits_num(b)):
                 spans.append((a, float("inf") if b is None else b))
+            else:
+                bad = True
         for r in out:
             hd = _burn_hour(r.get("hour")) if isinstance(r, dict) else None
             if hd is None or hd >= end:
@@ -160,7 +167,7 @@ def burn_woken(s, rows, now):
             h1 = h + 3600
             if any(a < h1 and b > h for a, b in spans) or any(h <= b < h1 for _a, b in idle):
                 r["woken"] = True
-            elif any(a <= h and b >= h1 for a, b in idle):
+            elif not bad and any(a <= h and b >= h1 for a, b in idle):
                 r["woken"] = False
         return out
     except Exception:
