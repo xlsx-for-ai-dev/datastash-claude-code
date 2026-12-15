@@ -212,25 +212,39 @@ class AutoSetup(tms.MausMixin, p2.Base):
 
     # -- extra
     def test_a_new_bot_whose_folder_appears_later_is_set_up_at_a_later_session_start(self):
-        """a new bot whose folder appears later is set up at a later session start"""
+        """a new bot whose folder appears later is set up at a later session start (XLI-1065: a set folder that is
+        missing; a bot with no folder set has its folder made now)"""
         self.mausbot()
         self.install()
         news_ok = self.news_bot()  # proves the session start ran
-        self.add_bot(BOT_LATE, "Late bot", folder=False)  # its folder: MausBot's workspaces/<id>, not made yet
-        room = os.path.join(self.omb, "workspaces", BOT_LATE)
+        late = os.path.join(os.path.realpath(harness.tmpdir(self, prefix="late-parent-")), "late-bot")
+        self.add_bot(BOT_LATE, "Late bot", folder=False, cwd=late)  # its set folder: not made yet
         out = self.start()
         self.set_up_now(news_ok)
-        self.assertFalse(os.path.lexists(room))
+        self.assertFalse(os.path.lexists(late))  # a set folder that is missing is never made
         self.assertNotIn("Late bot", self.said(out))
         self.assertFalse(os.path.lexists(self.key_file()), "key saved although a new bot's folder is missing")
         bots_json = os.path.join(self.omb, "bots.json")
         st = os.stat(bots_json)
-        room = self.workspace(BOT_LATE)  # MausBot makes it at the bot's first turn
+        os.mkdir(late)  # the person makes it later
         out = self.start(sid="p2")
         self.assertEqual((os.stat(bots_json).st_mtime_ns, os.stat(bots_json).st_size), (st.st_mtime_ns, st.st_size))
-        self.set_up_now(room)
+        self.set_up_now(late)
         self.assertIn(self.new_line("Late bot"), self.said(out))
         self.assertTrue(os.path.isfile(self.key_file()))
+
+    def test_a_no_folder_bot_added_after_the_install_is_set_up_at_the_next_session_start(self):
+        """a no-folder bot added after the install is set up at the next session start"""
+        self.mausbot()
+        self.install()
+        self.add_bot(BOT_LATE, "Late bot", folder=False)  # no folder set: MausBot's workspaces/<id>, not made yet
+        room = os.path.join(os.path.realpath(self.omb), "workspaces", BOT_LATE)
+        out = self.start()
+        self.assertTrue(os.path.isdir(room), "the no-folder bot's MausBot folder was not made at the session start")
+        self.assertEqual(tms.mode_of(room), 0o700)
+        self.set_up_now(room)
+        self.assertIn(self.new_line("Late bot"), self.said(out))
+        self.assertTrue(os.path.isfile(self.key_file()), "no bots.json key saved after the no-folder bot was set up")
 
     def test_a_chief_or_hidden_bot_added_later_gets_nothing(self):
         """a Chief or hidden bot added later gets nothing"""

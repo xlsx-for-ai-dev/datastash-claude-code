@@ -263,7 +263,7 @@ class Accounts(AccountsBase):
         lines = self.lines()
         self.assertNotIn(ACCOUNT_LINE_WORDS, json.dumps(lines))
         self.assertEqual([ln for ln in lines if "MausBot" in ln],
-                         [ds.MAUSBOT_SET_UP_LINE.format(names="Shop bot, Mail bot, Chief")])  # XLI-999's lines only
+                         [ds.MAUSBOT_SET_UP_LINE.format(names="Shop bot, Mail bot")])  # XLI-999's lines only (1065: no Chief)
 
     def test_an_account_only_the_chief_uses_no_configdir_or_the_main_claude_folder_is_skipped(self):
         """an account only the Chief uses, no configDir, or the main Claude folder is skipped"""
@@ -321,7 +321,7 @@ class Accounts(AccountsBase):
         failed = self.line_const("MAUSBOT_ACCOUNTS_FAILED_LINE")
         self.assertEqual(len([ln for ln in lines if ln.startswith(head(failed))]), 1, lines)
         self.assertTrue(line_naming(lines, failed, "Work account"), lines)
-        for folder in (self.bot_a, self.bot_b, self.chief):
+        for folder in (self.bot_a, self.bot_b):  # XLI-1065: not the Chief
             self.assertTrue(self.has_entry(folder), folder)
         self.assertEqual(self.mcp_servers(self.bot_b), {"datastash": self.conn})  # XLI-999's connector still set up
         self.assertTrue(line_naming(lines, ds.MAUSBOT_SET_UP_LINE, "Shop bot, Mail bot"), lines)
@@ -427,8 +427,7 @@ class TakeBack(AccountsBase):
             self.assertNotIn(os.path.realpath(c["cwd"]), bot_folders)
         # the bot folders' settings end exactly as XLI-999's bot-folder take-back leaves them (the trap empties them)
         self.assertEqual(read(self.settings(self.bot_a)), self.a_before)
-        self.assertEqual(read(self.settings(self.bot_b)), {})
-        self.assertEqual(read(self.settings(self.chief)), {})
+        self.assertEqual(read(self.settings(self.bot_b)), {})  # XLI-1065: the Chief has no settings file now
         self.assertNotIn("datastash@datastash", read(self.plugin_file(self.work, "installed_plugins.json"))["plugins"])
         self.assertNotIn("datastash", read(self.plugin_file(self.work, "known_marketplaces.json")))
         self.assertEqual(run["state"], "done")
