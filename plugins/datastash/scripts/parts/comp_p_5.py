@@ -91,15 +91,15 @@ def _ls_remote(repo=RELEASE_REPO):
     return r.stdout if r.returncode == 0 else None
 
 
-def _run_claude(args, cwd=None):
+def _run_claude(args, cwd=None, env=None, timeout=CLAUDE_RUN_SECONDS):
     """Claude Code's own plugin command (in folder cwd, XLI-475: a project scope's own folder); its exit code (127 when
-    there is no `claude` on PATH)."""
+    there is no `claude` on PATH). XLI-997: env and timeout for a MausBot account's own run."""
     claude = shutil.which("claude")
     if not claude:
         return 127
     try:
-        return subprocess.run([claude] + args, capture_output=True, timeout=CLAUDE_RUN_SECONDS,
-                              stdin=subprocess.DEVNULL, cwd=cwd).returncode
+        return subprocess.run([claude] + args, capture_output=True, timeout=timeout,
+                              stdin=subprocess.DEVNULL, cwd=cwd, env=env).returncode
     except (OSError, subprocess.SubprocessError):
         return 1
 
