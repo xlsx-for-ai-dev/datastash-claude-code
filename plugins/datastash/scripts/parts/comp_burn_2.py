@@ -1,0 +1,97 @@
+# XLI-1082 (XLI-909 S2a): hourly per-agent burn rows from this box's Claude Code transcripts; nothing calls it yet (S3
+# wires it behind dogfood_on, R16). Its own reader, not tpc_read (R14). Prices as ops/tools/agent-burn.py (S4 retires it).
+BURN_PRICES = (("opus-5-5", 4.0, 20.0, 0.20), ("opus", 5.0, 25.0, 0.50), ("sonnet-5-5", 2.0, 10.0, 0.10),
+               ("sonnet-5", 2.0, 10.0, 0.20), ("sonnet", 3.0, 15.0, 0.30), ("haiku-5", 0.10, 0.50, 0.01),
+               ("haiku", 1.0, 5.0, 0.10))  # (model id part, USD per million input, output, cache read), first match wins
+BURN_SUMS = (("input_tokens", "input_tokens"), ("cache_read_tokens", "cache_read_input_tokens"),
+             ("cache_write_tokens", "cache_creation_input_tokens"), ("output_tokens", "output_tokens"))
+
+
+def _burn_usd(model, u, fast):
+    """One message's API-equivalent USD: cache write 1.25 x input (5 min) or 2 x (1 h), fast 2 x; 0 for an unknown model."""
+    p = next(((i, o, r) for s, i, o, r in BURN_PRICES if s in model), None)
+    if not p:
+        return 0.0
+    cc = u.get("cache_creation") or {}
+    w1h = cc.get("ephemeral_1h_input_tokens") or 0
+    w5m = cc.get("ephemeral_5m_input_tokens")
+    w5m = max((u.get("cache_creation_input_tokens") or 0) - w1h, 0) if w5m is None else w5m
+    usd = (u.get("input_tokens", 0) * p[0] + u.get("output_tokens", 0) * p[1] + u.get("cache_read_input_tokens", 0) * p[2]
+           + w5m * p[0] * 1.25 + w1h * p[0] * 2.0) / 1e6
+    return usd * (2.0 if fast else 1.0)
+
+
+def burn_hour_rows(paths, agent, now):
+    """One row per (whole UTC hour, model family) of the 48 h before now's hour, the running hour left out, summed over
+    paths (main transcripts first: a message id counts once, from the first file that has it; streaming repeats keep the
+    largest value per usage field). woken is None (S2b). Never raises or prints."""
+    from datetime import timedelta
+    try:
+        end = _burn_hour(now)
+        start, msgs = end - timedelta(hours=BURN_HISTORY_HOURS), {}
+        for path in paths if isinstance(paths, (list, tuple)) else ():
+            try:
+                fh = open(path, errors="replace") if isinstance(path, str) else None
+            except OSError:
+                fh = None
+            for line in fh or ():
+                try:
+                    d = json.loads(line)
+                    m, h = d.get("message") or {}, _burn_hour(d.get("timestamp"))
+                    u, model, mid = m.get("usage"), m.get("model"), m.get("id") or d.get("requestId")
+                except (ValueError, AttributeError):
+                    continue
+                if d.get("type") != "assistant" or not isinstance(u, dict) or not isinstance(model, str) or not model \
+                        or model.startswith("<") or not isinstance(mid, str) or not mid or h is None:
+                    continue
+                rec = msgs.setdefault(mid, {"path": path, "model": model, "h": h, "u": {}, "cc": {}, "tools": set()})
+                if rec["path"] != path:
+                    continue
+                rec["h"] = min(rec["h"], h)
+                for got, src in ((rec["u"], u), (rec["cc"], u.get("cache_creation"))):
+                    for k, v in (src.items() if isinstance(src, dict) else ()):
+                        if isinstance(v, int) and not isinstance(v, bool) and v > got.get(k, 0):
+                            got[k] = v
+                rec["fast"] = rec.get("fast") or u.get("speed") == "fast"
+                rec["tools"].update(c["id"] for c in m.get("content") or () if isinstance(c, dict)
+                                    and c.get("type") == "tool_use" and isinstance(c.get("id"), str))
+            if fh:
+                fh.close()
+        rows = {}
+        for rec in msgs.values():
+            if not start <= rec["h"] < end:
+                continue
+            fam = next((f for f in ("opus", "sonnet", "haiku") if f in rec["model"]), rec["model"])
+            hour = rec["h"].strftime("%Y-%m-%dT%H:00:00Z")
+            r = rows.setdefault(hour + "|" + fam, {"key": f"{hour}|{agent}|{fam}", "hour": hour, "agent": agent,
+                                                   "model": fam, **{k: 0 for k, _ in BURN_SUMS}, "est_usd": 0.0,
+                                                   "tool_calls": 0, "woken": None})
+            u = dict(rec["u"], cache_creation=rec["cc"])
+            for k, src in BURN_SUMS:
+                r[k] += u.get(src, 0)
+            r["est_usd"] += _burn_usd(rec["model"], u, rec.get("fast"))
+            r["tool_calls"] += len(rec["tools"])
+        for r in rows.values():
+            r["est_usd"] = round(r["est_usd"], 4)
+        return sorted(rows.values(), key=lambda r: r["key"])
+    except Exception:
+        return []
+
+
+def burn_files(folder, now):
+    """The transcripts of <CLAUDE_DIR>/projects/<folder> touched since the 48 h window began, each session's main file
+    then its subagents' (tpc_files: this user's regular files there only). [] for a bad, missing or empty folder."""
+    try:
+        if not isinstance(folder, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,255}", folder):
+            return []
+        d, cut, out = os.path.join(_tpc_projects_root(), folder), _burn_hour(now).timestamp() - BURN_HISTORY_HOURS * 3600, []
+        for n in sorted(os.listdir(d)):
+            p = os.path.join(d, n)
+            try:
+                if n.endswith(".jsonl") and os.lstat(p).st_mtime >= cut:
+                    out += [f for f, _card, _review in tpc_files(p, n[:-len(".jsonl")])]
+            except OSError:
+                continue
+        return out
+    except Exception:
+        return []
