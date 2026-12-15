@@ -187,6 +187,95 @@ class Rulings(Base):
         self.assertEqual(self.woken(["17", "18"]), {"17": True, "18": None})
 
 
+class BadJobsR33(Base):
+    """R33: a bad jobs file makes the hour None, never False (False needs proof). Bad = the file EXISTS but is not a
+    JSON object whose "jobs" is an object of good entries (good: object, number "started", "ended" number or absent)."""
+    def jobs_raw(self, text):
+        with open(os.path.join(self.ds.STATE, f"jobs-{S}.json"), "w") as f:
+            f.write(text)
+
+    def test_r33_jobs_not_json_idle_hour_is_none(self):
+        self.waits(("idle", "09:05", "16:30"))
+        self.jobs_raw("this is not json")
+        self.assertEqual(self.woken(["11", "12"]), {"11": None, "12": None}, "R33: a jobs file that is not JSON")
+
+    def test_r33_jobs_half_written_idle_hour_is_none(self):
+        self.waits(("idle", "09:05", "16:30"))
+        self.jobs_raw('{"jobs": {"sh:a": {"kind": "shell", "started": %d' % t("10:30"))
+        self.assertEqual(self.woken(["11", "12"]), {"11": None, "12": None}, "R33: a half-written jobs file")
+
+    def test_r33_jobs_not_an_object_idle_hour_is_none(self):
+        self.waits(("idle", "09:05", "16:30"))
+        for text in ('{"jobs": [1, 2]}', '{"jobs": "none"}', '{"jobs": null}'):
+            self.jobs_raw(text)
+            self.assertEqual(self.woken(["11"]), {"11": None}, "R33: jobs is not an object: " + text)
+
+    def test_r33_one_bad_entry_among_good_ones_is_none(self):
+        self.waits(("idle", "09:05", "16:30"))
+        self.jobs(**{"sh:a": {"kind": "shell", "started": t("10:30"), "ended": t("10:50")},
+                     "sub:b": {"kind": "subagent", "started": t("14:10"), "ended": t("14:20")},
+                     "bad": {"kind": "shell", "started": "10:00"}})
+        w = self.woken(["11", "12", "13"])
+        self.assertEqual(w, {"11": None, "12": None, "13": None}, "R33: one bad entry means no hour can be False")
+
+    def test_r33_good_job_keeps_true_beside_a_bad_entry(self):
+        self.waits(("idle", "09:05", "16:30"))
+        self.jobs(**{"sh:a": {"kind": "shell", "started": t("10:30"), "ended": t("11:10")}, "bad": "x"})
+        w = self.woken(["10", "11", "12"])
+        self.assertEqual(w, {"10": True, "11": True, "12": None}, "R33: a good job still proves woken; other hours None")
+
+    def test_r33_notice_overlap_stays_true_with_bad_jobs_file(self):
+        self.waits(("idle", "09:05", "16:30"), ("notice", "11:50", "12:10"), ("subagent", "14:20", "14:40"))
+        self.jobs_raw("[1, 2")
+        self.assertEqual(self.woken(["11", "12", "13", "14"]), {"11": True, "12": True, "13": None, "14": True},
+                         "R33: a waits record still proves woken; an idle-only hour is None")
+
+    def test_r33_idle_ending_in_hour_stays_true_with_bad_jobs_file(self):
+        self.waits(("idle", "10:05", "14:30"))
+        self.jobs_raw("not json")
+        self.assertEqual(self.woken(["12", "14"]), {"12": None, "14": True}, "R33: the typed prompt hour is still True")
+
+    def test_r33_absent_jobs_file_is_not_bad_idle_hour_is_false(self):
+        self.waits(("idle", "09:05", "16:30"))
+        self.assertFalse(os.path.exists(os.path.join(self.ds.STATE, f"jobs-{S}.json")))
+        self.assertEqual(self.woken(["11", "12"]), {"11": False, "12": False}, "R33: an absent jobs file means no jobs")
+
+    def test_r33_empty_jobs_object_is_good_idle_hour_is_false(self):
+        self.waits(("idle", "09:05", "16:30"))
+        self.jobs()
+        self.assertEqual(self.woken(["11"]), {"11": False}, "R33: {'jobs': {}} is a good file with no jobs")
+
+
+class AskR32(Base):
+    """R32: an "ask" wait (the agent waiting on the person) neither marks the hour woken (True) nor proves it idle
+    (False). It is ignored."""
+    def test_r32_only_an_ask_wait_is_none(self):
+        self.waits(("ask", "11:10", "11:40"))
+        self.assertEqual(self.woken(["11", "12"]), {"11": None, "12": None}, "R32: an ask alone proves nothing")
+
+    def test_r32_ask_covering_whole_hours_is_not_idle_proof(self):
+        self.waits(("ask", "10:05", "14:30"))
+        self.assertEqual(self.woken(["11", "12", "13"]), {"11": None, "12": None, "13": None},
+                         "R32: an ask wait covering the hour does not prove it idle")
+
+    def test_r32_ask_inside_idle_covered_hour_is_still_false(self):
+        self.waits(("idle", "09:05", "16:30"), ("ask", "12:10", "12:20"))
+        self.assertEqual(self.woken(["11", "12", "13"]), {"11": False, "12": False, "13": False},
+                         "R32: an ask inside an idle-covered hour is ignored, so the hour stays False")
+
+    def test_r32_ask_ending_inside_hour_is_not_true(self):
+        self.waits(("idle", "09:05", "16:30"), ("ask", "11:30", "12:20"))
+        w = self.woken(["11", "12"])
+        self.assertIsNot(w["12"], True, "R32: an ask ending in the hour is not a typed prompt")
+        self.assertEqual(w, {"11": False, "12": False}, "R32: the ask is ignored, the idle wait still covers")
+        self.waits(("ask", "11:30", "12:20"))
+        self.assertEqual(self.woken(["12"]), {"12": None}, "R32: an ask ending in the hour, no idle, is not True")
+
+    def test_r32_ask_does_not_cut_an_idle_cover(self):
+        self.waits(("idle", "09:05", "16:30"), ("ask", "11:00", "13:00"))
+        self.assertEqual(self.woken(["11", "12"]), {"11": False, "12": False}, "R32: an ask never ends or splits idle")
+
+
 class Edges(Base):
     def test_idle_ending_exactly_at_next_hour_covers(self):
         self.waits(("idle", "10:05", "13:00"))
@@ -212,16 +301,16 @@ class Edges(Base):
                    % (t("11:10"), t("11:20")))
         self.assertEqual(self.woken(["11"]), {"11": False})
 
-    def test_jobs_file_not_a_dict_reads_as_no_jobs(self):
+    def test_jobs_file_not_a_dict_reads_none_r33(self):
         self.waits(("idle", "09:05", "16:30"))
         with open(os.path.join(self.ds.STATE, f"jobs-{S}.json"), "w") as f:
             f.write("[1, 2]")
-        self.assertEqual(self.woken(["11"]), {"11": False})
+        self.assertEqual(self.woken(["11"]), {"11": None}, "R33: a jobs file that is a list is bad, never False")
 
-    def test_bad_job_entries_are_skipped(self):
+    def test_bad_job_entries_read_none_r33(self):
         self.waits(("idle", "09:05", "16:30"))
         self.jobs(**{"a": "x", "b": {"started": "10:00"}, "c": {"started": True}, "d": {"ended": t("11:30")}})
-        self.assertEqual(self.woken(["11"]), {"11": False})
+        self.assertEqual(self.woken(["11"]), {"11": None}, "R33: bad job entries make the hour None, never False")
 
     def test_non_dict_and_bad_hour_rows(self):
         self.waits(("idle", "09:05", "16:30"))
