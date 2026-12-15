@@ -124,3 +124,44 @@ def burn_send(agent, key, rows, now):
         return "written"
     except Exception:
         return "refused"
+
+
+def burn_woken(s, rows, now):
+    """XLI-1086 (S2b): new rows (the input is never changed, R30) with "woken" set per whole UTC hour H = [h, h+1h) from
+    agent s's own finished waits (waits-<s>.rows) and jobs (jobs-<s>.json) only; the open waits-<s>.json is not read, so
+    an idle stretch counts once it closes (R27). True: a notice or subagent span overlaps H, an idle wait ends in H (the
+    person typed), or a job started before h+1h and has no ended or ended after h. False only when one idle wait runs
+    from h or before to h+1h or later and nothing is True. Else None (R4), and None for the running hour on (R17).
+    These records cover only this agent's own session, while burn_hour_rows sums every session in the folder (R28), so
+    burn in an hour marked False may come from another session. Never raises or prints (R22): a bad slug, file or row
+    reads as nothing; a non-dict row is passed through unchanged."""
+    try:
+        rows = list(rows) if isinstance(rows, (list, tuple)) else []
+        out = [dict(r, woken=None) if isinstance(r, dict) else r for r in rows]
+        end = _burn_hour(now)
+        if not isinstance(s, str) or not re.fullmatch(r"[a-z0-9][a-z0-9\-]{0,63}", s) or end is None:
+            return out
+        spans, idle = [], []
+        for w in waits_rows(s)[0]:
+            a, b = w.get("start"), w.get("end")
+            if w.get("label") in ("notice", "subagent"):
+                spans.append((a, b))
+            elif w.get("label") == "idle":
+                idle.append((a, b))
+        for j in _jobs_read(s)["jobs"].values():
+            a, b = (j.get("started"), j.get("ended")) if isinstance(j, dict) else (None, None)
+            if _waits_num(a) and (b is None or _waits_num(b)):
+                spans.append((a, float("inf") if b is None else b))
+        for r in out:
+            hd = _burn_hour(r.get("hour")) if isinstance(r, dict) else None
+            if hd is None or hd >= end:
+                continue
+            h = hd.timestamp()
+            h1 = h + 3600
+            if any(a < h1 and b > h for a, b in spans) or any(h <= b < h1 for _a, b in idle):
+                r["woken"] = True
+            elif any(a <= h and b >= h1 for a, b in idle):
+                r["woken"] = False
+        return out
+    except Exception:
+        return [dict(r, woken=None) if isinstance(r, dict) else r for r in rows] if isinstance(rows, list) else []
