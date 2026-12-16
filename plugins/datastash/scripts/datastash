@@ -1673,6 +1673,13 @@ def folder_agent_here(here, me=None):
     return computer_agent(here)
 
 
+def agent_label(agent):
+    """XLI-1096: the name to show for an agent in a line to the AI, already disp()'d. A folder agent on the computer's
+    sign-in shows the label datastash gave it (this session's cached folder identity; no lookup), else its basename."""
+    lab = read_json(_folder_identity_path(agent["slug"]), {}).get("label") if isinstance(agent.get("computer"), str) else None
+    return disp(lab.strip() if isinstance(lab, str) and lab.strip() else agent["name"])
+
+
 FOLDER_ID_TIMEOUT = 10  # seconds for the one list call that tells a typed proof its folder agent's id
 FOLDER_NOT_FOUND = "not_found"  # XLI-605: "datastash answered" and its answer was that this folder's agent isn't listed yet
 
@@ -1831,7 +1838,7 @@ def computer_listen(inp, project, me, printer=None):
             log(s, "listen: the lock is held by this session's previous process; waits for it to end")
     while lock is None:
         if printer is not None:
-            printer(f'datastash: a listener for "{disp(agent["name"])}" is already running here; no watch needed.')
+            printer(f'datastash: a listener for "{agent_label(agent)}" is already running here; no watch needed.')
             return 0
         _sleep(COMPUTER_STANDBY_SECONDS, parent)
         if parent is not None and not _parent_alive(parent):
@@ -2455,9 +2462,7 @@ def wake_line(agent, n, who):
     flag = f' with --agent {agent["slug"]}' if agent.get("via") else ""
     if isinstance(agent.get("computer"), str) and agent.get("workbook_id"):
         # XLI-624: a folder agent on the computer's sign-in has no link file to name its workbook: the line names it
-        lab = read_json(_folder_identity_path(agent["slug"]), {}).get("label")  # the label datastash gave (cache only)
-        name = lab.strip() if isinstance(lab, str) and lab.strip() else agent["name"]
-        flag = f' as "{disp(name)}" (workbook {disp(agent["workbook_id"])})'
+        flag = f' as "{agent_label(agent)}" (workbook {disp(agent["workbook_id"])})'
     return (f'datastash: {n} new message{"s" if n != 1 else ""}{" from " + who if who else ""}; read your inbox{flag} '
             "(see the datastash-agent skill).")
 
@@ -2560,7 +2565,7 @@ def _key_fix():
 
 def notice_text(kind, agent=None, names=None, setup=True):
     if kind in ("dead", "missing"):
-        name = disp(agent["name"])
+        name = agent_label(agent)
         why = ("datastash refused its key (the agent was switched off, or a newer key was issued, for example on another "
                "computer)" if kind == "dead" else f"its key file is missing or unusable ({key_path(agent['slug'])})")
         return (f'{NOTICE}: agent "{name}" is not getting messages: {why}. Its messages wait in its inbox (delayed, never '
@@ -2574,24 +2579,24 @@ def notice_text(kind, agent=None, names=None, setup=True):
                 "by itself, so this session gets no messages. Type /datastash:install in this session to set it up.")
     # XLI-375: person sentences (the person reads them; the AI only relays them as they are)
     if kind == "waiting":
-        return (f'{NOTICE}: agent "{disp(agent["name"])}" is not set up on this computer yet. Type /datastash:install in '
+        return (f'{NOTICE}: agent "{agent_label(agent)}" is not set up on this computer yet. Type /datastash:install in '
                 "its session; it starts by itself once it has its key. Its messages wait in its inbox (delayed, never "
                 "dropped).")
     if kind == "noworkbook":
-        return (f'{NOTICE}: agent "{disp(agent["name"])}" is allowed, but your datastash has no agent workbook yet, so '
+        return (f'{NOTICE}: agent "{agent_label(agent)}" is allowed, but your datastash has no agent workbook yet, so '
                 "it can't start. It starts by itself once there is one. "
                 + _fix("Make my datastash agent workbook."))
     if kind == "haskey":
-        name = disp(agent["name"])
+        name = agent_label(agent)
         return (f'{NOTICE}: agent "{name}" is allowed, but it already has a key on another computer, so this computer '
                 "did not get one (a new one would stop that one). It keeps working there; nothing was changed.")
     if kind == "keyfailed":
-        name = disp(agent["name"])
+        name = agent_label(agent)
         return (f'{NOTICE}: agent "{name}" is allowed, but this computer could not pick up its key. To try again, the '
                 "person types **/datastash:install** in its session.")
     if kind == "replaced":  # XLI-516: agent = the new one; names = (old name, why in plain words)
         old, why = (list(names or []) + ["", ""])[:2]
-        return (f'{NOTICE}: this folder now works as datastash agent "{disp(agent["name"])}", because "{disp(old)}" '
+        return (f'{NOTICE}: this folder now works as datastash agent "{agent_label(agent)}", because "{disp(old)}" '
                 f"can't be reached from this computer's sign-in ({why}). To remove the old one, the person types "
                 f"**dds remove {disp(old)}**.")
     shown = sorted(disp(n) for n in names or [])
@@ -3208,7 +3213,7 @@ def cmd_check(_args):
         if not agent.get("via"):
             mark_agent_use(me, "check")  # this session is that agent: never main
     key = read_key(s)
-    name = disp(agent["name"])
+    name = agent_label(agent)
     ids = None
     kept = 0
     if key is not None:
@@ -3593,7 +3598,7 @@ def _listen_start(inp, printer, forced):
         _stop_session_extras(parent)  # XLI-704: this session's older lock-less listen children end
     if lock is None:
         if printer is not None:
-            printer(f'datastash: a listener for "{disp(agent["name"])}" is already running here; no watch needed.')
+            printer(f'datastash: a listener for "{agent_label(agent)}" is already running here; no watch needed.')
             return 0
         if forced is not None:
             return 0
@@ -4104,7 +4109,7 @@ def cmd_status(args):
                    for f in (a.get("projects") or [])]
         if home is not None and home["slug"] == s:
             folders.append("~ (the home folder, by itself)")
-        print(f'"{a["name"]}": workbook {a["workbook_id"]}; {keyinfo}; folders: {", ".join(folders) or "none"}; '
+        print(f'"{agent_label(a)}": workbook {a["workbook_id"]}; {keyinfo}; folders: {", ".join(folders) or "none"}; '
               f'listener: {"running (pid " + str(info["pid"]) + ")" if running else "not running (it starts at session start and after each turn)"}; '
               f'new: {len(st["new"])}{"; KEY REFUSED" if st.get("key_refused") else ""}'
               + (f"; kept writes waiting for datastash: {len(outbox_entries(s))}" if outbox_entries(s) else "")
@@ -4632,7 +4637,7 @@ def setup_findings(project, me=None, deep=False):
     except SystemExit:
         agent = None
     if agent is not None and not os.path.lexists(key_path(agent["slug"])):
-        out.append(_finding("key_missing", f'this folder\'s agent "{disp(agent["name"])}" has no key file '
+        out.append(_finding("key_missing", f'this folder\'s agent "{agent_label(agent)}" has no key file '
                             f"({_tilde(key_path(agent['slug']))}), so it can't read its inbox.",
                             "tell the person once, in one plain line: " + KEY_FIX_MISSING + " Never get a key "
                             "yourself: a new key stops this agent's key on any other computer. The listener goes on by "
@@ -5106,7 +5111,7 @@ def off_name_lines(name):
     folders = [os.path.realpath(p) for p in ((agent or {}).get("projects") or []) if isinstance(p, str)]
     if agent is not None and folders:
         try:
-            return turn_off(folders, disp(agent["name"])), 0
+            return turn_off(folders, agent_label(agent)), 0
         except OSError:
             return ["datastash: the datastash config folder is not writable; nothing changed"], 1
     ok = agent is not None and switch_off_on_datastash(agent)
@@ -7849,7 +7854,7 @@ def cmd_status_set(args):
     if opts.get("--project"):
         other = resolve(here)[0]
         if other is None or is_person(other) or other["slug"] != agent["slug"]:
-            die(f'--project works only for this folder\'s own agent ("{disp(agent["name"])}"); {here} is not one of its folders')
+            die(f'--project works only for this folder\'s own agent ("{agent_label(agent)}"); {here} is not one of its folders')
     if idn.call is None:
         die(f"no usable key file for \"{agent['name']}\" ({key_path(agent['slug'])})")
     return _status_set_as(agent, here, me, opts)
@@ -7871,7 +7876,7 @@ def _status_set_as(agent, here, me, opts):
             die("the status on stdin is not valid JSON")
     row, sent = save_own_status(agent, here, data)
     size = len(row["doing"]) + len(row["details"]) + sum(len(a["text"]) + len(a["details"]) for a in row["asks"])
-    print(f'status saved for "{disp(agent["name"])}" ({row["project"]}) on this machine; {sent}.'
+    print(f'status saved for "{agent_label(agent)}" ({row["project"]}) on this machine; {sent}.'
           + (" Keep it shorter next time: a few plain sentences each." if size > STATUS_BIG else ""))
     return 0
 
@@ -9790,7 +9795,7 @@ def key_heal(agent, here):
             _heal_told(agent, code, "the plugin asks again at the next session start")
         return "later"
     # XLI-1058 (XLI-963 6b slice B): a clear no never makes a fresh agent (the XLI-516 replace is gone): the stop line
-    stop = HEAL_STOP_LINE.format(old=disp(agent["name"])) if code in HEAL_REPLACE_CODES else ""
+    stop = HEAL_STOP_LINE.format(old=agent_label(agent)) if code in HEAL_REPLACE_CODES else ""
     _heal_result(s, "refused", why=_heal_why(code), stop=stop or None, code=code)
     _heal_told(agent, _heal_why(code), stop or None)
     return "refused"
@@ -9799,7 +9804,7 @@ def key_heal(agent, here):
 def _heal_told(agent, why, stop):
     """The person's one plain line when the plugin could NOT heal the key (told once per failure)."""
     s = agent["slug"]
-    text = (f'{NOTICE}: agent "{disp(agent["name"])}" is not getting messages: datastash refused its key and the plugin '
+    text = (f'{NOTICE}: agent "{agent_label(agent)}" is not getting messages: datastash refused its key and the plugin '
             f"could not get it a new one by itself ({_clean(why or 'unknown', 200)})"
             + (f"; {stop}" if stop else "") + ". Its messages wait in its inbox.")
     clear_notices([notice_cause("keyheal", s)])
@@ -12352,7 +12357,7 @@ def cmd_time_per_card(args):
               f"nothing changed. Fix or move that file, then choose again.")
         return 1
     print(f'time per card is on for this folder: at each subagent stop and session end, minutes, tool calls and token '
-          f'counts per card, activity and model go to "{disp(agent["name"])}"\'s workbook (tab Burn, and one total row '
+          f'counts per card, activity and model go to "{agent_label(agent)}"\'s workbook (tab Burn, and one total row '
           f'per card worked out by the engine; a price per model in the Prices tab weighs models against each other). '
           f'Only counts, model names, activity labels and card ids are sent, never prompt, code or command text. '
           f'To stop: datastash time-per-card off')

@@ -3,7 +3,7 @@ def _folder_check_counts(fa, project, me, out):
     agent workbook (one connector call) and its inbox count, read as this folder (the sign-in plus the folder and session
     headers, as its listener reads), never with a key. Sets out["ctx"], and out["agent"] and out["ids"] (to mark
     announced once the line is printed)."""
-    name = disp(fa["name"])
+    name = agent_label(fa)
     try:
         call = ComputerCall(project, me.get("sid") if isinstance(me, dict) else None)
         wb = computer_workbook(call)
