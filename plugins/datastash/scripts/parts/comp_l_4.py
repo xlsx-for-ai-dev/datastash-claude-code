@@ -74,6 +74,25 @@ def status_age(slug):
     return None if w is None else time.time() - w
 
 
+def reminder_agent(idn):
+    """XLI-1096: the agent a status reminder is for: a keyed agent, or (computer sign-in) this folder's agent; else None."""
+    return None if idn is None or not idn.call else (idn.agent or computer_agent(idn.folder))
+
+
+def note_status_write(inp):
+    """XLI-1096: a ledger_agent_status set or checkout from any surface (the connector's tool, PostToolUse) is a status
+    write: it restarts the age, as `datastash status-set` does."""
+    ti = inp.get("tool_input") if isinstance(inp, dict) else None
+    if inp.get("hook_event_name") != "PostToolUse" or not str(inp.get("tool_name") or "").endswith("__ledger_agent_status") \
+            or not isinstance(ti, dict) or ti.get("action") not in ("set", "checkout"):
+        return
+    agent = reminder_agent(identity(me=this_session(inp), inp=inp, lookup=True))
+    if agent is not None:
+        ensure_dirs()
+        for p in (_written_path(agent["slug"]), _snap_path(agent["slug"])):
+            write_private(p, json.dumps({"at": time.time()}))
+
+
 def _stale_block_path(slug):
     return os.path.join(CONF, f"status-block-{slug}")
 
@@ -208,9 +227,9 @@ def _status_check():
         out = {"decision": "block", "reason": note_ai} if note_ai else None
     rem = _status_remind(inp, sid) if out is None else None
     if rem is not None and stale_block(rem["slug"]):  # XLI-1096 hard mode (opt-in): one block, then the guard below
-        age = status_age(rem["slug"])
-        mins = int(age // 60) if age is not None else STATUS_STALE // 60
-        out, rem = {"decision": "block", "reason": f"Your dds status is {mins} min old; set it (ledger_agent_status set) "
+        age = status_age(rem["slug"])  # the true age: never set, N min old, or (due by a change) behind the work
+        what = "was never set" if age is None else f"is {int(age // 60)} min old" if age > STATUS_STALE else "is behind your work"
+        out, rem = {"decision": "block", "reason": f"Your dds status {what}; set it (ledger_agent_status set) "
                                                     "before going idle."}, None
     if rem is not None:
         # XLI-518 (12-01): Claude Code shows any Stop hook block as "Stop hook reported a problem", so the reminder is

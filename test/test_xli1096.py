@@ -13,30 +13,40 @@ import test_status as ts  # noqa: E402
 from test_status import Base, ds  # noqa: E402
 from computer_fixture import MovedOnComputer  # noqa: E402
 
-SLUG = "web-app"
 REASON_RE = r"Your dds status is \d+ min old; set it \(ledger_agent_status set\) before going idle\."
+STATUS_TOOL = "mcp__claude_ai_datastash__ledger_agent_status"
 
 
-class Stale(MovedOnComputer, Base):
-    turn, write, ten_minutes_pass = ts.StopHook.turn, ts.StopHook.write, ts.StopHook.ten_minutes_pass
+class StaleTests:
+    """The EPM tests, run on the keyed fixture (Stale) and the computer sign-in folder fixture (StaleFolder)."""
+    turn, write = ts.StopHook.turn, ts.StopHook.write
 
-    def tool_named(self, name):
+    @property
+    def slug(self):
+        return self.folder_agent["slug"] if self.folder_agent else "web-app"
+
+    def ten_minutes_pass(self):
+        p = os.path.join(ds.STATE, f"status-reminded-{self.slug}")
+        if os.path.exists(p):
+            os.utime(p, (time.time() - 700, time.time() - 700))
+
+    def tool_named(self, name, tool_input=None):
         ds.hook_input = lambda: {"session_id": "sess1", "hook_event_name": "PostToolUse", "tool_name": name,
-                                 "tool_input": {}}
+                                 "tool_input": tool_input or {}}
         self.run_cmd(ds.cmd_agent_tool, [])
 
     def age_status(self, minutes):
         old = time.time() - minutes * 60
-        os.utime(ds._written_path(SLUG), (old, old))
+        os.utime(ds._written_path(self.slug), (old, old))
 
     def stop(self, active=False):
         return self.hook(ds.cmd_status_check, {"session_id": "sess1", "cwd": self.folder, "stop_hook_active": active})
 
-    def stale_turn(self, tool="Agent"):
+    def stale_turn(self, tool="Agent", minutes=31):
         self.turn()
         self.tool_named("Read")
         self.write()
-        self.age_status(31)
+        self.age_status(minutes)
         self.ten_minutes_pass()
         self.turn()
         self.tool_named(tool)
@@ -54,7 +64,7 @@ class Stale(MovedOnComputer, Base):
         self.assertIsNone(ds.take_status_remind("sess1"))
 
     def test_3_hard_mode_blocks_once_and_never_when_stop_hook_active(self):
-        ds.set_stale_block(SLUG, True)
+        ds.set_stale_block(self.slug, True)
         self.stale_turn("Agent")
         self.assertIsNone(self.stop(active=True))
         out = self.stop()
@@ -64,15 +74,67 @@ class Stale(MovedOnComputer, Base):
         self.assertIsNone(self.stop())  # at most once in the turn
 
     def test_4_hard_mode_off_is_the_old_output(self):
+        """The same Stop input, hard mode off: the output is the old (XLI-518) one, compared with a due reminder of the
+        old kind (a status 5 min old, a file edited this turn): nothing printed, the reminder waits for the next prompt."""
         self.stale_turn("Agent")
-        self.assertIsNone(self.stop())  # old behaviour: nothing printed, the reminder waits for the next prompt
-        self.assertEqual(ds.take_status_remind("sess1"), ds.STATUS_REMINDER)
+        new = (self.stop(), ds.take_status_remind("sess1"))
+        self.tool_named("Read")
+        self.turn()
+        self.write()
+        self.age_status(5)
+        self.ten_minutes_pass()
+        self.turn()
+        self.tool_named("Edit", {"file_path": os.path.join(self.folder, "a.txt")})
+        self.assertEqual(new, (self.stop(), ds.take_status_remind("sess1")))
+        self.assertEqual(new, (None, ds.STATUS_REMINDER))
 
-    def test_a_due_reminder_never_expires(self):
-        ds.status_remind_due("sess1")
-        old = time.time() - 7 * 3600
-        os.utime(ds._turn_path("sess1", ".remind"), (old, old))
-        self.assertEqual(ds.take_status_remind("sess1"), ds.STATUS_REMINDER)
+    def test_5_a_status_29_min_old_is_quiet(self):
+        self.stale_turn("Agent", minutes=29)
+        self.assertIsNone(self.stop())
+        self.assertIsNone(ds.take_status_remind("sess1"))
+
+    def test_6_an_mcp_status_set_resets_the_age(self):
+        for action in ("set", "checkout"):
+            with self.subTest(action):
+                ds.set_stale_block(self.slug, True)
+                self.stale_turn("Agent")
+                self.assertEqual(self.stop()["decision"], "block")
+                self.tool_named(STATUS_TOOL, {"action": action})
+                self.assertIsNone(self.stop(active=True))
+                self.ten_minutes_pass()
+                self.turn()
+                self.tool_named("Agent")
+                self.assertIsNone(self.stop())  # the age was reset by the MCP call
+        self.age_status(31)
+        self.tool_named(STATUS_TOOL, {"action": "timeline"})  # a read is not a status write
+        self.assertGreater(time.time() - os.path.getmtime(ds._written_path(self.slug)), 30 * 60)
+
+    def test_7_the_minutes_in_the_reason_are_true(self):
+        ds.set_stale_block(self.slug, True)
+        ds._drop(ds._written_path(self.slug))  # no status ever written from this computer
+        self.turn()
+        self.tool_named("Agent")
+        self.assertIn("never set", self.stop()["reason"])  # no status ever written: not "30 min"
+        self.assertNotRegex(self.stop(active=True) or "", "min old")
+        self.ten_minutes_pass()
+        self.turn()
+        self.write()
+        self.age_status(2)
+        self.ten_minutes_pass()
+        self.turn()
+        self.tool_named("Edit", {"file_path": os.path.join(self.folder, "a.txt")})  # due by a change, status 2 min old
+        out = self.stop()
+        self.assertEqual(out["decision"], "block")
+        self.assertNotIn(" 0 min", out["reason"])
+        self.assertNotIn("2 min old", out["reason"])
+
+
+class Stale(StaleTests, MovedOnComputer, Base):
+    pass
+
+
+class StaleFolder(StaleTests, MovedOnComputer, Base):
+    ON_COMPUTER = tuple(n for n in dir(StaleTests) if n.startswith("test_"))
 
 
 class WakeName(Base):

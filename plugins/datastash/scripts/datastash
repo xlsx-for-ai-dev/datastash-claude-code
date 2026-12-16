@@ -6565,6 +6565,10 @@ def cmd_agent_tool(_args):
     can't skip it; the person's main session is never marked."""
     inp = hook_input()
     waits_hook(inp)  # XLI-501: the measured waits this step ends or starts (a file write only; never fails the call)
+    try:  # XLI-1096: a ledger_agent_status set or checkout from any surface restarts the status age
+        note_status_write(inp)
+    except (Exception, SystemExit):  # noqa: BLE001
+        pass
     try:  # 1.0.21 (card 8e): a datastash connector answer here means this computer is signed in (a time mark only)
         note_connector_answer(inp)
     except Exception:  # noqa: BLE001
@@ -7959,7 +7963,7 @@ def _status_remind(inp, sid):
         return None
     here = project_of(inp)
     idn = identity(me=me, inp=inp, lookup=True)  # XLI-963: a keyed agent with its key (folder mode has none here)
-    agent = idn.agent if idn is not None and idn.call else None
+    agent = reminder_agent(idn)  # XLI-1096: also this folder's agent on the computer sign-in
     if agent is None:
         return None
     if not consent_for(linked_folder(agent, here)):
@@ -8309,9 +8313,9 @@ def cmd_keep(args):
     computer in if needed, and tell the AI what to do next (AI-facing lines). `datastash keep`: this computer's answer.
     The AI can't turn keeping on: only the person's checked typed words do."""
     if args in (["--block"], ["--no-block"]):  # XLI-1096: opt-in hard mode for this folder's agent
-        agent = computer_agent(session_here()) if computer_cred() else identity_agent(me=this_session())
+        agent = reminder_agent(identity(me=this_session(), lookup=True))  # the agent the reminder reaches, as the Stop hook
         if agent is None:
-            die("no agent in this folder yet")
+            die("no agent here that a status reminder can reach (it needs this folder's agent signed in)")
         set_stale_block(agent["slug"], args == ["--block"])
         print("a stale status now blocks going idle once" if args == ["--block"] else "stale status blocking is off")
         return 0
