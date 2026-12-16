@@ -32,7 +32,7 @@ from test_projectmap import MapBase  # noqa: E402
 OWN_ID = "11111111-aaaa-bbbb-cccc-000000000001"
 OTHER_ID = "11111111-aaaa-bbbb-cccc-000000000002"
 COMING = "Private mode is coming."
-LINK_LINE = f"To keep web-app private, press 'Turn private on' next to it on {ds.AGENTS_URL}. Until you do, it is on datastash."
+LINK_LINE = "To keep web-app private, type **make web-app private**. Until you do, it is on datastash."  # XLI-1100: no page
 FEED_LINE = "Not set up: a datastash feed would share it with your other agents."
 
 
@@ -84,7 +84,7 @@ class NeverSetsPrivate(OffOnComputer, PrivateBase):
         self.assertTrue(ds.private_field_seen())
         text = self.prompt("keep web-app private")
         self.assertEqual(text, LINK_LINE)
-        self.assertEqual(self.calls, [])  # no call to datastash: the person presses Private on the agents page
+        self.assertEqual(self.calls, [])  # no call to datastash: the person types make web-app private
         self.assertFalse(ds.is_private(self.folder))
 
     def test_keep_private_for_a_private_folder_says_so(self):

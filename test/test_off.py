@@ -33,7 +33,7 @@ from computer_fixture import OnComputer, computer_sign_in  # noqa: E402
 
 AGENT_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 REFUSED = "Couldn't switch it off on datastash; it is off on this computer."
-WAITING = f"It is off on this computer. On {ds.AGENTS_URL}, press Don't allow next to it."
+WAITING_WORDS = "Don't allow"  # XLI-1100: the line that sent the person to the agents page (410) is gone, with no new line
 
 
 def mcp_answer(out, is_error=False):
@@ -140,11 +140,12 @@ class LeaveOff(OffBase):  # XLI-583 class (c), kept on this fixture: test_datast
         self.assertIn(REFUSED, text)
         self.assertTrue(ds.is_off(self.folder))
 
-    def test_a_waiting_agent_gets_the_dont_allow_line(self):
+    def test_a_waiting_agent_gets_no_page_line(self):
         other = self.other_folder("docs")
         ds._set_enrolled(other, {"name": "docs", "agent_id": AGENT_ID, "proof": "p" * 43, "login": "login1", "at": 1})
         text = self.leave("leave docs off")
-        self.assertIn(WAITING, text)
+        self.assertNotIn(WAITING_WORDS, text)
+        self.assertNotIn("agents", text)
         self.assertEqual(self.mcp_calls(), [])
         self.assertTrue(ds.is_off(other))
         self.assertIn(other, ds._enrolled())  # nothing deleted

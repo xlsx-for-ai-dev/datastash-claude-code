@@ -275,12 +275,12 @@ class NoReplace(Heal):
         self.assertEqual(self.registers(), [])
         (kind, text), = self.doctor()
         self.assertEqual(kind, "problem")
-        self.assertIn("won't give this sign-in a new one: it waits for the person's OK on the datastash site", text)
+        self.assertIn("won't give this sign-in a new one: it is not switched on yet: the person types **dds install** in its session", text)
         self.assertNotIn("\n", text)
         self.assertNotIn(RECITE, text)
         told = ds.take_notices([ds.notice_cause("keyheal", NAME)])  # could not heal: the person's one plain line
         self.assertEqual(len(told), 1)
-        self.assertIn("could not get it a new one by itself (it waits for the person's OK", told[0])
+        self.assertIn("could not get it a new one by itself (it is not switched on yet: the person types **dds install** in its session", told[0])
 
     def test_a_switched_off_agent_plain_line_and_no_retry_storm(self):
         self.signed_in()
