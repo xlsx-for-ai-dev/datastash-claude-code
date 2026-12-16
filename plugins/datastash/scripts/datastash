@@ -2455,7 +2455,9 @@ def wake_line(agent, n, who):
     flag = f' with --agent {agent["slug"]}' if agent.get("via") else ""
     if isinstance(agent.get("computer"), str) and agent.get("workbook_id"):
         # XLI-624: a folder agent on the computer's sign-in has no link file to name its workbook: the line names it
-        flag = f' as "{disp(agent["name"])}" (workbook {disp(agent["workbook_id"])})'
+        lab = read_json(_folder_identity_path(agent["slug"]), {}).get("label")  # the label datastash gave (cache only)
+        name = lab.strip() if isinstance(lab, str) and lab.strip() else agent["name"]
+        flag = f' as "{disp(name)}" (workbook {disp(agent["workbook_id"])})'
     return (f'datastash: {n} new message{"s" if n != 1 else ""}{" from " + who if who else ""}; read your inbox{flag} '
             "(see the datastash-agent skill).")
 
@@ -7961,7 +7963,8 @@ def _status_remind(inp, sid):
     last = _mtime(os.path.join(STATE, f"status-reminded-{agent['slug']}"))
     if last is not None and time.time() - last < REMIND_EVERY:
         return None
-    if not material_change(agent, here, sid, start, inp):
+    age = status_age(agent["slug"])  # XLI-1096: a tool was used this turn; a status over 30 min old is due on its own
+    if not ((age is None or age > STATUS_STALE) or material_change(agent, here, sid, start, inp)):
         return None
     try:
         write_private(_turn_path(sid, ".asked"), "1")
@@ -8298,12 +8301,19 @@ def cmd_keep(args):
     """`datastash keep --on`: after the person typed the keep phrase, once the plugin's checker confirmed it: sign this
     computer in if needed, and tell the AI what to do next (AI-facing lines). `datastash keep`: this computer's answer.
     The AI can't turn keeping on: only the person's checked typed words do."""
+    if args in (["--block"], ["--no-block"]):  # XLI-1096: opt-in hard mode for this folder's agent
+        agent = computer_agent(session_here()) if computer_cred() else identity_agent(me=this_session())
+        if agent is None:
+            die("no agent in this folder yet")
+        set_stale_block(agent["slug"], args == ["--block"])
+        print("a stale status now blocks going idle once" if args == ["--block"] else "stale status blocking is off")
+        return 0
     if args == []:
         st = keep_state()
         print("keeping agents' status in datastash on this computer: " + {"yes": "yes", "no": "no"}.get(st, "not turned on"))
         return 0
     if args != ["--on"]:
-        die("usage: datastash keep  |  datastash keep --on")
+        die("usage: datastash keep  |  datastash keep --on  |  datastash keep --block  |  datastash keep --no-block")
     sid = lazy_me()(True)
     deadline = time.time() + 10
     while sid and _checks_pending(sid, ("keep",)) and time.time() < deadline:

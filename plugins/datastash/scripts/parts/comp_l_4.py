@@ -65,7 +65,31 @@ STATUS_REMINDER_BOT = ("datastash: before you end this turn, update your status:
                        "`datastash status-set -` (for example `datastash status-set - <<'EOF'` with the JSON, then EOF "
                        "on its own line; other fields in the datastash-agent skill). It runs in this session and needs no "
                        "approval. Say nothing about it to the person; then go on with what they asked.")
-STATUS_REMIND_FRESH = 3600  # XLI-518: a reminder due at a turn's end is given with the next prompt or tool call this soon
+STATUS_STALE = 1800  # XLI-1096: a status older than this (the plugin's own record of its writes) is due after any tool use
+
+
+def status_age(slug):
+    """Seconds since this agent's last status write from this computer (local record, no network), or None."""
+    w = _mtime(_written_path(slug))
+    return None if w is None else time.time() - w
+
+
+def _stale_block_path(slug):
+    return os.path.join(CONF, f"status-block-{slug}")
+
+
+def stale_block(slug):
+    """XLI-1096: this agent's opt-in hard mode (`datastash keep --block`): off unless set."""
+    return os.path.exists(_stale_block_path(slug))
+
+
+def set_stale_block(slug, on):
+    p = _stale_block_path(slug)
+    if on:
+        ensure_dirs()
+        write_private(p, "1")
+    else:
+        _drop(p)
 
 
 def status_remind_due(sid, agent_slug=None):
@@ -90,7 +114,7 @@ def take_status_remind(sid):
     w = _mtime(_written_path(s)) if isinstance(s, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", s) else None
     if w is not None and w >= t:
         return None  # the agent wrote its status since: nothing to remind
-    return STATUS_REMINDER if time.time() - t <= STATUS_REMIND_FRESH else None
+    return STATUS_REMINDER  # XLI-1096: a due reminder waits for the next prompt, however late
 
 
 def bot_status_line(inp, here, in_bot):
@@ -183,6 +207,11 @@ def _status_check():
             note_ai = None
         out = {"decision": "block", "reason": note_ai} if note_ai else None
     rem = _status_remind(inp, sid) if out is None else None
+    if rem is not None and stale_block(rem["slug"]):  # XLI-1096 hard mode (opt-in): one block, then the guard below
+        age = status_age(rem["slug"])
+        mins = int(age // 60) if age is not None else STATUS_STALE // 60
+        out, rem = {"decision": "block", "reason": f"Your dds status is {mins} min old; set it (ledger_agent_status set) "
+                                                    "before going idle."}, None
     if rem is not None:
         # XLI-518 (12-01): Claude Code shows any Stop hook block as "Stop hook reported a problem", so the reminder is
         # never a block: it is noted here and reaches the model with this session's next prompt or tool call
