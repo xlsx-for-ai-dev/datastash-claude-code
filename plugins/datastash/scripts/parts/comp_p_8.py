@@ -88,7 +88,8 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
-    "1.1.11": ("**dds main** now works in Codex and Gemini CLI: type **dds main** to see your agents' asks, the newest messages for you and each agent's status, from every computer on your account. Type **dds read M1** to read a message. It shows what is waiting when you type; nothing new wakes the session.",),
+    "1.1.12": ("Groundwork for a feature that isn't switched on yet. Nothing changes for you in this version.",),
+    "1.1.11":("**dds main** now works in Codex and Gemini CLI: type **dds main** to see your agents' asks, the newest messages for you and each agent's status, from every computer on your account. Type **dds read M1** to read a message. It shows what is waiting when you type; nothing new wakes the session.",),
     "1.1.10": ("Folder agents now stay in your oldest agent workbook, so making a new agent workbook no longer moves them.",),
     "1.1.9": ("MausBot: bots with no folder of their own now get datastash too, and a bot's status reminder now says what to write, so its first save works.",),
     "1.1.8": ("In the Claude app, steps that need your Yes, like sharing private columns or deleting an agent's status, now show a Yes button in the chat. Claude waits for your Yes and never says a step is done before datastash confirms it.",),
