@@ -60,8 +60,8 @@ def render_status_all(here, me, install=False, live_timeout=10, only=None, for_p
                 said = take_morning(c)  # XLI-359: the first status of the person's day starts with these
                 out += said
             # XLI-375 P2: waiting for the OK (unless the morning just said so) and not listening, with the fix
-            url = _listening_of(c).get("approve_url") or AGENTS_URL
-            quiet = listening_lines(c, waiting=not any(url in x for x in said)) if only is None else []
+            url = _listening_of(c).get("approve_url")
+            quiet = listening_lines(c, waiting=not (url and any(url in x for x in said))) if only is None else []
             changed = changed_lines(c, now)
             offer = lookup_offer_line(numbers) if not install and only is None else None
             if for_person:

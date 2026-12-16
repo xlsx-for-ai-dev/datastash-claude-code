@@ -9,18 +9,18 @@
 PRIVATE_PATH = os.path.join(CONF, "status-private.json")  # {"agents": {agent_id: {"at", "slug"}}, "field_at"}
 PLUGIN_SERVER = "plugin_datastash_datastash"  # the plugin's own connector, the one whose helper this file is
 PRIVATE_COMING = 'Private mode is coming. Until then, type "leave {name} off" to keep it off datastash.'
-PRIVATE_LINK = "To keep {name} private, press 'Turn private on' next to it on {url}. Until you do, it is on datastash."
-PRIVATE_ALREADY = ('"{name}" is private: datastash shares nothing from it with your other agents. Only you change that, '
-                   "on {url}.")
+PRIVATE_LINK = "To keep {name} private, type **make {name} private**. Until you do, it is on datastash."
+PRIVATE_ALREADY = ('"{name}" is private: datastash shares nothing from it with your other agents. To change that, '
+                   "type **make {name} public**.")
 PRIVATE_STATUS = ("kept on this machine only: this agent is private, so its status is not shared with your other agents "
-                  "(the person changes private on the agents page)")
+                  "(the person changes private by typing **make <name> public**)")
 PRIVATE_FEED = "Not set up: a datastash feed would share it with your other agents."
 PRIVATE_DENY = ("This folder's agent is private, and this session's datastash connector does not carry its own key, so "
                 "no datastash connector call runs here (it would go out as the person). Don't retry it or work around "
                 "it: use the datastash command here (`datastash api ...`), which uses the agent's own key. Only the "
-                "person changes private, on the agents page.")
+                "person changes private, by typing **make <name> public**.")
 PRIVATE_REFUSAL = ("{folder}: this folder's agent is private, so it is never put into another folder and no other agent "
-                   "is linked here (only the person changes private, on {url})")
+                   "is linked here (only the person changes private, by typing **make <name> public**)")
 
 
 def _private_rec():

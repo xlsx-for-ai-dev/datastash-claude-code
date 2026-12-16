@@ -39,7 +39,7 @@ def norm_listening(body):
         quiet.append(w)
     url = body.get("approve_url")
     if not (isinstance(url, str) and url.startswith(ORIGIN + "/") and re.fullmatch(r"[\x21-\x7e]{1,300}", url)):
-        url = AGENTS_URL
+        url = None
     return {"waiting": waiting, "approve_url": url, "not_listening": quiet}
 
 

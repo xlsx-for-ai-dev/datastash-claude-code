@@ -2855,7 +2855,7 @@ def _body_code(e):
 def enroll_folder(folder, prefer=None):
     """XLI-328: the person's own typed "add <folder>" (or "put <name> back on datastash"), checked by the checker:
     register the agent for this one folder now, as enroll does for recent folders. Only the registration: the key comes
-    later, after the person allows it on the agents page. Returns "joined", "already", "off", "signed_out",
+    later, once the agent is switched on by dds install in its session. Returns "joined", "already", "off", "signed_out",
     "not_reached" or "folder_agent" (XLI-632: the computer sign-in: datastash's folder agent is reused, nothing
     registered)."""
     folder = os.path.realpath(folder)
@@ -7529,8 +7529,6 @@ def turn_off(folders, name):
         park_agent(a["slug"])
         if line not in said:
             said.append(line)
-    if any(any(_within(f, x) for x in folders) for f in _enrolled()) and OFF_WAITING not in said:
-        said.append(OFF_WAITING.format(url=AGENTS_URL))
     return lines + said + [OFF_BACK.format(name=_clean(name, 64))]
 
 
@@ -7549,7 +7547,7 @@ def _here_root(here):
     return rp, _project_name(rp)
 
 
-# --- XLI-328 card 3: PRIVATE folders. Private is set and cleared only by the person, on the agents page (ruling D2):
+# --- XLI-328 card 3: PRIVATE folders. Private is set and cleared only by the person, by typing make <name> private or public (ruling D2):
 _part("comp_a_13")
 
 
@@ -7629,15 +7627,15 @@ def private_link_refusal(agent_slug, target, current):
     or another agent into a private folder; else None."""
     target, current = os.path.realpath(target), os.path.realpath(current)
     if target != current and is_private(current):
-        return PRIVATE_REFUSAL.format(folder=current, url=AGENTS_URL)
+        return PRIVATE_REFUSAL.format(folder=current)
     c = read_json(conf_path(agent_slug), None) if agent_slug else None
     if isinstance(c, dict) and agent_private(dict(c, slug=agent_slug)) \
             and not any(_within(target, os.path.realpath(p)) for p in (c.get("projects") or []) if isinstance(p, str)):
-        return PRIVATE_REFUSAL.format(folder=target, url=AGENTS_URL)
+        return PRIVATE_REFUSAL.format(folder=target)
     if is_private(target):
         a = agent_for(target)
         if a is None or a["slug"] != agent_slug:
-            return PRIVATE_REFUSAL.format(folder=target, url=AGENTS_URL)
+            return PRIVATE_REFUSAL.format(folder=target)
     return None
 
 
@@ -7646,9 +7644,9 @@ def private_answer(name):
     n = _clean(name, 64)
     folders = _leave_folders(name)
     if folders and all(is_private(f) for f in folders):
-        return PRIVATE_ALREADY.format(name=n, url=AGENTS_URL)
+        return PRIVATE_ALREADY.format(name=n)
     if private_field_seen():
-        return PRIVATE_LINK.format(name=n, url=AGENTS_URL)
+        return PRIVATE_LINK.format(name=n)
     return PRIVATE_COMING.format(name=n)
 
 
@@ -7674,7 +7672,7 @@ def install_update_lines():
             on.append(disp(a["name"]) + (": private" if agent_private(a) else ""))
     for f, rec in sorted(_enrolled().items()):
         if not is_off(f) and not _folder_has_agent(f):
-            on.append(f"{disp(rec['name'])}{': private' if is_private(f) else ''} (waiting for your OK on {AGENTS_URL})")
+            on.append(f"{disp(rec['name'])}{': private' if is_private(f) else ''} (not on yet: type **dds install** in its session)")
     off = [_clean(n or os.path.basename(f.rstrip("/")), 64) for f, n in sorted(off_folders().items())]
     out = ["Your agents on datastash now: " + (", ".join(on) if on else "none") + "."]
     if off:
@@ -8077,7 +8075,7 @@ def send_typed_answer(rec, entry, undo=False):
 def install_answer(kind, data):
     """The checker, after the person's own typed "add <folder>" or "put <name> back on datastash": the lines for them."""
     name = _clean(data.get("name"), 64) or "it"
-    joined = {"joined": f"Allow it on {AGENTS_URL}.", "already": "", "signed_out":
+    joined = {"joined": "Type **dds install** in its session to switch it on.", "already": "", "signed_out":
               "It joins once this computer is signed in to datastash.", "not_reached":
               "datastash was not reached; it joins at the next Claude Code session in that folder.", "off": "", "folder_agent": ""}
     if kind == "back_on":
@@ -8217,7 +8215,7 @@ def status_prompt_context(inp):
         if not folders or shape is None or not start_check(shape, "back_on", text, {"folders": folders, "name": arg,
                                                                                      "session": on_session(inp, here)}):
             return None
-        return BACK_ON_NOTE.format(note=STATUS_NOTE, name=_clean(arg, 64), url=AGENTS_URL)
+        return BACK_ON_NOTE.format(note=STATUS_NOTE, name=_clean(arg, 64))
     if kind in ("add", "add_ds"):
         # XLI-328: the install question's "add <folder>": only right after the question (or said "... to datastash")
         if kind == "add" and not install_window(sid):
@@ -8233,16 +8231,16 @@ def status_prompt_context(inp):
             if not start_check(shape, "back_on", text, {"folders": folders, "name": arg,
                                                          "session": on_session(inp, here)}):
                 return None
-            return BACK_ON_NOTE.format(note=STATUS_NOTE, name=_clean(arg, 64), url=AGENTS_URL)
+            return BACK_ON_NOTE.format(note=STATUS_NOTE, name=_clean(arg, 64))
         if _covered(folder):
             return {"show": "\n".join([f'"{_clean(arg, 64)}" is already on datastash.'] + install_update_lines())}
         if not start_check(shape, "add", text, {"folder": folder, "name": arg}):
             return None
-        return ADD_NOTE.format(note=STATUS_NOTE, name=_clean(arg, 64), url=AGENTS_URL)
+        return ADD_NOTE.format(note=STATUS_NOTE, name=_clean(arg, 64))
     if kind == "private":
         if not _leave_folders(arg):
             return None
-        return {"show": private_answer(arg)}  # XLI-328 card 3: the person presses Private on the agents page
+        return {"show": private_answer(arg)}  # XLI-328 card 3: the person types make <name> private
     view = read_view(sid)
     if kind == "do":
         target = (view or {}).get("numbers", {}).get(str(arg))
@@ -9557,7 +9555,7 @@ HEAL_WHY = {  # datastash's refusal code -> plain words (doctor and the notice)
     "has_key": "it still has a working key elsewhere, and that key is never stopped",
     "not_allowed": "it still has a key, and this sign-in can't replace it",
     "agent_switched_off": "the agent is switched off",
-    "agent_waiting_for_person": "it waits for the person's OK on the datastash site",
+    "agent_waiting_for_person": "it is not switched on yet: the person types **dds install** in its session",
     "agent_private": "it is a private agent, and the plugin never asks for a private agent's key by itself",
 }
 HEAL_RUN_REFUSED_LINE = "datastash: key-heal runs only from the plugin's own session start; nothing was done."

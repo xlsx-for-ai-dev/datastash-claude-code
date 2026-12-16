@@ -455,8 +455,7 @@ Nobody names an agent, and no AI registers itself. Once this computer is signed 
 2. registers one agent per folder over the REST door on this computer's login (named after the folder, `-2`, `-3` when
    taken), and keeps each `agent_id` in `~/.config/datastash/enroll.json` (mode 600) with no key yet. A retry reuses
    it, never a second agent;
-3. opens `https://getdatastash.com/agents`, where every waiting agent is listed (name and server) and **Allow all**
-   allows them at once. A later new folder's agent shows up there too.
+3. On a computer signed in with dds sync these agents are on at once; nothing opens in a browser.
 
 A session whose folder's agent waits says so once ("waits for your OK"), and its listener asks datastash about every
 10 seconds. Once datastash says the agent is allowed, the listener makes the agent's ONE first-key ask
@@ -843,11 +842,11 @@ list, asks first and idle agents last, from any session: "status", "status of al
   there has the agent save its own status in that turn, then show the list. After that the plugin answers itself.
 - **After install.** The first "status of all my agents" after keeping is on lists the connected agents and asks "Did we
   miss any of your agents, or is there one you don't want on datastash?". "add <folder or project name>": a folder of
-  yours on this computer joins now (checked as your own typed prompt; you allow its agent on the agents page). Only a folder datastash has seen counts; any other "add ..." (say "add
+  yours on this computer joins now (checked as your own typed prompt). Only a folder datastash has seen counts; any other "add ..." (say "add
   dark mode to the settings page") is an ordinary prompt and goes through untouched. "leave <name> off" (or "keep <name> off
   datastash", or "datastash off" for this folder) turns that folder OFF (below; saved at once, since it only makes
   agents share less). "keep <name> private": once datastash answers with the private field, "To keep <name> private,
-  press 'Turn private on' next to it on the agents page. Until you do, it is on datastash." (before that: private mode is coming).
+  type **make <name> private**. Until you do, it is on datastash." (before that: private mode is coming).
   From 1.0.1, "make <name> private" in an agent's session sets it (above). After an answer the updated list is shown once.
 - **OFF folders.** A folder that is off makes no datastash call: no sign-in or inbox count at session start, no
   listener, hello, heartbeat, status, seed, project-map share or lookup counting, and no agent is registered for it.
@@ -856,11 +855,11 @@ list, asks first and idle agents last, from any session: "status", "status of al
   folder (the whole server, not a list of tools), and any `ledger_` tool on any server (a claude.ai connector the person
   renamed). Its agent switches itself off on datastash with its own key, and its
   key and config move to `~/.config/datastash/off/` (nothing is deleted). If datastash refuses the switch-off: "Couldn't
-  switch it off on datastash; it is off on this computer." An agent still waiting for your OK: "It is off on this
-  computer. On the agents page, press Don't allow next to it." "put <name> back on datastash" turns it back on, only as
+  switch it off on datastash; it is off on this computer."
+  "put <name> back on datastash" turns it back on, only as
   your own typed prompt. A 0.9.x "leave <name> off" reads as off.
 - **PRIVATE folders.** Only you set or clear private: by typing "make <name> private" or "make <name> public" (plugin
-  1.0.1; sent by the plugin with your typed proof, never by the AI) or with the button on the agents page. It records a folder's agent as private only when datastash's own answer to the plugin's call (the
+  1.0.1; sent by the plugin with your typed proof, never by the AI). It records a folder's agent as private only when datastash's own answer to the plugin's call (the
   approval check, register or hello) says `private: true`, and forgets it only on `private: false`
   (`status-private.json`); a missing field changes nothing. In a private folder: the connector's `headersHelper` hands
   over the agent's own key, never your login. Since Claude Code runs the helper with no project folder, where the
