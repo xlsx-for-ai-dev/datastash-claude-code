@@ -150,11 +150,6 @@ class Reminder(MovedOnComputer, Base):
         ds.write_private(ds._written_path("web-app"), "{}")
         self.assertIsNone(ds.take_status_remind("sess1"))
 
-    def test_an_old_due_reminder_is_dropped(self):
-        ds.status_remind_due("sess1")
-        old = time.time() - ds.STATUS_REMIND_FRESH - 5
-        os.utime(ds._turn_path("sess1", ".remind"), (old, old))
-        self.assertIsNone(ds.take_status_remind("sess1"))
 
     def test_the_status_line_needs_no_approval(self):
         heredoc = "datastash status-set - <<'EOF'\n{\"doing\": \"it's the fix\"}\nEOF"

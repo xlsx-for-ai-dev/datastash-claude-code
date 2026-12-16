@@ -64,7 +64,7 @@ def signed_in_block(sid, name, here):
         return "\n".join(lines + [NEXT_SESSION_LINE])
     if computer_cred():  # XLI-556: this folder's agent is datastash's folder agent; nothing registered or keyed here
         fk = folder_key(here) if isinstance(here, str) and here else None
-        lines.append(SIGNED_IN_AGENT.format(agent=disp(os.path.basename(fk) or name) if fk else name))
+        lines.append(SIGNED_IN_AGENT.format(agent=agent_label(dict(computer_agent(here), name=os.path.basename(fk) or name)) if fk else name))
         dds = dds_auto_at_sync(sid, here)  # XLI-635: the typed sync implements DDS for this folder's agent
         return "\n".join(lines + ([dds] if dds else []) + [NEXT_SESSION_LINE] + onboard_lines(sid))
     line = login_install(name, here)
