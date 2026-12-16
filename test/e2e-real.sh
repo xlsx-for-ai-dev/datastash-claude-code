@@ -382,6 +382,10 @@ for n in json.load(sys.stdin):
     if (n in mine or n.split(" · ", 1)[0] in mine) and (not suf or n.endswith(suf)):
         print(n)' "${2:-}" "$FOLDER" "$FOLDER-2" "keep-$RS" "notes-$RS"
 }
+folder_label() {  # folder_label <id>: the name the plugin's own status line shows for this folder's agent (its agent_label, XLI-1096: the folder-identity label, else the basename)
+  local l; l="$(ds_py "$1" 'm.agent_label(m.folder_agent_here(m.os.environ["CLAUDE_PROJECT_DIR"]))' 2>/dev/null | tail -n 1)"
+  [[ -n "$l" ]] && printf '%s' "$l" || basename "$(eval "echo \$D_$1")"
+}
 signin_kept() {  # signin_kept <id>: in the plugin's own words: no per-agent key on this computer ("datastash status": only
   # this folder's own line, "NAME": ... this folder's agent on this computer's sign-in (no key of its own), XLI-624); signed in, and this folder is its folder agent on the computer's sign-in ("datastash
   # doctor"); the email sign-in recorded (the plugin's own record, read by its own code)
@@ -390,7 +394,7 @@ signin_kept() {  # signin_kept <id>: in the plugin's own words: no per-agent key
   python3 -I -c 'import re, sys
 lines = [l for l in sys.stdin.read().splitlines() if l.strip()]
 want = "^\"" + re.escape(sys.argv[1]) + "\": workbook [^;]+; this folder.s agent on this computer.s sign-in \\(no key of its own\\); "
-sys.exit(0 if len(lines) == 1 and re.match(want, lines[0]) else 1)' "$(basename "$(eval "echo \$D_$1")")" <<<"$st" || { say "  status: $(head -n 2 <<<"$st" | tr '\n' ' ')"; return 1; }
+sys.exit(0 if len(lines) == 1 and re.match(want, lines[0]) else 1)' "$(folder_label "$1")" <<<"$st" || { say "  status: $(head -n 2 <<<"$st" | tr '\n' ' ')"; return 1; }
   grep -q "^ok: sign-in: this computer is signed in" <<<"$doc" && grep -qE "^ok: agent: .*its folder agent on this computer's sign-in" <<<"$doc" \
     || { grep -E "^[a-z]+: (sign-in|agent):" <<<"$doc" | sed 's/^/    | /'; return 1; }
   [[ "$(ds_py "$1" 'm.os.path.exists(m.EMAIL_LOGIN_FILE) and m.computer_cred()' 2>/dev/null | tail -n 1)" == True ]]

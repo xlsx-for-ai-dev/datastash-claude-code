@@ -197,10 +197,12 @@ signin_kept() {  # signin_kept <folder> <name>: XLI-556, in the plugin's own wor
   # recorded; doctor in that folder: signed in, and the folder is "<name>", its folder agent on the computer's sign-in
   local st doc
   st="$(dsx "$1" status)"; doc="$(dsx "$1" doctor)"
+  local lab  # XLI-1096: the status line shows the plugin's own agent_label (the folder-identity label, else the name)
+  lab="$(dspy "$1" 'm.agent_label(m.folder_agent_here(m.os.environ["CLAUDE_PROJECT_DIR"]))' | tail -n 1)"
   python3 -I -c 'import re, sys
 lines = [l for l in sys.stdin.read().splitlines() if l.strip()]
 want = "^\"" + re.escape(sys.argv[1]) + "\": workbook [^;]+; this folder.s agent on this computer.s sign-in \\(no key of its own\\); "
-sys.exit(0 if len(lines) == 1 and re.match(want, lines[0]) else 1)' "$2" <<<"$st" || { say "  status: $(head -n 2 <<<"$st" | tr '\n' ' ')"; return 1; }
+sys.exit(0 if len(lines) == 1 and re.match(want, lines[0]) else 1)' "${lab:-$2}" <<<"$st" || { say "  status: $(head -n 2 <<<"$st" | tr '\n' ' ')"; return 1; }
   [[ "$(key_files)" == "[]" ]] || { say "  per-agent key files: $(key_files)"; return 1; }
   [[ "$(dspy "$1" 'm.os.path.exists(m.EMAIL_LOGIN_FILE) and m.computer_cred()')" == True ]] || { say "  the sign-in records are not both there"; return 1; }
   grep -q "^ok: sign-in: this computer is signed in" <<<"$doc" \
