@@ -70,8 +70,8 @@ class NoPagePointers(unittest.TestCase):
         self.assertIn("3. On a computer signed in with dds sync these agents are on at once; nothing opens in a "
                       "browser.", readme)
         self.assertIn("type **make <name> private**. Until you do, it is on datastash.", readme)
-        self.assertIn("(the plugin answers itself: the person types make <name> private; you never set private)", skill)
-        self.assertIn("(the person made its agent private by typing make <name> private)", skill)
+        self.assertIn("(the plugin answers itself: the person types **make <name> private**; you never set private)", skill)
+        self.assertIn("(the person made its agent private by typing **make <name> private**)", skill)
 
 
 class RuledWording(unittest.TestCase):
