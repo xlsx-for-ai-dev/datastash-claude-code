@@ -16,6 +16,7 @@ Planted files in the harness HOME only (a throwaway HOME); every network call is
 Run: python3 -I -m pytest -q test/test_xli1083.py"""
 import importlib.machinery
 import importlib.util
+import inspect
 import io
 import json
 import os
@@ -139,15 +140,16 @@ class Base(unittest.TestCase):
         except OSError:
             return ""
 
-    def hourly(self, now, agent=AGENT):
+    def hourly(self, now, agent=AGENT, **kw):
         fn = getattr(self.ds, "burn_hourly", None)
         self.assertTrue(callable(fn), MISSING)
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
-            r = fn(agent, KEY, FOLDER, now)
+            r = fn(agent, KEY, FOLDER, now, **kw)
         self.assertEqual((out.getvalue(), err.getvalue()), ("", ""), "burn_hourly printed (R22)")
         self.assertIsInstance(r, dict, "R22: a result dict")
-        self.assertIn(r.get("status"), ("off", "read_failed", "done", "skipped"), r)  # R47 adds "skipped"
+        # R47 adds "skipped"; R52 adds "no_identity" and "no_workbook"
+        self.assertIn(r.get("status"), ("off", "read_failed", "done", "skipped", "no_identity", "no_workbook"), r)
         return r
 
     def inbox_posts(self):
@@ -313,12 +315,22 @@ class Recipients(Base):
         self.assertIn("2026-12-15T17:00:00Z", self.sent_text())
 
     def test_t12_bad_agent_never_raises(self):
-        """R22: a bad agent gives a result dict, no call and no print."""
+        """R22: a bad agent gives a result dict, no call and no print. Changed for the XLI-1083 delta (R51/R52, by
+        XPM's ruling): a missing workbook no longer marks the hour ran: status "no_workbook" with alerts_skipped 1, and
+        the next run that hour (workbook found) sends the held notice."""
         self.plant("s1.jsonl", [msg("m1", "2026-12-15T17:10:00Z", BIG)])
         for bad in (None, {}, {"name": "pm one"}, {"slug": "../x", "name": "x", "workbook_id": "w"}):
             with self.subTest(agent=bad):
                 self.hourly(at(18, 5), agent=bad)
         self.assertEqual(self.inbox_posts(), [])
+        r = self.hourly(at(18, 5), agent=dict(AGENT, workbook_id=None))
+        self.assertEqual(r.get("status"), "no_workbook", f"R52: a missing workbook is 'no_workbook', never done {r}")
+        self.assertEqual(r.get("alerts_skipped"), 1, f"R52/R53: one notice held {r}")
+        self.assertEqual(self.inbox_posts(), [], "R51: no call without a workbook")
+        r2 = self.hourly(at(18, 40))
+        self.assertNotEqual(r2.get("status"), "skipped", f"R51: the missing workbook did not mark the hour ran {r2}")
+        self.assertEqual(len(self.inbox_posts()), 1, "R51: the kept notice goes at the next try")
+        self.assertIn("2026-12-15T17:00:00Z", self.sent_text(), "R51: the kept notice is sent under its judged hour")
 
 
 class ReadFailure(Base):
@@ -402,6 +414,175 @@ class Gate(Base):
     def test_t6_flag_asked_by_its_name(self):
         self.hourly(at(18, 5))
         self.assertEqual(self.asked, ["burn-notices"])
+
+
+OUR_ID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+WB = "11111111-2222-3333-4444-555555555555"
+SID = "5e5510a1-0000-4000-8000-000000000055"
+
+
+def comp(**kw):
+    """computer_agent's record shape (datastash:1658): name = the folder basename, a local record only."""
+    return dict({"slug": "pm-one", "name": "x", "workbook_id": WB, "computer": "/home/pm/x"}, **kw)
+
+
+class Delta(Base):
+    """XLI-1083 delta (R50-R56): the computer folder path alerts folder_identity's agent id and tab label, never the
+    folder basename; a missing identity or workbook keeps the hour's notices for the next try. folder_identity is faked."""
+
+    def setUp(self):
+        super().setUp()
+        self.ident, self.ident_calls = (OUR_ID, "XPM"), []
+        real = getattr(self.ds, "folder_identity")
+        self.addCleanup(setattr, self.ds, "folder_identity", real)
+
+        def fi(agent):
+            self.ident_calls.append(agent)
+            if isinstance(self.ident, Exception):
+                raise self.ident
+            return self.ident
+        self.ds.folder_identity = fi
+
+    def tabs_named(self):
+        return {c[2].get("name") for c in self.calls if c[0] == "POST" and c[1] == "/api/v1/agent/tabs"} \
+            | {c[2].get("tab") for c in self.calls if c[0] == "MCP"}
+
+    def log_text(self):
+        try:
+            with open(self.ds.log_path("pm-one")) as f:
+                return f.read()
+        except OSError:
+            return ""
+
+    def test_d1_computer_path_alerts_its_id_and_tab_by_label(self):
+        """R50: computer folder agent (basename "x"), identity (OUR_ID, "XPM"): one alert to OUR_ID; tab "Agent burn: XPM"."""
+        self.plant("s1.jsonl", [msg("m1", "2026-12-15T17:10:00Z", BIG)])
+        r = self.hourly(at(18, 5), agent=comp())
+        self.assertEqual([p.get("to") for p in self.inbox_posts()], [OUR_ID], f"R50: to = folder_identity's agent_id {r}")
+        self.assertEqual(self.tabs_named(), {"Agent burn: XPM"}, "R50: the tab is named by the label")
+        self.assertEqual(r.get("status"), "done", f"R50: {r}")
+
+    def test_d1b_rows_agent_column_is_the_label(self):
+        """R56: on the computer path the rows' agent column is the label (as the tab), never the basename "x"."""
+        self.plant("s1.jsonl", [msg("m1", "2026-12-15T17:10:00Z", BIG)])
+        self.hourly(at(18, 5), agent=comp())
+        rows = json.dumps([c[2] for c in self.calls if c[0] == "MCP"])
+        self.assertIn('"XPM"', rows, "R56: the rows' agent column holds the label")
+        self.assertNotIn('"x"', rows, "R56: never the folder basename in the rows")
+
+    def test_d2_same_name_agent_elsewhere_never_gets_it(self):
+        """R50: another box holds the bare name "x"; ours is "x · box-a" on the server: the alert goes to OUR_ID, never "x"."""
+        self.ident = (OUR_ID, "x · box-a")
+        self.plant("s1.jsonl", [msg("m1", "2026-12-15T17:10:00Z", BIG)])
+        self.hourly(at(18, 5), agent=comp())
+        tos = [p.get("to") for p in self.inbox_posts()]
+        self.assertNotIn("x", tos, "R50: never the folder basename")
+        self.assertEqual(tos, [OUR_ID], "R50: to = the agent id")
+        self.assertEqual(self.tabs_named(), {"Agent burn: x · box-a"}, "R50: the tab is named by the label")
+
+    def test_d3_no_identity_sends_nothing_counts_skipped_retries(self):
+        """R50/R52/R53: folder_identity None: no POST, no tab named "x", status "no_identity" with alerts_skipped 1,
+        the hour not ran; identity found at 18:40: exactly one alert to OUR_ID, sent list holds the judged hour 17:00."""
+        self.ident = None
+        self.plant("s1.jsonl", [msg("m1", "2026-12-15T17:10:00Z", BIG)])
+        r = self.hourly(at(18, 5), agent=comp())
+        self.assertEqual(self.inbox_posts(), [], "R50: send nothing without an identity")
+        self.assertNotIn("Agent burn: x", self.tabs_named(), "R50: never the basename tab")
+        self.assertEqual(r.get("status"), "no_identity", f"R52: status 'no_identity', never done {r}")
+        self.assertEqual(r.get("alerts_skipped"), 1, f"R52/R53: one notice skipped {r}")
+        self.ident = (OUR_ID, "XPM")
+        r2 = self.hourly(at(18, 40), agent=comp())
+        self.assertNotEqual(r2.get("status"), "skipped", f"R50: the hour was not marked ran {r2}")
+        self.assertEqual([p.get("to") for p in self.inbox_posts()], [OUR_ID], "R50: tried again that hour")
+        self.assertIn("2026-12-15T17:00:00Z", self.sent_text(), "R50: the sent list holds the judged hour")
+
+    def test_d3b_identity_lookup_raising_is_no_identity(self):
+        """R22 + R50 + R52: folder_identity raising: no POST, a result dict, status "no_identity", never done."""
+        self.ident = OSError("lookup failed")
+        self.plant("s1.jsonl", [msg("m1", "2026-12-15T17:10:00Z", BIG)])
+        r = self.hourly(at(18, 5), agent=comp())
+        self.assertEqual(self.inbox_posts(), [], "R50: send nothing when the lookup raises")
+        self.assertEqual(r.get("status"), "no_identity", f"R52: a raising lookup is 'no_identity' {r}")
+        self.assertEqual(r.get("alerts_skipped"), 1, f"R52/R53: one notice skipped {r}")
+
+    def test_d4_idle_copies_under_r50(self):
+        """R45 under R50: an idle notice goes to OUR_ID (key burn|pm-one|idle|17:00) and to "person" (same key + |person)."""
+        self.plant("s1.jsonl", self.plant_idle() + [msg("i17", "2026-12-15T17:10:00Z", MID)])
+        self.hourly(at(18, 5), agent=comp())
+        got = sorted((p.get("to"), p.get("idempotency_key")) for p in self.inbox_posts())
+        k = "burn|pm-one|idle|2026-12-15T17:00:00Z"
+        self.assertEqual(got, sorted([(OUR_ID, k), ("person", k + "|person")]), f"R50/R45: {got}")
+
+    def test_d4b_idle_without_identity_sends_neither_copy(self):
+        """R50 'send nothing' + R53: no identity means the person's idle copy is not sent either; the idle notice with
+        its person copy counts as ONE skipped alert."""
+        self.ident = None
+        self.plant("s1.jsonl", self.plant_idle() + [msg("i17", "2026-12-15T17:10:00Z", MID)])
+        r = self.hourly(at(18, 5), agent=comp())
+        self.assertEqual(self.inbox_posts(), [], "R50: neither the agent copy nor the person copy")
+        self.assertEqual(r.get("status"), "no_identity", f"R52 {r}")
+        self.assertEqual(r.get("alerts_skipped"), 1, f"R53: an idle notice and its person copy count 1 {r}")
+
+    def test_d4c_two_notices_count_two(self):
+        """R53: hour 17 is both a ceiling and the third idle hour: two notices (the idle one with its person copy = 1)
+        count alerts_skipped 2, not 3."""
+        self.ident = None
+        self.plant("s1.jsonl", self.plant_idle() + [msg("m1", "2026-12-15T17:10:00Z", BIG)])
+        r = self.hourly(at(18, 5), agent=comp())
+        self.assertEqual(self.inbox_posts(), [], "R50: nothing sent without an identity")
+        self.assertEqual(r.get("alerts_skipped"), 2, f"R53: counted per notice, not per message {r}")
+
+    def test_d5_workbook_found_on_second_try_keeps_the_notice(self):
+        """R51/R52: workbook_id None at 18:05 (computer_workbook not filled yet): no alert, status "no_workbook" with
+        alerts_skipped 1, the hour not ran; the poll loop fills it, the 18:40 run sends exactly one alert to OUR_ID."""
+        a = comp(workbook_id=None)
+        self.plant("s1.jsonl", [msg("m1", "2026-12-15T17:10:00Z", BIG)])
+        r = self.hourly(at(18, 5), agent=a)
+        self.assertEqual(self.inbox_posts(), [], "R51: no call without a workbook")
+        self.assertEqual(r.get("status"), "no_workbook", f"R52: 'no_workbook', never a done {r}")
+        self.assertEqual(r.get("alerts_skipped"), 1, f"R52/R53: one notice held {r}")
+        a["workbook_id"] = WB
+        r2 = self.hourly(at(18, 40), agent=a)
+        self.assertNotEqual(r2.get("status"), "skipped", f"R51: the hour was not marked ran {r2}")
+        self.assertEqual([p.get("to") for p in self.inbox_posts()], [OUR_ID], "R51: one alert to the id")
+        self.assertIn("2026-12-15T17:00:00Z", self.sent_text(), "R51: the sent list holds the judged hour")
+
+    def test_d6_key_listener_path_unchanged(self):
+        """R50 scope: _listen_loop's agent (no "computer", server name) alerts its name; folder_identity is never asked."""
+        self.plant("s1.jsonl", [msg("m1", "2026-12-15T17:10:00Z", BIG)])
+        self.hourly(at(18, 5))
+        self.assertEqual([p.get("to") for p in self.inbox_posts()], ["pm one"], "R50: the key path keeps its name")
+        self.assertEqual(self.ident_calls, [], "R50: no identity lookup on the key path")
+
+    def test_d7_held_notice_is_dropped_when_its_hour_ends(self):
+        """R54: a notice still held (no identity) when its hour ends is dropped: the next hour's run sends nothing late
+        and keeps no 17:00 entry; each held check logs (the log grows at every check); no backlog."""
+        self.ident = None
+        self.plant("s1.jsonl", [msg("m1", "2026-12-15T17:10:00Z", BIG)])
+        self.hourly(at(18, 5), agent=comp())
+        first = len(self.log_text())
+        self.hourly(at(18, 40), agent=comp())
+        self.assertGreater(len(self.log_text()), first, "R54: the held count is logged on every check")
+        self.ident = (OUR_ID, "XPM")
+        r = self.hourly(at(19, 5), agent=comp())
+        self.assertEqual(self.inbox_posts(), [], "R54: a notice held through its hour's end is never sent late")
+        self.assertNotIn("2026-12-15T17:00:00Z", self.sent_text(), "R54: no backlog is kept")
+        self.assertEqual(r.get("status"), "done", f"R54: the next hour runs on its own {r}")
+
+    def test_d8_sid_goes_in_and_the_shared_record_stays_clean(self):
+        """R55: burn_hourly takes the session id (sid=) and asks folder_identity with it on every run; the shared agent
+        record never gets a "sid" key."""
+        fn = getattr(self.ds, "burn_hourly", None)
+        self.assertTrue(callable(fn), MISSING)
+        self.assertIn("sid", inspect.signature(fn).parameters, "R55: burn_hourly takes the session id as sid")
+        self.ident = None
+        a = comp()
+        self.plant("s1.jsonl", [msg("m1", "2026-12-15T17:10:00Z", BIG)])
+        self.hourly(at(18, 5), agent=a, sid=SID)
+        self.hourly(at(18, 40), agent=a, sid=SID)
+        self.assertEqual([c.get("sid") for c in self.ident_calls], [SID, SID], "R55: folder_identity asked per run with the sid")
+        self.assertNotIn("sid", a, "R55: the shared agent record is untouched")
+        self.assertTrue(all(c is not a for c in self.ident_calls), "R55: folder_identity gets a copy, not the shared record")
 
 
 REAL_SLEEP = time.sleep
