@@ -1859,6 +1859,7 @@ def computer_listen(inp, project, me, printer=None):
     try:
         log(s, f"listen: computer sign-in, session={sid[:8]}")
         start_outbox_sender(agent, {"key": True}, stop)  # XLI-612: the kept writes go out once datastash answers
+        start_burn_hourly(agent, project, {"key": call}, stop, printer, sid)  # XLI-1083 R44/R55: the same shared start as _listen_loop
         backoff = BACKOFF_START
         wait = 0
         # XLI-1048: a MausBot bot's session start shows no startup turn: its SessionStart listener skips its first page
@@ -3692,6 +3693,7 @@ def _listen_loop(agent, s, session_id, printer, me=None, mine=None, project=None
     start_files_receiver(live)  # XLI-536: a file an agent sends to the person's own computer is saved on the Desktop
     if not is_person(agent):
         start_waits_sender(agent, live, hello_stop)  # XLI-501: the measured waits go to the agent's own tabs (hook or watch)
+    start_burn_hourly(agent, project, live, hello_stop, printer)  # XLI-1083: hourly burn rows and alerts (R44, one shared start)
 
     def pause(seconds):
         _sleep(seconds, parent)
@@ -12290,6 +12292,8 @@ def cmd_xlsx_test(args):
 
 # --- XLI-378 E: time per card. The plugin side of ledger_feeds_setup services ["burn"] (tabs Burn, Cards cost, Prices):
 _part("comp_e_4")
+_part("comp_burn_1")
+_part("comp_burn_2")
 
 
 def tpc_install_kick(inp):
