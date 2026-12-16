@@ -77,6 +77,7 @@ class WokenFolderAgent(MovedOnComputer, Base):
         "test_a_sends_to_b_b_is_woken_and_reads_exactly_that_message_as_b",
         "test_the_session_start_names_the_folder_agent_its_workbook_and_count",
         "test_status_lists_this_folders_agent",
+        "test_the_session_start_names_the_folder_label_not_the_basename",
     )
 
     def setUp(self):
@@ -147,6 +148,23 @@ class WokenFolderAgent(MovedOnComputer, Base):
         self.assertNotIn("not a datastash agent yet", ctx)
         st = ds.load_state(dict(ds.computer_agent(self.b), workbook_id=WB))  # told at the start: no second wake for it
         self.assertEqual((len(st["new"]), st["announced"]), (1, st["new"]))
+
+    def test_the_session_start_names_the_folder_label_not_the_basename(self):
+        """XLI-1096: when datastash gave this folder's agent a label, the start note names that label."""
+        self.as_folder(self.a, SID_A)
+        self.api("POST", ds.INBOX_PATH, {"workbook_id": WB, "to": "agent-b", "message": "one"})
+        self.as_folder(self.b, SID_B)
+        ds.write_private(ds._folder_identity_path(ds.computer_agent(self.b)["slug"]),
+                         json.dumps({"sid": SID_B, "agent_id": "a", "label": "XPM"}))
+        old = ds.hook_input
+        ds.hook_input = lambda: {"session_id": SID_B, "hook_event_name": "SessionStart", "cwd": self.b}
+        try:
+            with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
+                ds.cmd_check([])
+        finally:
+            ds.hook_input = old
+        ctx = json.loads(out.getvalue())["hookSpecificOutput"]["additionalContext"]
+        self.assertIn('agent "XPM" (this folder\'s agent on this computer\'s sign-in', ctx)
 
     def status(self):
         with redirect_stdout(io.StringIO()) as out:
