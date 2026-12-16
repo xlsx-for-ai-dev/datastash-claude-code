@@ -226,7 +226,7 @@ def burn_hourly(agent, key, folder, now):
                 if isinstance(e, list) and len(e) == 3 and all(isinstance(x, str) for x in e)
                 and _burn_hour(e[2]) is not None and _burn_hour(e[2]) >= judged - timedelta(hours=BURN_HISTORY_HOURS)]
         if ran == judged.strftime("%Y-%m-%dT%H:00:00Z"):
-            res["status"] = "done"  # this hour was handled: no read, no call
+            res["status"] = "skipped"  # R47: this hour was handled: no read, no call, never a "done" of zeros
             return res
         went = True
         if dogfood_on("burn-notices"):
@@ -266,12 +266,24 @@ def burn_thread(agent, folder, live, stop):
             burn_hourly(agent, live["key"], folder, datetime.now(timezone.utc))
 
 
-def start_burn_hourly(agent, project, live, stop):
-    folder = _cc_project_folder(project)
-    if not folder or is_person(agent) or agent.get("via"):
-        return None
+_BURN_STARTED = []  # R44: the one hourly thread of this process (a second start while it runs makes none)
+_BURN_LOCK = threading.Lock()
+
+
+def start_burn_hourly(agent, project, live, stop, printer=None):
+    """R44: the ONE shared start, called from both listener entry points (computer_listen, _listen_loop). Only a hook
+    listener (printer None) for a plain agent (not the person, not a via agent) with a folder starts it; one process
+    never runs two hourly threads. Returns stop when a thread started, else None. Never raises."""
     try:
-        threading.Thread(target=burn_thread, args=(agent, folder, live, stop), daemon=True, name="datastash-burn").start()
+        folder = _cc_project_folder(project)
+        if printer is not None or not folder or is_person(agent) or agent.get("via"):
+            return None
+        with _BURN_LOCK:
+            if any(t.is_alive() for t in _BURN_STARTED):
+                return None
+            t = threading.Thread(target=burn_thread, args=(agent, folder, live, stop), daemon=True, name="datastash-burn")
+            t.start()
+            _BURN_STARTED[:] = [t]
     except Exception:  # noqa: BLE001
         return None
     return stop
