@@ -88,6 +88,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.1.13": ("**Your agent's own name:** datastash's notes now call each agent by its own name, not its folder's name.", "**Status reminders:** an agent whose status is more than 30 minutes old gets a reminder to update it. To make an agent stop and update its status before it goes idle, type **datastash keep --block** in its folder."),
     "1.1.12": ("Groundwork for a feature that isn't switched on yet. Nothing changes for you in this version.",),
     "1.1.11": ("**dds main** now works in Codex and Gemini CLI: type **dds main** to see your agents' asks, the newest messages for you and each agent's status, from every computer on your account. Type **dds read M1** to read a message. It shows what is waiting when you type; nothing new wakes the session.",),
     "1.1.10": ("Folder agents now stay in your oldest agent workbook, so making a new agent workbook no longer moves them.",),
