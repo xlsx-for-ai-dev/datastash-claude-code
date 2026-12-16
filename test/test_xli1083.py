@@ -19,9 +19,13 @@ import importlib.util
 import io
 import json
 import os
+import signal
 import stat
 import sys
+import threading
+import time
 import unittest
+import uuid
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 
@@ -70,6 +74,7 @@ class Base(unittest.TestCase):
         self.dir = os.path.join(ds.CLAUDE_DIR, "projects", FOLDER)
         os.makedirs(self.dir, exist_ok=True)
         self.calls, self.refuse, self.reads, self.asked = [], set(), [], []
+        self.tab_error, self.refuse_tab_create = False, False  # R48: the tab write refused (a tool error / a 403)
         self.saved = {n: getattr(ds, n) for n in ("api_json", "mcp_tool", "dogfood_on", "burn_files", "open")
                       if n in vars(ds)}
         self.addCleanup(self.restore)
@@ -78,11 +83,13 @@ class Base(unittest.TestCase):
             self.calls.append((method, path, body))
             if path == ds.INBOX_PATH and isinstance(body, dict) and body.get("to") in self.refuse:
                 raise ds.ApiError(403, {"error": "refused"})
+            if self.refuse_tab_create and path == "/api/v1/agent/tabs":
+                raise ds.ApiError(403, {"error": "refused"})
             return {"message_id": "1"}
 
         def mcp_tool(key, tool, args, timeout=60):
             self.calls.append(("MCP", tool, args))
-            return False, {}
+            return self.tab_error, {}
 
         real_files = self.saved.get("burn_files")
 
@@ -140,7 +147,7 @@ class Base(unittest.TestCase):
             r = fn(agent, KEY, FOLDER, now)
         self.assertEqual((out.getvalue(), err.getvalue()), ("", ""), "burn_hourly printed (R22)")
         self.assertIsInstance(r, dict, "R22: a result dict")
-        self.assertIn(r.get("status"), ("off", "read_failed", "done"), r)
+        self.assertIn(r.get("status"), ("off", "read_failed", "done", "skipped"), r)  # R47 adds "skipped"
         return r
 
     def inbox_posts(self):
@@ -218,6 +225,18 @@ class Once(Base):
         self.assertEqual(len(self.reads), n_reads + 1, "the next whole hour runs")
         self.assertGreater(len(self.calls), n_calls)
 
+    def test_t14_a_skipped_run_says_skipped_never_done(self):
+        """R47 (R25: never a false zero): a run skipped under R40 (this whole hour already ran) returns status
+        "skipped", not "done" with zero counts; no read, no call; the next whole hour is a real "done" again."""
+        self.plant("s1.jsonl", [msg("m1", "2026-12-15T17:10:00Z", BIG)])
+        self.assertEqual(self.hourly(at(18, 5)).get("status"), "done")
+        n_reads, n_calls = len(self.reads), len(self.calls)
+        r = self.hourly(at(18, 40))
+        self.assertNotEqual(r.get("status"), "done", f"R47: a skipped run is never 'done' with zero counts: {r}")
+        self.assertEqual(r.get("status"), "skipped", f"R47: status 'skipped', got {r}")
+        self.assertEqual((len(self.reads), len(self.calls)), (n_reads, n_calls), "R47: a skipped run reads and sends nothing")
+        self.assertEqual(self.hourly(at(19, 5)).get("status"), "done", "R47: the next whole hour runs")
+
 
 class Recipients(Base):
     def test_t8_idle_also_to_the_person(self):
@@ -231,6 +250,32 @@ class Recipients(Base):
         self.assertEqual(len({p.get("idempotency_key") for p in posts}), 2, "one key per message")
         self.assertIn("2026-12-15T17:00:00Z", self.sent_text())
         self.assertIn("idle", self.sent_text())
+
+    def test_t13_the_persons_idle_copy_has_its_own_key(self):
+        """R45: the person's idle copy has the agent copy's idempotency key + "|person"; both copies land (two POSTs,
+        two distinct keys, one to the agent's name and one to "person"), so the server (one message per workbook and
+        key) keeps both. A refused person copy is tried again under the same key."""
+        self.plant("s1.jsonl", self.plant_idle() + [msg("i17", "2026-12-15T17:10:00Z", MID)])
+        self.hourly(at(18, 5))
+        posts = self.inbox_posts()
+        mine = [p for p in posts if p.get("to") == "pm one"]
+        person = [p for p in posts if p.get("to") == "person"]
+        self.assertEqual((len(mine), len(person), len(posts)), (1, 1, 2), f"R45: both copies land: {posts}")
+        key = "burn|pm-one|idle|2026-12-15T17:00:00Z"
+        self.assertEqual(mine[0].get("idempotency_key"), key, "R45: the agent copy keeps the plain key")
+        self.assertEqual(person[0].get("idempotency_key"), key + "|person", "R45: the person copy is key + '|person'")
+        kept = {(p.get("workbook_id"), p.get("idempotency_key")) for p in posts}
+        self.assertEqual(len(kept), 2, "R45: the server keeps one message per workbook and key: two keys, two messages")
+
+    def test_t13b_a_refused_person_copy_retries_under_the_same_key(self):
+        """R45: the retry of a refused person copy reuses key + "|person" (so a copy that did land is not doubled)."""
+        self.plant("s1.jsonl", self.plant_idle() + [msg("i17", "2026-12-15T17:10:00Z", MID)])
+        self.refuse = {"person"}
+        self.hourly(at(18, 5))
+        self.refuse = set()
+        self.hourly(at(18, 40))
+        keys = [p.get("idempotency_key") for p in self.inbox_posts() if p.get("to") == "person"]
+        self.assertEqual(keys, ["burn|pm-one|idle|2026-12-15T17:00:00Z|person"] * 2, f"R45: same person key twice: {keys}")
 
     def test_t9_refused_send_leaves_no_sent_entry(self):
         """A refused inbox send keeps no sent entry and is tried again by the next run that hour."""
@@ -321,6 +366,30 @@ class ReadFailure(Base):
         self.assertEqual(len(self.inbox_posts()), 1)
 
 
+class RefusedTab(Base):
+    def check(self, r):
+        self.assertNotEqual(r.get("status"), "read_failed", f"R48: not R37, the read worked: {r}")
+        self.assertNotEqual(r.get("status"), "off", r)
+        self.assertEqual(r.get("read_failures"), 0, r)
+        self.assertEqual(r.get("write"), "refused", f"R48: the refusal is counted and shown in the result: {r}")
+        posts = self.inbox_posts()
+        self.assertEqual(len(posts), 1, f"R48: a refused tab write still sends the notice: {posts}")
+        self.assertEqual((posts[0].get("kind"), posts[0].get("to")), ("alert", "pm one"), posts)
+        self.assertIn("2026-12-15T17:00:00Z", self.sent_text(), "R48: the sent notice is kept under its judged hour")
+
+    def test_t15_a_tool_error_on_the_tab_write_still_alerts(self):
+        """R48: burn_send answers "refused" (the rows write is a tool error): the 28 USD notice is still sent."""
+        self.plant("s1.jsonl", [msg("m1", "2026-12-15T17:10:00Z", BIG)])
+        self.tab_error = True
+        self.check(self.hourly(at(18, 5)))
+
+    def test_t15b_a_refused_tab_create_still_alerts(self):
+        """R48: the tab create is refused (403, not 409): burn_send answers "refused"; the notice is still sent."""
+        self.plant("s1.jsonl", [msg("m1", "2026-12-15T17:10:00Z", BIG)])
+        self.refuse_tab_create = True
+        self.check(self.hourly(at(18, 5)))
+
+
 class Gate(Base):
     def test_t5_flag_off_reads_and_sends_nothing(self):
         """Line 3 (R16): dogfood_on("burn-notices") False: status "off", no read and no call at all."""
@@ -333,6 +402,156 @@ class Gate(Base):
     def test_t6_flag_asked_by_its_name(self):
         self.hourly(at(18, 5))
         self.assertEqual(self.asked, ["burn-notices"])
+
+
+REAL_SLEEP = time.sleep
+REAL_EVENT = threading.Event
+E_SLUG, E_WB = "folder-t1083", "22222222-3333-4444-8555-666666666683"
+E_FOLDER = os.path.join(harness.ROOT, "t1083-folder")
+
+
+class Parked(BaseException):
+    """The fake first poll ends the listener (a BaseException: the loop's `except Exception` never swallows it)."""
+
+
+class FastEvent(REAL_EVENT):
+    """Event whose timed waits last at most 10 ms, so a thread's first-run delay and its hourly pause are short here."""
+    def wait(self, timeout=None):
+        return super().wait(None if timeout is None else min(timeout, 0.01))
+
+
+class Entry(unittest.TestCase):
+    """R44: the hourly burn thread starts from BOTH listener entry points (computer_listen and _listen_loop), through
+    ONE shared helper, and one process never starts it twice. Observed only through burn_hourly (replaced by a recorder
+    that notes the calling thread and the agent): no new function is named. A fresh copy of the script per test, so
+    a per-process "already started" state of an earlier test never leaks in. Waits are cut to 10 ms; no network."""
+    NAMES = ("_session_pid", "computer_agent", "main_root", "is_main_session", "main_marked", "computer_cred",
+             "start_outbox_sender", "apply_page", "load_state", "_project_name", "_parent_alive", "log", "announce_ids",
+             "wake_text", "_is_listener", "hook_input", "this_session", "hook_heartbeat", "_claude_chain")
+
+    def setUp(self):
+        self.m = m = load()
+        os.makedirs(E_FOLDER, exist_ok=True)
+        self.burns, self.polled, self.nest, self.wait_secs = [], 0, None, 5.0
+        self.sid = str(uuid.uuid4())
+        self.proc = [60083, "start-" + self.sid[:8]]
+        for k in ("DATASTASH_AGENT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PROJECT_DIR"):
+            if k in os.environ:
+                self.addCleanup(os.environ.__setitem__, k, os.environ.pop(k))
+        real_kill = os.kill
+        self.addCleanup(setattr, os, "kill", real_kill)
+        os.kill = lambda pid, sig: real_kill(pid, sig) if sig == 0 else None  # never a real signal
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        self.addCleanup(setattr, threading, "Event", REAL_EVENT)
+        self.addCleanup(setattr, time, "sleep", REAL_SLEEP)
+        m.ensure_dirs()
+        for n in os.listdir(m.STATE):
+            if n.endswith(".listener.lock"):
+                os.unlink(os.path.join(m.STATE, n))
+        agent = {"slug": E_SLUG, "name": "t1083", "workbook_id": E_WB, "computer": {}}
+        m._session_pid = os.getpid
+        m._LISTEN_PARENT[:] = [os.getpid(), m._proc_start(os.getpid())]
+        m.main_root, m.is_main_session, m.main_marked = (lambda p: None), (lambda me: False), (lambda sid: False)
+        m.computer_cred = lambda: True
+        m.computer_agent = lambda p: dict(agent)
+        m.start_outbox_sender = m.start_status_refresher = m.start_map_refresher = lambda *a, **k: None
+        m.start_files_receiver = m.start_waits_sender = m.start_dds_week = m.drop_spares = lambda *a, **k: None
+        m.start_hello = m.start_beat = lambda *a, **k: None
+        m._project_name = lambda c: "t1083"
+        m.apply_page = lambda *a, **k: None
+        m.load_state = lambda a: {"new": [], "announced": [], "cursor": None}
+        m._parent_alive = lambda p: True
+        m.log = lambda s, line: None
+        m.announce_ids, m.wake_text = (lambda *a, **k: None), (lambda *a, **k: "")
+        m.hook_input = lambda: {"session_id": self.sid, "cwd": E_FOLDER}
+        m.this_session = lambda inp=None: {"sid": self.sid}
+        m.hook_heartbeat = lambda *a, **k: None
+        m._is_listener = lambda pid: True
+        m._claude_chain = lambda: [list(self.proc)]
+        m.pin_start(self.sid, list(self.proc), E_FOLDER)
+        m.listener_switch_due = lambda sid: False  # the key listener's own pieces
+        m.listener_self_update_tick = lambda s: None
+        m.read_key = lambda s: KEY
+        m.shares_from = lambda a: False
+        m.dogfood_on = lambda name: True
+        m._sleep = lambda sec, parent: REAL_SLEEP(0.01)
+        m.fetch_page = self.poll
+
+        def burn(*a, **k):
+            self.burns.append((threading.current_thread(), a[0] if a else k.get("agent")))
+            return {"status": "done", "read_failures": 0, "rows": 0, "write": "written", "notices": 0, "sent": 0}
+        m.burn_hourly = burn
+        threading.Event = FastEvent
+        time.sleep = lambda s: REAL_SLEEP(min(s, 0.01))
+
+    def wait_burn(self):
+        end = time.time() + self.wait_secs
+        while time.time() < end and not self.burns:
+            REAL_SLEEP(0.01)
+
+    def poll(self, *a, **k):
+        """The listener's first poll: it stays open until the burn thread has run (or 5 s pass), then ends the
+        listener. `self.nest` is the other entry point, started once while this listener is still running."""
+        self.wait_burn()
+        self.polled += 1
+        if self.nest and self.polled == 1:
+            nest, self.nest = self.nest, None
+            nest()
+        REAL_SLEEP(0.3)
+        raise Parked()
+
+    def computer(self, printer=None):
+        try:
+            return self.m.computer_listen({"session_id": self.sid, "cwd": E_FOLDER}, E_FOLDER, {"sid": self.sid},
+                                          printer=printer)
+        except Parked:
+            return "polled"
+
+    def loop(self, printer=None):
+        agent = {"slug": E_SLUG, "name": "t1083", "workbook_id": E_WB}
+        try:
+            return self.m._listen_loop(agent, E_SLUG, self.sid, printer, project=E_FOLDER)
+        except Parked:
+            return "polled"
+
+    def threads(self):
+        return {id(t): t for t, _a in self.burns}
+
+    def test_t16_computer_listen_starts_the_hourly_burn(self):
+        """R44: the hook listener on the computer sign-in (computer_listen, this box's listener) starts the hourly burn
+        thread for its folder agent: burn_hourly is called, from a thread, for that agent."""
+        self.assertEqual(self.computer(), "polled")
+        self.assertTrue(self.burns, "R44: computer_listen started no hourly burn thread (burn_hourly never called)")
+        self.assertNotEqual(self.burns[0][0], threading.main_thread(), "R44: the hourly burn runs in its own thread")
+        self.assertEqual((self.burns[0][1] or {}).get("slug"), E_SLUG, "R44: the burn is for the listener's agent")
+
+    def test_t17_listen_loop_starts_the_hourly_burn(self):
+        """R44: _listen_loop (the key listener) starts the hourly burn thread for its agent too."""
+        self.assertEqual(self.loop(), "polled")
+        self.assertTrue(self.burns, "R44: _listen_loop started no hourly burn thread (burn_hourly never called)")
+        self.assertNotEqual(self.burns[0][0], threading.main_thread(), "R44: the hourly burn runs in its own thread")
+        self.assertEqual((self.burns[0][1] or {}).get("slug"), E_SLUG, "R44: the burn is for the listener's agent")
+
+    def test_t18_one_process_never_starts_it_twice_computer_then_loop(self):
+        """R44: while the computer listener's burn thread runs, the other entry point started in the same process
+        makes no second thread."""
+        self.nest = self.loop
+        self.computer()
+        self.assertTrue(self.burns, "R44: no hourly burn thread started at all")
+        self.assertEqual(len(self.threads()), 1, f"R44: one process, one hourly burn thread; got {len(self.threads())}")
+
+    def test_t19_one_process_never_starts_it_twice_loop_then_computer(self):
+        """R44: the same, the other way round."""
+        self.nest = self.computer
+        self.loop()
+        self.assertTrue(self.burns, "R44: no hourly burn thread started at all")
+        self.assertEqual(len(self.threads()), 1, f"R44: one process, one hourly burn thread; got {len(self.threads())}")
+
+    def test_t20_a_watch_listener_starts_no_hourly_burn(self):
+        """R16 (plan v1 behaviour 3): only a hook listener (printer None) runs the hourly burn; a watch (a printer) does not."""
+        self.wait_secs = 1.0
+        self.computer(printer=lambda line: None)
+        self.assertEqual(self.burns, [], "R16: a watch listener started the hourly burn")
 
 
 if __name__ == "__main__":
