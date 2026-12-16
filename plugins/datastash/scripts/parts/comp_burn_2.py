@@ -208,7 +208,7 @@ def _burn_alert(agent, key, s, n, to):
         return False
 
 
-def burn_hourly(agent, key, folder, now):
+def burn_hourly(agent, key, folder, now, sid=None):
     """Once per whole hour per agent (R40, a "ran" marker): gate dogfood_on("burn-notices") (R16), read the folder's
     transcripts, write "Agent burn: <name>" (burn_send) and send each notice burn_notices finds as an inbox alert to the
     agent's own name, an idle one also to the person (R5). Any read failure: status read_failed, no write, no notice
@@ -230,32 +230,47 @@ def burn_hourly(agent, key, folder, now):
             return res
         went = True
         if dogfood_on("burn-notices"):
+            ident = None  # R50: the computer folder path alerts folder_identity's agent id and tab label, never the basename
+            if "computer" in agent:
+                try:
+                    ident = folder_identity(dict(agent, sid=sid))  # R55: a copy with the session id; the shared record stays clean
+                except Exception:  # noqa: BLE001
+                    ident = None
             fails = []
-            rows = burn_hour_rows(burn_files(folder, now), agent.get("name"), now, fails)
+            rows = burn_hour_rows(burn_files(folder, now), ident[1] if ident else agent.get("name"), now, fails)  # R56
             res.update(read_failures=len(fails), rows=len(rows))
             if fails:
                 res["status"] = "read_failed"
                 log(s, f"burn: read_failed files={len(fails)}")
                 return res
             rows = burn_woken(s, rows, now)
-            res["write"] = burn_send(agent, key, rows, now)
-            for n in burn_notices(rows, now, sent) if res["write"] != "bad_agent" else ():
-                ok = all([_burn_alert(agent, key, s, n, to) for to in [n["agent"]] + (["person"] * (n["rule"] == "idle"))])
+            agent = dict(agent, name=ident[1]) if ident else agent
+            if "computer" in agent and not ident:  # R50/R52: no identity: nothing written or sent, the hour is tried again
+                res["write"] = None
+            else:
+                res["write"] = burn_send(agent, key, rows, now)
+            held = "computer" in agent and not ident or res["write"] == "bad_agent"  # R51: bad_agent = no workbook yet
+            todo = burn_notices(rows, now, sent)
+            if held:
+                res["status"], res["alerts_skipped"], went = ("no_identity" if "computer" in agent and not ident else "no_workbook"), len(todo), False
+            for n in () if held else todo:
+                to = ident[0] if ident else n["agent"]
+                ok = all([_burn_alert(agent, key, s, n, t) for t in [to] + (["person"] * (n["rule"] == "idle"))])
                 res["notices"] += 1
                 if ok:
                     sent.append([n["agent"], n["rule"], n["hour"]])
                     res["sent"] += 1
                 went = went and ok
-            res["status"] = "done"
+            res["status"] = res["status"] if held else "done"
         ensure_dirs()
         write_private(path, json.dumps({"ran": judged.strftime("%Y-%m-%dT%H:00:00Z") if went else ran, "sent": sent}))
-        log(s, f"burn: {res['status']} rows={res['rows']} write={res['write']} notices={res['notices']} sent={res['sent']}")
+        log(s, f"burn: {res['status']} rows={res['rows']} write={res['write']} notices={res['notices']} sent={res['sent']} held={res.get('alerts_skipped', 0)}")
         return res
     except Exception:  # noqa: BLE001
         return res
 
 
-def burn_thread(agent, folder, live, stop):
+def burn_thread(agent, folder, live, stop, sid=None):
     """The hook listener's hourly look: about BURN_FIRST s after it starts, then about every BURN_EVERY s, with the
     listener's live key (no new key read); burn_hourly itself runs once per whole hour."""
     from datetime import datetime, timezone
@@ -263,14 +278,14 @@ def burn_thread(agent, folder, live, stop):
     while not stop.wait(wait * random.uniform(0.9, 1.1)):
         wait = BURN_EVERY
         if live.get("key"):
-            burn_hourly(agent, live["key"], folder, datetime.now(timezone.utc))
+            burn_hourly(agent, live["key"], folder, datetime.now(timezone.utc), sid)
 
 
 _BURN_STARTED = []  # R44: the one hourly thread of this process (a second start while it runs makes none)
 _BURN_LOCK = threading.Lock()
 
 
-def start_burn_hourly(agent, project, live, stop, printer=None):
+def start_burn_hourly(agent, project, live, stop, printer=None, sid=None):
     """R44: the ONE shared start, called from both listener entry points (computer_listen, _listen_loop). Only a hook
     listener (printer None) for a plain agent (not the person, not a via agent) with a folder starts it; one process
     never runs two hourly threads. Returns stop when a thread started, else None. Never raises."""
@@ -281,7 +296,7 @@ def start_burn_hourly(agent, project, live, stop, printer=None):
         with _BURN_LOCK:
             if any(t.is_alive() for t in _BURN_STARTED):
                 return None
-            t = threading.Thread(target=burn_thread, args=(agent, folder, live, stop), daemon=True, name="datastash-burn")
+            t = threading.Thread(target=burn_thread, args=(agent, folder, live, stop, sid), daemon=True, name="datastash-burn")
             t.start()
             _BURN_STARTED[:] = [t]
     except Exception:  # noqa: BLE001

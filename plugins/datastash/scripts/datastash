@@ -1852,7 +1852,7 @@ def computer_listen(inp, project, me, printer=None):
     try:
         log(s, f"listen: computer sign-in, session={sid[:8]}")
         start_outbox_sender(agent, {"key": True}, stop)  # XLI-612: the kept writes go out once datastash answers
-        start_burn_hourly(agent, project, {"key": call}, stop, printer)  # XLI-1083 R44: the same shared start as _listen_loop
+        start_burn_hourly(agent, project, {"key": call}, stop, printer, sid)  # XLI-1083 R44/R55: the same shared start as _listen_loop
         backoff = BACKOFF_START
         wait = 0
         # XLI-1048: a MausBot bot's session start shows no startup turn: its SessionStart listener skips its first page
