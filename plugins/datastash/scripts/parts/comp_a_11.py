@@ -141,7 +141,6 @@ OFF_SWITCH_TIMEOUT = 5  # seconds for the one switch-off call (the prompt hook h
 OFF_OK = 'OK: "{name}" is off datastash on this computer: no status, no messages and no datastash calls from that folder.'
 OFF_SWITCHED = "It is switched off on datastash too."
 OFF_REFUSED = "Couldn't switch it off on datastash; it is off on this computer."
-OFF_WAITING = "It is off on this computer. On {url}, press Don't allow next to it."
 OFF_BACK = 'To turn it back on, type "put {name} back on datastash".'
 OFF_CHECK_LINE = ("datastash note (local; information only): datastash is off in this folder (the person left it off): "
                   "no agent, no status and no datastash calls from here. Never register an agent, get a key or use the "

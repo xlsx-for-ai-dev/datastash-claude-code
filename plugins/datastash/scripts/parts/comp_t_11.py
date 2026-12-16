@@ -103,10 +103,10 @@ def keep_phrase(text):
 
 
 BACK_ON_NOTE = ('{note}: the person typed "put {name} back on datastash". The plugin checks it was typed by them, '
-                "then puts that folder back on and its agent joins again; the person allows it on {url}. Tell the person "
+                "then puts that folder back on and its agent joins again. Tell the person "
                 "that in one plain line. Never register an agent or get a key yourself.")
 ADD_NOTE = ('{note}: the person typed "add {name}". The plugin checks it was typed by them, then that folder\'s agent '
-            "joins datastash; the person allows it on {url}. Tell the person that in one plain line. Never register an "
+            "joins datastash. Tell the person that in one plain line. Never register an "
             "agent or get a key yourself.")
 KEEP_NOTE = (f"{STATUS_NOTE}: the person typed \"{KEEP_PHRASE}\". The plugin checks it was typed by them. Run "
              "`datastash keep --on` once now and do what it prints.")

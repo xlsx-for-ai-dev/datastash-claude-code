@@ -54,7 +54,7 @@ def start_beat(agent, project, live, stop=None):
 # Owner 11-22: "list the agents all at once for the user to approve and they should approve any new agents"; "All agents
 # at once at install." After this computer's one datastash login, the plugin (never the model) finds the folders Claude
 # Code was used in during the last 30 days, registers one agent per folder over the REST door on that login and keeps
-# each agent_id here, with no key. The person allows them on https://getdatastash.com/agents (the install opens it).
+# each agent_id here, with no key. Each is switched on by dds install in its session.
 # What the model can reach decides nothing here: which folders come only from Claude Code's own transcript folders; no
 # prompt, stdin, argument or environment value names a folder, an agent, an approval or a key; the approval and the key
 # come only from datastash's answers. Running these commands by hand does exactly what the hooks do, no more.
