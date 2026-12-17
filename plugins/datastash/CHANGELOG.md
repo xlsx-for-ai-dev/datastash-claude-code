@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.1.19**: **Helper runs:** with process steps turned on, each helper's finish is recorded too, with its result. Off unless turned on.
 - **1.1.18**: **Helper runs:** with process steps turned on, each helper a session starts in a kept folder is recorded in your workbook. Off unless turned on.
 - **1.1.17**: **Yes in your terminal:** when the AI waits for your OK, typing yes in your terminal approves it. A yes you didn't type yourself never does.
 - **1.1.16**: **Fewer false stops:** the safety check no longer stops ordinary commands that mention a key word. It stays off unless turned on.
