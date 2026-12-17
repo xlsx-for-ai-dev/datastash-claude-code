@@ -86,13 +86,13 @@ def _ci_fold(tests, c):
         t["error_class"], t["error_hash"] = c["class"], ci_error_hash(c.get("line") or "")
 
 
-def _ci_rspec(path, tests):
-    """An RSpec JSON file (rspec --format json --out): per example only the file, the full description, the status, the
-    run time and a failure's exception class and first message line; never the rest."""
+def _ci_rspec(path, head, f, tests):
+    """An RSpec JSON file (rspec --format json --out), already open with its first bytes read: per example only the file,
+    the full description, the status, the run time and a failure's exception class and first message line; never the rest."""
     name = os.path.basename(path)
     try:
-        with open(path, "rb") as f:
-            doc = json.loads(f.read().decode("utf-8-sig"))
+        with f:
+            doc = json.loads((head + f.read()).decode("utf-8-sig"))
     except OSError as e:
         raise CiProblem(f"{name}: can't be read ({e.strerror or e})")
     except (ValueError, RecursionError) as e:
@@ -128,13 +128,13 @@ def ci_parse(paths):
     import xml.parsers.expat as expat
     tests = {}
     for path in paths:
-        try:
-            with open(path, "rb") as f:
-                head = f.read(CI_READ_CHUNK)
+        try:  # each input is opened and read once (a pipe cannot be read twice)
+            f = open(path, "rb")
+            head = f.read(CI_READ_CHUNK)
         except OSError as e:
             raise CiProblem(f"{os.path.basename(path)}: can't be read ({e.strerror or e})")
         if (head[3:] if head.startswith(b"\xef\xbb\xbf") else head).lstrip().startswith(b"{"):
-            _ci_rspec(path, tests)
+            _ci_rspec(path, head, f, tests)
             continue
         stack, case, fail = [], None, None
 
@@ -187,16 +187,18 @@ def ci_parse(paths):
         p.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
         p.StartElementHandler, p.EndElementHandler, p.CharacterDataHandler = start, end, text
         try:
-            with open(path, "rb") as f:
-                while True:
-                    b = f.read(CI_READ_CHUNK)
-                    p.Parse(b, not b)
-                    if not b:
-                        break
+            b = head
+            while True:
+                p.Parse(b, not b)
+                if not b:
+                    break
+                b = f.read(CI_READ_CHUNK)
         except OSError as e:
             raise CiProblem(f"{os.path.basename(path)}: can't be read ({e.strerror or e})")
         except expat.ExpatError as e:
             raise CiProblem(f"{os.path.basename(path)}: not JUnit XML or RSpec JSON ({expat.ErrorString(e.code)}, line {e.lineno})")
+        finally:
+            f.close()
     return tests
 
 
