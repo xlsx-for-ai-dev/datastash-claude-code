@@ -4,7 +4,9 @@
 # A brief with a line "dds-step: <CARD> <step>" first upserts that step's row in "Card steps" (or DATASTASH_STEP_TAB);
 # a row the workbook's hard rules refuse (rule_broken) refuses the helper with datastash's own reason, and an unknown
 # step word refuses it with HELPER_STEP_LINE. No brief or description text leaves the computer. Any other failure lets
-# the helper start (fails open); a refused read of the step tab (403, 404) says so to the AI once per session.
+# the helper start (fails open). XLI-1139b: when the helper stops (SubagentStop, found by the sha256 of its transcript's
+# first prompt), the same step row gets ended, head and result; never a block. A refused read of the step tab (403,
+# 404) says so to the AI once per session.
 HELPER_FEATURE = "process-steps"
 HELPER_TAB = "Helper runs"
 HELPER_STEPS = ("check-first", "plan", "plan-review", "trial", "tests", "build", "review", "prove", "research", "chore")
@@ -38,6 +40,71 @@ def _helper_post(agent, key, tab, keycol, row):
     return res[0] if isinstance(res, list) and res and isinstance(res[0], dict) else {}
 
 
+HELPER_PEND = "helper-pend-"  # XLI-1139b: one local note per started step row (brief sha256, then the call id's hash)
+HELPER_VERDICT_RE = re.compile(r"^(?:opus review|plan review): (?:PASS|FAIL) at \S.*$")
+HELPER_HEAD_RE = re.compile(r"(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])")
+
+
+def _helper_pend(prompt, tid, step_id):
+    """Keep the step row's id until the helper stops (the stop finds it by the brief's sha256; no text is kept)."""
+    ensure_dirs()
+    write_private(os.path.join(STATE, HELPER_PEND + hashlib.sha256(prompt.encode("utf-8", "replace")).hexdigest()[:32]
+                               + "-" + hashlib.sha256(tid.encode()).hexdigest()[:16]), json.dumps({"step_id": step_id}))
+
+
+def _helper_prompt(path):
+    """The first prompt in a subagent's transcript (read here in memory), or ""."""
+    p = _jobs_file_ok(path)
+    try:
+        with open(p, "rb") as f:
+            for _ in range(50 if p else 0):
+                try:
+                    e = json.loads(f.readline() or b"x")
+                except ValueError:
+                    continue
+                msg = e.get("message") if isinstance(e, dict) and e.get("type") == "user" else None
+                c = msg.get("content") if isinstance(msg, dict) else None
+                if isinstance(c, list):
+                    c = "".join(str(x.get("text") or "") for x in c if isinstance(x, dict))
+                if isinstance(c, str):
+                    return c
+    except OSError:
+        pass
+    return ""
+
+
+def helper_finish(inp):
+    """SubagentStop (XLI-1139b): the helper's step row gets ended, head (a 40-hex sha in the last message's first line)
+    and result (that line when it is a review verdict form, else "other"). Never a block: a rule refusal is told to the
+    parent at its next tool call. Raises on what it can't tell (the hook goes on; the note stays for a later stop)."""
+    if not isinstance(inp, dict) or inp.get("hook_event_name") != "SubagentStop":
+        return
+    if not _helper_kept(inp) or not dogfood_on(HELPER_FEATURE):
+        return
+    prompt = _helper_prompt(inp.get("agent_transcript_path"))
+    mine = sorted((os.path.getmtime(os.path.join(STATE, n)), n) for n in os.listdir(STATE)
+                  if prompt and n.startswith(HELPER_PEND + hashlib.sha256(prompt.encode("utf-8", "replace")).hexdigest()[:32]))
+    agent, key = _helper_agent(inp) if mine else (None, None)
+    if agent is None:
+        return
+    note = os.path.join(STATE, mine[0][1])
+    sid_ = read_json(note, {}).get("step_id")
+    last = inp.get("last_assistant_message") if isinstance(inp.get("last_assistant_message"), str) else ""
+    first = (last.strip().splitlines() or [""])[0].strip()
+    row = {"step_id": sid_, "ended": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+           "result": _clean(first, 200) if HELPER_VERDICT_RE.match(first) else "other"}
+    head = HELPER_HEAD_RE.search(first)
+    if head:
+        row["head"] = head.group(0)
+    if not isinstance(sid_, str):
+        return
+    res = _helper_post(agent, key, os.environ.get("DATASTASH_STEP_TAB", "").strip() or STEP_TAB_DEFAULT, "step_id", row)
+    _drop(note)
+    reason = res.get("reason") if res.get("outcome") == "refused" else None
+    if isinstance(reason, str) and reason.startswith("rule_broken") and this_session(inp)["sid"]:
+        add_outcome(this_session(inp)["sid"], "datastash: " + _clean(reason, 500))
+
+
 def helper_gate(inp):
     """PreToolUse of an Agent or Task call: the deny for a refused step, else None; HELPER_TAB_NOTE (a str) once per
     session when the step tab refused the write itself. Raises on what it can't tell (the hook lets the helper start)."""
@@ -62,6 +129,8 @@ def helper_gate(inp):
         try:
             res = _helper_post(agent, key, tab, "step_id", {"step_id": f"{card}/{step}/{tid}", "card": card, "step": step,
                                                             "started": now, "note": f"helper {tid}"})
+            if res.get("outcome") != "refused":
+                _helper_pend(prompt, tid, f"{card}/{step}/{tid}")
         except ApiError as e:
             if e.status not in (403, 404):
                 raise

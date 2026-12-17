@@ -1,5 +1,10 @@
 def jobs_hook(inp):
     """The hook entry (SessionStart, SubagentStart, SubagentStop, Stop): the AI-only board at a session start, else ""."""
+    if isinstance(inp, dict) and inp.get("hook_event_name") == "SubagentStop":
+        try:  # XLI-1139b: the helper's step row gets its end (behind the process-steps flag; fails open)
+            helper_finish(inp)
+        except Exception:  # noqa: BLE001
+            pass
     who = _jobs_who(inp)
     if who is None:
         return ""
