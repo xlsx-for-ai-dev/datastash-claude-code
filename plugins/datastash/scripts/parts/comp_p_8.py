@@ -88,6 +88,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.1.20": ("**RSpec results:** datastash ci-report now reads RSpec's own JSON output (rspec --format json), so a Rails team needs no extra gem.",),
     "1.1.19": ("**Card steps:** with process steps turned on, a helper working on a card step now records when it finished and its result on that step's row. Off unless turned on.",),
     "1.1.18": ("**Helper runs:** with process steps turned on, each helper a session starts in a kept folder is recorded in your workbook. Off unless turned on.",),
     "1.1.17": ("**Yes in your terminal:** when the AI waits for your OK, typing yes in your terminal approves it. A yes you didn't type yourself never does.",),
