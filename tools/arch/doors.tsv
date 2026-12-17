@@ -9,3 +9,9 @@ G	start_files_receiver
 G	files_prompt_context
 G	files_show_pending
 G	files_kind
+G	held_prompt_context
+G	held_note_from_answer
+G	send_held_yes
+G	HELD_KIND
+G	HELD_TOOL_RE
+G	held_pending
