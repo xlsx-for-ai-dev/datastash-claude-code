@@ -934,6 +934,9 @@ def _status_verify(args):
         elif rec.get("kind") in FILES_KINDS:
             for line in send_files_answer(rec, v):  # XLI-536: only the person's own typed files yes here / files no / off here
                 add_outcome(sid, line)
+        elif rec.get("kind") == HELD_KIND:
+            for line in send_held_yes(rec, v):  # XLI-1131: only the person's own typed yes / yes CODE to a held step
+                add_outcome(sid, line)
         elif rec.get("kind") in DDS_DELIVER_KINDS:
             for line in send_dds_delivery(rec, typed):  # XLI-439: only the person's own typed DDS update here only / also ...
                 add_outcome(sid, line)
