@@ -107,15 +107,19 @@ class HelperTruth(hf.HelperFinish):
         self.assertNotIn("zq-hand-11", self.sent())
 
     def test_a_hostile_transcript_neither_raises_nor_leaks_past_the_first_line(self):
-        junk = ["not json at all {", json.dumps([1, 2]), json.dumps({"message": "x"}),
-                json.dumps({"type": "assistant", "message": {"content": "SubagentHandback"}}),
-                handback(12345), handback(None), handback(["zq-leak-list"]), handback({"zq-leak": 1}),
-                {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "SubagentHandback", "input": [PASS]}]}},
-                {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "x",
-                                                          "content": "SubagentHandback " + FAIL}]}}]
+        junk = ["SubagentHandback not json at all {", json.dumps([1, 2]), json.dumps({"message": "x"}),
+                json.dumps({"type": "assistant", "message": {"content": "SubagentHandback"}})]
+        later = [handback(12345), handback(None), handback(["zq-leak-list"]), handback({"zq-leak": 1}),
+                 {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "SubagentHandback", "input": [FAIL]}]}},
+                 {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "SendMessage", "input": {"to": "SubagentHandback", "message": FAIL}}]}},
+                 {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "x",
+                                                           "content": "SubagentHandback " + FAIL}]}}]
         self.spawn()
         del self.posts[:]
-        self.stop("waiting zq-last-56", path=self.tx(*junk, handback(PASS + "\n" + "zq-leak-" * 200000, 9)))
+        p = self.tx(*junk, handback(PASS + "\n" + "zq-leak-" * 200000, 9), *later)
+        with open(p, "ab") as f:
+            f.write(b"\xff\xfe SubagentHandback \xc3\n")
+        self.stop("waiting zq-last-56", path=p)
         self.assertEqual((self.ends()[-1]["result"], self.ends()[-1].get("head")), (PASS, SHA))
         self.assertNotIn("zq-leak", self.sent())
         self.assertLess(len(self.sent()), 20000)
@@ -167,6 +171,14 @@ class HelperTruth(hf.HelperFinish):
         self.assertEqual((mine[-1]["result"], mine[-1].get("head")), (PASS, SHA))
         self.assertEqual([e for e in self.ends() if e["step_id"].endswith("toolu_02other")], [])
 
+    def test_a_stop_whose_every_note_belongs_to_another_transcript_writes_nothing_and_does_not_raise(self):
+        self.spawn()
+        self.stop(PASS, path=self.tx(name="agent-pa.jsonl"))
+        del self.posts[:]
+        ds.helper_finish({"hook_event_name": "SubagentStop", "session_id": hg.SID, "cwd": self.folder, "agent_id": "b",
+                          "agent_transcript_path": self.tx(name="agent-pb.jsonl"), "last_assistant_message": "waiting"})
+        self.assertEqual(self.posts, [])
+
     def test_notes_do_not_pile_up(self):
         self.spawn()
         for n in range(5):
@@ -193,7 +205,8 @@ class HelperTruth(hf.HelperFinish):
 
     def test_a_failed_helper_runs_start_leaves_no_partial_row_at_the_stop(self):
         self.tab_status = {hg.HELPERS: 500}
-        self.spawn()
+        out = self.spawn()
+        self.assertFalse(((out or {}).get("hookSpecificOutput") or {}).get("additionalContext"), "only a refusal is told")
         self.tab_status = {}
         del self.posts[:]
         self.stop("done", path=self.tx())
