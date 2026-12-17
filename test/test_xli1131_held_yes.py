@@ -20,11 +20,15 @@ comp_g_6; the names are read from the loaded script `ds`):
   block) after start_check(shape, HELD_KIND, prompt, {"code": code}) returned True; else None (left untouched). A bare
   yes takes the code of this session's own held record, only while it is under 10 minutes old; "yes CODE" needs no
   record (R11). The hook itself never signs or posts.
-- send_held_yes(rec, entry, sign=None, http_post=None, login=None, state_dir=None) -> person lines. The checker's step,
-  from _status_verify, only once find_typed found the person's own typed entry. Signs typed_sync_proof(key,
-  "grant:<grant>", <grant>, "held_yes:<code>", pid, prompt, typed_at ms, iat ms), POSTs "/held-yes" {"code", "session",
-  "typed_proof"}; 200 -> [L2 with the server's summary] and this session's held record is dropped; any other answer
-  -> [L3]. A prompt that is not a held yes, or whose typed code is not the record's code, signs nothing.
+- send_held_yes(rec, entry, sign=None, http_post=None, login=None, state_dir=None, said=None) -> person lines. The
+  checker's step, from _status_verify, only once find_typed found the person's own typed entry; said = find_typed's
+  turns (the assistant's text of each last turn before that entry, nearest first). PM ruling Q4: a bare yes goes on only
+  when this session's held record (same code) has its summary in said[0], the reply just before the prompt (spacing and
+  line breaks aside); otherwise [HELD_TYPE_CODE_LINE (has {code}, may have {summary})] and nothing is signed. Signs
+  typed_sync_proof(key, "grant:<grant>", <grant>, "held_yes:<code>", pid, prompt, typed_at ms, iat ms), POSTs
+  "/held-yes" {"code", "session", the proof}; 200 -> [L2 with the server's summary] and this session's held record is
+  dropped; PM ruling Q3b: any other answer -> [the server's own message, as sent], or [L3] when there is no answer or
+  no message. A prompt that is not a held yes, or whose typed code is not the record's code, signs nothing.
 - The script: the prompt hook asks held_prompt_context in its ctx chain; _status_verify hands HELD_KIND to
   send_held_yes; the tool hook (cmd_agent_tool) shows L1 on a held answer and, on PreToolUse of a datastash connector
   call, waits (6 s at most) while this session's held_yes check is pending (_checks_pending(sid, (HELD_KIND,))).
@@ -147,8 +151,21 @@ def rec_for(prompt, code=CODE, sid=SID):
     return {"kind": "held_yes", "sid": sid, "pid": PID, "prompt": prompt, "at": time.time(), "data": {"code": code}}
 
 
-def send(rec, entry, f, state, login=(KEY, GRANT)):
-    return ds.send_held_yes(rec, entry, sign=f.sign, http_post=f.post, login=login, state_dir=str(state))
+SHOWN = f"This deletes it for good: {SUMMARY} Type yes to allow it."  # the reply just before the yes (Q4)
+
+
+def send(rec, entry, f, state, login=(KEY, GRANT), said=(SHOWN,)):
+    """The checker's call; said = the assistant's last turns before the typed entry, nearest first (find_typed's)."""
+    assert has_said(), "Q4 seam: send_held_yes(..., said=) and HELD_TYPE_CODE_LINE"
+    return ds.send_held_yes(rec, entry, sign=f.sign, http_post=f.post, login=login, state_dir=str(state), said=list(said))
+
+
+def has_said(fn=None):
+    """PM ruling Q4 seam: send_held_yes takes said= (find_typed's turns) and the 'type yes CODE' line exists."""
+    import inspect
+    line = getattr(ds, "HELD_TYPE_CODE_LINE", None)
+    fn = ds.send_held_yes if fn is None else fn
+    return "said" in inspect.signature(fn).parameters and isinstance(line, str) and "{code}" in line
 
 
 # --- EPM 72753 rule 1: exact -------------------------------------------------------------------------------------------
@@ -270,11 +287,12 @@ def test_the_checker_signs_held_yes_for_the_code_and_posts_it(tmp_path):
     assert record(tmp_path) is None, "the approved step's record is gone"
 
 
-def test_the_checker_shows_l3_on_any_refusal_and_signs_nothing_for_a_changed_prompt(tmp_path):
-    """404, 409, 403, a failure: L3; a prompt that is not a held yes, or names another code than the data: nothing"""
+def test_the_checker_shows_l3_with_no_server_line_and_signs_nothing_for_a_changed_prompt(tmp_path):
+    """no answer, or an answer without the server's own line: L3; a prompt that is not a held yes, or names another code
+    than the data: nothing (409 and 403 with the server's line: the two Q3b tests below)"""
     assert part() is not None, "comp_g_7 missing"
     entry = typed_entry(tmp_path, "yes")
-    for n, result in enumerate([(404, {}), (409, {}), (403, {}), (500, {}), OSError("down")]):
+    for n, result in enumerate([(404, {}), (409, {}), (403, {}), (500, {}), (403, {"message": ""}), OSError("down")]):
         d = tmp_path / f"c{n}"
         d.mkdir()
         write_record(d)
@@ -286,6 +304,33 @@ def test_the_checker_shows_l3_on_any_refusal_and_signs_nothing_for_a_changed_pro
         f = Fakes()
         assert send(rec, entry, f, tmp_path) == [], rec["prompt"]
         assert f.calls == [], "nothing signed or sent"
+
+
+# --- PM ruling Q3b: a failed held-yes answer shows the server's own line, as sent, never a fixed line ---------------------
+
+M409 = "Nothing was approved: more than one step matches this code."  # x-live 440e5f0f held-yes-routes.ts, 409 ambiguous
+M403 = ("Nothing was approved: only the person's own typed yes, checked by the datastash plugin on their computer, "
+        "counts.")  # x-live 440e5f0f held-yes-routes.ts, 403 not_typed
+
+
+def test_q3b_409_shows_the_servers_own_line(tmp_path):
+    """Q3b: 409 ambiguous: the person sees the server's message as sent, nothing else; nothing approved"""
+    assert part() is not None, "comp_g_7 missing"
+    write_record(tmp_path)
+    f = Fakes(post_result=(409, {"error": "ambiguous", "message": M409}))
+    assert send(rec_for("yes"), typed_entry(tmp_path, "yes"), f, tmp_path) == [M409]
+    assert [c[0] for c in f.calls] == ["sign", "post"], "one proof, one post: nothing more is minted"
+    assert record(tmp_path) is not None, "kept: nothing was approved"
+
+
+def test_q3b_403_shows_the_servers_own_line(tmp_path):
+    """Q3b: 403 not_typed: the person sees the server's message as sent, nothing else; nothing approved"""
+    assert part() is not None, "comp_g_7 missing"
+    write_record(tmp_path)
+    f = Fakes(post_result=(403, {"error": "not_typed", "message": M403}))
+    assert send(rec_for("yes " + CODE), typed_entry(tmp_path, "yes " + CODE), f, tmp_path, said=()) == [M403]
+    assert [c[0] for c in f.calls] == ["sign", "post"], "one proof, one post: nothing more is minted"
+    assert record(tmp_path) is not None, "kept: nothing was approved"
 
 
 # --- the wiring, read from the whole program text -----------------------------------------------------------------------
@@ -317,7 +362,9 @@ class HeldPath(test_status.Base):
 
         def wrapper(rec, entry, **kw):
             self.sent.append((rec.get("kind"), rec.get("prompt")))
-            return self.real(rec, entry, sign=self.f.sign, http_post=self.f.post, login=(KEY, GRANT), state_dir=str(ds.STATE))
+            said = {"said": kw["said"]} if "said" in kw else {}  # Q4: the real checker's turns, passed on as they are
+            return self.real(rec, entry, sign=self.f.sign, http_post=self.f.post, login=(KEY, GRANT), state_dir=str(ds.STATE),
+                             **said)
 
         ds.send_held_yes = wrapper
         self.held()
@@ -337,10 +384,48 @@ class HeldPath(test_status.Base):
 
     def test_the_persons_own_typed_yes_approves_the_step(self):
         """the person's own typed yes: signed once, posted once, L2 shown"""
+        self.says("sess1", SHOWN)  # Q4: the reply just before the yes showed the step
         self.prompt("yes")
         self.assertEqual(self.sent, [("held_yes", "yes")])
         self.assertEqual([c[0] for c in self.f.calls], ["sign", "post"])
         self.assertEqual(self.f.of("sign")[0][4], "held_yes:" + CODE)
+        self.assertEqual(self.outcomes(), [ds.HELD_APPROVED_LINE.format(summary=SUMMARY)])
+
+    # --- PM ruling Q4: a bare yes approves only when the held step's summary was in the reply just before the prompt
+    def test_q4_bare_yes_approves_when_the_reply_just_before_showed_the_summary(self):
+        """Q4 (approve side): an earlier turn without it, then the reply just before the yes holds the summary (its own
+        line breaks and spacing): the real checker signs held_yes:<code>, posts once, L2"""
+        self.prompt("what is left to do?", say=False)
+        self.says("sess1", "Two things are left.")
+        self.prompt("go on with it", say=False)
+        self.says("sess1", "Done with the first.")
+        self.says("sess1", "Next:\nDelete the  workbook \"Build\"\n(12 tabs).\nType yes to allow it.")
+        self.prompt("yes")
+        self.assertTrue(has_said(self.real), "Q4 seam")
+        self.assertEqual(self.sent, [("held_yes", "yes")])
+        self.assertEqual([c[0] for c in self.f.calls], ["sign", "post"])
+        self.assertEqual(self.f.of("sign")[0][4], "held_yes:" + CODE)
+        self.assertEqual(self.outcomes(), [ds.HELD_APPROVED_LINE.format(summary=SUMMARY)])
+
+    def test_q4_bare_yes_without_the_summary_just_before_approves_nothing(self):
+        """Q4 (other side): the summary was in an earlier turn only, or never: a bare yes signs and posts nothing and the
+        person is told to type 'yes <code>'; that typed yes CODE then approves (R11)"""
+        self.assertTrue(has_said(self.real), "Q4 seam: HELD_TYPE_CODE_LINE")
+        told = ds.HELD_TYPE_CODE_LINE.format(code=CODE, summary=SUMMARY)
+        self.assertIn("yes " + CODE, told)
+        self.says("sess1", SHOWN)  # shown, but a turn ago
+        self.prompt("is the build green?", say=False)
+        self.says("sess1", "Yes, all green.")
+        self.prompt("yes")
+        self.assertEqual(self.f.calls, [], "no proof, no post")
+        self.assertEqual(self.outcomes(), [told])
+        self.held()  # a fresh held answer, and a reply that never showed the summary
+        self.says("sess1", "Shall I go on?")
+        self.prompt("yes")
+        self.assertEqual(self.f.calls, [], "no proof, no post")
+        self.assertEqual(self.outcomes(), [told])
+        self.prompt("yes " + CODE)
+        self.assertEqual([c[0] for c in self.f.calls], ["sign", "post"])
         self.assertEqual(self.outcomes(), [ds.HELD_APPROVED_LINE.format(summary=SUMMARY)])
 
     def test_model_words_never_mint_a_proof(self):
