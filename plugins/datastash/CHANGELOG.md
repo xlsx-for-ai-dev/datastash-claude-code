@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.1.17**: **Yes in your terminal:** when the AI waits for your OK, typing yes in your terminal approves it. A yes you didn't type yourself never does.
 - **1.1.16**: **Fewer false stops:** the safety check no longer stops ordinary commands that mention a key word. It stays off unless turned on.
 - **1.1.15**: **No dead links:** datastash no longer sends you to web pages that are gone; it tells you what to type instead.
 - **1.1.14**: **Your agent's own name:** datastash's notes now call each agent by its own name, not its folder's name. **Status reminders:** an agent whose status is more than 30 minutes old gets a reminder to update it. You can also ask an agent to stop and update its status before it goes idle.
