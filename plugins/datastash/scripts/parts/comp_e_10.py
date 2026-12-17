@@ -33,11 +33,11 @@ def _trk_json(method, url, headers, body=None, timeout=20):
     return json.loads(text) if text.strip() else {}
 
 
-def _trk_gh(args, body=None):
+def _trk_gh(args, body=None, timeout=30):
     if os.environ.get("DATASTASH_NO_NETWORK") == "1" or not shutil.which("gh"):
         raise OSError("no gh here")
     p = subprocess.run(["gh", "api", *args] + (["--input", "-"] if body is not None else []), capture_output=True,
-                       text=True, timeout=30, input=json.dumps(body) if body is not None else None)
+                       text=True, timeout=timeout, input=json.dumps(body) if body is not None else None)
     if p.returncode != 0:
         raise OSError("gh refused")
     return json.loads(p.stdout) if p.stdout.strip() else {}
