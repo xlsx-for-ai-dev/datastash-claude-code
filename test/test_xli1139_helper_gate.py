@@ -195,5 +195,80 @@ class HelperGate(ts.Base):
         self.assertFalse(((second or {}).get("hookSpecificOutput") or {}).get("additionalContext"), "once per session")
 
 
+class HelperGateKeptFirst(HelperGate):
+    """XLI-1139a reset (R1): the kept-folder check comes before the flag. A folder or session the person kept out (off,
+    keeping off, private, main folder, main session, main mark) makes no flag ask, no call and no row; a kept one asks
+    the flag first (off: nothing more), on: one Helper runs row. Same fixture as above; the inherited cases run once there."""
+
+    def run_spawn(self, **extra):
+        """helper_gate alone (the hook's other parts make their own calls): (its flag asks, its http calls), its answer."""
+        inp = {"hook_event_name": "PreToolUse", "session_id": SID, "cwd": self.folder, "tool_name": "Agent",
+               "tool_use_id": TID, "tool_input": {"description": DESC, "prompt": BRIEF, "subagent_type": "general-purpose",
+                                                  "model": "sonnet"}}
+        inp.update(extra)
+        self.asked.clear()
+        del self.calls[:]
+        out = ds.helper_gate(inp)
+        return ([a for a in self.asked if a == "process-steps"], [(m, p) for m, p, *_ in self.calls]), out
+
+    def assertSilent(self, why):
+        got, out = self.run_spawn()
+        self.assertEqual(got, ([], []), why)
+        self.assertIsNone(out, why)
+        self.assertEqual(self.posts, [], why)
+
+    def test_an_off_folder_asks_nothing(self):
+        sub = os.path.join(self.folder, "left-off")
+        os.makedirs(sub, exist_ok=True)
+        c = json.loads(open(ds.CONSENT_PATH).read())
+        ds.write_private(ds.CONSENT_PATH, json.dumps(dict(c, off={sub: {"name": "left-off"}})))
+        got, out = self.run_spawn(cwd=sub)
+        self.assertEqual(got, ([], []))
+        self.assertIsNone(out)
+        self.assertEqual(self.posts, [])
+
+    def test_keeping_off_asks_nothing(self):
+        ds.write_private(ds.CONSENT_PATH, json.dumps({"keep": {}, "no": {}}))
+        self.assertSilent("keeping off")
+
+    def test_a_private_folder_asks_nothing(self):
+        ds.is_private = lambda folder: True
+        self.assertSilent("private")
+
+    def test_the_main_folder_asks_nothing(self):
+        path = ds.MAIN_CONF
+        ds.write_private(path, json.dumps({"dir": self.folder}))
+        self.addCleanup(os.unlink, path)  # test code removing its own throwaway record
+        self.assertSilent("main folder")
+
+    def test_the_main_session_asks_nothing(self):
+        proc = ds._claude_chain()[0]
+        ds.write_private(ds._main_path(SID), json.dumps({"sid": SID, "pid": proc[0], "start": proc[1]}))
+        self.assertTrue(ds.is_main_session(ds.this_session({"session_id": SID})), "the fixture's main session")
+        self.assertSilent("main session")
+
+    def test_a_main_marked_session_asks_nothing_and_writes_no_row(self):
+        ds.write_private(ds._main_mark_path(SID), "{}")
+        self.assertTrue(ds.main_marked(SID))
+        self.assertFalse(ds.is_main_session(ds.this_session({"session_id": SID})), "marked only, no session record")
+        self.assertSilent("main mark")
+
+    def test_a_kept_folder_with_the_flag_off_asks_once_and_does_no_more(self):
+        ds.dogfood_on = lambda name: self.asked.append(name) or False
+        got, out = self.run_spawn()
+        self.assertEqual(got, (["process-steps"], []))
+        self.assertIsNone(out)
+
+    def test_a_kept_folder_with_the_flag_on_records_one_helper_row(self):
+        got, out = self.run_spawn()
+        self.assertEqual(got[0], ["process-steps"])
+        self.assertEqual(len(self.rows(HELPERS)), 1)
+        self.assertIsNone(out)
+
+
+for _name in [n for n in dir(HelperGate) if n.startswith("test_")]:
+    setattr(HelperGateKeptFirst, _name, None)  # the inherited cases run once, in HelperGate
+
+
 if __name__ == "__main__":
     unittest.main()
