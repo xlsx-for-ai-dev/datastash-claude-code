@@ -13669,6 +13669,14 @@ _part("comp_id_1")
 _part("comp_g_5")
 # XLI-536 P2: the ask, the typed files answers, dds files off here
 _part("comp_g_6")
+
+
+def held_yes_body(code, session, proof):
+    """XLI-1131 (PM ruling Q1, as XLI-536's files_answer_body): the /held-yes request body that carries the typed proof
+    (key code stays in the main file)."""
+    return {"code": code, "session": session, "typed_proof": proof}
+
+
 # XLI-1131: the person's typed yes to a held step
 _part("comp_g_7")
 

@@ -18,6 +18,8 @@ HELD_NOTE = "datastash note (held step)"
 HELD_LINE = "waiting for your yes: {summary} Type yes to allow it (one time, 10 minutes)."  # L1
 HELD_APPROVED_LINE = "approved: {summary}"  # L2
 HELD_NOT_APPROVED_LINE = "not approved: no step is waiting for your yes, or it ran out. Nothing was done."  # L3
+# PM ruling Q4: a bare yes whose step was not in the reply just before it
+HELD_TYPE_CODE_LINE = "not approved yet: type yes {code} to allow it: {summary} Nothing was done."
 
 
 def held_yes_kind(text):
@@ -111,10 +113,19 @@ def held_prompt_context(inp, state_dir=None):
             "yourself, and do not say it is done. Reply in one short sentence at most.")
 
 
-def send_held_yes(rec, entry, sign=None, http_post=None, login=None, state_dir=None):
-    """The checker's step, only after find_typed found the person's own typed entry (fresh, used once): signs the login's
-    typed proof for held_yes:<code> (typed_sync_proof, door grant:<grant id>) and POSTs /held-yes {code, session,
-    typed_proof}. 200: L2 and this session's held record goes; any other answer: L3. Never prints a key or token."""
+def _held_shown(summary, said):
+    """PM ruling Q4: True when the step's summary is in the reply just before the person's prompt (said[0], find_typed's
+    nearest turn), spacing and line breaks aside."""
+    norm = lambda t: " ".join(t.split()) if isinstance(t, str) else ""  # noqa: E731
+    return bool(norm(summary)) and bool(said) and norm(summary) in norm(said[0])
+
+
+def send_held_yes(rec, entry, sign=None, http_post=None, login=None, state_dir=None, said=None):
+    """The checker's step, only after find_typed found the person's own typed entry (fresh, used once); said = its turns.
+    A bare yes goes on only when this session's held step was shown in the reply just before it (Q4), else the person is
+    told to type yes CODE. Signs the login's proof for held_yes:<code> (typed_sync_proof, door grant:<grant id>) and
+    POSTs /held-yes (held_yes_body). 200: L2 and this session's held record goes; any other answer: the server's own
+    line (Q3b), or L3 with none. Never prints a key or token."""
     state_dir = STATE if state_dir is None else state_dir
     if not isinstance(rec, dict) or rec.get("kind") != HELD_KIND:
         return []
@@ -123,6 +134,11 @@ def send_held_yes(rec, entry, sign=None, http_post=None, login=None, state_dir=N
     code = d.get("code")
     if got is None or not isinstance(code, str) or not HELD_CODE_RE.fullmatch(code) or got[1] not in (None, code):
         return []  # not a held yes, or the typed code is not the one the hook started: nothing is signed
+    if got[1] is None:
+        held = _held_record(state_dir, rec.get("sid"))
+        summary = held.get("summary") if held is not None and held.get("code") == code else None
+        if not _held_shown(summary, said):
+            return [HELD_TYPE_CODE_LINE.format(code=code, summary=summary or "the held step.")]
     typed_at = _when(entry.get("timestamp")) if isinstance(entry, dict) else None
     if typed_at is None:
         return []
@@ -135,11 +151,12 @@ def send_held_yes(rec, entry, sign=None, http_post=None, login=None, state_dir=N
     who = None
     post = http_post or (lambda p, o: files_api("POST", p, o))
     try:
-        status, body = post(HELD_YES_PATH, {"code": code, "session": rec.get("sid"), "typed_proof": proof})[:2]
+        status, body = post(HELD_YES_PATH, held_yes_body(code, rec.get("sid"), proof))[:2]
     except Exception:  # noqa: BLE001
         return [HELD_NOT_APPROVED_LINE]
     if status != 200:
-        return [HELD_NOT_APPROVED_LINE]
+        msg = body.get("message") if isinstance(body, dict) else None
+        return [msg if isinstance(msg, str) and msg.strip() else HELD_NOT_APPROVED_LINE]  # Q3b: the server's own line
     held = _held_record(state_dir, rec.get("sid"))
     summary = _files_clean(body.get("summary") if isinstance(body, dict) else None, HELD_CLIP) \
         or (held or {}).get("summary") or ""
