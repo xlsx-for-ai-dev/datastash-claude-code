@@ -5486,6 +5486,12 @@ def tool_carries_datastash(inp):
     return False, ""
 
 
+def token_guard_on():
+    """XLI-1154 (owner 12-17): the token and key guards of the tool hook are off by default; DATASTASH_TOKEN_GUARD=1
+    (exactly) turns both on. Read at each hook call, from the environment only."""
+    return os.environ.get("DATASTASH_TOKEN_GUARD") == "1"
+
+
 TOKEN_DENY = ("datastash: this computer's login token goes only to the datastash connector, never to a tool call. "
               "Don't run the token helper or read the login's files, and don't work around it: use the datastash "
               "connector or the other datastash commands.")
@@ -6534,19 +6540,24 @@ def key_path_deny(inp):
 def _secret_tool_deny(inp, strict=False):
     """The three secret-file guards of the tool hook, in one place (XLI-932b1: the file map asks it too): the login token
     (XLI-310), an agent's proof (XLI-351), a datastash key file (XLI-399). A deny answer, or None. strict: a proof_file_deny
-    error refuses too (the file map fails closed); the hook keeps swallowing it."""
-    try:
-        tdeny = token_tool_deny(inp)  # XLI-310: the login token never reaches a tool call
-    except Exception:  # noqa: BLE001  XLI-730: can't tell, so the call is refused (fails closed)
-        tdeny = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                        "permissionDecisionReason": TOKEN_DENY}} \
-            if isinstance(inp, dict) and inp.get("hook_event_name") == "PreToolUse" else None
+    error refuses too (the file map fails closed); the hook keeps swallowing it. XLI-1154: the token and key tests run
+    only when strict (the file map) or the setting is on (token_guard_on); the proof test always runs."""
+    tdeny, on = None, strict or token_guard_on()
+    if on:
+        try:
+            tdeny = token_tool_deny(inp)  # XLI-310: the login token never reaches a tool call
+        except Exception:  # noqa: BLE001  XLI-730: can't tell, so the call is refused (fails closed)
+            tdeny = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                            "permissionDecisionReason": TOKEN_DENY}} \
+                if isinstance(inp, dict) and inp.get("hook_event_name") == "PreToolUse" else None
     try:
         tdeny = tdeny or proof_file_deny(inp)  # XLI-351: nor an agent's proof
     except Exception:  # noqa: BLE001
         if strict and tdeny is None:
             tdeny = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                             "permissionDecisionReason": KEY_DENY}}
+    if not on:
+        return tdeny
     try:
         tdeny = tdeny or key_path_deny(inp)  # XLI-399: nor any datastash key file, in any form, in any session
     except Exception:  # noqa: BLE001  XLI-730 B-1: can't tell, so the call is refused (fails closed, as the token guard)
