@@ -614,6 +614,211 @@ class CiReport(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(buf.getvalue().strip(), "datastash ci-report: not sent: unexpected ZeroDivisionError")
 
+    # --- XLI-1148: RSpec JSON (rspec --format json --out rspec.json), sniffed per file, folded like the same JUnit
+
+    def rspec_file(self, examples, name=None, **extra):
+        return self.file(json.dumps(dict(examples=examples, **extra)), name)
+
+    def parse(self, paths):
+        """ci_parse where the test expects it to read the files: a refusal is a failed assertion, not an error."""
+        try:
+            return ds.ci_parse(paths)
+        except ds.CiProblem as e:
+            self.fail(f"refused: {e}")
+
+    def send(self, paths):
+        try:
+            return ds.ci_report(paths, "acme/widgets", SHA, "feature", "https://github.com/acme/widgets/actions/runs/1", "test",
+                                "main", KEY, WB)
+        except ds.CiProblem as e:
+            self.fail(f"refused: {e}")
+
+    @staticmethod
+    def ex(full, status="passed", path="./spec/a_spec.rb", run_time=0.25, **more):
+        e = {"id": "./spec/a_spec.rb[1:1]", "description": (full.split() or [""])[-1], "full_description": full, "status": status,
+             "file_path": path, "line_number": 7, "run_time": run_time, "pending_message": None}
+        e.update(more)
+        return e
+
+    @staticmethod
+    def exc(msg, cls="RSpec::Expectations::ExpectationNotMetError"):
+        return {"class": cls, "message": msg, "backtrace": [f"{CANARY}.rb:1"]}
+
+    def test_rspec_json_parses_like_the_same_junit(self):
+        r = self.parse([self.rspec_file([
+            self.ex("Widget adds"),
+            self.ex("Widget breaks", "failed", exception=self.exc("\nexpected: 4\n     got: 3")),
+            self.ex("Widget later", "pending", run_time=0.5, pending_message="not yet")])])
+        x = ('<testsuites><testsuite name="rspec">'
+             '<testcase file="./spec/a_spec.rb" name="Widget adds" time="0.25"/>'
+             '<testcase file="./spec/a_spec.rb" name="Widget breaks" time="0.25">'
+             '<failure type="RSpec::Expectations::ExpectationNotMetError" message="expected: 4&#10;     got: 3"/></testcase>'
+             '<testcase file="./spec/a_spec.rb" name="Widget later" time="0.5"><skipped/></testcase>'
+             '</testsuite></testsuites>')
+        self.assertEqual(r, self.parse([self.file(x)]))
+        self.assertEqual(set(r), {"./spec/a_spec.rb > Widget adds", "./spec/a_spec.rb > Widget breaks",
+                                  "./spec/a_spec.rb > Widget later"})
+        self.assertEqual((r["./spec/a_spec.rb > Widget adds"]["ms"], r["./spec/a_spec.rb > Widget adds"]["file"]),
+                         (250, "./spec/a_spec.rb"))
+        self.assertEqual(r["./spec/a_spec.rb > Widget later"]["skips"], 1)
+        self.assertEqual(r["./spec/a_spec.rb > Widget later"]["ms"], 0)
+
+    def test_rspec_failure_keeps_namespaced_class_and_first_line_hash(self):
+        r = self.parse([self.rspec_file([self.ex("W breaks", "failed", exception=self.exc("\n  \nexpected: 4\n got: 3"))])])
+        t = r["./spec/a_spec.rb > W breaks"]
+        self.assertEqual(t["error_class"], "RSpec::Expectations::ExpectationNotMetError")
+        self.assertEqual(t["error_hash"], ds.ci_error_hash("expected: 4"))
+        # a failure with no usable exception is a plain Failure with the hash of nothing
+        r = self.parse([self.rspec_file([self.ex("W a", "failed"),self.ex("W b", "failed", exception=[1])])])
+        for k in ("W a", "W b"):
+            self.assertEqual(r[f"./spec/a_spec.rb > {k}"]["error_class"], "Failure")
+            self.assertEqual(r[f"./spec/a_spec.rb > {k}"]["error_hash"], ds.ci_error_hash(""))
+
+    def test_minitest_junit_error_class_keeps_namespace(self):
+        x = ('<testsuites><testsuite name="FooTest" file="test/foo_test.rb">'
+             '<testcase classname="FooTest" name="test_x" file="test/foo_test.rb" time="0.1">'
+             '<failure type="Minitest::Assertion" message="Expected: 4&#10;  Actual: 3">stack</failure></testcase>'
+             '<testcase classname="FooTest" name="test_y" file="test/foo_test.rb" time="0.1">'
+             '<error type="Net::ReadTimeout::Deep" message="boom">stack</error></testcase></testsuite></testsuites>')
+        t = self.parse([self.file(x)])
+        self.assertEqual(t["test/foo_test.rb > FooTest > test_x"]["error_class"], "Minitest::Assertion")
+        self.assertEqual(t["test/foo_test.rb > FooTest > test_y"]["error_class"], "Net::ReadTimeout::Deep")
+        # a type with no "::" gives the class it always gave; text after the class is not part of it
+        self.assertEqual(ds.ci_error_class("AssertionError: secret words", "failure"), "AssertionError")
+        self.assertEqual(ds.ci_error_class("pytest.fail.Exception", "failure"), "pytest.fail.Exception")
+        self.assertEqual(ds.ci_error_class("Foo::Bar: secret words", "failure"), "Foo::Bar")
+        self.assertEqual(ds.ci_error_class("Foo::", "failure"), "Foo")
+
+    def test_rspec_report_writes_the_tests_tabs_and_no_text(self):
+        p = self.rspec_file([
+            self.ex("W adds"),
+            self.ex("W breaks", "failed", exception=self.exc(f"first {CANARY} line\nsecond"), pending_message=CANARY),
+            self.ex("W later", "pending", pending_message=f"pending {CANARY}")],
+            seed=7731, summary={"example_count": 3}, messages=[f"{CANARY} message"], summary_line="3 examples")
+        s = self.send([p])
+        self.assertEqual((s["failed"], s["tests"]), (1, 3))
+        sent = json.dumps(self.fake.calls) + json.dumps(self.fake.tabs)
+        for banned in (CANARY, "[1:1]", "7731", "line_number", "not yet", "backtrace"):
+            self.assertNotIn(banned, sent)
+        self.assertEqual(self.trow("./spec/a_spec.rb > W adds")["last_outcome"], "pass")
+        self.assertEqual(self.trow("./spec/a_spec.rb > W later")["last_outcome"], "skip")
+        self.assertEqual(self.trow("./spec/a_spec.rb > W breaks")["last_outcome"], "fail")
+        r = self.fail_row("./spec/a_spec.rb > W breaks")
+        self.assertEqual(r["error_class"], "RSpec::Expectations::ExpectationNotMetError")
+        self.assertEqual(r["error_hash"], ds.ci_error_hash(f"first {CANARY} line"))
+
+    def test_rspec_and_junit_files_in_one_report(self):
+        a = self.rspec_file([self.ex("W adds"), self.ex("W breaks", "failed", exception=self.exc("no"))])
+        b = self.file(junit([("t", "a", "pass", 10), ("t", "b", "fail", 30), ("t", "c", "skip", 0)]))
+        s = self.send([a, b])
+        self.assertEqual((s["tests"], s["failed"]), (5, 2))
+        self.assertEqual(self.trow("t > c")["last_outcome"], "skip")
+        self.assertEqual(self.trow("./spec/a_spec.rb > W adds")["last_outcome"], "pass")
+        # file order does not matter, and each file is sniffed on its own
+        self.assertEqual(self.parse([a, b]), self.parse([b, a]))
+
+    def test_json_that_is_not_rspec_is_refused_plainly(self):
+        for text in ('{"results": []}', "[1, 2]", '{"examples": {"a": 1}}', '{"examples": [', '{"examples": null}',
+                     "{'examples': []}", "\x00{", '{"examples": ' + "[" * 200000 + "}",
+                     '{"examples": [{"status": "passed", "full_description": "a"}]} trailing'):
+            p = self.file(text, "bad.json")
+            with self.assertRaises(ds.CiProblem, msg=text[:30]) as cm:
+                ds.ci_report([p], "acme/widgets", SHA, "feature", "", "t", "main", KEY, WB)
+            self.assertIn("bad.json: not JUnit XML or RSpec JSON", str(cm.exception), text[:30])
+            self.assertEqual(self.fake.calls, [])
+        # a file that is neither (progress text before the JSON) names both formats too
+        with self.assertRaises(ds.CiProblem) as cm:
+            ds.ci_parse([self.file('....\n{"examples": []}')])
+        self.assertIn("not JUnit XML or RSpec JSON", str(cm.exception))
+
+    def test_rspec_unknown_status_is_refused_without_its_text(self):
+        for st in ("weird", None, 5, ["a"], "x" * 50 + CANARY):
+            with self.assertRaises(ds.CiProblem, msg=str(st)) as cm:
+                ds.ci_parse([self.rspec_file([self.ex("W a"), self.ex("W b", st)], "s.json")])
+            msg = str(cm.exception)
+            self.assertTrue(msg.startswith("s.json: unknown RSpec status "), msg)
+            self.assertNotIn(CANARY, msg)
+            self.assertLessEqual(len(msg), len("s.json: unknown RSpec status ") + 20)
+
+    def test_rspec_deep_nesting_is_a_plain_refusal_not_unexpected(self):
+        p = self.file('{"examples": [' + "[" * 100000 + "]" * 100000 + "]}", "deep.json")
+        with self.assertRaises(ds.CiProblem) as cm:
+            ds.ci_parse([p])
+        self.assertIn("deep.json: not JUnit XML or RSpec JSON", str(cm.exception))
+        r = self.run_cli(p, "--repo", "acme/widgets", "--sha", SHA, "--branch", "b", "--run-url", "https://x.example/1")
+        self.assertEqual(r.returncode, 0)
+        self.assertNotIn("unexpected", r.stdout + r.stderr)
+        self.assertIn("RSpec JSON", r.stdout + r.stderr)
+
+    def test_rspec_odd_files_and_examples(self):
+        # a BOM before "{", leading blanks, items that are not objects, no examples at all
+        raw = "\ufeff \n" + json.dumps({"examples": [5, None, "x", [1], self.ex("W adds")]})
+        self.assertEqual(list(self.parse([self.file(raw)])), ["./spec/a_spec.rb > W adds"])
+        with self.assertRaises(ds.CiProblem) as cm:
+            ds.ci_report([self.rspec_file([])], "acme/widgets", SHA, "b", "", "t", "main", KEY, WB)
+        self.assertIn("no test cases in", str(cm.exception))
+        self.assertEqual(self.fake.calls, [])
+        # description when full_description is empty or missing; file only when both are
+        r = self.parse([self.rspec_file([
+            self.ex("", description="just this"), dict(self.ex("x"), full_description=None, description="and this"),
+            dict(self.ex("x"), full_description="", description="", file_path="./spec/b_spec.rb")])])
+        self.assertEqual(set(r), {"./spec/a_spec.rb > just this", "./spec/a_spec.rb > and this", "./spec/b_spec.rb"})
+
+    def test_rspec_times_and_duplicates(self):
+        r = self.parse([self.rspec_file([
+            self.ex("W a", run_time=None), self.ex("W b", run_time="soon"), self.ex("W c", run_time=-3),
+            self.ex("W d", run_time=1e30), self.ex("W e", run_time=1.2345),
+            self.ex("W dup", run_time=0.1), self.ex("W dup", "failed", run_time=0.2, exception=self.exc("m"))])])
+        self.assertEqual([r[f"./spec/a_spec.rb > W {k}"]["ms"] for k in "abcde"], [0, 0, 0, 0, 1234])
+        d = r["./spec/a_spec.rb > W dup"]
+        self.assertEqual((d["runs"], d["passes"], d["fails"], d["ms"]), (2, 1, 1, 300))
+
+    def test_cli_rspec_json(self):
+        p = self.rspec_file([self.ex("W adds"), self.ex("W breaks", "failed", exception=self.exc(CANARY))], "rspec.json")
+        r = self.run_cli(p, "--repo", "acme/widgets", "--sha", SHA, "--branch", "b", "--run-url", "https://x.example/1")
+        out = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(len(out.strip().splitlines()), 1, out)
+        self.assertIn("can't be reached", out)
+        self.assertNotIn("JUnit", out)
+        self.assertNotIn(CANARY, out)
+        r = self.run_cli("--repo", "acme/widgets", "--sha", SHA, "--branch", "b", "--run-url", "")
+        self.assertIn("name the test results file(s) (JUnit XML or RSpec JSON)", r.stdout + r.stderr)
+
+    # --- XLI-1148 round 2: a report piped on stdin (a pipe cannot be opened twice) folds as the same file by path
+
+    def pipe_path(self, text):
+        """A new pipe holding text, closed for writing; its /dev/fd path reads the data once, like /dev/stdin from a pipe."""
+        r, w = os.pipe()
+        os.write(w, text.encode())
+        os.close(w)
+        self.addCleanup(os.close, r)
+        return f"/dev/fd/{r}"
+
+    def test_junit_xml_piped_on_stdin_folds_as_the_same_file(self):
+        x = junit([("t", "a", "pass", 10), ("t", "b", "fail", 30), ("t", "c", "skip", 0)])
+        from_file = self.parse([self.file(x)])
+        self.assertEqual(len(from_file), 3)
+        self.assertEqual(self.parse([self.pipe_path(x)]), from_file)
+
+    def test_rspec_json_piped_on_stdin_folds_as_the_same_file(self):
+        x = json.dumps(dict(examples=[self.ex("W adds"), self.ex("W breaks", "failed", exception=self.exc("expected: 4")),
+                                      self.ex("W later", "pending", run_time=0.5)]))
+        from_file = self.parse([self.file(x)])
+        self.assertEqual(len(from_file), 3)
+        self.assertEqual(self.parse([self.pipe_path(x)]), from_file)
+
+    def test_cli_junit_xml_on_stdin_is_parsed_not_refused(self):
+        env = dict(os.environ, DATASTASH_NO_NETWORK="1", DATASTASH_CI_RETRY_SECONDS="0", DATASTASH_AGENT_KEY=KEY,
+                   DATASTASH_WORKBOOK_ID=WB)
+        r = subprocess.run([sys.executable, "-I", BIN, "ci-report", "/dev/stdin", "--repo", "acme/widgets", "--sha", SHA,
+                            "--branch", "b", "--run-url", ""], input=junit([("t", "a", "pass", 1)]), capture_output=True,
+                           text=True, env=env, timeout=60)
+        out = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("can't be reached", out)
+        self.assertNotIn("not JUnit XML", out)
+
 
 if __name__ == "__main__":
     unittest.main()

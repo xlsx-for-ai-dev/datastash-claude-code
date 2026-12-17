@@ -74,7 +74,7 @@ Subcommands (run `datastash help`); `datastash --agent NAME COMMAND ...` runs an
                             as all its files, and the repo's HEAD commit; --url URL or --lookup KEY hash what you pipe in
                             on stdin (a page you read, an outside lookup's answer, under a stable key). Fingerprints
                             only, never file text; computed here, nothing sent
-  ci-report <junit.xml ...> --repo R --sha S --branch B --run-url U
+  ci-report <junit.xml|rspec.json ...> --repo R --sha S --branch B --run-url U
                             a CI step: per-test results into the agent workbook's tests tabs (ledger_feeds_setup
                             "tests"), with flaky and main-broke bookkeeping. Agent key in DATASTASH_AGENT_KEY, workbook id
                             in DATASTASH_WORKBOOK_ID. Only ids, counts, times, the error class and a hash of the first
@@ -12082,7 +12082,8 @@ def chat_save_refused(inp):
 #
 # Privacy (plan section 2): the JUnit XML is parsed here, in CI, with the standard library's expat parser and no DTD
 # (a DOCTYPE or an entity declaration is refused before it is read, so no entity expansion, billion laughs or external
-# fetch). Only allow-listed fields leave CI: test ids and file paths (as the runner names them), counts, times, the error
+# fetch); an RSpec JSON file (first non-blank byte "{") is read with json, and only its file path, full description,
+# status, run time and a failure's exception class and first message line are taken. Only allow-listed fields leave CI: test ids and file paths (as the runner names them), counts, times, the error
 # class and a sha256 of the first message line with numbers and hex ids stripped. Failure messages, stack traces,
 # stdout and stderr are read only to take that hash and are never sent or printed.
 #
@@ -12098,7 +12099,7 @@ def chat_save_refused(inp):
 # waited out (Retry-After), up to DATASTASH_CI_WAIT_SECONDS in all (a bad value: the default); each page is sent with an
 # idempotency key, so a retry never counts twice. A server that does not answer is given CI_CALL_SECONDS a call and
 # CI_HANG_SECONDS in all.
-CI_USAGE = ("usage: datastash ci-report <junit.xml ...> --repo OWNER/NAME --sha SHA --branch BRANCH --run-url URL "
+CI_USAGE = ("usage: datastash ci-report <junit.xml|rspec.json ...> --repo OWNER/NAME --sha SHA --branch BRANCH --run-url URL "
             "[--job NAME] [--default-branch main] [--workbook ID] [--local]  (agent key in DATASTASH_AGENT_KEY, "
             "workbook id in DATASTASH_WORKBOOK_ID or --workbook)")
 _part("comp_e")

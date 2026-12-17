@@ -208,7 +208,7 @@ those inputs, computed on this computer in plain code:
 ## Flaky and slow tests from CI (plugin 0.9.11)
 
 `datastash ci-report` is one CI step after the tests. It reads the JUnit XML every runner writes (vitest, jest, pytest,
-go-junit-report, gradle) and sends per-test results into the agent workbook's tests tabs (set them up once with
+go-junit-report, gradle) or an RSpec JSON file, and sends per-test results into the agent workbook's tests tabs (set them up once with
 `ledger_feeds_setup {services: ["tests"]}`): **Tests** (one row per test: runs, fails, skips, times, last outcome, main's
 state), **Test failures** (one row per failing test and commit) and **Test weeks** (one row per test file and week). The
 engine computes flaky, fail_rate, slower, main_red and slowdown. The command also keeps a **Test runs** tab: rows per
@@ -233,7 +233,9 @@ commit and set of tests run, with the ids that failed and a short hash of each t
 
 (`path/to/datastash` is `plugins/datastash/scripts/datastash` from this repo; it needs only `python3`. The values go
 through `env`, never pasted into the script, so a branch name can't inject a command.) Pytest:
-`pytest --junitxml=junit.xml`. `--default-branch` (default `main`) names the branch whose red tests set `main_broke_at`.
+`pytest --junitxml=junit.xml`. RSpec: `bundle exec rspec --format progress --format json --out rspec.json`, then
+`ci-report rspec.json` (a file starting with `{` is read as RSpec JSON; JUnit and RSpec files can be mixed in one call).
+Minitest: use minitest-reporters' JUnitReporter and report its XML. `--default-branch` (default `main`) names the branch whose red tests set `main_broke_at`.
 `--local` reports a run on this computer, with the repo, commit and branch from git; it never touches main's state or
 the commit's flaky bookkeeping (no Test failures or Test runs rows), since the run may be on uncommitted edits.
 
