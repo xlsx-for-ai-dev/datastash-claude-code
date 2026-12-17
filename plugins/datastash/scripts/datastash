@@ -13568,8 +13568,6 @@ def cmd_skills_sync(args):
 
 
 _part("comp_t_22")
-# XLI-1139a: helper runs recorded in dds, and a helper's start that breaks its step refused
-_part("comp_t_23")
 LINEAR_GQL_URL = "https://api.linear.app/graphql"
 LINEAR_KEY_VAR = "LINEAR_API_KEY"
 
@@ -13698,6 +13696,8 @@ def held_yes_body(code, session, proof):
 
 # XLI-1131: the person's typed yes to a held step
 _part("comp_g_7")
+# XLI-1139a: helper runs recorded in dds, and a helper's start that breaks its step refused
+_part("comp_t_23")
 
 
 if __name__ == "__main__":
