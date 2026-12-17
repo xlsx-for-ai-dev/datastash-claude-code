@@ -785,6 +785,40 @@ class CiReport(unittest.TestCase):
         r = self.run_cli("--repo", "acme/widgets", "--sha", SHA, "--branch", "b", "--run-url", "")
         self.assertIn("name the test results file(s) (JUnit XML or RSpec JSON)", r.stdout + r.stderr)
 
+    # --- XLI-1148 round 2: a report piped on stdin (a pipe cannot be opened twice) folds as the same file by path
+
+    def pipe_path(self, text):
+        """A new pipe holding text, closed for writing; its /dev/fd path reads the data once, like /dev/stdin from a pipe."""
+        r, w = os.pipe()
+        os.write(w, text.encode())
+        os.close(w)
+        self.addCleanup(os.close, r)
+        return f"/dev/fd/{r}"
+
+    def test_junit_xml_piped_on_stdin_folds_as_the_same_file(self):
+        x = junit([("t", "a", "pass", 10), ("t", "b", "fail", 30), ("t", "c", "skip", 0)])
+        from_file = self.parse([self.file(x)])
+        self.assertEqual(len(from_file), 3)
+        self.assertEqual(self.parse([self.pipe_path(x)]), from_file)
+
+    def test_rspec_json_piped_on_stdin_folds_as_the_same_file(self):
+        x = json.dumps(dict(examples=[self.ex("W adds"), self.ex("W breaks", "failed", exception=self.exc("expected: 4")),
+                                      self.ex("W later", "pending", run_time=0.5)]))
+        from_file = self.parse([self.file(x)])
+        self.assertEqual(len(from_file), 3)
+        self.assertEqual(self.parse([self.pipe_path(x)]), from_file)
+
+    def test_cli_junit_xml_on_stdin_is_parsed_not_refused(self):
+        env = dict(os.environ, DATASTASH_NO_NETWORK="1", DATASTASH_CI_RETRY_SECONDS="0", DATASTASH_AGENT_KEY=KEY,
+                   DATASTASH_WORKBOOK_ID=WB)
+        r = subprocess.run([sys.executable, "-I", BIN, "ci-report", "/dev/stdin", "--repo", "acme/widgets", "--sha", SHA,
+                            "--branch", "b", "--run-url", ""], input=junit([("t", "a", "pass", 1)]), capture_output=True,
+                           text=True, env=env, timeout=60)
+        out = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("can't be reached", out)
+        self.assertNotIn("not JUnit XML", out)
+
 
 if __name__ == "__main__":
     unittest.main()
