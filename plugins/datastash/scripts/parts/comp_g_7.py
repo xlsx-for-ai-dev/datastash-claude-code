@@ -9,6 +9,8 @@
 HELD_KIND = "held_yes"
 HELD_YES_PATH = "/held-yes"  # the device API: POST /api/v1/device/held-yes (x-live src/agents/held-yes-routes.ts)
 HELD_BARE_WINDOW = 600  # R11: a bare yes needs this session's held record under 10 minutes old
+HELD_CODES_WINDOW, HELD_CODES_MAX = 1800, 20# reset R3 (Q3): the codes this session recorded, 30 minutes, newest 20
+HELD_POST_WAIT = 75  # reset R2: files_api's 70 s POST + 5: an older held_yes pending file is a dead checker's leftover
 HELD_CLIP = 300
 HELD_YES_RE = re.compile(r"yes(?: ([0-9a-f]{6}))?")
 HELD_CODE_RE = re.compile(r"[0-9a-f]{6}")
@@ -20,6 +22,7 @@ HELD_APPROVED_LINE = "approved: {summary}"  # L2
 HELD_NOT_APPROVED_LINE = "not approved: no step is waiting for your yes, or it ran out. Nothing was done."  # L3
 # PM ruling Q4: a bare yes whose step was not in the reply just before it
 HELD_TYPE_CODE_LINE = "not approved yet: type yes {code} to allow it: {summary} Nothing was done."
+HELD_NOT_HERE_LINE = "not approved: {code} is not a step held in this session. Nothing was done."  # reset R3 (Q2)
 
 
 def held_yes_kind(text):
@@ -45,6 +48,35 @@ def _held_record(state_dir, sid):
             or not isinstance(cur.get("at"), (int, float)):
         return None
     return cur
+
+
+def _held_codes(state_dir, sid):
+    """Reset R3: {code: {at, summary}} this session recorded, under 30 minutes old, the newest 20."""
+    path = _held_path(state_dir, sid)
+    cur = read_json(path, None) if path else None
+    codes = cur.get("codes") if isinstance(cur, dict) and isinstance(cur.get("codes"), dict) else {}
+    now = time.time()
+    keep = [(c, v) for c, v in codes.items() if isinstance(c, str) and HELD_CODE_RE.fullmatch(c) and isinstance(v, dict)
+            and isinstance(v.get("at"), (int, float)) and 0 <= now - v["at"] < HELD_CODES_WINDOW]
+    return dict(sorted(keep, key=lambda cv: cv[1]["at"])[-HELD_CODES_MAX:])
+
+
+def _held_known(state_dir, sid, code):
+    """Reset R3: this session recorded this code (its codes, or the newest record's code)."""
+    rec = _held_record(state_dir, sid)
+    return code in _held_codes(state_dir, sid) or (rec is not None and rec["code"] == code)
+
+
+def held_pending(sid):
+    """Reset R2: this session's held_yes check is still pending (until the door answered), and young enough to be a live
+    checker (VERIFY_WAIT + the POST's 75 s); an older file is a killed checker's leftover and is not waited on."""
+    for n in os.listdir(STATE):
+        if n.startswith("status-pending-"):
+            r = read_json(os.path.join(STATE, n), {}) or {}
+            if r.get("sid") == sid and r.get("kind") == HELD_KIND and isinstance(r.get("at"), (int, float)) \
+                    and 0 <= time.time() - r["at"] < VERIFY_WAIT + HELD_POST_WAIT:
+                return True
+    return False
 
 
 def _held_body(raw):
@@ -86,7 +118,11 @@ def held_note_from_answer(inp, state_dir=None):
     if path is None:
         return None
     summary = _files_clean(body.get("held_summary"), HELD_CLIP)
-    write_private(path, json.dumps({"code": code, "at": time.time(), "summary": summary}))
+    codes = _held_codes(state_dir, inp.get("session_id"))
+    codes.pop(code, None)
+    codes[code] = {"at": time.time(), "summary": summary}
+    write_private(path, json.dumps({"code": code, "at": time.time(), "summary": summary,
+                                    "codes": dict(list(codes.items())[-HELD_CODES_MAX:])}))
     return HELD_LINE.format(summary=summary)
 
 
@@ -104,6 +140,8 @@ def held_prompt_context(inp, state_dir=None):
         if rec is None or not 0 <= time.time() - rec["at"] < HELD_BARE_WINDOW:
             return None
         code = rec["code"]
+    elif not _held_known(state_dir, inp.get("session_id"), code):
+        return {"show": HELD_NOT_HERE_LINE.format(code=code)}  # reset R3 (Q2): no check, the plugin's own line
     shape = hook_shape(inp)
     if shape is None or not start_check(shape, HELD_KIND, inp.get("prompt"), {"code": code}):
         return None
@@ -134,6 +172,8 @@ def send_held_yes(rec, entry, sign=None, http_post=None, login=None, state_dir=N
     code = d.get("code")
     if got is None or not isinstance(code, str) or not HELD_CODE_RE.fullmatch(code) or got[1] not in (None, code):
         return []  # not a held yes, or the typed code is not the one the hook started: nothing is signed
+    if not _held_known(state_dir, rec.get("sid"), code):
+        return [HELD_NOT_HERE_LINE.format(code=code)]  # reset R3: a code this session did not record: nothing is signed
     if got[1] is None:
         held = _held_record(state_dir, rec.get("sid"))
         summary = held.get("summary") if held is not None and held.get("code") == code else None
@@ -149,17 +189,22 @@ def send_held_yes(rec, entry, sign=None, http_post=None, login=None, state_dir=N
     proof = (sign or typed_sync_proof)(who[0], "grant:" + grant, grant, f"{HELD_KIND}:{code}", rec["pid"], rec["prompt"],
                                        int(typed_at * 1000), int(time.time() * 1000))
     who = None
-    post = http_post or (lambda p, o: files_api("POST", p, o))
+    post = http_post or (lambda p, o: files_api("POST", p, o, error_answer=True))  # reset R1: the server's answer too
     try:
         status, body = post(HELD_YES_PATH, held_yes_body(code, rec.get("sid"), proof))[:2]
     except Exception:  # noqa: BLE001
         return [HELD_NOT_APPROVED_LINE]
     if status != 200:
-        msg = body.get("message") if isinstance(body, dict) else None
-        return [msg if isinstance(msg, str) and msg.strip() else HELD_NOT_APPROVED_LINE]  # Q3b: the server's own line
-    held = _held_record(state_dir, rec.get("sid"))
+        msg = _files_clean(body.get("message") if isinstance(body, dict) else None, HELD_CLIP)  # Q1: cleaned, clipped
+        return [msg if msg.strip() else HELD_NOT_APPROVED_LINE]  # Q3b: the server's own line
+    sid = rec.get("sid")
+    held, codes = _held_record(state_dir, sid), _held_codes(state_dir, sid)
     summary = _files_clean(body.get("summary") if isinstance(body, dict) else None, HELD_CLIP) \
-        or (held or {}).get("summary") or ""
-    if held is not None and held.get("code") == code:
-        _drop(_held_path(state_dir, rec.get("sid")))
+        or (codes.get(code) or {}).get("summary") or (held or {}).get("summary") or ""
+    codes.pop(code, None)  # R3: only the approved code leaves; the newest record too when it was this one
+    left = dict(held, codes=codes) if held is not None and held.get("code") != code else {"codes": codes}
+    if left == {"codes": {}}:  # none left: the file goes
+        _drop(_held_path(state_dir, sid))
+    else:
+        write_private(_held_path(state_dir, sid), json.dumps(left))
     return [HELD_APPROVED_LINE.format(summary=summary)]

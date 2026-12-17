@@ -859,6 +859,9 @@ def cmd_status_verify(args):
     try:
         return _status_verify(args)
     finally:
+        if len(args) == 1 and re.fullmatch(PROMPT_ID_RE, args[0]) \
+                and (read_json(_pending_path(args[0]), None) or {}).get("kind") == HELD_KIND:
+            _drop(_pending_path(args[0]))  # XLI-1131 R2: a held yes stays pending until send_held_yes returned
         carry_session(None)
 
 
@@ -887,7 +890,8 @@ def _status_verify(args):
             found = find_typed(rec["tp"], rec["pid"], rec["prompt"], at=rec.get("at"), desktop=rec.get("desktop") is True)
         if found is None:
             time.sleep(0.2)
-    _drop(path)
+    if rec.get("kind") != HELD_KIND:  # XLI-1131 R2: cmd_status_verify drops a held yes once it was answered
+        _drop(path)
     sid = rec["sid"]
     if found is None or found == "not person":
         log("status", f"verify: {'not marked as typed by a person' if found else 'no typed entry'} for {rec.get('kind')}")

@@ -1997,10 +1997,12 @@ def http(method, path, key=None, body=None, form=None, timeout=40, accept="appli
         raise err
 
 
-def files_api(method, path, obj=None, timeout=70):
+def files_api(method, path, obj=None, timeout=70, error_answer=False):
     """XLI-536 P1: one call of the files routes of the device API (/api/v1/device + path) on this computer's login. Answers
     (status, parsed json | bytes): json for the poll and every POST, the raw bytes of a file otherwise. No login is (401, {}),
-    no answer or no network is (0, {}). The token is never returned or logged."""
+    no answer or no network is (0, {}). An HTTP error is (code, {}); with error_answer (XLI-1131 R1, the held yes only) a
+    json call's error is (code, the server's JSON object, read up to 64 KiB; {} when it is not one). The token is never
+    returned or logged."""
     if os.environ.get("DATASTASH_NO_NETWORK") == "1" or gated():
         return 0, {}
     tok = login_token()
@@ -2019,7 +2021,13 @@ def files_api(method, path, obj=None, timeout=70):
         with _opener.open(req, timeout=timeout) as r:
             raw, status = r.read(), r.status
     except urllib.error.HTTPError as e:
-        return e.code, {}
+        if not (error_answer and as_json):
+            return e.code, {}
+        try:
+            got = json.loads(e.read(65536).decode("utf-8", "replace") or "{}")
+        except (OSError, ValueError):
+            got = {}
+        return e.code, got if isinstance(got, dict) else {}
     except (urllib.error.URLError, OSError, ValueError):
         return 0, {}
     if not as_json:
@@ -6604,7 +6612,7 @@ def cmd_agent_tool(_args):
     hsid = _sid(inp)
     if hsid and inp.get("hook_event_name") == "PreToolUse" and HELD_TOOL_RE.fullmatch(str(inp.get("tool_name") or "")):
         deadline = time.time() + 6  # XLI-1131: the AI's re-send waits (6 s at most) while this session's typed yes is checked
-        while _checks_pending(hsid, (HELD_KIND,)) and time.time() < deadline:
+        while held_pending(hsid) and time.time() < deadline:  # R2: until the held-yes door answered
             time.sleep(0.2)
     try:  # XLI-932b1: the file-map recorder; silent, never changes this hook's answer
         filemap_note(inp)
