@@ -25,7 +25,7 @@ CI_READ_CHUNK = 1 << 16
 CI_REPO_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z0-9._-]+")
 CI_SHA_RE = re.compile(r"[0-9a-fA-F]{7,64}")
 CI_WB_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
-CI_CLASS_RE = re.compile(r"[A-Za-z_$][\w$.]*")
+CI_CLASS_RE = re.compile(r"[A-Za-z_$][\w$.]*(?:::[A-Za-z_$][\w$.]*)*")
 CI_HASH_STRIP = [re.compile(p) for p in (
     r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",  # uuids
     r"0[xX][0-9a-fA-F]+",  # 0x... addresses
@@ -73,12 +73,69 @@ def ci_test_id(file, classname, name):
     return " > ".join(parts)[:1000]
 
 
+def _ci_fold(tests, c):
+    """One test case {id, file, ms, outcome, class, line} into tests (both formats end here)."""
+    if not c["id"]:
+        return
+    t = tests.setdefault(c["id"], {"file": c["file"] or "(none)", "runs": 0, "passes": 0, "fails": 0, "skips": 0, "ms": 0})
+    t["runs"] += 1
+    if c["outcome"] != "skip":
+        t["ms"] += c["ms"]
+    t[{"pass": "passes", "fail": "fails", "skip": "skips"}[c["outcome"]]] += 1
+    if c["outcome"] == "fail" and "error_class" not in t:
+        t["error_class"], t["error_hash"] = c["class"], ci_error_hash(c.get("line") or "")
+
+
+def _ci_rspec(path, tests):
+    """An RSpec JSON file (rspec --format json --out): per example only the file, the full description, the status, the
+    run time and a failure's exception class and first message line; never the rest."""
+    name = os.path.basename(path)
+    try:
+        with open(path, "rb") as f:
+            doc = json.loads(f.read().decode("utf-8-sig"))
+    except OSError as e:
+        raise CiProblem(f"{name}: can't be read ({e.strerror or e})")
+    except (ValueError, RecursionError) as e:
+        raise CiProblem(f"{name}: not JUnit XML or RSpec JSON ({'nested too deep' if isinstance(e, RecursionError) else 'not valid JSON'})")
+    exs = doc.get("examples") if isinstance(doc, dict) else None
+    if not isinstance(exs, list):
+        raise CiProblem(f"{name}: not JUnit XML or RSpec JSON (no examples list)")
+    txt = lambda v: v if isinstance(v, str) else ""  # noqa: E731
+    for e in exs:
+        if not isinstance(e, dict):
+            continue
+        st = e.get("status")
+        outcome = {"passed": "pass", "failed": "fail", "pending": "skip"}.get(st) if isinstance(st, str) else None
+        if outcome is None:
+            raise CiProblem(f"{name}: unknown RSpec status {ci_clean(st, 20)}")
+        try:
+            ms = max(0, int(round(float(e.get("run_time") or 0) * 1000)))
+        except (TypeError, ValueError, OverflowError):
+            ms = 0
+        fp = txt(e.get("file_path"))
+        c = {"id": ci_test_id(fp, "", txt(e.get("full_description")) or txt(e.get("description"))), "file": ci_clean(fp, 400),
+             "ms": ms if ms < 10 ** 12 else 0, "outcome": outcome}
+        if outcome == "fail":
+            x = e.get("exception") if isinstance(e.get("exception"), dict) else {}
+            c["class"] = ci_error_class(txt(x.get("class")), "failure")
+            c["line"] = next((s.strip() for s in txt(x.get("message")).splitlines() if s.strip()), "")
+        _ci_fold(tests, c)
+
+
 def ci_parse(paths):
-    """{test id: {file, runs, passes, fails, skips, ms, error_class, error_hash}} from JUnit XML files, read in chunks
-    with expat and no DTD. Raises CiProblem with a plain reason."""
+    """{test id: {file, runs, passes, fails, skips, ms, error_class, error_hash}} from JUnit XML files (read in chunks
+    with expat and no DTD) and RSpec JSON files (a file whose first non-blank byte is "{"). Raises CiProblem with a plain reason."""
     import xml.parsers.expat as expat
     tests = {}
     for path in paths:
+        try:
+            with open(path, "rb") as f:
+                head = f.read(CI_READ_CHUNK)
+        except OSError as e:
+            raise CiProblem(f"{os.path.basename(path)}: can't be read ({e.strerror or e})")
+        if (head[3:] if head.startswith(b"\xef\xbb\xbf") else head).lstrip().startswith(b"{"):
+            _ci_rspec(path, tests)
+            continue
         stack, case, fail = [], None, None
 
         def refuse(*_a):
@@ -120,16 +177,7 @@ def ci_parse(paths):
                 case["line"], fail = (lines[0] if lines else ""), None
             elif tag == "testcase" and case is not None:
                 c, case = case, None
-                if not c["id"]:
-                    return
-                t = tests.setdefault(c["id"], {"file": c["file"] or "(none)", "runs": 0, "passes": 0, "fails": 0,
-                                               "skips": 0, "ms": 0})
-                t["runs"] += 1
-                if c["outcome"] != "skip":
-                    t["ms"] += c["ms"]
-                t[{"pass": "passes", "fail": "fails", "skip": "skips"}[c["outcome"]]] += 1
-                if c["outcome"] == "fail" and "error_class" not in t:
-                    t["error_class"], t["error_hash"] = c["class"], ci_error_hash(c.get("line") or "")
+                _ci_fold(tests, c)
 
         p = expat.ParserCreate()
         p.StartDoctypeDeclHandler = refuse
@@ -148,7 +196,7 @@ def ci_parse(paths):
         except OSError as e:
             raise CiProblem(f"{os.path.basename(path)}: can't be read ({e.strerror or e})")
         except expat.ExpatError as e:
-            raise CiProblem(f"{os.path.basename(path)}: not JUnit XML ({expat.ErrorString(e.code)}, line {e.lineno})")
+            raise CiProblem(f"{os.path.basename(path)}: not JUnit XML or RSpec JSON ({expat.ErrorString(e.code)}, line {e.lineno})")
     return tests
 
 
@@ -451,7 +499,7 @@ def _ci_args(args):
             opts["branch"] = opts["branch"] or _fp_git(top, "rev-parse", "--abbrev-ref", "HEAD")
         opts["run_url"] = opts["run_url"] or ""
     if not opts["paths"]:
-        raise CiProblem("name the JUnit XML file(s). " + CI_USAGE)
+        raise CiProblem("name the test results file(s) (JUnit XML or RSpec JSON). " + CI_USAGE)
     for k in ("repo", "sha", "branch", "run_url"):
         if opts[k] is None or (k != "run_url" and not str(opts[k]).strip()):
             raise CiProblem(f"--{k.replace('_', '-')} is missing. {CI_USAGE}")
