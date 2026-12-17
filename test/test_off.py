@@ -649,5 +649,21 @@ class TokenHelperDeny(OffBase):
         self.assertTrue(os.path.exists(os.path.join(ds.STATE, "agent-used-sid-sess-tok")))
 
 
+_GUARD_WAS = []
+
+
+def setUpModule():  # XLI-1154: the token and key guards are off by default; this file tests them switched on
+    _GUARD_WAS.append(os.environ.get("DATASTASH_TOKEN_GUARD"))
+    os.environ["DATASTASH_TOKEN_GUARD"] = "1"
+
+
+def tearDownModule():  # puts back what was there (a file that runs another file's tests keeps its own setting)
+    was = _GUARD_WAS.pop()
+    if was is None:
+        os.environ.pop("DATASTASH_TOKEN_GUARD", None)
+    else:
+        os.environ["DATASTASH_TOKEN_GUARD"] = was
+
+
 if __name__ == "__main__":
     unittest.main()
