@@ -270,5 +270,45 @@ for _name in [n for n in dir(HelperGate) if n.startswith("test_")]:
     setattr(HelperGateKeptFirst, _name, None)  # the inherited cases run once, in HelperGate
 
 
+class HelperGateFolderAgent(HelperGate):
+    """XLI-1139a code review N1: the folder agent on the computer's sign-in (the likely prod path: no agent key, the
+    call names its folder), through the hook, folder kept, flag on, a helper description that names no card. One Helper
+    runs row goes to the folder agent's workbook; a refused step is denied with the rule's words."""
+
+    def setUp(self):
+        super().setUp()
+        from computer_fixture import on_computer  # here: computer_fixture imports test_status
+        self.agent = on_computer(self, name="web-app", wb=ts.WB, drop_keyed="web-app")
+        self.addCleanup(setattr, ds, "computer_workbook", ds.computer_workbook)
+        ds.computer_workbook = lambda call, timeout=30: ts.WB  # the held lookup passes its bound
+
+    def test_a_folder_agents_helper_start_writes_its_helper_runs_row(self):
+        out = self.spawn(prompt="Look around the repo and report.", desc="Look around the repo")
+        self.assertIsNone(self.denied(out))
+        self.assertEqual(self.agent["slug"], ds.computer_agent(self.folder)["slug"])
+        self.assertIsNone(ds.agent_for(self.folder), "no keyed agent here: the folder agent is on the computer's sign-in")
+        rows = self.rows(HELPERS)
+        self.assertEqual(len(rows), 1, "one Helper runs row for a start whose description names no card")
+        self.assertEqual((rows[0]["helper"], rows[0]["card"], rows[0]["step"], rows[0]["gate"]), (TID, "", "", "started"))
+        post = [c for c in self.calls if c[0] == "POST" and c[1] == ROWS]
+        self.assertEqual(len(post), 1)
+        self.assertIsInstance(post[0][2], ds.ComputerCall, "the folder agent's call rides the computer's sign-in")
+        self.assertEqual(post[0][3]["workbook_id"], ts.WB)
+        self.assertEqual(self.rows(STEPS), [])
+
+    def test_a_folder_agents_refused_step_is_denied_with_the_rules_words(self):
+        self.refuse[STEPS] = RULE
+        out = self.spawn(prompt="Do it.\ndds-step: XLI-1139 build\n", desc="Do the work")
+        self.assertEqual(self.denied(out), "deny")
+        self.assertIn(RULE, out["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertEqual([r["step_id"] for r in self.rows(STEPS)], [f"XLI-1139/build/{TID}"])
+        self.assertEqual([r["gate"] for r in self.rows(HELPERS)], ["refused"])
+        self.assertTrue(all(b.get("workbook_id") == ts.WB for b in self.posts))
+
+
+for _name in [n for n in dir(HelperGate) if n.startswith("test_") and n not in vars(HelperGateFolderAgent)]:
+    setattr(HelperGateFolderAgent, _name, None)  # the keyed cases run once, in HelperGate
+
+
 if __name__ == "__main__":
     unittest.main()
