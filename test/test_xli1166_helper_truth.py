@@ -58,7 +58,7 @@ class HelperTruth(hf.HelperFinish):
             with self.subTest(status=status):
                 self.tab_status = {hg.HELPERS: status}
                 for f in os.listdir(ds.STATE):
-                    if f.startswith("helper-tab-told-"):
+                    if f.startswith("helper-") and "-told-" in f:
                         os.unlink(os.path.join(ds.STATE, f))
                 first = self.spawn(tid=f"toolu_a{status}")
                 self.assertIsNone(self.denied(first), "the helper starts")
