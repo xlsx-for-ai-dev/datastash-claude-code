@@ -6,7 +6,9 @@
 # step word refuses it with HELPER_STEP_LINE. No brief or description text leaves the computer. Any other failure lets
 # the helper start (fails open). XLI-1139b: when the helper stops (SubagentStop, found by the sha256 of its transcript's
 # first prompt), the same step row gets ended, head and result; never a block. A refused read of the step tab (403,
-# 404) says so to the AI once per session.
+# 404) says so to the AI once per session. XLI-1161: the row also says brief_role (the prompt's first "ROLE: <word>" line:
+# a listed word, "other" or "missing"), and at the stop rules_chars and card_chars (what the helper read of the process
+# rows and the card before its first file change); only a listed word and two counts leave the computer; never a block.
 HELPER_FEATURE = "process-steps"
 HELPER_TAB = "Helper runs"
 HELPER_STEPS = ("check-first", "plan", "plan-review", "trial", "tests", "build", "review", "prove", "research", "chore")
@@ -45,11 +47,62 @@ HELPER_VERDICT_RE = re.compile(r"^(?:opus review|plan review): (?:PASS|FAIL) at 
 HELPER_HEAD_RE = re.compile(r"(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])")
 
 
-def _helper_pend(prompt, tid, step_id):
-    """Keep the step row's id until the helper stops (the stop finds it by the brief's sha256; no text is kept)."""
+def _helper_pend(prompt, tid, step_id, helper=None):
+    """Keep the ids of the rows to end until the helper stops (found by the brief's sha256; no text is kept)."""
     ensure_dirs()
     write_private(os.path.join(STATE, HELPER_PEND + hashlib.sha256(prompt.encode("utf-8", "replace")).hexdigest()[:32]
-                               + "-" + hashlib.sha256(tid.encode()).hexdigest()[:16]), json.dumps({"step_id": step_id}))
+                               + "-" + hashlib.sha256(tid.encode()).hexdigest()[:16]),
+                  json.dumps({"step_id": step_id, "helper": helper}))
+
+
+# XLI-1161: the role is the first prompt line "ROLE: <word>"; a word not on the list is sent as "other", no line as
+# "missing". At the stop, the characters of the process rows and of the card the helper read before its first file change.
+HELPER_ROLES = ("planner", "test-writer", "trial-runner", "builder", "reviewer", "pm")
+HELPER_ROLE_RE = re.compile(r"^[ \t]*ROLE:[ \t]*([a-z-]*)", re.M | re.I)
+HELPER_RULES_TAB = "one dev process"
+HELPER_CARD_RE = re.compile(r"\blinear-card\s+(?:get|comments)\b")
+HELPER_SAVED_RE = re.compile(r"output saved to: (\S+)")
+
+
+def _helper_role(prompt):
+    m = HELPER_ROLE_RE.search(prompt)
+    word = m.group(1).lower() if m else "missing"
+    return word if word in HELPER_ROLES or not m else "other"
+
+
+def _helper_reads(path):
+    """{"rules_chars", "card_chars"} of a subagent's transcript (read here; only the two counts leave)."""
+    size, kind, saved = {"rules_chars": 0, "card_chars": 0}, {}, {}
+    with open(_jobs_file_ok(path), encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                e = json.loads(line) if '"tool_' in line else None
+            except ValueError:
+                continue
+            msg = e.get("message") if isinstance(e, dict) else None
+            c = msg.get("content") if isinstance(msg, dict) else None
+            for x in c if isinstance(c, list) else []:
+                if not isinstance(x, dict):
+                    continue
+                if x.get("type") == "tool_use":
+                    name, ti = str(x.get("name")), x.get("input") if isinstance(x.get("input"), dict) else {}
+                    if name in ("Edit", "Write", "NotebookEdit"):
+                        return size
+                    text = json.dumps(ti, ensure_ascii=False)
+                    if name.endswith(("ledger_rows_filter", "ledger_rows_get")) and str(ti.get("tab")).lower() == HELPER_RULES_TAB:
+                        kind[x.get("id")] = "rules_chars"
+                    elif HELPER_CARD_RE.search(str(ti.get("command"))) or name.endswith("__get_issue"):
+                        kind[x.get("id")] = "card_chars"
+                    else:
+                        kind[x.get("id")] = next((k for p, k in saved.items() if p in text), None)
+                elif x.get("type") == "tool_result" and kind.get(x.get("tool_use_id")):
+                    k, t = kind[x["tool_use_id"]], x.get("content")
+                    t = t if isinstance(t, str) else "".join(str(y.get("text") or "") for y in t or [] if isinstance(y, dict))
+                    size[k] += len(t)
+                    m = HELPER_SAVED_RE.search(t[:500])
+                    if m:
+                        saved[m.group(1)] = k
+    return size
 
 
 def _helper_prompt(path):
@@ -88,7 +141,8 @@ def helper_finish(inp):
     if agent is None:
         return
     note = os.path.join(STATE, mine[0][1])
-    sid_ = read_json(note, {}).get("step_id")
+    kept = read_json(note, {})
+    sid_, tid = kept.get("step_id"), kept.get("helper")
     last = inp.get("last_assistant_message") if isinstance(inp.get("last_assistant_message"), str) else ""
     first = (last.strip().splitlines() or [""])[0].strip()
     row = {"step_id": sid_, "ended": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -96,13 +150,19 @@ def helper_finish(inp):
     head = HELPER_HEAD_RE.search(first)
     if head:
         row["head"] = head.group(0)
-    if not isinstance(sid_, str):
-        return
-    res = _helper_post(agent, key, os.environ.get("DATASTASH_STEP_TAB", "").strip() or STEP_TAB_DEFAULT, "step_id", row)
+    res = {}
+    if isinstance(sid_, str):
+        try:
+            res = _helper_post(agent, key, os.environ.get("DATASTASH_STEP_TAB", "").strip() or STEP_TAB_DEFAULT, "step_id", row)
+        except ApiError as e:  # a step tab that refuses the write (403, 404) never costs the sizes
+            if e.status not in (403, 404):
+                raise
     _drop(note)
     reason = res.get("reason") if res.get("outcome") == "refused" else None
     if isinstance(reason, str) and reason.startswith("rule_broken") and this_session(inp)["sid"]:
         add_outcome(this_session(inp)["sid"], "datastash: " + _clean(reason, 500))
+    if isinstance(tid, str):
+        _helper_post(agent, key, HELPER_TAB, "helper", {"helper": tid, **_helper_reads(inp.get("agent_transcript_path"))})
 
 
 def helper_gate(inp):
@@ -121,7 +181,7 @@ def helper_gate(inp):
     card = held_card(m.group(1)) if m else held_card(ti.get("description"))
     step = m.group(2) if m else ""
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    deny = note = None
+    deny = note = sid_ = None
     if m and (card is None or step not in HELPER_STEPS):
         deny = HELPER_STEP_LINE
     elif m:
@@ -130,7 +190,8 @@ def helper_gate(inp):
             res = _helper_post(agent, key, tab, "step_id", {"step_id": f"{card}/{step}/{tid}", "card": card, "step": step,
                                                             "started": now, "note": f"helper {tid}"})
             if res.get("outcome") != "refused":
-                _helper_pend(prompt, tid, f"{card}/{step}/{tid}")
+                sid_ = f"{card}/{step}/{tid}"
+                _helper_pend(prompt, tid, sid_)
         except ApiError as e:
             if e.status not in (403, 404):
                 raise
@@ -147,7 +208,9 @@ def helper_gate(inp):
             "helper": tid, "card": card or "", "step": step if step in HELPER_STEPS else "",
             "role": _clean(ti.get("subagent_type"), 64) or "", "model": _clean(ti.get("model"), 64) or "inherit",
             "brief_sha256": hashlib.sha256(prompt.encode("utf-8", "replace")).hexdigest(), "started": now,
-            "gate": "refused" if deny else "started"})
+            "gate": "refused" if deny else "started", "brief_role": _helper_role(prompt)})
+        if not deny:
+            _helper_pend(prompt, tid, sid_, tid)
     except Exception:  # noqa: BLE001
         pass
     if deny:
