@@ -18,8 +18,14 @@ comp_g_6; the names are read from the loaded script `ds`):
   with a 6-hex held_code: writes state_dir/held-<session id>.json {"code", "at", "summary"} (mode 600) for THIS session.
 - held_prompt_context(inp, state_dir=None) -> the note for the model (a non-empty str: the prompt goes on, never a
   block) after start_check(shape, HELD_KIND, prompt, {"code": code}) returned True; else None (left untouched). A bare
-  yes takes the code of this session's own held record, only while it is under 10 minutes old; "yes CODE" needs no
-  record (R11). The hook itself never signs or posts.
+  yes takes the code of this session's own held record, only while it is under 10 minutes old; "yes CODE" starts the
+  check only for a code this session recorded (reset R3), else {"show": <a line naming the code>} and nothing starts.
+  The hook itself never signs or posts.
+- Reset (XLI-1131 step 120, ops/plans/xli-1131-reset-plan.md): R1 send_held_yes posts with files_api(..., error_answer=True),
+  which hands back the server's JSON answer on an HTTP error (proved through a loopback stub server, no faked request);
+  the line is cleaned and clipped to 300 (Q1). R2 the checker keeps the held_yes pending file until send_held_yes
+  returned; the tool hook waits on held_pending(sid), which ignores a leftover older than VERIFY_WAIT + 75 s. R3 the
+  held record keeps "codes" {code: {at, summary}} (30 minutes, newest 20); send_held_yes re-checks the code.
 - send_held_yes(rec, entry, sign=None, http_post=None, login=None, state_dir=None, said=None) -> person lines. The
   checker's step, from _status_verify, only once find_typed found the person's own typed entry; said = find_typed's
   turns (the assistant's text of each last turn before that entry, nearest first). PM ruling Q4: a bare yes goes on only
@@ -34,10 +40,13 @@ comp_g_6; the names are read from the loaded script `ds`):
   call, waits (6 s at most) while this session's held_yes check is pending (_checks_pending(sid, (HELD_KIND,))).
 Each test's first line asserts the part is loaded, so the base is red by assertion, never by error. No network.
 Run: python3 -m pytest -q test/test_xli1131_held_yes.py"""
+import http.server
 import json
 import os
+import socket
 import stat
 import sys
+import threading
 import time
 import uuid
 
@@ -212,16 +221,20 @@ def test_rule2_bare_yes_takes_this_sessions_own_fresh_held_record(tmp_path, monk
     assert seen.checks == [("held_yes", " Yes ", {"code": CODE})]
 
 
-def test_rule2_yes_code_needs_no_record_and_names_its_step(tmp_path, monkeypatch):
-    """R11: yes CODE goes to the server for the step it names (the server decides its life); the hook never signs"""
+def test_rule2_yes_code_needs_this_sessions_record_and_names_its_step(tmp_path, monkeypatch):
+    """XLI-1131 reset R3 (replaces R11's "needs no record"): yes CODE starts the check only for a code this session
+    recorded; any other code is answered by the plugin's own not-here line (no model turn) and starts nothing. The typed
+    code names its step; the hook never signs"""
     assert part() is not None, "comp_g_7 missing"
     seen = Seen(monkeypatch)
+    got = hook("yes ABC123", tmp_path, tmp_path)
+    assert isinstance(got, dict) and "abc123" in str(got.get("show") or ""), got
+    assert seen.checks == [], "a code this session never recorded starts no check"
+    assert ds.held_note_from_answer(post_inp(text=held_answer(code="abc123")), state_dir=str(tmp_path))
+    assert ds.held_note_from_answer(post_inp(), state_dir=str(tmp_path)), "a newer held answer: CODE is the newest"
     note = hook("yes ABC123", tmp_path, tmp_path)
     assert isinstance(note, str) and note
-    assert seen.checks == [("held_yes", "yes ABC123", {"code": "abc123"})]
-    write_record(tmp_path, code=CODE, ago=5)
-    hook("yes abc123", tmp_path, tmp_path)
-    assert seen.checks[-1][2] == {"code": "abc123"}, "the typed code wins over the record's"
+    assert seen.checks == [("held_yes", "yes ABC123", {"code": "abc123"})], "the typed code wins over the newest record's"
     assert not [p for p in os.listdir(tmp_path) if p.startswith("held-") and p != f"held-{SID}.json"]
     seen2 = Seen(monkeypatch, start_ok=False)
     assert hook("yes abc123", tmp_path, tmp_path) is None, "the checker refused to start (a headless run): untouched"
@@ -333,6 +346,111 @@ def test_q3b_403_shows_the_servers_own_line(tmp_path):
     assert record(tmp_path) is not None, "kept: nothing was approved"
 
 
+# --- reset R1: the server's own line through the REAL request path (no http_post: files_api, _opener, urllib) ------------
+
+class Stub(http.server.BaseHTTPRequestHandler):
+    """A local stand-in for the device API on 127.0.0.1: answers every POST with Stub.answer (status, dict or raw bytes)."""
+    answer = (409, {})
+    seen = []
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        Stub.seen.append((self.path, sorted(json.loads(self.rfile.read(n) or b"{}"))))
+        status, obj = Stub.answer
+        raw = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    do_GET = do_POST
+
+    def log_message(self, *a):
+        pass
+
+
+def stub_server(monkeypatch, status, obj):
+    """Starts the stub and opens the harness network guard for its one loopback port only; the plugin's ORIGIN points
+    there, signed in, with the network on. Every other address stays refused."""
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Stub)
+    port = srv.server_address[1]
+    Stub.answer, Stub.seen = (status, obj), []
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    guarded = socket.create_connection
+
+    def create_connection(address, timeout=None, *a, **k):
+        if tuple(address)[:2] != ("127.0.0.1", port):
+            return guarded(address, timeout, *a, **k)
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        if timeout is not None:
+            s.settimeout(timeout)
+        harness._real_connect(s, ("127.0.0.1", port))
+        return s
+    monkeypatch.setattr(socket, "create_connection", create_connection)
+    monkeypatch.setattr(ds, "ORIGIN", f"http://127.0.0.1:{port}")
+    monkeypatch.setenv("DATASTASH_NO_NETWORK", "0")
+    monkeypatch.setattr(ds, "gated", lambda *a, **k: False)
+    monkeypatch.setattr(ds, "login_token", lambda *a, **k: "stub-bearer")
+    return srv
+
+
+def real_send(tmp_path, monkeypatch, status, obj):
+    """send_held_yes with NO http_post: the real files_api posts to the stub; only the signer is a stand-in."""
+    srv = stub_server(monkeypatch, status, obj)
+    try:
+        write_record(tmp_path)
+        lines = ds.send_held_yes(rec_for("yes"), typed_entry(tmp_path, "yes"), sign=lambda *a: {"v": 1, "mac": "stub"},
+                                 login=(KEY, GRANT), state_dir=str(tmp_path), said=[SHOWN])
+        return lines, list(Stub.seen)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_r1_409_through_the_real_request_path_shows_the_servers_line(tmp_path, monkeypatch):
+    """reset R1: 409 ambiguous from the door, through files_api and urllib: the person sees the server's own line"""
+    assert part() is not None, "comp_g_7 missing"
+    lines, seen = real_send(tmp_path, monkeypatch, 409, {"error": "ambiguous", "message": M409})
+    assert seen == [("/api/v1/device/held-yes", ["code", "session", "typed_proof"])], "one real POST to the door"
+    assert lines == [M409], lines
+    assert record(tmp_path) is not None, "kept: nothing was approved"
+
+
+def test_r1_403_through_the_real_request_path_shows_the_servers_line(tmp_path, monkeypatch):
+    """reset R1: 403 not_typed from the door, through files_api and urllib: the person sees the server's own line"""
+    assert part() is not None, "comp_g_7 missing"
+    lines, seen = real_send(tmp_path, monkeypatch, 403, {"error": "not_typed", "message": M403})
+    assert len(seen) == 1 and lines == [M403], lines
+
+
+def test_r1_server_line_is_cleaned_and_clipped(tmp_path, monkeypatch):
+    """PM ruling Q1: the server's line is shown without control characters or line breaks, at most 300 characters"""
+    assert part() is not None, "comp_g_7 missing"
+    lines, _ = real_send(tmp_path, monkeypatch, 409, {"message": "Nothing\x1b[0m was\napproved." + "x" * 400})
+    assert lines and lines[0].startswith("Nothing[0m wasapproved.") and len(lines[0]) == 300, lines
+
+
+def test_r1_an_error_body_that_is_not_json_gives_l3(tmp_path, monkeypatch):
+    """ruling (b): an answer with no server line (an HTML error page) gives the fixed L3 line"""
+    assert part() is not None, "comp_g_7 missing"
+    lines, _ = real_send(tmp_path, monkeypatch, 502, b"<html>bad gateway</html>")
+    assert lines == [ds.HELD_NOT_APPROVED_LINE], lines
+    lines, _ = real_send(tmp_path, monkeypatch, 409, b"[\"a list, not an answer\"]")
+    assert lines == [ds.HELD_NOT_APPROVED_LINE], lines
+
+
+def test_r1_files_api_with_no_switch_is_unchanged_for_every_other_caller(monkeypatch):
+    """What NOT to do: the files flows' default call still answers (code, {}) on an error with a JSON body"""
+    srv = stub_server(monkeypatch, 409, {"error": "x", "message": "m"})
+    try:
+        assert ds.files_api("POST", "/files/abc/receipt", {}) == (409, {})
+        assert ds.files_api("GET", "/files?wait=0") == (409, {})
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 # --- the wiring, read from the whole program text -----------------------------------------------------------------------
 
 def test_the_script_wires_the_three_hooks_and_the_checker():
@@ -341,7 +459,8 @@ def test_the_script_wires_the_three_hooks_and_the_checker():
     src = plugin_source()
     for name in ("held_prompt_context", "send_held_yes", "held_note_from_answer"):
         assert src.count(name + "(") - src.count("def " + name + "(") >= 1, name
-    assert "_checks_pending(sid, (HELD_KIND,))" in src.replace("sid0", "sid").replace("hsid", "sid")
+    assert src.count("held_pending(") - src.count("def held_pending(") >= 1, "reset R2: the tool hook waits on held_pending"
+    assert "_checks_pending(sid, (HELD_KIND,))" not in src.replace("sid0", "sid").replace("hsid", "sid")
 
 
 # --- the whole path: the real prompt hook, the real checker, the real tool hook (EPM 72795: one test per rule) ----------
@@ -470,17 +589,17 @@ class HeldPath(test_status.Base):
         self.nothing_minted()
 
     def test_a_datastash_call_waits_while_the_yes_is_checked(self):
-        """Behaviour 5: PreToolUse of a datastash call waits while this session's held_yes check is pending"""
+        """Behaviour 5 (reset R2): PreToolUse of a datastash call waits while held_pending(sid) says this session's
+        held_yes check is pending"""
         asked = []
-        saved = ds._checks_pending
-        self.addCleanup(setattr, ds, "_checks_pending", saved)
+        saved = getattr(ds, "held_pending", None)
+        self.assertTrue(callable(saved), "reset R2: held_pending(sid)")
+        self.addCleanup(setattr, ds, "held_pending", saved)
 
-        def pending(sid, kinds):
-            if "held_yes" in tuple(kinds):
-                asked.append(sid)
-                return len(asked) < 4
-            return saved(sid, kinds)
-        ds._checks_pending = pending
+        def pending(sid):
+            asked.append(sid)
+            return len(asked) < 4
+        ds.held_pending = pending
         inp = {"hook_event_name": "PreToolUse", "session_id": "sess1", "cwd": self.folder, "tool_name": TOOL,
                "tool_input": {"workbook": "Build"}}
         ds.hook_input = lambda: inp
@@ -491,3 +610,111 @@ class HeldPath(test_status.Base):
         ds.hook_input = lambda: dict(inp, tool_name="Bash", tool_input={"command": "ls"})
         self.run_cmd(ds.cmd_agent_tool, [])
         self.assertEqual(asked, [], "a call that is not datastash's never waits")
+
+    # --- reset R2: the AI's re-send waits until the held-yes door has answered (or 6 s), through the real checker
+    def test_r2_the_check_stays_pending_until_the_door_answered(self):
+        """the real checker keeps this session's held_yes check pending while it posts; gone once the door answered"""
+        during = []
+        post = self.f.post
+
+        def watched(path, obj):
+            during.append([ds._checks_pending("sess1", (ds.HELD_KIND,)), callable(getattr(ds, "held_pending", None))
+                           and ds.held_pending("sess1")])
+            return post(path, obj)
+        self.f.post = watched
+        self.says("sess1", SHOWN)
+        self.prompt("yes")
+        self.assertEqual(during, [[True, True]], "the re-send's wait sees the check while the yes is posted")
+        self.assertEqual(self.outcomes(), [ds.HELD_APPROVED_LINE.format(summary=SUMMARY)])
+        self.assertFalse(ds._checks_pending("sess1", (ds.HELD_KIND,)), "gone once the door answered")
+
+    def test_r2_the_check_ends_when_the_yes_is_refused_too(self):
+        """a typed yes that is not approved (Q4: not shown just before) leaves no pending check behind"""
+        self.says("sess1", "Shall I go on?")
+        self.prompt("yes")
+        self.assertEqual(self.f.calls, [])
+        self.assertFalse(ds._checks_pending("sess1", (ds.HELD_KIND,)), "no leftover pending check")
+
+    def test_r2_a_leftover_pending_check_is_not_waited_on(self):
+        """a held_yes pending file older than the check can live (a killed checker) does not hold datastash calls"""
+        with open(ds._pending_path("pid-left"), "w") as fh:
+            json.dump({"kind": ds.HELD_KIND, "sid": "sess1", "pid": "pid-left", "at": time.time() - 3600}, fh)
+        inp = {"hook_event_name": "PreToolUse", "session_id": "sess1", "cwd": self.folder, "tool_name": TOOL,
+               "tool_input": {"workbook": "Build"}}
+        ds.hook_input = lambda: inp
+        t0 = time.time()
+        self.run_cmd(ds.cmd_agent_tool, [])
+        self.assertLess(time.time() - t0, 2, "an hour-old pending file from a dead checker is not waited on")
+        self.assertFalse(callable(getattr(ds, "held_pending", None)) and ds.held_pending("sess1"))
+
+    def test_r2_a_young_pending_check_is_waited_on(self):
+        """held_pending: this session's held_yes check started just now counts; another session's or kind's does not"""
+        self.assertTrue(callable(getattr(ds, "held_pending", None)), "reset R2: held_pending(sid)")
+        for pid, kind, sid in (("pid-a", "files_no", "sess1"), ("pid-b", ds.HELD_KIND, "sess2")):
+            with open(ds._pending_path(pid), "w") as fh:
+                json.dump({"kind": kind, "sid": sid, "pid": pid, "at": time.time()}, fh)
+        self.assertFalse(ds.held_pending("sess1"))
+        with open(ds._pending_path("pid-c"), "w") as fh:
+            json.dump({"kind": ds.HELD_KIND, "sid": "sess1", "pid": "pid-c", "at": time.time() - ds.VERIFY_WAIT - 60}, fh)
+        self.assertTrue(ds.held_pending("sess1"), "still inside the check's wait plus the POST's 70 s")
+
+    # --- reset R3: yes CODE approves only a code this session recorded; any other code approves nothing and says so
+    def test_r3_a_code_held_only_in_another_session_approves_nothing_and_says_so(self):
+        """sess2's held step: sess1's typed yes CODE starts no check, signs and posts nothing; the person is told"""
+        v = self.hook(ds.cmd_agent_tool, dict(post_inp(sid="sess2", text=held_answer(code="abc123")), cwd=self.folder))
+        self.assertIsNotNone(v)
+        self.prompt("yes abc123")
+        self.assertEqual(self.sent, [], "no check started")
+        self.assertEqual(self.f.calls, [], "nothing signed or posted")
+        self.assertEqual((self.last_hook or {}).get("decision"), "block", "the plugin answers itself (no model turn)")
+        self.assertIn("abc123", (self.last_hook or {}).get("reason") or "", "the person is told")
+
+    def test_r3_a_code_never_held_approves_nothing(self):
+        """a code no session recorded: nothing is signed or posted"""
+        self.prompt("yes 0f0f0f")
+        self.assertEqual(self.f.calls, [])
+        self.assertIn("0f0f0f", (self.last_hook or {}).get("reason") or "")
+
+    def test_r3_the_checker_rechecks_the_code(self):
+        """send_held_yes itself signs nothing for a code this session did not record (a check started some other way)"""
+        entry = {"timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())}
+        rec = {"kind": "held_yes", "sid": "sess1", "pid": "pid-x", "prompt": "yes 0f0f0f", "at": time.time(),
+               "data": {"code": "0f0f0f"}}
+        lines = ds.send_held_yes(rec, entry, sign=self.f.sign, http_post=self.f.post, login=(KEY, GRANT),
+                                 state_dir=str(ds.STATE), said=[])
+        self.assertEqual(self.f.calls, [])
+        self.assertTrue(lines and "0f0f0f" in lines[0], lines)
+
+    def test_r3_an_older_code_of_this_session_still_approves(self):
+        """two held steps in this session: yes CODE for the older one still approves it"""
+        self.hook(ds.cmd_agent_tool, dict(post_inp(sid="sess1", text=held_answer(code="bbbbbb")), cwd=self.folder))
+        self.prompt("yes " + CODE)
+        self.assertEqual([c[0] for c in self.f.calls], ["sign", "post"])
+        self.assertEqual(self.f.of("sign")[0][4], "held_yes:" + CODE)
+
+    def test_r3_approving_one_code_keeps_the_other(self):
+        """approving one held step keeps the session's other code; the file goes when none is left"""
+        self.hook(ds.cmd_agent_tool, dict(post_inp(sid="sess1", text=held_answer(code="bbbbbb")), cwd=self.folder))
+        self.prompt("yes bbbbbb")
+        self.prompt("yes " + CODE)
+        self.assertEqual([c[0] for c in self.f.calls], ["sign", "post", "sign", "post"])
+        self.assertIsNone(record(ds.STATE, "sess1"), "no code left: the record is gone")
+
+    def test_r3_codes_are_kept_30_minutes_and_the_newest_20(self):
+        """PM ruling Q3: each write keeps the session's codes under 30 minutes old, at most the newest 20"""
+        state = str(ds.STATE)
+        with open(os.path.join(state, "held-sess1.json"), "w") as fh:
+            json.dump({"code": CODE, "at": time.time(), "summary": SUMMARY,
+                       "codes": {"aaaaa0": {"at": time.time() - 1801, "summary": "old"},
+                                 "aaaaa1": {"at": time.time() - 1700, "summary": "young"}}}, fh)
+        self.assertTrue(ds.held_note_from_answer(post_inp(sid="sess1", text=held_answer(code="aaaaa2")), state_dir=state))
+        codes = (record(state, "sess1") or {}).get("codes") or {}
+        self.assertNotIn("aaaaa0", codes, "over 30 minutes: pruned")
+        self.assertIn("aaaaa1", codes)
+        self.assertEqual(record(state, "sess1")["code"], "aaaaa2", "the newest stays the bare yes's step")
+        for n in range(25):
+            ds.held_note_from_answer(post_inp(sid="sess1", text=held_answer(code=f"c{n:05d}")), state_dir=state)
+        codes = record(state, "sess1")["codes"]
+        self.assertEqual(len(codes), 20)
+        self.assertIn("c00024", codes)
+        self.assertNotIn("c00004", codes, "only the newest 20")
