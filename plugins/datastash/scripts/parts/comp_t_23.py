@@ -17,6 +17,8 @@ HELPER_STEP_LINE = ("datastash: the brief's dds-step line must be \"dds-step: <C
                     + ", ".join(HELPER_STEPS) + ". The helper was not started.")
 HELPER_TAB_NOTE = ("datastash: this helper's step was not recorded (the step tab can't be written from this agent yet); "
                    "the helper started.")
+HELPER_RUNS_NOTE = ("datastash: this helper's start was not recorded (the Helper runs tab can't be written from this agent "
+                    "yet); the helper started.")
 
 
 def _helper_kept(inp):
@@ -45,6 +47,54 @@ def _helper_post(agent, key, tab, keycol, row):
 HELPER_PEND = "helper-pend-"  # XLI-1139b: one local note per started step row (brief sha256, then the call id's hash)
 HELPER_VERDICT_RE = re.compile(r"^(?:opus review|plan review): (?:PASS|FAIL) at \S.*$")
 HELPER_HEAD_RE = re.compile(r"(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])")
+
+
+HELPER_PEND_DAYS = 2  # XLI-1166: a note stays after a stop (a later stop may be the real end); one older than this is swept
+
+
+def _helper_sweep():
+    """Drop the local notes of helpers that never stopped again (by age, as the plugin's other marks are)."""
+    for n in os.listdir(STATE):
+        try:
+            if n.startswith(HELPER_PEND) and time.time() - os.lstat(os.path.join(STATE, n)).st_mtime > HELPER_PEND_DAYS * 86400:
+                _drop(os.path.join(STATE, n))
+        except OSError:
+            pass
+
+
+def _told_once(inp, kind, text):
+    """text the first time in this session for this kind of refusal, else None."""
+    mark = os.path.join(STATE, f"{kind}-{this_session(inp)['sid'] or 'none'}")
+    if os.path.exists(mark):
+        return None
+    ensure_dirs()
+    write_private(mark, "1")
+    return text
+
+
+def _first_line(text):
+    return (text.strip().splitlines() or [""])[0].strip() if isinstance(text, str) else ""
+
+
+def _helper_handback(path):
+    """XLI-1166: the LAST SubagentHandback message of a subagent's transcript (a helper's final report goes through that
+    call, not last_assistant_message), or None. Read here in memory; the caller keeps only its first line."""
+    got = None
+    try:
+        with open(_jobs_file_ok(path), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    e = json.loads(line) if "SubagentHandback" in line else None
+                except ValueError:
+                    continue
+                msg = e.get("message") if isinstance(e, dict) else None
+                for x in msg.get("content") if isinstance(msg, dict) and isinstance(msg.get("content"), list) else []:
+                    ti = x.get("input") if isinstance(x, dict) and x.get("type") == "tool_use" and str(x.get("name")).endswith("SubagentHandback") else None
+                    if isinstance(ti, dict) and isinstance(ti.get("message"), str):
+                        got = ti["message"]
+    except OSError:
+        pass
+    return got
 
 
 def _helper_pend(prompt, tid, step_id, helper=None):
@@ -135,29 +185,36 @@ def helper_finish(inp):
     if not _helper_kept(inp) or not dogfood_on(HELPER_FEATURE):
         return
     prompt = _helper_prompt(inp.get("agent_transcript_path"))
-    mine = sorted((os.path.getmtime(os.path.join(STATE, n)), n) for n in os.listdir(STATE)
-                  if prompt and n.startswith(HELPER_PEND + hashlib.sha256(prompt.encode("utf-8", "replace")).hexdigest()[:32]))
+    _helper_sweep()
+    pre = HELPER_PEND + hashlib.sha256(prompt.encode("utf-8", "replace")).hexdigest()[:32]
+    mine = sorted((os.path.getmtime(os.path.join(STATE, n)), n) for n in os.listdir(STATE) if prompt and n.startswith(pre))
     agent, key = _helper_agent(inp) if mine else (None, None)
     if agent is None:
         return
-    note = os.path.join(STATE, mine[0][1])
-    kept = read_json(note, {})
+    hand = _helper_handback(inp.get("agent_transcript_path"))
+    first = _first_line(hand if hand is not None else inp.get("last_assistant_message"))
+    verdict = bool(HELPER_VERDICT_RE.match(first))
+    tp = hashlib.sha256(str(inp.get("agent_transcript_path")).encode("utf-8", "replace")).hexdigest()[:16]
+    notes = {n: read_json(os.path.join(STATE, n), {}) for _, n in mine}  # the helper's own transcript finds its own note
+    own, free = [n for n in notes if notes[n].get("tp") == tp], [n for n in notes if not notes[n].get("tp")]
+    pick = [n for n in own if not notes[n].get("verdict")] or (free if verdict else []) or own or free
+    if not pick:  # every note belongs to another transcript
+        return
+    note, kept = os.path.join(STATE, pick[0]), notes[pick[0]]
     sid_, tid = kept.get("step_id"), kept.get("helper")
-    last = inp.get("last_assistant_message") if isinstance(inp.get("last_assistant_message"), str) else ""
-    first = (last.strip().splitlines() or [""])[0].strip()
-    row = {"step_id": sid_, "ended": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-           "result": _clean(first, 200) if HELPER_VERDICT_RE.match(first) else "other"}
+    result, saved = _clean(first, 200) if verdict else "other", kept.get("verdict") or ""
+    row = {"step_id": sid_, "ended": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "result": result}
     head = HELPER_HEAD_RE.search(first)
     if head:
         row["head"] = head.group(0)
     res = {}
-    if isinstance(sid_, str):
+    if isinstance(sid_, str) and not (saved and (not verdict or saved == result)):  # a saved verdict is never undone
         try:
             res = _helper_post(agent, key, os.environ.get("DATASTASH_STEP_TAB", "").strip() or STEP_TAB_DEFAULT, "step_id", row)
         except ApiError as e:  # a step tab that refuses the write (403, 404) never costs the sizes
             if e.status not in (403, 404):
                 raise
-    _drop(note)
+    write_private(note, json.dumps({**kept, "tp": tp, "verdict": result if verdict else saved}))  # kept: a pause is not the end
     reason = res.get("reason") if res.get("outcome") == "refused" else None
     if isinstance(reason, str) and reason.startswith("rule_broken") and this_session(inp)["sid"]:
         add_outcome(this_session(inp)["sid"], "datastash: " + _clean(reason, 500))
@@ -181,7 +238,7 @@ def helper_gate(inp):
     card = held_card(m.group(1)) if m else held_card(ti.get("description"))
     step = m.group(2) if m else ""
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    deny = note = sid_ = None
+    deny = note = sid_ = runs = None
     if m and (card is None or step not in HELPER_STEPS):
         deny = HELPER_STEP_LINE
     elif m:
@@ -195,24 +252,25 @@ def helper_gate(inp):
         except ApiError as e:
             if e.status not in (403, 404):
                 raise
-            res, mark = {}, os.path.join(STATE, f"helper-tab-told-{this_session(inp)['sid'] or 'none'}")
-            if not os.path.exists(mark):
-                ensure_dirs()
-                write_private(mark, "1")
-                note = HELPER_TAB_NOTE
+            res, note = {}, _told_once(inp, "helper-tab-told", HELPER_TAB_NOTE)
         reason = res.get("reason") if res.get("outcome") == "refused" else None
         if isinstance(reason, str) and reason.startswith("rule_broken"):
             deny = "datastash: " + _clean(reason, 500)
     try:  # a failed record never changes the answer (a refusal stands; anything else lets the helper start)
-        _helper_post(agent, key, HELPER_TAB, "helper", {
+        runs = _helper_post(agent, key, HELPER_TAB, "helper", {
             "helper": tid, "card": card or "", "step": step if step in HELPER_STEPS else "",
             "role": _clean(ti.get("subagent_type"), 64) or "", "model": _clean(ti.get("model"), 64) or "inherit",
             "brief_sha256": hashlib.sha256(prompt.encode("utf-8", "replace")).hexdigest(), "started": now,
             "gate": "refused" if deny else "started", "brief_role": _helper_role(prompt)})
+        runs = runs.get("outcome") == "refused"
         if not deny:
             _helper_pend(prompt, tid, sid_, tid)
+    except ApiError as e:  # XLI-1166: a Helper runs tab that refuses the write is told to the AI once (never a block)
+        runs = e.status in (403, 404)
     except Exception:  # noqa: BLE001
         pass
+    if runs is True:
+        note = " ".join(x for x in (note, _told_once(inp, "helper-runs-told", HELPER_RUNS_NOTE)) if x) or None
     if deny:
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                        "permissionDecisionReason": deny}}
