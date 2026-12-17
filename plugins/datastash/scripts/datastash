@@ -6653,6 +6653,14 @@ def cmd_agent_tool(_args):
     if held is not None:
         print(json.dumps(held), flush=True)
         return 0
+    try:  # XLI-1139a: the helper's start is recorded in dds; a step the workbook's hard rules refuse is not started
+        helper = helper_gate(inp)
+    except Exception:  # noqa: BLE001  can't tell: the helper starts (fails open)
+        helper = None
+    if helper is not None:
+        print(json.dumps(helper if isinstance(helper, dict) else
+                         {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": helper}}), flush=True)
+        return 0
     try:  # XLI-391: the chat_key the plugin holds for this session, on the connector's chat_save
         keyed = chat_key_binding(inp, proofed if proofed is not None else inp.get("tool_input"))
     except (Exception, SystemExit):  # noqa: BLE001  the call goes out as the AI sent it
@@ -13504,10 +13512,11 @@ def who_prompt_context(inp):
 _part("comp_t_20")
 
 
-def _held_agent(inp):
+def _held_agent(inp, any_call=False):
     """(agent, key) for this hook's folder: an agent of its own with a key, never the person; else (None, None).
     XLI-615: with no keyed agent, this folder's agent on the computer's sign-in (the call names its folder and session,
-    never a key); its workbook from the newest local copy, else one bounded workbook call. Can't tell: (None, None)."""
+    never a key); its workbook from the newest local copy, else one bounded workbook call. Can't tell: (None, None).
+    any_call (XLI-1139a): the folder agent also for a call that names no card."""
     here = project_of(inp)
     me = this_session(inp)
     agent = agent_for(here, me=me) if here else None
@@ -13518,7 +13527,7 @@ def _held_agent(inp):
         return (agent, key, here) if key else (None, None, here)
     fa = _folder_status_sess(here, me) if here else None
     key = _status_cred(fa)[0] if fa is not None else None
-    if key is None or not _held_card_asked(inp, here):
+    if key is None or not (any_call or _held_card_asked(inp, here)):
         return None, None, here
     wb = fa.get("workbook_id")
     if wb is None:
@@ -13559,6 +13568,8 @@ def cmd_skills_sync(args):
 
 
 _part("comp_t_22")
+# XLI-1139a: helper runs recorded in dds, and a helper's start that breaks its step refused
+_part("comp_t_23")
 LINEAR_GQL_URL = "https://api.linear.app/graphql"
 LINEAR_KEY_VAR = "LINEAR_API_KEY"
 
