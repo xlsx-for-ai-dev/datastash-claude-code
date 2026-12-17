@@ -15,11 +15,17 @@ HELPER_TAB_NOTE = ("datastash: this helper's step was not recorded (the step tab
                    "the helper started.")
 
 
-def _helper_agent(inp):
-    """(agent, key) of this hook's folder agent when its folder is kept (never the person, main, off or private)."""
+def _helper_kept(inp):
+    """True when this hook's folder is kept and its session is not the person's main (local checks only: no call, no
+    flag ask), so a folder or session the person kept out never makes the plugin call datastash."""
     here = project_of(inp)
-    if not here or private_here(inp) or not consent_for(here) or is_main_session(this_session(inp)):
-        return None, None
+    me = this_session(inp)
+    return bool(here) and not (off_here(inp) or private_here(inp) or not consent_for(here) or main_root(here)
+                               or is_main_session(me) or main_marked(me["sid"]))
+
+
+def _helper_agent(inp):
+    """(agent, key) of this hook's folder agent (never the person)."""
     agent, key, _here = _held_agent(inp, any_call=True)  # the held-card gate's own lookup (key code stays in main)
     return (agent, key) if agent is not None else (None, None)
 
@@ -38,7 +44,7 @@ def helper_gate(inp):
     if not isinstance(inp, dict) or inp.get("hook_event_name") != "PreToolUse" or inp.get("tool_name") not in SPAWN_TOOLS:
         return None
     tid, ti = inp.get("tool_use_id"), inp.get("tool_input") if isinstance(inp.get("tool_input"), dict) else {}
-    if not (isinstance(tid, str) and tid) or not dogfood_on(HELPER_FEATURE):
+    if not (isinstance(tid, str) and tid) or not _helper_kept(inp) or not dogfood_on(HELPER_FEATURE):
         return None
     agent, key = _helper_agent(inp)
     if agent is None:
@@ -59,7 +65,7 @@ def helper_gate(inp):
         except ApiError as e:
             if e.status not in (403, 404):
                 raise
-            res, mark = {}, os.path.join(STATE, f"helper-tab-told-{_sid(inp) or 'none'}")
+            res, mark = {}, os.path.join(STATE, f"helper-tab-told-{this_session(inp)['sid'] or 'none'}")
             if not os.path.exists(mark):
                 ensure_dirs()
                 write_private(mark, "1")
