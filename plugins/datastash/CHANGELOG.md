@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.1.21**: **Helper records:** each helper's step row now records its role, its brief sizes, the review verdict from its final report and its real end time after a pause, and a refused Helper runs save is told to the agent once. **Merge, deploy and close records:** a merge, deploy or close command this folder names now saves its step row first and is stopped if the workbook's rules refuse that row; DDS_EXEMPT=<reason> before the command fills its exempt cell.
 - **1.1.20**: **RSpec results:** datastash ci-report now reads RSpec's own JSON output (rspec --format json), so a Rails team needs no extra gem.
 - **1.1.19**: **Card steps:** with process steps turned on, a helper working on a card step now records when it finished and its result on that step's row. Off unless turned on.
 - **1.1.18**: **Helper runs:** with process steps turned on, each helper a session starts in a kept folder is recorded in your workbook. Off unless turned on.
