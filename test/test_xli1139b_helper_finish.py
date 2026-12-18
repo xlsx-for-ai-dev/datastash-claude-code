@@ -96,7 +96,7 @@ class HelperFinish(hg.HelperGate):
         self.spawn(prompt="Look around the repo and report.")
         del self.posts[:]
         self.stop(path=self.transcript("Look around the repo and report."))
-        self.assertEqual(self.posts, [])
+        self.assertEqual(self.rows(hg.STEPS), [], "no Card steps row (XLI-1161: the stop may add sizes to the helper's own row)")
 
     def test_a_stop_whose_brief_matches_no_start_writes_nothing(self):
         self.spawn()
