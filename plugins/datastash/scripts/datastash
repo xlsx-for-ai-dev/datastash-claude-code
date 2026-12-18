@@ -6661,6 +6661,14 @@ def cmd_agent_tool(_args):
         print(json.dumps(helper if isinstance(helper, dict) else
                          {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": helper}}), flush=True)
         return 0
+    try:  # XLI-1165a: a merge, deploy or close the folder names is recorded first; a step the hard rules refuse is not run
+        stepped = step_gate(inp)
+    except Exception:  # noqa: BLE001  can't tell: the command runs (fails open)
+        stepped = None
+    if stepped is not None:
+        print(json.dumps(stepped if isinstance(stepped, dict) else
+                         {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": stepped}}), flush=True)
+        return 0
     try:  # XLI-391: the chat_key the plugin holds for this session, on the connector's chat_save
         keyed = chat_key_binding(inp, proofed if proofed is not None else inp.get("tool_input"))
     except (Exception, SystemExit):  # noqa: BLE001  the call goes out as the AI sent it
@@ -13699,6 +13707,8 @@ def held_yes_body(code, session, proof):
 _part("comp_g_7")
 # XLI-1139a: helper runs recorded in dds, and a helper's start that breaks its step refused
 _part("comp_t_23")
+# XLI-1165a: a merge, deploy or close that the folder names as a step is recorded first, and stopped when the rules refuse it
+_part("comp_t_24")
 
 
 if __name__ == "__main__":
