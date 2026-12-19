@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.1.22**: **Steps record their own facts:** merge, deploy and close command rows now get their end time and exit code from what ran, a merge records hashes of the PR's own change and of what landed, a review's finish row records the branch, head and change hash it saw, and a helper step left open when its session ends is marked gone. Only hashes, SHAs and exit codes leave the computer. This is on only under the process-steps dogfood flag.
 - **1.1.21**: **Helper records:** each helper's step row now records its role, its brief sizes, the review verdict from its final report and its real end time after a pause, and a refused Helper runs save is told to the agent once. **Merge, deploy and close records:** a merge, deploy or close command this folder names now saves its step row first and is stopped if the workbook's rules refuse that row; DDS_EXEMPT=<reason> before the command fills its exempt cell.
 - **1.1.20**: **RSpec results:** datastash ci-report now reads RSpec's own JSON output (rspec --format json), so a Rails team needs no extra gem.
 - **1.1.19**: **Card steps:** with process steps turned on, a helper working on a card step now records when it finished and its result on that step's row. Off unless turned on.
