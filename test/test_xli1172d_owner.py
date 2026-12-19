@@ -238,6 +238,17 @@ class Owner(ts.Base):
         self.run_jobs()
         self.assertEqual(self.rows(DECS), [])
 
+    def test_d19_a_status_ask_opened_this_turn_survives_the_non_ask_stop(self):
+        self.prompt("go on")
+        self.tool("PreToolUse", "mcp__plugin_datastash_datastash__ledger_agent_status",
+                  {"action": "set", "asks": [{"question": "Ship it?", "options": ["a", "b"]}]})
+        self.run_jobs()
+        self.stop("I put the ask on your status.")
+        self.run_jobs()
+        self.prompt("yes")
+        self.run_jobs()
+        self.assertEqual(len(self.rows(DECS)), 1)
+
     def test_d16_the_new_part_is_listed_and_in_the_manifest(self):
         root = os.path.join(HERE, "..", "plugins", "datastash", "scripts")
         with open(os.path.join(root, "parts", "MANIFEST")) as f:
