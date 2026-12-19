@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """XLI-1167 (XLI-1172 cut 2, card A): the helper start gate blocks on a HARDENED rule's flag.
 Plan: ops/plans/xli-1172-cut2-plan.md (shared piece, card A, EPM change C3). The hardened list ships empty in
-scripts/parts/process-rules.json; these tests point ds.PROCESS_RULES_PATH at a fixture list. Block only on the flags of the
+scripts/process-rules.json; these tests point ds.PROCESS_RULES_PATH at a fixture list. Block only on the flags of the
 step row's OWN save (the answer's top-level `flagged`); the block fires at the helper start; a trip row (rule_id, step_id,
 card, time, verdict only) is written for every linked flag. Fails open. Through the real door (cmd_agent_tool), fake http.
 Run: python3 -m pytest -q test/test_xli1167_hardened.py"""

@@ -36,11 +36,14 @@ def _helper_agent(inp):
     return (agent, key) if agent is not None else (None, None)
 
 
-def _helper_post(agent, key, tab, keycol, row):
-    """One keyed row upsert; the row's result ({outcome, reason?}), or {} when the answer has none."""
+def _helper_post(agent, key, tab, keycol, row, flags=None):
+    """One keyed row upsert; the row's result ({outcome, reason?}), or {} when the answer has none. A list in flags gets
+    the answer's own soft-rule flags (XLI-1167)."""
     got = api_json("POST", ROWS_PATH, key, timeout=HELD_TIMEOUT,
                    body={"workbook_id": agent["workbook_id"], "tab": tab, "key": keycol, "rows": [row]})
     res = got.get("row_results") if isinstance(got, dict) else None
+    if isinstance(flags, list) and isinstance(got, dict) and isinstance(got.get("flagged"), list):
+        flags.extend(got["flagged"])
     return res[0] if isinstance(res, list) and res and isinstance(res[0], dict) else {}
 
 
@@ -248,16 +251,26 @@ def helper_gate(inp):
     step = m.group(2) if m else ""
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     deny = note = sid_ = runs = None
+    flagged = []
     if m and (card is None or step not in HELPER_STEPS):
         deny = HELPER_STEP_LINE
     elif m:
         tab = os.environ.get("DATASTASH_STEP_TAB", "").strip() or STEP_TAB_DEFAULT
         try:
             res = _helper_post(agent, key, tab, "step_id", {"step_id": f"{card}/{step}/{tid}", "card": card, "step": step,
-                                                            "started": now, "note": f"helper {tid}"})
+                                                            "started": now, "note": f"helper {tid}"}, flagged)
             if res.get("outcome") != "refused":
                 sid_ = f"{card}/{step}/{tid}"
-                _helper_pend(prompt, tid, sid_, sid=this_session(inp)["sid"])
+                stop, rnote, rid = rules_judge(inp, agent, key, tid, card, sid_, flagged, "Not started.")  # XLI-1167
+                note = rnote or note
+                if stop:  # a hardened rule's flag on this save: the row ends here, no open row is left
+                    deny = stop
+                    try:
+                        _helper_post(agent, key, tab, "step_id", {"step_id": sid_, "ended": now, "result": "blocked " + rid})
+                    except Exception:  # noqa: BLE001  the block stands
+                        pass
+                else:
+                    _helper_pend(prompt, tid, sid_, sid=this_session(inp)["sid"])
         except ApiError as e:
             if e.status not in (403, 404):
                 raise

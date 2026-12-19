@@ -13714,6 +13714,8 @@ _part("comp_g_7")
 _part("comp_t_23")
 # XLI-1165a: a merge, deploy or close that the folder names as a step is recorded first, and stopped when the rules refuse it
 _part("comp_t_24")
+# XLI-1167: the hardened rule list and the trip writer (a hardened rule's flag blocks a helper start or a step command)
+_part("comp_t_25")
 
 
 if __name__ == "__main__":

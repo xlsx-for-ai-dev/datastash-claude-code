@@ -130,7 +130,8 @@ def step_gate(inp):
             row["repo"] = repo  # XLI-1172a: every command row says its repo (the rules scope on it)
         if sets.get("DDS_EXEMPT"):
             row["exempt"] = sets["DDS_EXEMPT"]  # as given: the workbook's rules judge it, never the plugin
-        res = _helper_post(agent, key, os.environ.get("DATASTASH_STEP_TAB", "").strip() or STEP_TAB_DEFAULT, "step_id", row)
+        flagged = []
+        res = _helper_post(agent, key, os.environ.get("DATASTASH_STEP_TAB", "").strip() or STEP_TAB_DEFAULT, "step_id", row, flagged)
     except Exception:  # noqa: BLE001  can't tell: the command runs
         mark = os.path.join(STATE, f"step-open-told-{this_session(inp)['sid'] or 'none'}")
         if os.path.exists(mark):
@@ -141,6 +142,15 @@ def step_gate(inp):
     reason = res.get("reason") if res.get("outcome") == "refused" else None
     if isinstance(reason, str) and reason.startswith("rule_broken"):
         return _cmd_deny("datastash: " + _clean(reason, 500))
+    note = None
+    if res.get("outcome") != "refused" and flagged:  # XLI-1168: a hardened rule's flag on this save stops the command
+        stop, note, rid = rules_judge(inp, agent, key, tid, card, row["step_id"], flagged, "The command was not run.")
+        if stop:
+            try:
+                _helper_post(agent, key, _step_tab(), "step_id", {"step_id": row["step_id"], "ended": _step_now(), "result": "blocked " + rid})
+            except Exception:  # noqa: BLE001  the block stands
+                pass
+            return _cmd_deny(stop)
     if res.get("outcome") != "refused":  # XLI-1172a: kept so the command's own end is written (by tool_use_id)
         try:
             ensure_dirs()
@@ -150,7 +160,7 @@ def step_gate(inp):
             pass
     if got.get("{head}"):
         write_private(last, json.dumps({"head": head}))
-    return None
+    return note
 
 
 # --- XLI-1172a: the end of a recorded command, the merge's diff facts, the review's diff hash, and "gone" for helpers
