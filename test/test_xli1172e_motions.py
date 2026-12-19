@@ -158,12 +158,12 @@ class Motions(ts.Base):
         self.assertEqual(self.checks()["ASK-2"]["proven"], "no")
         self.assertEqual(sorted(t["outcome"] for t in self.rows(TRIPS)), ["cant-tell", "flag"])
 
-    def test_e7_block_on_a_hardened_id_trips_as_block(self):
+    def test_e7_block_on_a_hardened_id_on_a_shown_ask_trips_as_would_block(self):
         self.hard = frozenset({"ASK-2"})
         self.tabs[MOTIONS] = [motion("ASK-2", 2, STEPS, RESEARCH, "card", "before ask", mode="block")]
         self.tabs[STEPS] = []
         self.ask()
-        self.assertEqual([t["outcome"] for t in self.rows(TRIPS)], ["block"])
+        self.assertEqual([t["outcome"] for t in self.rows(TRIPS)], ["would-block"], "the ask is already on his screen: nothing is stopped")
 
     def test_e8_count_mode_and_blank_machine_columns(self):
         self.tabs[MOTIONS] = [motion("ASK-2", 2, STEPS, RESEARCH, "card", "before ask", mode="count"),
@@ -277,6 +277,80 @@ class Motions(ts.Base):
         self.run_jobs()
         self.assertFalse(any(n.startswith("owner-ask-") for n in os.listdir(ds.STATE)), "the leftover tool ask is dropped")
         self.assertEqual(self.rows("Owner decisions"), [], "and it is never a decision")
+
+    # --- XLI-1172e fix round 1
+    def test_f1_flag_off_makes_at_most_one_network_call_over_many_tool_calls(self):
+        self.flags = set()
+        seen = []
+        ds.dogfood_on = lambda name: seen.append(name) or False
+        self.tabs[MOTIONS] = [motion("ASK-3", 3, FACTS, SKILL_MATCH, "scope", "before ask")]
+        for _ in range(6):
+            self.tool("PostToolUse", "Read", {"file_path": "/x"})
+        self.assertLessEqual(len(seen), 1, "a local off mark, checked before any network call")
+        self.assertEqual((self.jobs, self.gets), ([], []))
+
+    def test_f1b_a_slow_flag_check_obeys_the_two_second_cap(self):
+        ds.MOTIONS_CAP = 0.2
+        self.addCleanup(setattr, ds, "MOTIONS_CAP", 2.0)
+        ds.dogfood_on = lambda name: time.sleep(1.5) or True
+        t0 = time.time()
+        self.tool("PostToolUse", "Read", {"file_path": "/x"})
+        self.assertLess(time.time() - t0, 1.0)
+
+    def _after_answer(self, tab=None, match=None, link="ask_id"):
+        self.tabs[MOTIONS] = [motion("ASK-6", 6, tab or "Owner decisions", match or {"ne": ["outcome", ""]}, link, "after answer")]
+        self.tabs[tab or "Owner decisions"] = []
+        self.ask()
+        self.ask_id = self.rows("Owner asks")[0]["ask_id"]
+
+    def mine(self, motion_id="ASK-6"):
+        return [r for r in self.rows(CHECKS) if r["motion_id"] == motion_id and r["ask_id"] == self.ask_id]
+
+    def test_f2_an_after_answer_motion_is_cant_tell_at_the_ask(self):
+        self._after_answer()
+        self.assertEqual([r["proven"] for r in self.mine()], ["cant-tell"])
+
+    def test_f2_an_outcome_row_written_after_the_answer_flips_the_check_to_yes(self):
+        self._after_answer()
+        self.tabs["Owner decisions"] = [{"ask_id": self.ask_id, "outcome": "shipped", "date": time.strftime("%Y-%m-%d", time.gmtime())}]
+        self.prompt("yes")
+        self.run_jobs()
+        got = self.mine()
+        self.assertEqual(got[-1]["proven"], "yes")
+        self.assertEqual({r["check_id"] for r in got}, {f"{self.ask_id}:ASK-6"}, "the same row, updated by check_id")
+
+    def test_f2_at_the_answer_a_missing_outcome_stays_cant_tell_then_the_next_ask_settles_it(self):
+        self._after_answer()
+        self.prompt("yes")
+        self.run_jobs()
+        self.assertEqual(self.mine()[-1]["proven"], "cant-tell", "not recorded yet is not no")
+        self.tabs["Owner decisions"] = [{"ask_id": self.ask_id, "outcome": "shipped", "date": time.strftime("%Y-%m-%d", time.gmtime())}]
+        self.ask("XLI-9 and one more, 1 or 2?\n1. a\n2. b")
+        self.assertEqual(self.mine()[-1]["proven"], "yes")
+
+    def test_f2_at_the_next_ask_a_still_missing_outcome_is_no(self):
+        self._after_answer()
+        self.prompt("yes")
+        self.run_jobs()
+        self.ask("XLI-9 and one more, 1 or 2?\n1. a\n2. b")
+        self.assertEqual(self.mine()[-1]["proven"], "no")
+
+    def test_f2_an_after_answer_fact_must_be_at_or_after_the_ask(self):
+        self._after_answer(STEPS, {"eq": ["step", "lesson"]}, "card")
+        self.tabs[STEPS] = [{"step_id": "s1", "card": "XLI-9", "step": "lesson", "started": "2020-01-01T00:00:00Z"}]
+        self.prompt("yes")
+        self.run_jobs()
+        self.ask("XLI-9 and one more, 1 or 2?\n1. a\n2. b")
+        self.assertEqual(self.mine()[-1]["proven"], "no", "a fact from before the ask is no proof")
+        self.tabs[STEPS] = [{"step_id": "s2", "card": "XLI-9", "step": "lesson", "started": "2999-01-01T00:00:00Z"}]
+        self.ask("XLI-9 and a third, 1 or 2?\n1. a\n2. b")
+        self.assertEqual(self.mine()[-1]["proven"], "yes")
+
+    def test_f4_a_before_ask_fact_written_after_the_ask_does_not_prove_it(self):
+        self.tabs[MOTIONS] = [motion("ASK-2", 2, STEPS, RESEARCH, "card", "before ask")]
+        self.tabs[STEPS] = [{"step_id": "XLI-9/research/t1", "card": "XLI-9", "step": "research", "started": "2999-01-01T00:00:00Z"}]
+        self.ask()
+        self.assertEqual(self.checks()["ASK-2"]["proven"], "no")
 
 
 if __name__ == "__main__":
