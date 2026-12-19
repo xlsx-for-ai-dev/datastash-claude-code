@@ -50,11 +50,23 @@ class StepGate(ts.Base):
                 if self.status:
                     raise ds.ApiError(self.status, {"error": "not_found"})
                 self.posts.append(json.loads(json.dumps(body)))
-                return 200, "application/json", json.dumps({"row_results": [
-                    {"index": 0, "outcome": "refused", "reason": self.refuse} if self.refuse else {"index": 0, "outcome": "inserted"}]})
+                out = {"row_results": [
+                    {"index": 0, "outcome": "refused", "reason": self.refuse} if self.refuse else {"index": 0, "outcome": "inserted"}]}
+                if self.flagged and body.get("tab") == STEPS:  # XLI-1167: the save's own soft-rule flags
+                    out["flagged"] = self.flagged
+                return 200, "application/json", json.dumps(out)
             return 200, "application/json", json.dumps({"ok": True})
         ds.http = fake_http
         self.conf(json.dumps(CONF))
+        self.flagged = []  # XLI-1167
+        had, old = hasattr(ds, "PROCESS_RULES_PATH"), getattr(ds, "PROCESS_RULES_PATH", None)
+        self.addCleanup(lambda: setattr(ds, "PROCESS_RULES_PATH", old) if had else delattr(ds, "PROCESS_RULES_PATH"))
+        ds.PROCESS_RULES_PATH = os.path.join(self.folder, "rules-fixture.json")
+        self.hard(["EPM-5"])
+
+    def hard(self, ids):
+        with open(ds.PROCESS_RULES_PATH, "w") as f:
+            f.write(json.dumps({"hardened": ids, "text_checks": []}))
 
     def conf(self, text):
         with open(os.path.join(self.folder, ".datastash-steps.json"), "w") as f:
@@ -251,6 +263,40 @@ class StepGate(ts.Base):
                 except OSError:
                     pass
         self.assertEqual(seen, [], "no state file, log or note keeps the reason")
+
+    # XLI-1167 (card B): a hardened rule's flag on the step row's own save stops the command.
+    FLAG = {"index": 0, "rule": "EPM-5: close needs prod PASS", "rule_id": "r9",
+            "reason": "rule EPM-5: close needs prod PASS (soft): 0 prove rows, needs 1. Saved anyway."}
+
+    def test_h1_a_hardened_flag_stops_the_command_and_ends_the_row(self):
+        self.flagged = [self.FLAG]
+        deny, why, _ = self.bash("land-pr 9")
+        self.assertEqual(deny, "deny")
+        self.assertIn("EPM-5: close needs prod PASS", why)
+        self.assertIn("0 prove rows", why)
+        ended = [r for r in self.rows() if r.get("result")]
+        self.assertEqual([(r["step_id"], r["result"]) for r in ended], [(f"XLI-77/merge/{TID}", "blocked EPM-5")])
+        self.assertFalse(os.path.exists(ds._step_run_path(TID)), "no step-run note: the command never ran")
+        trips = [r for b in self.posts if b.get("tab") == "Rule trips" for r in b["rows"]]
+        self.assertEqual([(r["rule_id"], r["outcome"]) for r in trips], [("EPM-5", "block")])
+
+    def test_h2_an_unhardened_flag_runs_and_writes_a_flag_trip(self):
+        self.flagged = [self.FLAG]
+        self.hard([])
+        self.assertIsNone(self.bash("land-pr 9")[0])
+        self.assertTrue(os.path.exists(ds._step_run_path(TID)))
+        trips = [r for b in self.posts if b.get("tab") == "Rule trips" for r in b["rows"]]
+        self.assertEqual([(r["rule_id"], r["outcome"]) for r in trips], [("EPM-5", "flag")])
+
+    def test_h3_an_exempt_row_with_no_flag_runs(self):
+        self.assertIsNone(self.bash("DDS_EXEMPT=no-commit card-tool move XLI-6 Done")[0])
+        self.assertEqual([b for b in self.posts if b.get("tab") == "Rule trips"], [])
+
+    def test_h4_a_bad_rules_file_runs_the_command(self):
+        self.flagged = [self.FLAG]
+        with open(ds.PROCESS_RULES_PATH, "w") as f:
+            f.write("{")
+        self.assertIsNone(self.bash("land-pr 9")[0])
 
 
 if __name__ == "__main__":
