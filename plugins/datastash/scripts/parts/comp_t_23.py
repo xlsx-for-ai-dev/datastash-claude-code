@@ -97,12 +97,12 @@ def _helper_handback(path):
     return got
 
 
-def _helper_pend(prompt, tid, step_id, helper=None):
+def _helper_pend(prompt, tid, step_id, helper=None, sid=None):
     """Keep the ids of the rows to end until the helper stops (found by the brief's sha256; no text is kept)."""
     ensure_dirs()
     write_private(os.path.join(STATE, HELPER_PEND + hashlib.sha256(prompt.encode("utf-8", "replace")).hexdigest()[:32]
                                + "-" + hashlib.sha256(tid.encode()).hexdigest()[:16]),
-                  json.dumps({"step_id": step_id, "helper": helper}))
+                  json.dumps({"step_id": step_id, "helper": helper, "sid": sid}))
 
 
 # XLI-1161: the role is the first prompt line "ROLE: <word>"; a word not on the list is sent as "other", no line as
@@ -207,6 +207,11 @@ def helper_finish(inp):
     head = HELPER_HEAD_RE.search(first)
     if head:
         row["head"] = head.group(0)
+    try:  # XLI-1172a: the folder's own git says the branch (and the head, when the verdict gave none); 2 s at most
+        ghead, branch = _helper_git(inp.get("agent_transcript_path"))
+        row.update({k: v for k, v in (("head", None if head else ghead), ("branch", branch)) if v})
+    except Exception:  # noqa: BLE001
+        pass
     res = {}
     if isinstance(sid_, str) and not (saved and (not verdict or saved == result)):  # a saved verdict is never undone
         try:
@@ -220,6 +225,10 @@ def helper_finish(inp):
         add_outcome(this_session(inp)["sid"], "datastash: " + _clean(reason, 500))
     if isinstance(tid, str):
         _helper_post(agent, key, HELPER_TAB, "helper", {"helper": tid, **_helper_reads(inp.get("agent_transcript_path"))})
+    if verdict and head and isinstance(sid_, str):  # XLI-1172a: the reviewed diff's hash, found in the background
+        repos = [r for s_, _p, r in _cmd_steps(project_of(inp)) if s_ == "merge" and r]
+        if repos:
+            _step_spawn(inp, {"kind": "review", "step_id": sid_, "repo": repos[0], "head": head.group(0)})
 
 
 def helper_gate(inp):
@@ -248,7 +257,7 @@ def helper_gate(inp):
                                                             "started": now, "note": f"helper {tid}"})
             if res.get("outcome") != "refused":
                 sid_ = f"{card}/{step}/{tid}"
-                _helper_pend(prompt, tid, sid_)
+                _helper_pend(prompt, tid, sid_, sid=this_session(inp)["sid"])
         except ApiError as e:
             if e.status not in (403, 404):
                 raise
@@ -264,7 +273,7 @@ def helper_gate(inp):
             "gate": "refused" if deny else "started", "brief_role": _helper_role(prompt)})
         runs = runs.get("outcome") == "refused"
         if not deny:
-            _helper_pend(prompt, tid, sid_, tid)
+            _helper_pend(prompt, tid, sid_, tid, this_session(inp)["sid"])
     except ApiError as e:  # XLI-1166: a Helper runs tab that refuses the write is told to the AI once (never a block)
         runs = e.status in (403, 404)
     except Exception:  # noqa: BLE001

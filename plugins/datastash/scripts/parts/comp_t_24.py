@@ -126,6 +126,8 @@ def step_gate(inp):
                "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "note": f"command {tid}"}
         if got.get("{pr}"):
             row["pr"] = got["{pr}"]
+        if repo:
+            row["repo"] = repo  # XLI-1172a: every command row says its repo (the rules scope on it)
         if sets.get("DDS_EXEMPT"):
             row["exempt"] = sets["DDS_EXEMPT"]  # as given: the workbook's rules judge it, never the plugin
         res = _helper_post(agent, key, os.environ.get("DATASTASH_STEP_TAB", "").strip() or STEP_TAB_DEFAULT, "step_id", row)
@@ -139,6 +141,154 @@ def step_gate(inp):
     reason = res.get("reason") if res.get("outcome") == "refused" else None
     if isinstance(reason, str) and reason.startswith("rule_broken"):
         return _cmd_deny("datastash: " + _clean(reason, 500))
+    if res.get("outcome") != "refused":  # XLI-1172a: kept so the command's own end is written (by tool_use_id)
+        try:
+            ensure_dirs()
+            write_private(_step_run_path(tid), json.dumps({"step_id": row["step_id"], "step": step, "repo": repo,
+                                                           "pr": got.get("{pr}"), "head": head}))
+        except OSError:
+            pass
     if got.get("{head}"):
         write_private(last, json.dumps({"head": head}))
     return None
+
+
+# --- XLI-1172a: the end of a recorded command, the merge's diff facts, the review's diff hash, and "gone" for helpers
+# whose session ended. Only hashes, shas, branch names and exit codes leave the computer (never a prompt or code text).
+# The GitHub work runs in a detached background run ("step-facts") so no hook goes over its time.
+STEP_RUN = "step-run-"
+STEP_EXIT_RE = re.compile(r"exit code:?\s*(-?\d+)", re.I)
+STEP_LINE_RE = re.compile(r"^(?:diff --git |\+(?!\+\+)|-(?!--))")
+
+
+def _step_run_path(tid):
+    return os.path.join(STATE, STEP_RUN + hashlib.sha256(str(tid).encode()).hexdigest()[:24])
+
+
+def _step_tab():
+    return os.environ.get("DATASTASH_STEP_TAB", "").strip() or STEP_TAB_DEFAULT
+
+
+def _step_now():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _step_exit(inp):
+    """The command's exit code: from the failure's own text (PostToolUseFailure), else a code the response carries, else 0."""
+    if inp.get("hook_event_name") == "PostToolUseFailure":
+        m = STEP_EXIT_RE.search(str(inp.get("error") or ""))
+        return int(m.group(1)) if m else 1
+    r = inp.get("tool_response")
+    for k in ("exit_code", "exitCode", "returncode"):
+        if isinstance(r, dict) and isinstance(r.get(k), int) and not isinstance(r.get(k), bool):
+            return r[k]
+    return 0
+
+
+def _trk_gh_diff(path):
+    """The diff text of a GitHub compare (the diff media type). Raises when GitHub refuses (too large and the like)."""
+    if os.environ.get("DATASTASH_NO_NETWORK") == "1" or not shutil.which("gh"):
+        raise OSError("no gh here")
+    p = subprocess.run(["gh", "api", "-H", "Accept: application/vnd.github.diff", path], capture_output=True, text=True,
+                       timeout=25)
+    if p.returncode != 0:
+        raise OSError("gh refused")
+    return p.stdout
+
+
+def diff_hash(repo, base, head):
+    """sha256 of the sorted "diff --git" and +/- lines of GitHub's compare base...head (no ---/+++ headers, no context, so
+    a re-ordered or re-based diff of the same change hashes the same). "" when it can't be told (GitHub's size cap)."""
+    try:
+        text = _trk_gh_diff(f"repos/{repo}/compare/{base}...{head}")
+    except Exception:  # noqa: BLE001
+        return ""
+    lines = sorted(l for l in text.splitlines() if STEP_LINE_RE.match(l))
+    return hashlib.sha256("\n".join(lines).encode("utf-8", "replace")).hexdigest() if lines else ""
+
+
+def _step_spawn(inp, job):
+    """Start the background run with this hook's input and the job (a detached process; nothing waits for it)."""
+    p = subprocess.Popen([sys.executable, os.path.realpath(__file__), "step-facts"], stdin=subprocess.PIPE,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    p.stdin.write(json.dumps({**inp, "step_job": job}).encode())
+    p.stdin.close()
+
+
+def step_end(inp):
+    """PostToolUse / PostToolUseFailure of a recorded step command: its row gets ended and result "exit <code>"; a merge that
+    exited 0 starts the background facts run. Raises on what it can't tell (the hook goes on)."""
+    if not isinstance(inp, dict) or inp.get("hook_event_name") not in ("PostToolUse", "PostToolUseFailure") \
+            or inp.get("tool_name") != "Bash" or not isinstance(inp.get("tool_use_id"), str) or not inp["tool_use_id"]:
+        return
+    path = _step_run_path(inp["tool_use_id"])
+    if not os.path.exists(path):
+        return
+    kept = read_json(path, {})
+    _drop(path)
+    agent, key = _helper_agent(inp)
+    if agent is None or not isinstance(kept.get("step_id"), str):
+        return
+    code = _step_exit(inp)
+    _helper_post(agent, key, _step_tab(), "step_id", {"step_id": kept["step_id"], "ended": _step_now(), "result": f"exit {code}"})
+    if kept.get("step") == "merge" and code == 0 and kept.get("repo") and kept.get("pr"):
+        _step_spawn(inp, {"kind": "merge", "step_id": kept["step_id"], "repo": kept["repo"], "pr": kept["pr"]})
+
+
+def helpers_gone(inp):
+    """SessionEnd: this session's helper rows that never stopped end as "gone" (a background run writes them)."""
+    sid = this_session(inp)["sid"]
+    if not sid:
+        return
+    ids = []
+    for n in os.listdir(STATE):
+        if n.startswith(HELPER_PEND):
+            kept = read_json(os.path.join(STATE, n), {})
+            if kept.get("sid") == sid and not kept.get("tp") and isinstance(kept.get("step_id"), str):
+                ids.append(kept["step_id"])
+                _drop(os.path.join(STATE, n))
+    if ids and _helper_kept(inp) and dogfood_on(HELPER_FEATURE):
+        _step_spawn(inp, {"kind": "gone", "step_ids": ids[:50]})
+
+
+def cmd_step_facts(_args):
+    """The background run: one job from step_end, helper_finish or helpers_gone, posted to the step row. Never prints."""
+    inp = hook_input()
+    job = inp.get("step_job") if isinstance(inp, dict) else None
+    agent, key = _helper_agent(inp) if isinstance(job, dict) else (None, None)
+    if agent is None:
+        return 0
+    tab, kind, repo = _step_tab(), job.get("kind"), str(job.get("repo") or "")
+    try:
+        if kind == "gone":
+            for sid_ in job.get("step_ids") or []:
+                _helper_post(agent, key, tab, "step_id", {"step_id": sid_, "ended": _step_now(), "result": "gone"})
+        elif kind == "merge" and re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+            pr = _trk_gh([f"repos/{repo}/pulls/{int(job['pr'])}"])
+            merged, head = pr.get("merge_commit_sha"), (pr.get("head") or {}).get("sha")
+            parent = ((_trk_gh([f"repos/{repo}/commits/{merged}"]).get("parents") or [{}])[0]).get("sha")
+            row = {"step_id": job["step_id"], "merged": merged or "", "repo": repo}
+            if merged and head and parent:  # head_diff: the PR's head against what main was before it; merged_diff: the merge
+                row["head_diff"], row["merged_diff"] = diff_hash(repo, parent, head), diff_hash(repo, parent, merged)
+            _helper_post(agent, key, tab, "step_id", row)
+        elif kind == "review" and re.fullmatch(r"[\w.-]+/[\w.-]+", repo) and HELPER_HEAD_RE.fullmatch(str(job.get("head"))):
+            base = _trk_gh([f"repos/{repo}"]).get("default_branch")
+            _helper_post(agent, key, tab, "step_id", {"step_id": job["step_id"], "diff_hash": diff_hash(repo, base, job["head"])})
+    except Exception:  # noqa: BLE001  nothing waits on this run
+        pass
+    return 0
+
+
+def _helper_git(path):
+    """(head, branch) of the folder the helper last worked in (the last "cwd" of its transcript), 2 s a call; "" when unknown."""
+    cwd = ""
+    try:
+        with open(_jobs_file_ok(path), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                m = re.search(r'"cwd":\s*"((?:[^"\\]|\\.)*)"', line) if '"cwd"' in line else None
+                cwd = json.loads('"' + m.group(1) + '"') if m else cwd
+    except (OSError, ValueError):
+        pass
+    out = (_git(cwd, "rev-parse", "HEAD"), _git(cwd, "rev-parse", "--abbrev-ref", "HEAD")) if os.path.isdir(cwd) else ("", "")
+    head, branch = out
+    return (head if HELPER_HEAD_RE.fullmatch(head) else ""), (branch if branch != "HEAD" and re.fullmatch(r"[\w./-]{1,100}", branch) else "")

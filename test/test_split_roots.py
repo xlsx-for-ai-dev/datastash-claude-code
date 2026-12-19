@@ -38,7 +38,7 @@ import plugin_source as ps  # noqa: E402
 COMMANDS = [("python3", "${CLAUDE_PLUGIN_ROOT}/scripts/datastash")]
 SUBCOMMANDS = ["agent-tool", "check", "end", "jobs hook", "listen", "prompt", "self-update", "status-check",
                "time-per-card hook"]
-SELF_RUN = ("_heal_kick _jobs_start _map_for_here _spawn_poller _spawn_starter _tpc_hook _waits_kick chat_auto_start cmd_self_update "
+SELF_RUN = ("_heal_kick _jobs_start _map_for_here _spawn_poller _spawn_starter _step_spawn _tpc_hook _waits_kick chat_auto_start cmd_self_update "
             "dds_auto_kick dds_rows_kick filemap_kick mausbot_bridge_kick one_copy_kick outbox_kick probe_connector resend_unsent "
             "save_own_status self_update_kick setup_row_kick skills_sync_kick start_check step_touch_hook "
             "tpc_install_kick").split()

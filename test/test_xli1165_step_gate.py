@@ -81,7 +81,7 @@ class StepGate(ts.Base):
         r = self.rows()[0]
         self.assertRegex(r.pop("started"), r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         self.assertEqual(r, {"step_id": f"XLI-77/merge/{TID}", "card": "XLI-77", "step": "merge", "pr": "9", "head": A,
-                             "note": f"command {TID}"})
+                             "note": f"command {TID}", "repo": "o/r"})
         self.assertEqual(self.gh, ["repos/o/r/pulls/9"])
 
     def test_g3_deploy_then_close_carry_the_deployed_sha(self):

@@ -18,6 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import test_status as ts  # noqa: E402
 import test_xli1139_helper_gate as hg  # noqa: E402
+import test_xli1139b_helper_finish as hf  # noqa: E402
 from test_status import ds  # noqa: E402
 
 A, M, P = "a" * 40, "c" * 40, "d" * 40  # the PR head, the merge commit, main before the merge
@@ -28,7 +29,7 @@ DIFF_OTHER_CONTEXT = "diff --git a/x.py b/x.py\nindex 9..8 100644\n--- a/x.py\n+
 DIFF_CHANGED = DIFF.replace("+new", "+newer")
 
 
-class StepFacts(hg.HelperGate):
+class StepFacts(hf.HelperFinish):
     def setUp(self):
         super().setUp()
         self.spawned, self.diffs, self.gh = [], {}, []
@@ -180,7 +181,7 @@ class StepFacts(hg.HelperGate):
         self.assertEqual(self.spawned, [])
 
 
-for _n in dir(hg.HelperGate):  # the parent's own tests run in their own file
+for _n in dir(hf.HelperFinish):  # the parent's own tests run in their own file
     if _n.startswith("test_") and _n not in StepFacts.__dict__:
         setattr(StepFacts, _n, None)
 

@@ -54,6 +54,10 @@ def cmd_end(_args):
             _drop(os.path.join(STATE, f"turn-{me['sid']}{part}"))
         for p in (_view_path(me["sid"]), _prompts_path(me["sid"]), _typed_used_path(me["sid"]), _outcome_path(me["sid"])):
             _drop(p)
+    try:  # XLI-1172a: this session's helper rows that never stopped end as "gone" (a background run; never in the way)
+        helpers_gone(inp)
+    except Exception:  # noqa: BLE001
+        pass
     stop_session_listeners(str(inp.get("session_id") or ""), _session_pid())
     return 0
 
