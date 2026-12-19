@@ -60,7 +60,7 @@ FREEZE1_PARTS = ["comp_h", "comp_m", "comp_a", "comp_a_2", "comp_a_3", "comp_a_4
                  "comp_p_9", "comp_r_2", "comp_i_16", "comp_i_17", "comp_t_17", "comp_t_18", "comp_t_19", "comp_a_24",
                  "comp_a_25",
                  "comp_t_20", "comp_t_21", "comp_t_22", "comp_linear_hook", "comp_h_25", "comp_id_1",
-                 "comp_g_5", "comp_g_6", "comp_g_7", "comp_t_23", "comp_t_24", "comp_t_25", "comp_t_26", "comp_t_27"]
+                 "comp_g_5", "comp_g_6", "comp_g_7", "comp_t_23", "comp_t_24", "comp_t_25", "comp_t_26", "comp_t_27", "comp_t_28"]
 sys.path.insert(0, HERE)  # -I leaves the test folder off the path
 from plugin_source import PluginSourceError, plugin_files, plugin_source, plugin_trees  # noqa: E402
 

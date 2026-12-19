@@ -252,7 +252,8 @@ def helper_gate(inp):
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     deny = note = sid_ = runs = None
     flagged = []
-    if m and (card is None or step not in HELPER_STEPS):
+    known = step in HELPER_STEPS or (bool(m) and card is not None and step in _mot_steps(agent, key))  # XLI-1172e: Motions' words
+    if m and (card is None or not known):
         deny = HELPER_STEP_LINE
     elif m:
         tab = os.environ.get("DATASTASH_STEP_TAB", "").strip() or STEP_TAB_DEFAULT
@@ -280,7 +281,7 @@ def helper_gate(inp):
             deny = "datastash: " + _clean(reason, 500)
     try:  # a failed record never changes the answer (a refusal stands; anything else lets the helper start)
         runs = _helper_post(agent, key, HELPER_TAB, "helper", {
-            "helper": tid, "card": card or "", "step": step if step in HELPER_STEPS else "",
+            "helper": tid, "card": card or "", "step": step if known else "",
             "role": _clean(ti.get("subagent_type"), 64) or "", "model": _clean(ti.get("model"), 64) or "inherit",
             "brief_sha256": hashlib.sha256(prompt.encode("utf-8", "replace")).hexdigest(), "started": now,
             "gate": "refused" if deny else "started", "brief_role": _helper_role(prompt)})

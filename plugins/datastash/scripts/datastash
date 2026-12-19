@@ -6592,6 +6592,10 @@ def cmd_agent_tool(_args):
         owner_tool(inp)
     except (Exception, SystemExit):  # noqa: BLE001
         pass
+    try:  # XLI-1172e: a tool a Motions row names becomes a tool fact (name, workbook id, tab name; background post)
+        motion_tool_fact(inp)
+    except (Exception, SystemExit):  # noqa: BLE001
+        pass
     try:  # XLI-1096: a ledger_agent_status set or checkout from any surface restarts the status age
         note_status_write(inp)
     except (Exception, SystemExit):  # noqa: BLE001
@@ -13735,6 +13739,8 @@ _part("comp_t_25")
 _part("comp_t_26")
 # XLI-1172d: owner asks and decision rows (hashes and kinds; the owner's own words only for the owner)
 _part("comp_t_27")
+# XLI-1172e: the motion evaluator and the tool facts (every rule from the Motions tab)
+_part("comp_t_28")
 
 
 if __name__ == "__main__":

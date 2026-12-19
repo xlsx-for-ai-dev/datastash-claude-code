@@ -216,3 +216,8 @@ def owner_post(agent, key, job):
         if isinstance(words, str):
             row["owner_words"] = words[:OWNER_WORDS_CAP] if dogfood_on(OWNER_WORDS_FEATURE) else "sha256:" + _sha(words)
     _helper_post(agent, key, tab, keycol, row)
+    if job["kind"] == "ask":  # XLI-1172e: the motions checked against this ask (rules from the Motions tab)
+        try:
+            motions_check(agent, key, row)
+        except Exception:  # noqa: BLE001
+            pass
