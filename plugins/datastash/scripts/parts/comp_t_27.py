@@ -20,14 +20,6 @@ OWNER_YES = frozenset(("y", "yes", "yep", "yeah", "ok", "okay", "sure", "approve
 OWNER_NO = frozenset(("n", "no", "nope", "nah", "no thanks", "don't", "do not"))
 
 
-def _owner_week():
-    return time.strftime("%G-W%V", time.gmtime())
-
-
-def _owner_sha(text):
-    return hashlib.sha256(str(text).encode("utf-8", "replace")).hexdigest()
-
-
 def _owner_cards(text):
     """The sorted distinct card ids in the text (the held-card shape: "xli-3" -> "XLI-3")."""
     out = set()
@@ -74,12 +66,12 @@ def _owner_open(inp, via, text, options, rec):
     if sid is None or not _helper_kept(inp):
         return
     kind, scope = _owner_scope(text, inp)
-    th = _owner_sha(text)
-    ask_id = "A-" + _owner_sha(sid + th)[:12]
+    th = _sha(text)
+    ask_id = "A-" + _sha(sid + th)[:12]
     now = time.time()
     ensure_dirs()
     write_private(_owner_path(sid), json.dumps({"ask_id": ask_id, "scope": scope, "at": now, "via": via, "options": options}))
-    _step_spawn(inp, {"kind": "ask", "row": {"ask_id": ask_id, "at": _step_now(), "week": _owner_week(), "via": via,
+    _step_spawn(inp, {"kind": "ask", "row": {"ask_id": ask_id, "at": _step_now(), "week": ci_iso_week(time.time()), "via": via,
                                              "scope_kind": kind, "scope": scope, "options": options, "rec": rec,
                                              "text_sha256": th}})
 
@@ -104,7 +96,7 @@ def _owner_take(inp, via_in=None):
 
 def _owner_decide(inp, kept, covers, words=None):
     row = {"decision_id": "H-" + kept["ask_id"], "date": time.strftime("%Y-%m-%d", time.gmtime()), "scope": kept.get("scope") or "topic",
-           "covers": covers, "recorded_by": "hook", "ask_id": kept["ask_id"], "week": _owner_week()}
+           "covers": covers, "recorded_by": "hook", "ask_id": kept["ask_id"], "week": ci_iso_week(time.time())}
     if words is not None:
         row["owner_words"] = words
     _step_spawn(inp, {"kind": "decision", "row": row})
@@ -138,6 +130,10 @@ def owner_stop(inp):
     got = _owner_ask_of(text)
     if got is not None:
         _owner_open(inp, "chat", text, got[0], got[1])
+        return
+    sid = _owner_sid(inp)
+    if sid is not None:
+        _drop(_owner_path(sid))  # a later turn that is not an ask clears the open ask
 
 
 def _owner_labels(ti):
@@ -187,6 +183,8 @@ def owner_prompt(inp):
     """UserPromptSubmit: the person's typed reply to this session's open chat or status ask."""
     if not isinstance(inp, dict) or inp.get("hook_event_name") not in (None, "UserPromptSubmit") or not _person_prompt(inp):
         return
+    if gate_refused(inp.get("prompt")):
+        return  # not typed by the person (headless, sdk, nested, started, argv): never a decision
     kept = _owner_take(inp, lambda v: v in ("chat", "status"))
     if kept is not None:
         _owner_decide(inp, kept, _owner_covers(inp["prompt"], kept.get("options")), inp["prompt"])
@@ -205,5 +203,5 @@ def owner_post(agent, key, job):
         tab, keycol = OWNER_DECISIONS_TAB, "decision_id"
         words = row.get("owner_words")
         if isinstance(words, str):
-            row["owner_words"] = words[:OWNER_WORDS_CAP] if dogfood_on(OWNER_WORDS_FEATURE) else "sha256:" + _owner_sha(words)
+            row["owner_words"] = words[:OWNER_WORDS_CAP] if dogfood_on(OWNER_WORDS_FEATURE) else "sha256:" + _sha(words)
     _helper_post(agent, key, tab, keycol, row)
