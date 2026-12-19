@@ -328,7 +328,7 @@ class Motions(ts.Base):
         self.ask("XLI-9 and one more, 1 or 2?\n1. a\n2. b")
         self.assertEqual(self.mine()[-1]["proven"], "yes")
 
-    def test_f2_at_the_next_ask_a_still_missing_outcome_is_no(self):
+    def test_f2_at_the_next_ask_no_linked_fact_row_at_all_is_no(self):
         self._after_answer()
         self.prompt("yes")
         self.run_jobs()
@@ -355,6 +355,79 @@ class Motions(ts.Base):
         self.tabs[STEPS] = [{"step_id": "XLI-9/research/t1", "card": "XLI-9", "step": "research", "started": "2999-01-01T00:00:00Z"}]
         self.ask()
         self.assertEqual(self.checks()["ASK-2"]["proven"], "no")
+
+    # XLI-1172e-r1: after the answer the real fact tab row is read (the in-memory ask is used only at ask time), and a miss is
+    # "no" only when the row's matched columns are filled; a blank or missing column is cant-tell. Shown for three fact tabs.
+    def _live(self, tab, match, link="ask_id"):
+        self._after_answer(tab, match, link)
+        self.asked = self.rows("Owner asks")[0]
+
+    def next_ask(self):
+        self.prompt("yes")
+        self.run_jobs()
+        self.ask("XLI-9 and one more, 1 or 2?\n1. a\n2. b")
+        return self.mine()[-1]["proven"]
+
+    def test_g1_live_ask6_an_outcome_written_on_the_owner_asks_row_is_yes_at_the_answer(self):
+        self._live("Owner asks", {"ne": ["outcome", ""]})
+        self.tabs["Owner asks"] = [dict(self.asked, outcome="shipped")]
+        self.prompt("yes")
+        self.run_jobs()
+        self.assertEqual(self.mine()[-1]["proven"], "yes")
+
+    def test_g1_live_ask6_an_outcome_written_on_the_owner_asks_row_is_yes_at_the_next_ask(self):
+        self._live("Owner asks", {"ne": ["outcome", ""]})
+        self.tabs["Owner asks"] = [dict(self.asked, outcome="shipped")]
+        self.assertEqual(self.next_ask(), "yes")
+
+    def test_g2_live_ask6_a_blank_outcome_is_cant_tell_not_no(self):
+        self._live("Owner asks", {"ne": ["outcome", ""]})
+        self.tabs["Owner asks"] = [dict(self.asked, outcome="")]
+        self.assertEqual(self.next_ask(), "cant-tell")
+
+    def test_g2_live_ask6_a_missing_outcome_column_is_cant_tell_not_no(self):
+        self._live("Owner asks", {"ne": ["outcome", ""]})
+        self.tabs["Owner asks"] = [{k: v for k, v in self.asked.items() if k != "outcome"}]
+        self.assertEqual(self.next_ask(), "cant-tell")
+
+    def test_g3_live_ask6_shape_a_filled_value_that_fails_the_match_is_no(self):
+        self._live("Owner asks", {"eq": ["outcome", "shipped"]})
+        self.tabs["Owner asks"] = [dict(self.asked, outcome="dropped")]
+        self.assertEqual(self.next_ask(), "no")
+
+    def _decision(self, outcome):
+        row = {"ask_id": self.ask_id, "date": time.strftime("%Y-%m-%d", time.gmtime())}
+        return row if outcome is None else dict(row, outcome=outcome)
+
+    def test_g4_second_tab_owner_decisions_blank_outcome_is_cant_tell(self):
+        self._live("Owner decisions", {"eq": ["outcome", "shipped"]})
+        self.tabs["Owner decisions"] = [self._decision("")]
+        self.assertEqual(self.next_ask(), "cant-tell")
+
+    def test_g4_second_tab_owner_decisions_missing_column_is_cant_tell(self):
+        self._live("Owner decisions", {"eq": ["outcome", "shipped"]})
+        self.tabs["Owner decisions"] = [self._decision(None)]
+        self.assertEqual(self.next_ask(), "cant-tell")
+
+    def test_g4_second_tab_owner_decisions_written_is_yes(self):
+        self._live("Owner decisions", {"eq": ["outcome", "shipped"]})
+        self.tabs["Owner decisions"] = [self._decision("shipped")]
+        self.assertEqual(self.next_ask(), "yes")
+
+    def test_g4_second_tab_owner_decisions_filled_non_matching_is_no(self):
+        self._live("Owner decisions", {"eq": ["outcome", "shipped"]})
+        self.tabs["Owner decisions"] = [self._decision("dropped")]
+        self.assertEqual(self.next_ask(), "no")
+
+    def test_g5_third_tab_card_steps_blank_step_column_is_cant_tell(self):
+        self._live(STEPS, {"eq": ["step", "lesson"]}, "card")
+        self.tabs[STEPS] = [{"step_id": "s3", "card": "XLI-9", "step": "", "started": "2999-01-01T00:00:00Z"}]
+        self.assertEqual(self.next_ask(), "cant-tell")
+
+    def test_g5_third_tab_card_steps_filled_other_step_is_no(self):
+        self._live(STEPS, {"eq": ["step", "lesson"]}, "card")
+        self.tabs[STEPS] = [{"step_id": "s3", "card": "XLI-9", "step": "research", "started": "2999-01-01T00:00:00Z"}]
+        self.assertEqual(self.next_ask(), "no")
 
 
 if __name__ == "__main__":
