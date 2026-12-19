@@ -342,8 +342,12 @@ class Motions(ts.Base):
         self.run_jobs()
         self.ask("XLI-9 and one more, 1 or 2?\n1. a\n2. b")
         self.assertEqual(self.mine()[-1]["proven"], "no", "a fact from before the ask is no proof")
+
+    def test_f2_an_after_answer_fact_written_after_the_ask_proves_it_at_the_answer(self):
+        self._after_answer(STEPS, {"eq": ["step", "lesson"]}, "card")
         self.tabs[STEPS] = [{"step_id": "s2", "card": "XLI-9", "step": "lesson", "started": "2999-01-01T00:00:00Z"}]
-        self.ask("XLI-9 and a third, 1 or 2?\n1. a\n2. b")
+        self.prompt("yes")
+        self.run_jobs()
         self.assertEqual(self.mine()[-1]["proven"], "yes")
 
     def test_f4_a_before_ask_fact_written_after_the_ask_does_not_prove_it(self):

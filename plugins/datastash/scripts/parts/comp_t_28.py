@@ -8,6 +8,7 @@
 # private state; each fact tab is read once per ask with a 2 s cap. A tab or column the workbook lacks writes nothing; fails open.
 MOTIONS_TAB, CHECKS_TAB, FACTS_TAB = "Motions", "Motion checks", "Tool facts"
 MOTIONS_CACHE_FILE = "motions-cache.json"
+MOTIONS_OFF_FILE = "motions-off.json"  # a local "off until": the flag is off or there is no folder agent (no call for 10 minutes)
 MOTIONS_TTL = 600
 MOTIONS_CAP = 2.0
 MOTIONS_PATH = "owner-ask"
@@ -27,6 +28,23 @@ def _mot_cached():
             and time.time() - kept["at"] < MOTIONS_TTL:
         return kept
     return None
+
+
+def _mot_off():
+    """True while the local off mark is under 10 minutes old (no call)."""
+    p = os.path.join(STATE, MOTIONS_OFF_FILE)
+    kept = read_json(p, None) if os.path.exists(p) else None
+    return isinstance(kept, dict) and isinstance(kept.get("at"), (int, float)) and 0 <= time.time() - kept["at"] < MOTIONS_TTL
+
+
+def _mot_flag():
+    """The flag, asked with the 2 s cap (a slower answer counts as off for now)."""
+    import threading
+    got = []
+    t = threading.Thread(target=lambda: got.append(bool(dogfood_on(HELPER_FEATURE))), daemon=True)
+    t.start()
+    t.join(MOTIONS_CAP)
+    return bool(got and got[0])
 
 
 def motions_load(agent, key):
@@ -109,9 +127,14 @@ def _mot_steps(agent, key):
     return words
 
 
-def motions_check(agent, key, ask):
-    """One Motion checks row per required owner-ask motion for this ask row, plus the flag trips. Never raises on a refused tab."""
+def motions_check(agent, key, ask, stage="ask"):
+    """One Motion checks row per required owner-ask motion for this ask, plus the flag trips. Never raises on a refused tab.
+    stage "ask": every motion (an after-answer one is cant-tell: no answer yet). "answer" (his decision is recorded) and "next"
+    (his next ask): only the after-answer motions, again, by the same check_id; a fact must be at or after the ask. At the answer
+    a miss stays cant-tell (a later write may still come); at the next ask it is no."""
     ms = [m for m in motions_load(agent, key) if m.get("path") == MOTIONS_PATH and m.get("required") in (True, "true", "TRUE", "yes")]
+    if stage != "ask":
+        ms = [m for m in ms if str(m.get("when") or "").strip().lower() == "after answer"]
     if not ms:
         return
     ms.sort(key=lambda m: float(m["order"]) if str(m.get("order")).replace(".", "", 1).isdigit() else 999)
@@ -131,7 +154,8 @@ def motions_check(agent, key, ask):
     def prove(m):
         tab, link, when = str(m.get("fact_tab") or "").strip(), str(m.get("link") or "").strip(), str(m.get("when") or "").strip().lower()
         try:
-            if not (tab and m.get("fact_match") and link and when in ("any", "before ask")):
+            if not (tab and m.get("fact_match") and link and when in ("any", "before ask", "after answer")) \
+                    or (when == "after answer" and stage == "ask"):
                 return "cant-tell"  # blank machine columns, or an after-answer motion (no answer yet)
             expr, src = _mot_expr(m), facts(tab, link)
             if src is None:
@@ -139,13 +163,16 @@ def motions_check(agent, key, ask):
             for c in src:
                 if not _mot_linked(link, ask, c):
                     continue
-                if when == "before ask":
-                    t = _mot_time(next((c[k] for k in MOTION_TIMES if c.get(k)), None))
-                    if t is None or t > at:
+                if when in ("before ask", "after answer"):
+                    raw = next((c[k] for k in MOTION_TIMES if c.get(k)), None)
+                    t = _mot_time(raw)
+                    if t is None and when == "after answer" and link == "ask_id":
+                        pass  # a row of this very ask is after it by nature
+                    elif t is None or (t > at if when == "before ask" else t < (at - at % 86400 if len(str(raw)) <= 10 else at)):
                         continue
                 if _mot_test(expr, c):
                     return "yes"
-            return "no"
+            return "cant-tell" if stage == "answer" else "no"
         except Exception:  # noqa: BLE001
             return "cant-tell"
     checks, trips = [], []
@@ -155,13 +182,15 @@ def motions_check(agent, key, ask):
         hard = frozenset()
     for m in ms:
         mid, proven = str(m["motion_id"])[:40], prove(m)
+        if stage == "answer" and proven == "cant-tell":
+            continue  # nothing new yet: the earlier row stays
         checks.append({"check_id": f"{ask['ask_id']}:{mid}", "ask_id": ask["ask_id"], "motion_id": mid,
                        "order": int(float(m["order"])) if str(m.get("order")).replace(".", "", 1).isdigit() else 0,
                        "proven": proven, "week": ask.get("week")})
         mode = str(m.get("mode") or "").strip().lower()
         if proven == "no" and mode in ("flag", "block"):
             base = {"rule_id": mid, "step_id": ask["ask_id"], "card": ask.get("scope") or "", "at": ask.get("at")}
-            trips.append({**base, "trip": f"{ask['ask_id']}:{mid}", "outcome": "block" if mode == "block" and mid in hard else "flag"})
+            trips.append({**base, "trip": f"{ask['ask_id']}:{mid}", "outcome": "would-block" if mode == "block" and mid in hard else "flag"})
             if mode == "block" and mid not in hard:
                 trips.append({**base, "trip": f"{ask['ask_id']}:{mid}:not-hardened", "outcome": "cant-tell"})
     for tab, kc, rows in ((CHECKS_TAB, "check_id", checks), (RULE_TRIPS_TAB, "trip", trips)):
@@ -199,8 +228,12 @@ def motion_tool_fact(inp):
     kept = _mot_cached()
     if kept is not None:
         rows = kept["rows"]
-    else:  # cold: one read inside the hook's 2 s cap (flag first), then 10 minutes of local answers
-        agent, key = _helper_agent(inp) if dogfood_on(HELPER_FEATURE) else (None, None)
+    else:  # cold: the local off mark first (no call), then the flag with the 2 s cap, then one read; 10 minutes of local answers
+        if _mot_off():
+            return
+        ensure_dirs()
+        write_private(os.path.join(STATE, MOTIONS_OFF_FILE), json.dumps({"at": time.time()}))  # off until the Motions are read
+        agent, key = _helper_agent(inp) if _mot_flag() else (None, None)
         if agent is None:
             return
         rows = motions_load(agent, key)

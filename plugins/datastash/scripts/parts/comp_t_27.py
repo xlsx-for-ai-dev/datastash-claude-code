@@ -10,6 +10,7 @@
 OWNER_ASKS_TAB, OWNER_DECISIONS_TAB = "Owner asks", "Owner decisions"
 OWNER_WORDS_FEATURE = "owner-words"
 OWNER_ASK_FILE = "owner-ask-"
+OWNER_PREV_FILE = "owner-prev-"  # XLI-1172e: the last answered ask of a session (ids and time only), for the next ask's re-check
 OWNER_ASK_HOURS = 24
 OWNER_WORDS_CAP = 2000
 OWNER_TOOLS = ("AskUserQuestion", "ExitPlanMode")
@@ -71,7 +72,10 @@ def _owner_open(inp, via, text, options, rec):
     now = time.time()
     ensure_dirs()
     write_private(_owner_path(sid), json.dumps({"ask_id": ask_id, "scope": scope, "at": now, "via": via, "options": options}))
-    _step_spawn(inp, {"kind": "ask", "row": {"ask_id": ask_id, "at": _step_now(), "week": ci_iso_week(time.time()), "via": via,
+    pp = os.path.join(STATE, OWNER_PREV_FILE + sid)
+    prev = read_json(pp, None) if os.path.exists(pp) else None
+    _drop(pp)
+    _step_spawn(inp, {"kind": "ask", "prev": prev if isinstance(prev, dict) else None, "row": {"ask_id": ask_id, "at": _step_now(), "week": ci_iso_week(time.time()), "via": via,
                                              "scope_kind": kind, "scope": scope, "options": options, "rec": rec,
                                              "text_sha256": th}})
 
@@ -99,7 +103,14 @@ def _owner_decide(inp, kept, covers, words=None):
            "covers": covers, "recorded_by": "hook", "ask_id": kept["ask_id"], "week": ci_iso_week(time.time())}
     if words is not None:
         row["owner_words"] = words
-    _step_spawn(inp, {"kind": "decision", "row": row})
+    at = kept.get("at") if isinstance(kept.get("at"), (int, float)) else time.time()
+    info = {"ask_id": kept["ask_id"], "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at)), "week": ci_iso_week(at),
+            "scope": kept.get("scope") or "topic"}
+    sid = _owner_sid(inp)
+    if sid is not None:  # XLI-1172e: the next ask of this session re-checks this one's after-answer motions once more
+        ensure_dirs()
+        write_private(os.path.join(STATE, OWNER_PREV_FILE + sid), json.dumps(info))
+    _step_spawn(inp, {"kind": "decision", "row": row, "ask": info})
 
 
 def _owner_covers(prompt, options):
@@ -216,8 +227,16 @@ def owner_post(agent, key, job):
         if isinstance(words, str):
             row["owner_words"] = words[:OWNER_WORDS_CAP] if dogfood_on(OWNER_WORDS_FEATURE) else "sha256:" + _sha(words)
     _helper_post(agent, key, tab, keycol, row)
-    if job["kind"] == "ask":  # XLI-1172e: the motions checked against this ask (rules from the Motions tab)
+    # XLI-1172e: the motions checked against this ask (rules from the Motions tab); after his answer, and at his next ask,
+    # the after-answer ones are checked again (same check_id, so the row moves from cant-tell to yes or no)
+    todo = []
+    if job["kind"] == "ask":
+        todo = [(row, "ask"), (job.get("prev"), "next")]
+    elif isinstance(job.get("ask"), dict):
+        todo = [(job["ask"], "answer")]
+    for ask, stage in todo:
         try:
-            motions_check(agent, key, row)
+            if isinstance(ask, dict) and isinstance(ask.get("ask_id"), str):
+                motions_check(agent, key, ask, stage)
         except Exception:  # noqa: BLE001
             pass
