@@ -35,13 +35,14 @@ class StepFacts(hf.HelperFinish):
         self.spawned, self.diffs, self.gh = [], {}, []
         self.saved["_trk_gh"] = ds._trk_gh
         self.old_spawn = getattr(ds, "_step_spawn", None)
+        self.merged = True
         self.old_diff = getattr(ds, "_trk_gh_diff", None)
         ds._step_spawn = lambda inp, job: self.spawned.append(job)
 
         def gh(args, body=None, timeout=30):
             self.gh.append(args[0])
             if args[0].endswith("/pulls/9"):
-                return {"title": "XLI-77: a thing", "merge_commit_sha": M, "head": {"sha": A, "ref": "xli-77"}, "base": {"ref": "main"}}
+                return {"title": "XLI-77: a thing", "merged": self.merged, "merge_commit_sha": M, "head": {"sha": A, "ref": "xli-77"}, "base": {"ref": "main"}}
             if args[0].endswith("/commits/" + M):
                 return {"parents": [{"sha": P}, {"sha": A}]}
             if args[0] == "repos/o/r":
@@ -179,6 +180,44 @@ class StepFacts(hf.HelperFinish):
         self.spawn()
         self.hook(ds.cmd_end, {"hook_event_name": "SessionEnd", "session_id": "other-session", "cwd": self.folder})
         self.assertEqual(self.spawned, [])
+
+    # review follow-ups 1, 2 and 5
+    def test_e_session_end_asks_no_flag_in_the_hook_and_the_gone_run_asks_it(self):
+        self.spawn()
+        n = len(self.asked)
+        self.hook(ds.cmd_end, {"hook_event_name": "SessionEnd", "session_id": hg.SID, "cwd": self.folder})
+        self.assertEqual(len(self.asked), n, "the flag ask (a network wait) is not in the SessionEnd hook")
+        self.assertEqual(len(self.spawned), 1)
+        ds.dogfood_on = lambda name: False
+        self.hook(ds.cmd_step_facts, {"hook_event_name": "SessionEnd", "session_id": hg.SID, "cwd": self.folder,
+                                      "step_job": {"kind": "gone", "step_ids": ["XLI-1139/build/t"]}})
+        self.assertEqual(self.ends(), [], "flag off: the background run writes nothing")
+
+    def test_b_a_merge_command_that_did_not_merge_records_no_merged_fact(self):
+        self.merged = False
+        self.hook(ds.cmd_step_facts, {"hook_event_name": "PostToolUse", "session_id": hg.SID, "cwd": self.folder,
+                                      "step_job": {"kind": "merge", "step_id": "XLI-77/merge/toolu_cmd1", "repo": "o/r", "pr": "9"}})
+        self.assertEqual([x for x in self.rows(hg.STEPS) if "merged" in x or "head_diff" in x], [])
+
+    def test_b_the_spawn_sends_the_child_no_tool_output(self):
+        ds._step_spawn = self.old_spawn
+        sent = []
+
+        class P:
+            class stdin:
+                write = staticmethod(lambda b: sent.append(b))
+                close = staticmethod(lambda: None)
+        real = ds.subprocess.Popen
+        ds.subprocess.Popen = lambda *a, **k: P()
+        try:
+            ds._step_spawn({"hook_event_name": "PostToolUse", "session_id": hg.SID, "cwd": "/x", "tool_response": {"stdout": "Z" * 500000},
+                            "tool_input": {"command": "q" * 5000}, "error": "E" * 9999}, {"kind": "gone", "step_ids": []})
+        finally:
+            ds.subprocess.Popen = real
+        got = json.loads(sent[0])
+        self.assertLess(len(sent[0]), 2000)
+        self.assertEqual((got["session_id"], got["cwd"], got["step_job"]["kind"]), (hg.SID, "/x", "gone"))
+        self.assertTrue(not {"tool_response", "tool_input", "error"} & set(got))
 
 
 for _n in dir(hf.HelperFinish):  # the parent's own tests run in their own file
