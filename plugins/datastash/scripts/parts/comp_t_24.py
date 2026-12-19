@@ -158,6 +158,7 @@ def step_gate(inp):
 # The GitHub work runs in a detached background run ("step-facts") so no hook goes over its time.
 STEP_RUN = "step-run-"
 STEP_EXIT_RE = re.compile(r"exit code:?\s*(-?\d+)", re.I)
+STEP_BIG = ("tool_response", "tool_input", "error", "last_assistant_message", "prompt")
 STEP_LINE_RE = re.compile(r"^(?:diff --git |\+(?!\+\+)|-(?!--))")
 
 
@@ -211,7 +212,8 @@ def _step_spawn(inp, job):
     """Start the background run with this hook's input and the job (a detached process; nothing waits for it)."""
     p = subprocess.Popen([sys.executable, os.path.realpath(__file__), "step-facts"], stdin=subprocess.PIPE,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    p.stdin.write(json.dumps({**inp, "step_job": job}).encode())
+    small = {k: v for k, v in inp.items() if k not in STEP_BIG}  # nothing big goes down the pipe (the hook must not block)
+    p.stdin.write(json.dumps({**small, "step_job": job}).encode())
     p.stdin.close()
 
 
@@ -247,7 +249,7 @@ def helpers_gone(inp):
             if kept.get("sid") == sid and not kept.get("tp") and isinstance(kept.get("step_id"), str):
                 ids.append(kept["step_id"])
                 _drop(os.path.join(STATE, n))
-    if ids and _helper_kept(inp) and dogfood_on(HELPER_FEATURE):
+    if ids and _helper_kept(inp):  # the flag is asked in the background run (a flag ask can wait on the network)
         _step_spawn(inp, {"kind": "gone", "step_ids": ids[:50]})
 
 
@@ -261,6 +263,8 @@ def cmd_step_facts(_args):
     tab, kind, repo = _step_tab(), job.get("kind"), str(job.get("repo") or "")
     try:
         if kind == "gone":
+            if not dogfood_on(HELPER_FEATURE):
+                return 0
             for sid_ in job.get("step_ids") or []:
                 _helper_post(agent, key, tab, "step_id", {"step_id": sid_, "ended": _step_now(), "result": "gone"})
         elif kind == "merge" and re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
@@ -268,6 +272,8 @@ def cmd_step_facts(_args):
             merged, head = pr.get("merge_commit_sha"), (pr.get("head") or {}).get("sha")
             parent = ((_trk_gh([f"repos/{repo}/commits/{merged}"]).get("parents") or [{}])[0]).get("sha")
             row = {"step_id": job["step_id"], "merged": merged or "", "repo": repo}
+            if pr.get("merged") is not True:  # a command that exited 0 without merging records no merged fact
+                return 0
             if merged and head and parent:  # head_diff: the PR's head against what main was before it; merged_diff: the merge
                 row["head_diff"], row["merged_diff"] = diff_hash(repo, parent, head), diff_hash(repo, parent, merged)
             _helper_post(agent, key, tab, "step_id", row)
