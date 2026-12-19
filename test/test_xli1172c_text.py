@@ -174,6 +174,31 @@ class Text(ts.Base):
         self.call(INBOX, {"to": "EPM", "subject": "s", "body": "intro\n\n**Feature A**\n\nline one\n"})
         self.assertEqual(len(self.trips()), n)
 
+    def both_stop_entries(self, text):
+        inp = {"hook_event_name": "Stop", "session_id": SID, "cwd": self.folder, "last_assistant_message": text}
+        self.hook(ds.cmd_status_check, dict(inp))
+        ds.jobs_hook(dict(inp))
+
+    def test_c15_one_stop_through_both_hook_entries_checks_the_report_once(self):
+        self.call("Write", {"file_path": "/home/x/drafts/d2.txt", "content": "Hi A"})
+        self.both_stop_entries("Here:\n```\nHi A\n```\n")
+        self.assertEqual([r["rule_id"] for j in self.jobs for r in j["rows"]], [], "drafts saved: no DRAFT-1")
+        self.both_stop_entries("XLI-9: WIP")
+        self.assertEqual([r["rule_id"] for j in self.jobs for r in j["rows"]], ["EPM-6"], "one report post")
+
+    def test_c16_epm2_stays_flag_only_even_when_hardened(self):
+        mem = os.path.join(self.folder, "memory")
+        os.makedirs(mem)
+        new = os.path.join(mem, "n2.md")
+        self.hard(["EPM-2"])
+        out = self.call("Write", {"file_path": new, "content": "---\nname: n\ntype: feedback\n---\nAlways do the thing.\n"})
+        self.assertEqual(out[0], None)
+        self.assertEqual(self.trips(), [("EPM-2", "memory", "flag")])
+
+    def test_c17_a_card_connector_tool_name_matches_in_any_case(self):
+        self.call("mcp__claude_ai_Linear__create_comment", {"body": "ship tomorrow"})
+        self.assertEqual(self.trips(), [("EPM-1", "card-comment", "flag")])
+
     def test_c14_the_shipped_file_ships_the_hardened_list_empty_and_every_check_a_known_kind(self):
         with open(SHIPPED) as f:
             data = json.load(f)
