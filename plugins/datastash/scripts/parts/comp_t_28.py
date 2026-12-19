@@ -95,6 +95,12 @@ def _mot_time(v):
         return None
 
 
+def _mot_cols(e):
+    """The column names a fact_match expression reads."""
+    op, a = next(iter(e.items()))
+    return {k for x in a for k in _mot_cols(x)} if op in ("and", "or") else {str(a[0])}
+
+
 def _mot_ids(s):
     return {x for x in re.split(r"[,\s]+", str(s or "")) if x}
 
@@ -130,8 +136,9 @@ def _mot_steps(agent, key):
 def motions_check(agent, key, ask, stage="ask"):
     """One Motion checks row per required owner-ask motion for this ask, plus the flag trips. Never raises on a refused tab.
     stage "ask": every motion (an after-answer one is cant-tell: no answer yet). "answer" (his decision is recorded) and "next"
-    (his next ask): only the after-answer motions, again, by the same check_id; a fact must be at or after the ask. At the answer
-    a miss stays cant-tell (a later write may still come); at the next ask it is no."""
+    (his next ask): only the after-answer motions, again, by the same check_id, read from the real fact tab rows; a fact must be
+    at or after the ask. At the answer a miss stays cant-tell (a later write may still come); at the next ask it is no, unless
+    every linked row leaves a matched column blank (not recorded yet: cant-tell)."""
     ms = [m for m in motions_load(agent, key) if m.get("path") == MOTIONS_PATH and m.get("required") in (True, "true", "TRUE", "yes")]
     if stage != "ask":
         ms = [m for m in ms if str(m.get("when") or "").strip().lower() == "after answer"]
@@ -141,8 +148,8 @@ def motions_check(agent, key, ask, stage="ask"):
     at, tabs = _mot_time(ask.get("at")) or time.time(), {}
 
     def facts(tab, link):
-        if tab == OWNER_ASKS_TAB and link == "ask_id":
-            return [ask]
+        if stage == "ask" and tab == OWNER_ASKS_TAB and link == "ask_id":
+            return [ask]  # the in-memory shortcut, at ask time only; after the answer the real row is read
         if tab not in tabs:
             try:
                 got = all_tab_rows(key, agent["workbook_id"], tab, MOTIONS_CAP, time.time() + MOTIONS_CAP)
@@ -160,6 +167,7 @@ def motions_check(agent, key, ask, stage="ask"):
             expr, src = _mot_expr(m), facts(tab, link)
             if src is None:
                 return "cant-tell"
+            cols, seen, filled = _mot_cols(expr), False, False
             for c in src:
                 if not _mot_linked(link, ask, c):
                     continue
@@ -172,7 +180,10 @@ def motions_check(agent, key, ask, stage="ask"):
                         continue
                 if _mot_test(expr, c):
                     return "yes"
-            return "cant-tell" if stage == "answer" else "no"
+                seen, filled = True, filled or all(str(c.get(k) or "").strip() for k in cols)
+            # a miss is "no" only when a linked row's matched columns are filled (or no linked row exists at all); a blank or
+            # missing column is "not recorded yet": cant-tell
+            return "cant-tell" if stage == "answer" or (seen and not filled) else "no"
         except Exception:  # noqa: BLE001
             return "cant-tell"
     checks, trips = [], []
