@@ -38,6 +38,12 @@ class HelperGate(ts.Base):
         self.saved["is_private"] = ds.is_private
         self.asked, self.posts, self.refuse, self.down, self.tab_status = [], [], {}, False, {}
         ds.dogfood_on = lambda name: self.asked.append(name) or name == "process-steps"
+        had = hasattr(ds, "PROCESS_RULES_PATH")  # XLI-1172c: the shipped text checks are not under test here
+        self.saved["PROCESS_RULES_PATH"] = ds.PROCESS_RULES_PATH if had else None
+        self.no_checks = os.path.join(self.folder, "no-checks.json")
+        with open(self.no_checks, "w") as f:
+            f.write('{"hardened": [], "text_checks": []}')
+        ds.PROCESS_RULES_PATH = self.no_checks
 
         def fake_http(method, path, key=None, body=None, form=None, timeout=40, **kw):
             self.calls.append((method, path, key, body))

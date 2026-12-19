@@ -5,6 +5,10 @@ def jobs_hook(inp):
             helper_finish(inp)
         except Exception:  # noqa: BLE001
             pass
+    try:  # XLI-1172c: the handback's report checks (flag only)
+        report_check(inp)
+    except Exception:  # noqa: BLE001
+        pass
     who = _jobs_who(inp)
     if who is None:
         return ""
