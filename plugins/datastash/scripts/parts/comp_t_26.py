@@ -162,7 +162,12 @@ def _text_trips(inp, sources, checks, event):
 def _text_rows(trips, tid, hard):
     now = _step_now()
     return [{"trip": f"{tid}:{r}:{place}", "rule_id": r, "card": card, "on": place, "at": now,
-             "outcome": "block" if r in hard and place != "report" else "flag"} for r, place, card, _c in trips]
+             "outcome": "block" if _text_blocks(r, place, c, hard) else "flag"} for r, place, card, c in trips]
+
+
+def _text_blocks(rid, place, check, hard):
+    """True when a trip blocks: the id is hardened, it is not a report, and the check is not data-marked never_block."""
+    return rid in hard and place != "report" and not check.get("never_block")
 
 
 def text_gate(inp):
@@ -195,7 +200,7 @@ def text_gate(inp):
                          body={"workbook_id": agent["workbook_id"], "tab": tab, "key": key_col, "rows": rows})
             except Exception:  # noqa: BLE001  a row that can't be written never changes the answer
                 pass
-        stop = next((t for t in trips if t[0] in hard and t[1] != "report"), None)
+        stop = next((t for t in trips if _text_blocks(t[0], t[1], t[3], hard)), None)
         if stop is None:
             return None
         line = RULE_BLOCK_LINE.format(rule=_clean(f"{stop[0]}: {stop[3].get('label') or ''}".rstrip(": "), 120),

@@ -112,7 +112,7 @@ class Text(ts.Base):
         self.call("Write", {"file_path": new, "content": body})
         self.assertEqual(self.trips(), [("EPM-2", "memory", "flag")])
         self.hard(["EPM-2"])
-        self.assertEqual(self.call("Write", {"file_path": new, "content": body})[0], "deny")
+        self.assertEqual(self.call("Write", {"file_path": new, "content": body})[0], None, "EPM-2 is never_block")
 
     def test_c7_the_trip_post_carries_no_text(self):
         self.bash('linear-card comment XLI-1 "zq-secret tomorrow"')
