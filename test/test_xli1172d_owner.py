@@ -219,6 +219,25 @@ class Owner(ts.Base):
         self.run_jobs()
         self.assertEqual(len(self.rows(DECS)), 1)
 
+    def test_d17_a_prompt_the_person_did_not_type_is_never_a_decision(self):
+        real = ds.gate_refused
+        self.addCleanup(setattr, ds, "gate_refused", real)
+        self.stop("XLI-9 go ahead?")
+        self.run_jobs()
+        ds.gate_refused = lambda prompt: "headless"
+        self.prompt("yes")
+        self.run_jobs()
+        self.assertEqual(self.rows(DECS), [])
+
+    def test_d18_a_later_stop_that_is_not_an_ask_clears_the_open_ask(self):
+        self.stop("XLI-9 go ahead?")
+        self.run_jobs()
+        self.stop("Done. The wake is handled.")
+        self.run_jobs()
+        self.prompt("yes")
+        self.run_jobs()
+        self.assertEqual(self.rows(DECS), [])
+
     def test_d16_the_new_part_is_listed_and_in_the_manifest(self):
         root = os.path.join(HERE, "..", "plugins", "datastash", "scripts")
         with open(os.path.join(root, "parts", "MANIFEST")) as f:
