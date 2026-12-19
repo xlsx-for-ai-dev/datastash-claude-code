@@ -6588,6 +6588,10 @@ def cmd_agent_tool(_args):
         step_end(inp)
     except (Exception, SystemExit):  # noqa: BLE001
         pass
+    try:  # XLI-1172d: an ask tool's ask and its exact pick (behind the process-steps flag in the background run)
+        owner_tool(inp)
+    except (Exception, SystemExit):  # noqa: BLE001
+        pass
     try:  # XLI-1096: a ledger_agent_status set or checkout from any surface restarts the status age
         note_status_write(inp)
     except (Exception, SystemExit):  # noqa: BLE001
@@ -6935,6 +6939,10 @@ def _prompt_hook(_args):
     request for this session (bound to its process), or tells the AI in one line why this session can't be main."""
     inp = hook_input()
     waits_hook(inp)  # XLI-501: the measured waits this prompt ends
+    try:  # XLI-1172d: the person's typed reply to an open ask (a local note and one background post)
+        owner_prompt(inp)
+    except Exception:  # noqa: BLE001
+        pass
     _GATE.clear()
     if typed_step_phrase(inp.get("prompt")) and gate_refused(inp.get("prompt")):
         return gate_block(inp)  # XLI-489: a person-only step the person did not type here: nothing runs
@@ -13725,6 +13733,8 @@ _part("comp_t_24")
 _part("comp_t_25")
 # XLI-1172c: the text checks (card text, inbox, new memory notes, helper briefs, reports), rules from process-rules.json
 _part("comp_t_26")
+# XLI-1172d: owner asks and decision rows (hashes and kinds; the owner's own words only for the owner)
+_part("comp_t_27")
 
 
 if __name__ == "__main__":

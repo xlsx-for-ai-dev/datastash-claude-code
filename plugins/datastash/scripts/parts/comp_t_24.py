@@ -283,6 +283,8 @@ def cmd_step_facts(_args):
                 if rows:
                     api_json("POST", ROWS_PATH, key, timeout=HELD_TIMEOUT,
                              body={"workbook_id": agent["workbook_id"], "tab": RULE_TRIPS_TAB, "key": "trip", "rows": rows})
+        elif kind in ("ask", "decision"):  # XLI-1172d: an owner ask or decision row (the part builds the row)
+            owner_post(agent, key, job)
         elif kind == "merge" and re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
             pr = _trk_gh([f"repos/{repo}/pulls/{int(job['pr'])}"])
             merged, head = pr.get("merge_commit_sha"), (pr.get("head") or {}).get("sha")

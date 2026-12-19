@@ -197,6 +197,10 @@ def _status_check():
     minutes, the project is one the person said yes to, and the server's status door exists. Never loops."""
     inp = hook_input()
     waits_hook(inp)  # XLI-501: the turn ended: a measured wait for the person starts
+    try:  # XLI-1172d: a turn that ends on an ask (a local note and one background post)
+        owner_stop(inp)
+    except Exception:  # noqa: BLE001
+        pass
     sid = inp.get("session_id")  # XLI-1172c: report_check runs once per Stop, from the jobs hook only (its drafts mark is single-use)
     if not isinstance(sid, str) or not re.fullmatch(SID_RE, sid):
         return 0
