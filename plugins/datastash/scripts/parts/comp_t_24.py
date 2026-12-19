@@ -277,6 +277,12 @@ def cmd_step_facts(_args):
                 return 0
             for sid_ in job.get("step_ids") or []:
                 _helper_post(agent, key, tab, "step_id", {"step_id": sid_, "ended": _step_now(), "result": "gone"})
+        elif kind == "trips":  # XLI-1172c: a report check's rows (ids only), posted once the flag is on
+            if dogfood_on(HELPER_FEATURE):
+                rows = [r for r in job.get("rows") or [] if isinstance(r, dict)][:20]
+                if rows:
+                    api_json("POST", ROWS_PATH, key, timeout=HELD_TIMEOUT,
+                             body={"workbook_id": agent["workbook_id"], "tab": RULE_TRIPS_TAB, "key": "trip", "rows": rows})
         elif kind == "merge" and re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
             pr = _trk_gh([f"repos/{repo}/pulls/{int(job['pr'])}"])
             merged, head = pr.get("merge_commit_sha"), (pr.get("head") or {}).get("sha")

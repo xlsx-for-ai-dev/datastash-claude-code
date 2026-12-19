@@ -6657,6 +6657,13 @@ def cmd_agent_tool(_args):
     if held is not None:
         print(json.dumps(held), flush=True)
         return 0
+    try:  # XLI-1172c: a text check (a hardened rule's) on card text, an inbox message, a new memory note or a brief
+        texted = text_gate(inp)
+    except Exception:  # noqa: BLE001  can't tell: the call goes on (fails open)
+        texted = None
+    if texted is not None:
+        print(json.dumps(texted), flush=True)
+        return 0
     try:  # XLI-1139a: the helper's start is recorded in dds; a step the workbook's hard rules refuse is not started
         helper = helper_gate(inp)
     except Exception:  # noqa: BLE001  can't tell: the helper starts (fails open)
@@ -13716,6 +13723,8 @@ _part("comp_t_23")
 _part("comp_t_24")
 # XLI-1167: the hardened rule list and the trip writer (a hardened rule's flag blocks a helper start or a step command)
 _part("comp_t_25")
+# XLI-1172c: the text checks (card text, inbox, new memory notes, helper briefs, reports), rules from process-rules.json
+_part("comp_t_26")
 
 
 if __name__ == "__main__":

@@ -1,1 +1,32 @@
-{"hardened": [], "text_checks": []}
+{
+  "hardened": [],
+  "card_tools": {
+    "card-create": "^mcp__.*linear.*__(create_issue|save_issue|update_issue|issueCreate|issueUpdate)$",
+    "card-comment": "^mcp__.*linear.*__(create_comment|save_comment|commentCreate)$"
+  },
+  "text_facts": [
+    {"tab": "Card text facts", "field": "plan_sections", "regex": "^[ \\t#*>-]*\\(([a-j])\\)", "max": 10}
+  ],
+  "text_checks": [
+    {"id": "EPM-1", "kind": "text", "on": ["card-create", "card-comment"], "label": "no day or timing words in cards",
+     "say": "a timing word is in this card text; say what is done or waiting, not when",
+     "words": ["tonight", "tomorrow", "yesterday", "this week", "next week", "this weekend", "EOD", "end of day"],
+     "regex": ["\\bbefore\\s+your\\s+\\w+", "\\b(?:by|before)\\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)\\b(?!,?\\s+(?:\\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))"]},
+    {"id": "EPM-2", "kind": "text", "on": ["memory"], "label": "no new rule-only notes",
+     "say": "a new feedback note with no owner quote or date; a rule lives in the process tab",
+     "when": ["^type:\\s*feedback\\s*$"],
+     "unless": ["[\"\u201c][^\"\u201d\\n]{8,}[\"\u201d]", "\\bowner\\b.{0,30}\\b(?:said|says|told|wrote|ruled|asked)\\b", "\\b(?:20\\d\\d-\\d{2}-\\d{2}|\\d{1,2}-\\d{1,2}|\\d{1,2}/\\d{1,2})\\b"]},
+    {"id": "EPM-6", "kind": "text", "on": ["inbox", "card-comment", "report"], "label": "full state words, no abbreviations",
+     "say": "an abbreviated state word; write the full state word",
+     "regex": ["\\bWIP\\b", "\\bTBD\\b", "\\bn/a\\b", "\\bIP\\b(?!\\s+(?:address|range|allow))", "\\bblkd\\b", "\\brdy\\b", "\\binprog\\b", "\\bdn\\b"]},
+    {"id": "MS-1", "kind": "need", "on": ["helper", "card-create"], "label": "read lines for both process tabs",
+     "say": "the brief or card must carry the lines to read the live One dev process tab and the AI to dev tab in full",
+     "need": ["one dev process", "ai to dev"]},
+    {"id": "MS-2", "kind": "spacer", "on": ["inbox", "card-comment", "report"], "label": "a blank line around each feature header",
+     "say": "put a blank line before and after each feature header",
+     "header": "^(?:#{1,6}\\s+\\S.*|\\*\\*[^*\\n]+\\*\\*:?)$"},
+    {"id": "DRAFT-1", "kind": "fence", "on": ["report"], "label": "a pasteable block is saved to the drafts file first",
+     "say": "a pasteable block was shown with no drafts-file write in the same turn",
+     "mark": "/drafts/"}
+  ]
+}

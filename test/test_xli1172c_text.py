@@ -85,7 +85,7 @@ class Text(ts.Base):
         with open(p, "w") as f:
             f.write("Plan\nDone tonight.\n")
         self.bash(f'linear-card update XLI-2 --description-file {p}')
-        self.assertEqual([t[0] for t in self.trips()], ["EPM-1"])
+        self.assertIn("EPM-1", [t[0] for t in self.trips()])
 
     def test_c4_a_clean_comment_and_the_c1_word_list_trip_nothing(self):
         for text in ("fixed today", "ship on Monday", "by Friday 12-19", "this is done", "wait until the review"):

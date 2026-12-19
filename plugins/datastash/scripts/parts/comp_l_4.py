@@ -197,6 +197,10 @@ def _status_check():
     minutes, the project is one the person said yes to, and the server's status door exists. Never loops."""
     inp = hook_input()
     waits_hook(inp)  # XLI-501: the turn ended: a measured wait for the person starts
+    try:  # XLI-1172c: the turn's last message's report checks (flag only; the match is local)
+        report_check(inp)
+    except Exception:  # noqa: BLE001
+        pass
     sid = inp.get("session_id")
     if not isinstance(sid, str) or not re.fullmatch(SID_RE, sid):
         return 0
