@@ -10,7 +10,6 @@
 OWNER_ASKS_TAB, OWNER_DECISIONS_TAB = "Owner asks", "Owner decisions"
 OWNER_WORDS_FEATURE = "owner-words"
 OWNER_ASK_FILE = "owner-ask-"
-OWNER_TURN_FILE = "owner-turn-"
 OWNER_ASK_HOURS = 24
 OWNER_WORDS_CAP = 2000
 OWNER_TOOLS = ("AskUserQuestion", "ExitPlanMode")
@@ -139,10 +138,9 @@ def owner_stop(inp):
     kept = read_json(path, None) if os.path.exists(path) else None
     if not isinstance(kept, dict):
         return
-    # a non-ask Stop clears only an ask opened BEFORE this turn (a chat ask is always from an earlier turn's end)
-    turn = read_json(os.path.join(STATE, OWNER_TURN_FILE + sid), None)
-    at = kept.get("at")
-    if kept.get("via") == "chat" or not isinstance(at, (int, float)) or (isinstance(turn, (int, float)) and at < turn):
+    # a non-ask Stop clears only a chat ask (opened at an earlier turn's end); a status or tool ask opened in this turn survives,
+    # and the person's next prompt drops any such ask left from an earlier turn
+    if kept.get("via") == "chat":
         _drop(path)
 
 
@@ -194,13 +192,12 @@ def owner_prompt(inp):
     if not isinstance(inp, dict) or inp.get("hook_event_name") not in (None, "UserPromptSubmit") or not _person_prompt(inp):
         return
     sid = _owner_sid(inp)
-    if sid is not None:
-        ensure_dirs()
-        write_private(os.path.join(STATE, OWNER_TURN_FILE + sid), json.dumps(time.time()))  # this turn's start
     if sid is None or not os.path.exists(_owner_path(sid)) or gate_refused(inp.get("prompt")):
         return  # no open ask, or not typed by the person (headless, sdk, nested, started, argv): never a decision
     kept = _owner_take(inp, lambda v: v in ("chat", "status"))
-    if kept is not None:
+    if kept is None:
+        _drop(_owner_path(sid))  # a tool ask left from an earlier turn
+    else:
         _owner_decide(inp, kept, _owner_covers(inp["prompt"], kept.get("options")), inp["prompt"])
 
 
