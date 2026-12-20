@@ -16,7 +16,9 @@ import json
 import os
 import re
 import socket
+import subprocess
 import sys
+import time
 import urllib.error
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -39,12 +41,25 @@ def sha(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def proc_start(pid):
+    """The process start time as the OS reports it: /proc/<pid>/stat field 22 (clock ticks since boot), an int."""
+    with open(f"/proc/{pid}/stat") as f:
+        return int(f.read().rsplit(")", 1)[1].split()[19])
+
+
+def iso_ago(seconds):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - seconds))
+
+
 class ReplayBase(d1.StepBase):
     def setUp(self):
         super().setUp()
         self.verdicts = {}  # card -> "inserted" | ("refused", reason) | ("raise", exception)
         self.post_fn = self.judge
         self.t0 = 1_800_000_000
+        p = subprocess.Popen([PY, "-c", "pass"])
+        p.wait()
+        self.dead_pid = p.pid  # a process that has ended
 
     def judge(self, body):
         rows = body["rows"] if "rows" in body else [body["row"]]
@@ -61,10 +76,15 @@ class ReplayBase(d1.StepBase):
 
     # ---- kept records, written straight into STATE
     def put(self, card, step="merge", code=None, expires=FUT, ended=True, exit_code=0, t=0, pr=42, sha_=SHA, repo=REPO,
-            out="MERGED 1\n", pass_word="yes", argv=None):
+            out="MERGED 1\n", pass_word="yes", argv=None, started=None, pid="dead", pid_started=None):
         rec = {"cards": [card], "step": step, "repo": repo, "pr": pr, "sha": sha_,
                "argv": argv if argv is not None else [PY, "-c", "raise SystemExit(99)", card, step],
                "started": f"2026-12-20T10:{t:02d}:00Z", "ended": None}
+        if started:
+            rec["started"] = started
+        if not ended and pid:  # a run with no end: its wrapper's pid and start time (default: a wrapper that is gone)
+            rec["pid"] = self.dead_pid if pid == "dead" else pid
+            rec["pid_started"] = 1 if pid_started is None else pid_started
         if code:
             rec["code"] = code
             rec["expires"] = expires
@@ -587,3 +607,141 @@ class ProdLine(ReplayBase):
         self.assertIsNone(first["ended"])
         self.assertIs(first["unreachable"], True)
         self.assertFalse(self.kept(rec))
+
+
+class StillRunning(ReplayBase):
+    """Fix round 1 (PM ruling, XLI-1208): a record with no end is replayed as didnt_finish only when its process is gone
+    (pid not alive, or alive with a different start time = pid reuse) or the record is older than the step's minutes
+    (from the cached list) plus STEPCMD_REPLAY_MARGIN seconds. Never while the run may still be going.
+    Names chosen: record fields `pid` and `pid_started` (int, /proc/<pid>/stat field 22); module constant
+    STEPCMD_REPLAY_MARGIN (seconds, a number); minutes from the cached step list (stepcmd_list)."""
+
+    def setUp(self):
+        super().setUp()
+        self.prime()  # caches the list: merge = 30 minutes
+        self.me = os.getpid()
+        self.mine = proc_start(self.me)
+
+    def margin(self):
+        m = getattr(ds, "STEPCMD_REPLAY_MARGIN", None)
+        self.assertIsInstance(m, (int, float), "the margin is a named module constant, STEPCMD_REPLAY_MARGIN (seconds)")
+        self.assertGreater(m, 0)
+        return m
+
+    def keeps(self, rec):
+        before = self.raw(rec)
+        rc, text = self.replay()
+        self.assertEqual(rc, 5, "a run that may still be going counts as kept: " + text)
+        self.assertEqual(self.all_rows(), [], "it was posted although its run may still be going")
+        self.assertEqual(self.raw(rec), before)
+        self.assertNoCodeOut(text)
+
+    def posts_null(self, rec):
+        rc, text = self.replay()
+        self.assertEqual(rc, 0, text)
+        (row,) = self.all_rows()
+        self.assertIn("exit_code", row)
+        self.assertIsNone(row["exit_code"], "didnt_finish: exit_code null")
+        self.assertIsNone(row["ended"])
+        self.assertFalse(self.kept(rec))
+
+    KINDS = {"coded": {"code": CODE_ENDED["coded"], "expires": FUT}, "no code": {}}
+
+    def test_the_margin_is_a_named_constant(self):
+        self.margin()
+
+    def test_alive_with_the_matching_start_and_young_is_not_replayed(self):
+        for label, kw in self.KINDS.items():
+            with self.subTest(label):
+                self.reset()
+                for n in self.record_files():
+                    os.remove(os.path.join(ds.STATE, n))
+                rec = self.put("XLI-81", ended=False, started=iso_ago(60), pid=self.me, pid_started=self.mine, **kw)
+                self.keeps(rec)
+
+    def test_it_stays_kept_and_unposted_when_replayed_with_other_records(self):
+        run = self.put("XLI-81", code=CODE_ENDED["coded"], ended=False, started=iso_ago(120), pid=self.me, pid_started=self.mine)
+        done = self.put("XLI-82", t=1)
+        rc, text = self.replay()
+        self.assertEqual(rc, 5, text)
+        self.assertEqual([r["cards"][0] for r in self.all_rows()], ["XLI-82"])
+        self.assertTrue(self.kept(run))
+        self.assertFalse(self.kept(done))
+
+    def test_a_dead_pid_is_replayed_as_didnt_finish(self):
+        for label, kw in self.KINDS.items():
+            with self.subTest(label):
+                self.reset()
+                for n in self.record_files():
+                    os.remove(os.path.join(ds.STATE, n))
+                rec = self.put("XLI-81", ended=False, started=iso_ago(60), pid=self.dead_pid, pid_started=self.mine, **kw)
+                self.posts_null(rec)
+
+    def test_a_reused_pid_with_a_different_start_time_is_replayed(self):
+        for label, kw in self.KINDS.items():
+            with self.subTest(label):
+                self.reset()
+                for n in self.record_files():
+                    os.remove(os.path.join(ds.STATE, n))
+                rec = self.put("XLI-81", ended=False, started=iso_ago(60), pid=self.me, pid_started=self.mine + 12345, **kw)
+                self.posts_null(rec)
+
+    def test_older_than_minutes_plus_the_margin_is_replayed_even_if_the_pid_looks_alive(self):
+        age = 30 * 60 + self.margin() + 120
+        rec = self.put("XLI-81", code=CODE_ENDED["coded"], ended=False, started=iso_ago(age), pid=self.me, pid_started=self.mine)
+        self.posts_null(rec)
+
+    def test_past_the_minutes_but_inside_the_margin_is_still_kept(self):
+        age = 30 * 60 + self.margin() / 2
+        rec = self.put("XLI-81", code=CODE_ENDED["coded"], ended=False, started=iso_ago(age), pid=self.me, pid_started=self.mine)
+        self.keeps(rec)
+
+    def test_the_age_limit_is_the_steps_own_minutes(self):
+        # prove is 5 minutes in the cached list: 10 minutes old is past it plus the margin only when the margin is under 5 minutes
+        age = 5 * 60 + self.margin() + 120
+        rec = self.put("XLI-81", step="prove", code=CODE_ENDED["coded"], ended=False, started=iso_ago(age), pid=self.me,
+                       pid_started=self.mine)
+        self.posts_null(rec)
+        rec2 = self.put("XLI-82", step="merge", code=CODE_ENDED["b"], ended=False, started=iso_ago(age), pid=self.me,
+                        pid_started=self.mine)
+        self.reset()
+        self.keeps(rec2)
+
+    def test_a_record_with_an_end_never_waits_on_its_pid(self):
+        rec = self.put("XLI-81", code=CODE_ENDED["coded"])
+        rec["pid"], rec["pid_started"] = self.me, self.mine
+        ds.write_private(rec["_path"], json.dumps({k: v for k, v in rec.items() if k != "_path"}))
+        rc, text = self.replay()
+        self.assertEqual(rc, 0, text)
+        self.assertEqual(self.all_rows()[0]["exit_code"], 0)
+
+    def test_the_replay_before_a_step_leaves_a_running_record_alone(self):
+        run = self.put("XLI-81", code=CODE_ENDED["coded"], ended=False, started=iso_ago(60), pid=self.me, pid_started=self.mine)
+        before = self.raw(run)
+        self.clear_prove()
+        rc, text, saw = self.say("XLI-77", "prove")
+        self.assertEqual(rc, 0, "the step's exit is unchanged: " + text)
+        self.assertEqual([r["cards"][0] for r in self.all_rows()], ["XLI-77"], "the running record was posted")
+        self.assertEqual(self.raw(run), before)
+
+    def test_a_fresh_write_ahead_record_carries_pid_and_pid_started(self):
+        rc, text, saw = self.say("XLI-77", "merge")
+        self.assertEqual(rc, 0, text)
+        (rec,) = [json.loads(c) for c in saw["snap"].values()]
+        self.assertEqual(rec.get("pid"), self.me, "the wrapper's own pid")
+        self.assertIs(type(rec.get("pid_started")), int)
+        self.assertEqual(rec["pid_started"], self.mine, "the wrapper's start time as the OS reports it")
+        self.assertIsNone(rec.get("ended"))
+
+    def test_the_unreachable_write_ahead_record_carries_them_too(self):
+        self.go_down()
+        rc, text, saw = self.say("XLI-77", "merge", "--pr", "7", "--sha", SHA)
+        self.assertEqual(rc, 5, text)
+        (rec,) = [json.loads(c) for c in saw["snap"].values()]
+        self.assertEqual((rec.get("pid"), rec.get("pid_started")), (self.me, self.mine))
+
+    def test_the_kept_record_after_the_run_keeps_them(self):
+        self.go_down()
+        rc, text, saw = self.say("XLI-77", "merge", "--pr", "7", "--sha", SHA)
+        (rec,) = self.records()
+        self.assertEqual((rec.get("pid"), rec.get("pid_started")), (self.me, self.mine))
