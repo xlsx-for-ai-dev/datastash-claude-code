@@ -4,9 +4,12 @@
 # and failed, 3 unreachable and nothing ran, 4 usage, 5 it ran but is not recorded (the record is kept for the replay).
 # XLI-1208 (XLI-1183d1b): the replay. `dds step --replay` and every `dds step` that reaches dds post the kept records first, oldest
 # first; a code_spent answer drops a record, any other refusal keeps it. Exits of --replay: 0 none left, 5 some kept, 3 unreachable.
+# XLI-1209 (XLI-1183d2): `dds step CARD STEP --said "COMMAND"` runs COMMAND (shlex split, shell off, git top level), makes no clear call,
+# never counts as a step, and posts a said row (hashes only). Exit 0 / 2 as d1, 5 when the post failed (record kept, replayed as a said row).
 # Only hashes, ids and counts leave the computer: never the command text or its output. step_gate and dogfood_on are never called.
 import calendar
 import codecs
+import shlex
 
 STEPCMD_CLEAR_PATH = "/api/v1/agent/job/clear"
 STEPCMD_TAB = "Job facts"
@@ -65,7 +68,12 @@ def _stepcmd_parse(args):
     pos, flags, i = [], {}, 0
     while i < len(args):
         a = args[i]
-        if a in ("--pr", "--sha", "--repo"):
+        if a == "--said":
+            if i + 1 >= len(args) or not args[i + 1].strip():
+                return None, None, "--said needs the command to run"
+            flags["said"] = args[i + 1]
+            i += 2
+        elif a in ("--pr", "--sha", "--repo"):
             if i + 1 >= len(args) or args[i + 1].startswith("--"):
                 return None, None, f"{a} needs a value"
             v = args[i + 1]
@@ -125,7 +133,7 @@ def _stepcmd_may_be_running(rec, workbook):
     have, want = _proc_start(rec["pid"]), rec.get("pid_started")
     if have is not None and isinstance(want, str) and have != want:
         return False
-    lst = stepcmd_list(workbook, rec.get("repo")) if isinstance(rec.get("repo"), str) else None
+    lst = stepcmd_list(workbook, rec.get("repo")) if isinstance(rec.get("repo"), str) and not rec.get("said") else None
     item = next((i for i in lst or [] if isinstance(i, dict) and i.get("step") == rec.get("step")), None)
     mins = item.get("minutes") if isinstance(item, dict) else None
     if isinstance(mins, bool) or not isinstance(mins, (int, float)):
@@ -310,6 +318,13 @@ def _stepcmd_replay_row(rec):
     code, exp = rec.get("code"), rec.get("expires")
     coded = isinstance(code, str) and re.fullmatch(r"[0-9a-f]{32}", code) is not None and _stepcmd_unexpired(exp)
     ended = rec.get("ended") if isinstance(rec.get("ended"), str) else None
+    if rec.get("said") is True:
+        csha, osha = rec.get("command_sha256"), rec.get("output_sha256")
+        return {"said": True, "cards": rec.get("cards"), "step": rec.get("step"), "repo": rec.get("repo"), "pr": None, "sha": None,
+                "command_sha256": csha if isinstance(csha, str) else None,
+                "exit_code": rec.get("exit_code") if ended and type(rec.get("exit_code")) is int else None,
+                "output_sha256": osha if ended and isinstance(osha, str) else None,
+                "started": rec.get("started"), "ended": ended}, None
     row = {"cards": rec.get("cards"), "step": rec.get("step"), "repo": rec.get("repo"), "pr": rec.get("pr"),
            "sha": rec.get("sha"), "argv": rec.get("argv"),
            "exit_code": rec.get("exit_code") if ended and type(rec.get("exit_code")) is int else None,
@@ -360,6 +375,35 @@ def _stepcmd_replay(agent, key, say_all):
     return 5 if left else 0
 
 
+def _stepcmd_said(agent, key, card, step, said, top):
+    """Run the said command (no clear call, no code) and post a said row. 0 passed, 2 it failed, 5 not recorded (record kept), 4 usage."""
+    try:
+        argv = shlex.split(said)
+    except ValueError:
+        argv = []
+    if not argv:
+        print(f"datastash: --said needs a command to run.\n{STEPCMD_USAGE}")
+        return 4
+    repos = sorted(r for r, l in _stepcmd_cache(agent["workbook_id"]).items() if isinstance(r, str) and r and isinstance(l, list))
+    rec = {"said": True, "cards": [card], "step": step, "repo": repos[0] if len(repos) == 1 else None, "pr": None, "sha": None,
+           "command_sha256": hashlib.sha256(said.encode()).hexdigest(), "started": _stepcmd_now(), "ended": None, **_stepcmd_self()}
+    rec["record_id"] = hashlib.sha256(json.dumps(rec, sort_keys=True).encode()).hexdigest()
+    path = os.path.join(STATE, f"{STEPCMD_RECORD}{rec['record_id'][:16]}.json")
+    _stepcmd_write(path, rec)
+    env = {k: v for k, v in os.environ.items() if k != STEPCMD_CODE_ENV}
+    code_, out_sha, _saw = _stepcmd_run(argv, top, env, None)
+    rec.update({"exit_code": code_, "output_sha256": out_sha, "ended": _stepcmd_now()})
+    _stepcmd_write(path, rec)
+    print("datastash: said: this run never counts as a step.")
+    row, _c = _stepcmd_replay_row(rec)
+    kind, text = _stepcmd_post_ex(agent, key, row)
+    if kind in ("ok", "dropped"):
+        _drop(path)
+        return 2 if code_ != 0 else 0
+    print(f"datastash: the command ran, but its fact was not recorded ({text}); the record is kept.")
+    return 5
+
+
 def cmd_step(args):
     """`dds step CARD STEP [--pr N] [--sha SHA] [--repo R]` / `dds step --ping` (XLI-1207)."""
     card, step, flags = _stepcmd_parse(list(args))
@@ -400,6 +444,9 @@ def cmd_step(args):
     if not top or not os.path.isdir(top):
         print("datastash: this folder is not in a git project; nothing run.")
         return 1
+    if "said" in flags:
+        _stepcmd_replay(agent, key, False)
+        return _stepcmd_said(agent, key, card, step, flags["said"], top)
     if flags and stepcmd_reachable(STEPCMD_PING_TIMEOUT):
         print("datastash: --pr, --sha and --repo are for when dds is unreachable; dds carries them in the clear. Nothing run.")
         return 4
