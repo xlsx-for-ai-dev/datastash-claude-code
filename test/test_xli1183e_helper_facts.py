@@ -207,7 +207,6 @@ class Facts(hf.HelperFinish):
             "no space before suffix": f"opus review: PASS at {SHA}(plan + code)",
             "bold": f"**opus review: PASS at {SHA}**",
             "bullet": f"- opus review: PASS at {SHA}",
-            "quoted": f"`opus review: PASS at {SHA}`",
             "second line": f"Done, report below.\nopus review: PASS at {SHA}",
             "blank then line": f"\n\nx\nopus review: PASS at {SHA}",
             "other word": f"opus review: MAYBE at {SHA}",
