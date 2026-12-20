@@ -294,13 +294,6 @@ def helper_finish(inp):
         row.update({k: v for k, v in (("head", None if head else ghead), ("branch", branch)) if v})
     except Exception:  # noqa: BLE001
         pass
-    res = {}
-    if isinstance(sid_, str) and not (saved and (not verdict or saved == result)):  # a saved verdict is never undone
-        try:
-            res = _helper_post(agent, key, os.environ.get("DATASTASH_STEP_TAB", "").strip() or STEP_TAB_DEFAULT, "step_id", row)
-        except ApiError as e:  # a step tab that refuses the write (403, 404) never costs the sizes
-            if e.status not in (403, 404):
-                raise
     fact = None
     parts_ = sid_.split("/", 2) if isinstance(sid_, str) else []
     if len(parts_) == 3 and parts_[1] in HELPER_FACT_STEPS and isinstance(tid, str):  # XLI-1210: the helper's own end
@@ -308,8 +301,20 @@ def helper_finish(inp):
         fact = {"card": parts_[0], "step": parts_[1], "run_id": tid, **got_} if got_ else None
         if fact and parts_[1] == "build" and kept.get("post") == "post pending":
             fact = None  # a build's pending fact is retried as it was; only a review's exact line replaces one (the newest counts)
-    write_private(note, json.dumps({**kept, "tp": tp, "verdict": result if verdict else saved,  # kept: a pause is not the end
-                                    **({"post": "post pending", "fact": fact} if fact else {})}))
+    keep = {"post": "post pending", "fact": fact} if fact else {}
+    # XLI-1210 (H1): the write-ahead note ("post pending" + the fact) goes down before any dds call; the verdict is saved
+    # only once the step row has ended (a failed write leaves it unsaved, so a later stop ends the row again)
+    write_private(note, json.dumps({**kept, "tp": tp, **keep}))
+    res, posted = {}, True
+    if isinstance(sid_, str) and not (saved and (not verdict or saved == result)):  # a saved verdict is never undone
+        try:
+            res = _helper_post(agent, key, os.environ.get("DATASTASH_STEP_TAB", "").strip() or STEP_TAB_DEFAULT, "step_id", row)
+        except ApiError as e:  # a step tab that refuses the write (403, 404) never costs the sizes
+            posted = e.status in (403, 404)
+        except Exception:  # noqa: BLE001  XLI-1210 (H1): dds down (network, timeout, 5xx) never costs the kept fact
+            posted = False
+    if posted:
+        write_private(note, json.dumps({**kept, "tp": tp, "verdict": result if verdict else saved, **keep}))
     try:  # a failed fact never changes the stop (the note keeps it pending)
         sid_now = this_session(inp)["sid"]
         pend = read_json(note, {})
