@@ -100,6 +100,9 @@ Subcommands (run `datastash help`); `datastash --agent NAME COMMAND ...` runs an
   heartbeat [STEP [--tab T] [--column C] | off]  XLI-392 N2: while this folder's agent uses tools, touch STEP's row
                             (tab T, default "Card steps"; column C, default last_seen) at most once a minute, in the
                             background; a touch never adds a row. DATASTASH_STEP / DATASTASH_STEP_TAB name it too
+  step CARD STEP [--pr N --sha S --repo R | --ping]  XLI-1207: ask dds to clear a process step, run it here (no shell, in the git
+                            top level) and post its fact (hashes only; exit 0 ok, 1 refused, 2 failed, 3 unreachable and nothing
+                            ran, 4 usage, 5 ran but not recorded); --ping: is dds reachable (0 yes, 3 no)
   jobs                      XLI-397: this folder's agent's open subagents and background commands (from its own job
                             rows): which still run and which died, with the last step; the session start says it by itself;
                             kept on this computer only, never sent to datastash (1.0.84)
@@ -13709,6 +13712,7 @@ def command_table():
             "remove": cmd_remove,  # XLI-511
             "filemap-work": cmd_filemap_work,  # XLI-932h
             "step-facts": cmd_step_facts,  # XLI-1172a
+            "step": cmd_step,  # XLI-1207
             "jobs": cmd_jobs}  # XLI-397 A
 
 
@@ -13741,6 +13745,8 @@ _part("comp_t_26")
 _part("comp_t_27")
 # XLI-1172e: the motion evaluator and the tool facts (every rule from the Motions tab)
 _part("comp_t_28")
+# XLI-1207: dds step CARD STEP, the cleared step run and its fact
+_part("comp_t_29")
 
 
 if __name__ == "__main__":

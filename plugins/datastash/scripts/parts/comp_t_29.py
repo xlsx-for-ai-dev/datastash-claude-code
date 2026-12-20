@@ -1,0 +1,304 @@
+# XLI-1207 (XLI-1183d1): `dds step CARD STEP [--pr N] [--sha SHA] [--repo R]` and `dds step --ping`. The wrapper asks dds to clear the step,
+# writes a private STEPCMD record before it runs the cleared argv (shell off, in the folder's git top level), posts the fact
+# (post contract PC of ops/plans/xli-1183-plan.md) and drops the record once the fact is accepted. Exit codes: 0 ok, 1 refused, 2 ran
+# and failed, 3 unreachable and nothing ran, 4 usage, 5 it ran but is not recorded (the record is kept for the replay).
+# Only hashes, ids and counts leave the computer: never the command text or its output. step_gate and dogfood_on are never called.
+import codecs
+
+STEPCMD_CLEAR_PATH = "/api/v1/agent/job/clear"
+STEPCMD_TAB = "Job facts"
+STEPCMD_RECORD = "stepcmd-run-"
+STEPCMD_CODE_ENV = "DATASTASH_STEP_CODE"
+STEPCMD_PING_TIMEOUT = 2
+STEPCMD_USAGE = "usage: dds step CARD STEP [--pr N] [--sha SHA40] [--repo OWNER/NAME]   |   dds step --ping"
+STEPCMD_OK_OUTCOMES = ("inserted", "updated", "unchanged", "created", "ok")
+
+
+def _stepcmd_now():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def stepcmd_reachable(timeout=STEPCMD_PING_TIMEOUT):
+    """One read-only, keyless GET of the features path: any answer below 5xx with a JSON body (or an error status below 5xx) is
+    reachable; a connect error, a timeout, a 5xx or a non-JSON 200 is not. Spends nothing, posts nothing, writes nothing."""
+    try:
+        _status, _ctype, text = http("GET", FEATURES_PATH, key=None, timeout=timeout)
+        json.loads(text)
+        return True
+    except ApiError as e:
+        return e.status < 500
+    except (ValueError, OSError, httpclient.HTTPException):
+        return False
+
+
+def _stepcmd_cache_path(workbook):
+    return os.path.join(STATE, f"step-list-{workbook}.json")
+
+
+def _stepcmd_cache(workbook):
+    got = read_json(_stepcmd_cache_path(workbook), None) if os.path.exists(_stepcmd_cache_path(workbook)) else None
+    return got if isinstance(got, dict) else {}
+
+
+def stepcmd_list(workbook, repo):
+    """The cached step list of this repo in this workbook (a list of {step, kind, argv, pass_word, minutes}), or None."""
+    got = _stepcmd_cache(workbook).get(repo)
+    return got if isinstance(got, list) else None
+
+
+def _stepcmd_cache_put(workbook, repo, lst):
+    if not (isinstance(repo, str) and repo and isinstance(lst, list)):
+        return
+    cache = _stepcmd_cache(workbook)
+    cache[repo] = lst
+    write_private(_stepcmd_cache_path(workbook), json.dumps(cache))
+
+
+def _stepcmd_parse(args):
+    """(card, step, flags) or (None, None, error text). --ping alone is ("--ping", None, {})."""
+    if args == ["--ping"]:
+        return "--ping", None, {}
+    pos, flags, i = [], {}, 0
+    while i < len(args):
+        a = args[i]
+        if a in ("--pr", "--sha", "--repo"):
+            if i + 1 >= len(args) or args[i + 1].startswith("--"):
+                return None, None, f"{a} needs a value"
+            v = args[i + 1]
+            if a == "--pr" and not re.fullmatch(r"[0-9]{1,9}", v):
+                return None, None, "--pr is the pull request number"
+            if a == "--sha" and not re.fullmatch(r"[0-9a-f]{40}", v):
+                return None, None, "--sha is the full 40-hex commit"
+            if a == "--repo" and not re.fullmatch(r"[\w.-]+/[\w.-]+", v):
+                return None, None, "--repo is OWNER/NAME"
+            flags[a[2:]] = v
+            i += 2
+        elif a.startswith("--"):
+            return None, None, f"unknown option {a}"
+        else:
+            pos.append(a)
+            i += 1
+    if len(pos) != 2:
+        return None, None, "needs a card and a step"
+    return pos[0], pos[1], flags
+
+
+def _stepcmd_say_refusal(got):
+    """Print why dds answered no (once)."""
+    reason = ""
+    if isinstance(got, dict):
+        code = got.get("code") or got.get("error")
+        if code == "feature_off" or got.get("reason") == "feature_off":
+            print("datastash: steps are off here.")
+            return
+        reason = got.get("reason") or got.get("message") or code or ""
+    print(f"datastash: step refused: {str(reason)[:300] or 'dds answered no'}")
+
+
+def _stepcmd_write(path, rec):
+    write_private(path, json.dumps(rec))
+
+
+def _stepcmd_run(argv, top, env, word):
+    """Run argv (no shell) in top, passing its output to the terminal, hashing it and scanning it for word in memory only.
+    (exit code, output sha256, saw word)."""
+    argv = list(argv)
+    if argv and argv[0].startswith("~/"):
+        argv[0] = os.path.expanduser(argv[0])
+    h, seen, tail = hashlib.sha256(), False, b""
+    wb = word.encode() if isinstance(word, str) and word else None
+    dec = codecs.getincrementaldecoder("utf-8")("replace")
+    try:
+        proc = subprocess.Popen(argv, cwd=top, env=env, shell=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except (OSError, ValueError) as e:
+        msg = f"datastash: could not start the step command ({type(e).__name__})\n"
+        sys.stdout.write(msg)
+        sys.stdout.flush()
+        return 127, hashlib.sha256(msg.encode()).hexdigest(), False
+    while True:
+        chunk = proc.stdout.read1(65536)
+        if not chunk:
+            break
+        h.update(chunk)
+        if wb and not seen:
+            buf = tail + chunk
+            seen = wb in buf
+            tail = buf[-(len(wb) - 1):] if len(wb) > 1 else b""
+        sys.stdout.write(dec.decode(chunk))
+        sys.stdout.flush()
+    sys.stdout.write(dec.decode(b"", True))
+    sys.stdout.flush()
+    return proc.wait(), h.hexdigest(), seen
+
+
+def _stepcmd_post(agent, key, row):
+    """Post the fact. "ok", "dropped" (a replayed code: already recorded), or the text of why it was not recorded."""
+    try:
+        got = api_json("POST", ROWS_PATH, key, timeout=30,
+                       body={"workbook_id": agent["workbook_id"], "tab": STEPCMD_TAB, "key": "key", "rows": [row]})
+    except ApiError as e:
+        return str(e.body.get("message") or e.body.get("error") or e.body.get("code") or f"HTTP {e.status}")[:300]
+    except (OSError, httpclient.HTTPException):
+        return "dds could not be reached"
+    res = got.get("row_results") if isinstance(got, dict) else None
+    res = res[0] if isinstance(res, list) and res and isinstance(res[0], dict) else {}
+    reason = str(res.get("reason") or "")
+    if reason == "code_spent":
+        return "dropped"
+    if res.get("outcome") in STEPCMD_OK_OUTCOMES and not reason:
+        return "ok"
+    return (reason or str(res.get("outcome") or "dds did not accept the fact"))[:300]
+
+
+def _stepcmd_finish(rec, path, argv, top, env, word, agent=None, key=None, row_keys=None):
+    """Run, update the record, and (with agent) post. The exit code."""
+    code_, out_sha, saw = _stepcmd_run(argv, top, env, word)
+    pass_word = "none" if not word else ("yes" if saw else "no")
+    rec.update({"exit_code": code_, "pass_word": pass_word, "output_sha256": out_sha, "ended": _stepcmd_now()})
+    _stepcmd_write(path, rec)
+    if agent is None:
+        print("datastash: the step ran, but dds could not be reached, so it is not recorded; the record is kept.")
+        return 5
+    row = {k: rec[k] for k in row_keys}
+    got = _stepcmd_post(agent, key, row)
+    if got in ("ok", "dropped"):
+        _drop(path)
+        return 2 if (code_ != 0 or pass_word == "no") else 0
+    print(f"datastash: the step ran, but its fact was not recorded ({got}); the record is kept.")
+    return 5
+
+
+def _stepcmd_fill(argv, pr, sha_):
+    out = []
+    for a in argv:
+        a = a.replace("{pr}", str(pr) if pr is not None else "{pr}")
+        if sha_:
+            a = a.replace("{sha}", sha_).replace("{merge}", sha_)
+        out.append(a)
+    return out
+
+
+def _stepcmd_unreachable(agent, card, step, flags, top, env_base):
+    wb = agent["workbook_id"]
+    cache = _stepcmd_cache(wb)
+    cache = {r: l for r, l in cache.items() if isinstance(l, list)}
+    if not cache:
+        print("datastash: no step list yet; run once with dds reachable.")
+        return 3
+    repo = flags.get("repo")
+    if repo is None:
+        if len(cache) > 1:
+            print("datastash: dds is unreachable and the cached lists name several repos; run again with --repo " + " or ".join(sorted(cache)))
+            return 3
+        repo = next(iter(cache))
+    elif repo not in cache:
+        print(f"datastash: no cached step list for {repo}; run once with dds reachable.")
+        return 3
+    item = next((i for i in cache[repo] if isinstance(i, dict) and i.get("step") == step and i.get("kind") == "run"
+                 and isinstance(i.get("argv"), list) and all(isinstance(a, str) for a in i["argv"])), None)
+    if item is None:
+        print(f"datastash: dds is unreachable and the cached list for {repo} has no runnable step {step}.")
+        return 3
+    text = "\0".join(item["argv"])
+    missing = []
+    if "{pr}" in text and "pr" not in flags:
+        missing.append("--pr")
+    if ("{sha}" in text or "{merge}" in text) and "sha" not in flags:
+        missing.append("--sha")
+    if missing:
+        print("datastash: dds is unreachable and this step needs " + " and ".join(missing) + "; run again with it.")
+        return 3
+    pr = int(flags["pr"]) if "pr" in flags else None
+    argv = _stepcmd_fill(item["argv"], pr, flags.get("sha"))
+    rec = {"cards": [card], "step": step, "repo": repo, "pr": pr, "sha": flags.get("sha"), "argv": argv, "unreachable": True,
+           "started": _stepcmd_now(), "ended": None}
+    rec["record_id"] = hashlib.sha256(json.dumps(rec, sort_keys=True).encode()).hexdigest()
+    path = os.path.join(STATE, f"{STEPCMD_RECORD}{rec['record_id'][:16]}.json")
+    _stepcmd_write(path, rec)
+    word = item.get("pass_word") if isinstance(item.get("pass_word"), str) else None
+    return _stepcmd_finish(rec, path, argv, top, dict(env_base), word)
+
+
+def cmd_step(args):
+    """`dds step CARD STEP [--pr N] [--sha SHA] [--repo R]` / `dds step --ping` (XLI-1207)."""
+    card, step, flags = _stepcmd_parse(list(args))
+    if card is None:
+        print(f"datastash: {flags}\n{STEPCMD_USAGE}")
+        return 4
+    if card == "--ping":
+        ok = stepcmd_reachable(STEPCMD_PING_TIMEOUT)
+        print("datastash: dds is reachable." if ok else "datastash: dds is not reachable.")
+        return 0 if ok else 3
+    try:
+        ensure_dirs()
+        agent, here = _agent_here([])
+        if agent is None:
+            agent = dds_folder_agent(here)
+    except GoneError:
+        print("datastash: datastash was removed from this computer; nothing run.")
+        return 1
+    except ApiError as e:
+        if e.status >= 500 or e.status == 0:
+            print("datastash: dds is unreachable and this folder's agent is not known; nothing run.")
+            return 3
+        print("datastash: no agent here; nothing run.")
+        return 1
+    except (OSError, httpclient.HTTPException):
+        print("datastash: dds is unreachable and this folder's agent is not known; nothing run.")
+        return 3
+    if agent is None or is_person(agent):
+        print("datastash: no agent here; nothing run.")
+        return 1
+    key = dds_key(agent)
+    if not key:
+        print("datastash: no key for this agent; nothing run.")
+        return 1
+    try:
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=here, capture_output=True, text=True, timeout=20).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        top = ""
+    if not top or not os.path.isdir(top):
+        print("datastash: this folder is not in a git project; nothing run.")
+        return 1
+    if flags and stepcmd_reachable(STEPCMD_PING_TIMEOUT):
+        print("datastash: --pr, --sha and --repo are for when dds is unreachable; dds carries them in the clear. Nothing run.")
+        return 4
+    wb = agent["workbook_id"]
+    try:
+        got = api_json("POST", STEPCMD_CLEAR_PATH, key, timeout=20, body={"workbook_id": wb, "job": card, "step": step})
+    except GoneError:
+        print("datastash: datastash was uninstalled from this computer; nothing run.")
+        return 1
+    except ApiError as e:
+        if e.status >= 500 or e.body.get("error") == "not_json":
+            got = None
+        else:
+            if isinstance(e.body.get("list"), list):
+                _stepcmd_cache_put(wb, e.body.get("repo") or None, e.body["list"])
+            body = dict(e.body)
+            body.setdefault("code", body.get("error"))
+            _stepcmd_say_refusal(body)
+            return 1
+    except (OSError, httpclient.HTTPException):
+        got = None
+    if got is None or not isinstance(got, dict):
+        return _stepcmd_unreachable(agent, card, step, flags, top, os.environ)
+    if isinstance(got.get("list"), list):
+        _stepcmd_cache_put(wb, got.get("repo"), got["list"])
+    argv = got.get("argv")
+    if got.get("cleared") is not True or not isinstance(got.get("code"), str) or not isinstance(argv, list) \
+            or not argv or not all(isinstance(a, str) for a in argv):
+        _stepcmd_say_refusal(got)
+        return 1
+    code = got["code"]
+    rec = {"code": code, "cards": got.get("cards"), "step": got.get("step"), "repo": got.get("repo"), "pr": got.get("pr"),
+           "sha": got.get("sha"), "argv": argv, "expires": got.get("expires"), "started": _stepcmd_now(), "ended": None}
+    path = os.path.join(STATE, f"{STEPCMD_RECORD}{hashlib.sha256(code.encode()).hexdigest()[:16]}.json")
+    _stepcmd_write(path, rec)
+    item = next((i for i in got.get("list") or [] if isinstance(i, dict) and i.get("step") == rec["step"]), None)
+    word = item.get("pass_word") if isinstance(item, dict) and isinstance(item.get("pass_word"), str) else None
+    env = dict(os.environ)
+    env[STEPCMD_CODE_ENV] = code
+    return _stepcmd_finish(rec, path, argv, top, env, word, agent, key,
+                           ("code", "cards", "step", "repo", "pr", "sha", "argv", "exit_code", "pass_word", "output_sha256",
+                            "started", "ended"))
