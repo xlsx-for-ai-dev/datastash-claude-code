@@ -5,6 +5,7 @@
 # XLI-1208 (XLI-1183d1b): the replay. `dds step --replay` and every `dds step` that reaches dds post the kept records first, oldest
 # first; a code_spent answer drops a record, any other refusal keeps it. Exits of --replay: 0 none left, 5 some kept, 3 unreachable.
 # Only hashes, ids and counts leave the computer: never the command text or its output. step_gate and dogfood_on are never called.
+import calendar
 import codecs
 
 STEPCMD_CLEAR_PATH = "/api/v1/agent/job/clear"
@@ -13,6 +14,7 @@ STEPCMD_RECORD = "stepcmd-run-"
 STEPCMD_CODE_ENV = "DATASTASH_STEP_CODE"
 STEPCMD_PING_TIMEOUT = 2
 STEPCMD_USAGE = "usage: dds step CARD STEP [--pr N] [--sha SHA40] [--repo OWNER/NAME]   |   dds step --ping"
+STEPCMD_REPLAY_MARGIN = 300  # seconds past the step's minutes before a run with no end is given up on (XLI-1208 fix 1)
 STEPCMD_OK_OUTCOMES = ("inserted", "updated", "unchanged", "created", "ok")
 
 
@@ -107,6 +109,38 @@ def _stepcmd_say_refusal(got):
         reason = got.get("reason") or got.get("message") or code or ""
         reason = _stepcmd_scrub(reason, got.get("code"))
     print(f"datastash: step refused: {str(reason)[:300] or 'dds answered no'}")
+
+
+def _stepcmd_proc_start(pid):
+    """The start time (clock ticks since boot, /proc/<pid>/stat field 22) of a live process, else None."""
+    try:
+        with open(f"/proc/{int(pid)}/stat") as f:
+            return int(f.read().rsplit(")", 1)[1].split()[19])
+    except (OSError, ValueError, IndexError, TypeError):
+        return None
+
+
+def _stepcmd_self():
+    return {"pid": os.getpid(), "pid_started": _stepcmd_proc_start(os.getpid())}
+
+
+def _stepcmd_may_be_running(rec, workbook):
+    """True while a record with no end may still be going: its process is alive with the recorded start time and, when the
+    cached list knows the step's minutes, it is not older than those minutes plus STEPCMD_REPLAY_MARGIN. No list entry: pid only."""
+    if rec.get("ended") or type(rec.get("pid")) is not int or type(rec.get("pid_started")) is not int:
+        return False
+    if _stepcmd_proc_start(rec["pid"]) != rec["pid_started"]:
+        return False
+    lst = stepcmd_list(workbook, rec.get("repo")) if isinstance(rec.get("repo"), str) else None
+    item = next((i for i in lst or [] if isinstance(i, dict) and i.get("step") == rec.get("step")), None)
+    mins = item.get("minutes") if isinstance(item, dict) else None
+    if isinstance(mins, bool) or not isinstance(mins, (int, float)):
+        return True
+    try:
+        began = calendar.timegm(time.strptime(rec["started"], "%Y-%m-%dT%H:%M:%SZ"))
+    except (ValueError, TypeError, KeyError):
+        return True
+    return time.time() - began <= mins * 60 + STEPCMD_REPLAY_MARGIN
 
 
 def _stepcmd_write(path, rec):
@@ -233,7 +267,7 @@ def _stepcmd_unreachable(agent, card, step, flags, top, env_base):
     pr = int(flags["pr"]) if "pr" in flags else None
     argv = _stepcmd_fill(item["argv"], pr, flags.get("sha"))
     rec = {"cards": [card], "step": step, "repo": repo, "pr": pr, "sha": flags.get("sha"), "argv": argv, "unreachable": True,
-           "started": _stepcmd_now(), "ended": None}
+           "started": _stepcmd_now(), "ended": None, **_stepcmd_self()}
     rec["record_id"] = hashlib.sha256(json.dumps(rec, sort_keys=True).encode()).hexdigest()
     path = os.path.join(STATE, f"{STEPCMD_RECORD}{rec['record_id'][:16]}.json")
     _stepcmd_write(path, rec)
@@ -298,6 +332,10 @@ def _stepcmd_replay(agent, key, say_all):
         if rec is None:
             left += 1
             print("datastash: a kept step record is unreadable; it is kept.")
+            continue
+        if _stepcmd_may_be_running(rec, agent["workbook_id"]):
+            left += 1
+            print(f"datastash: kept {','.join(c for c in rec['cards'] if isinstance(c, str))} {rec['step']}: still running")
             continue
         row, code = _stepcmd_replay_row(rec)
         kind, text = _stepcmd_post_ex(agent, key, row, code)
@@ -398,7 +436,8 @@ def cmd_step(args):
         return 1
     code = got["code"]
     rec = {"code": code, "cards": got.get("cards"), "step": got.get("step"), "repo": got.get("repo"), "pr": got.get("pr"),
-           "sha": got.get("sha"), "argv": argv, "expires": got.get("expires"), "started": _stepcmd_now(), "ended": None}
+           "sha": got.get("sha"), "argv": argv, "expires": got.get("expires"), "started": _stepcmd_now(), "ended": None,
+           **_stepcmd_self()}
     path = os.path.join(STATE, f"{STEPCMD_RECORD}{hashlib.sha256(code.encode()).hexdigest()[:16]}.json")
     _stepcmd_write(path, rec)
     item = next((i for i in got.get("list") or [] if isinstance(i, dict) and i.get("step") == rec["step"]), None)
