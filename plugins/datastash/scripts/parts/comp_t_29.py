@@ -83,8 +83,19 @@ def _stepcmd_parse(args):
     return pos[0], pos[1], flags
 
 
+def _stepcmd_scrub(text, code=None):
+    """text with the single-use code (any run of 8+ of its characters) and any run of 8+ hex chars hidden (XLI-1207 H1)."""
+    text = str(text)
+    if isinstance(code, str):
+        for i in range(max(len(code) - 7, 0)):
+            frag = code[i:i + 8]
+            if frag in text:
+                text = text.replace(frag, "[hidden]")
+    return re.sub(r"[0-9a-fA-F]{8,}", "[hidden]", text)
+
+
 def _stepcmd_say_refusal(got):
-    """Print why dds answered no (once)."""
+    """Print why dds answered no (once). Never a cleared answer, and never any code text."""
     reason = ""
     if isinstance(got, dict):
         code = got.get("code") or got.get("error")
@@ -92,6 +103,7 @@ def _stepcmd_say_refusal(got):
             print("datastash: steps are off here.")
             return
         reason = got.get("reason") or got.get("message") or code or ""
+        reason = _stepcmd_scrub(reason, got.get("code"))
     print(f"datastash: step refused: {str(reason)[:300] or 'dds answered no'}")
 
 
@@ -131,13 +143,13 @@ def _stepcmd_run(argv, top, env, word):
     return proc.wait(), h.hexdigest(), seen
 
 
-def _stepcmd_post(agent, key, row):
+def _stepcmd_post(agent, key, row, code=None):
     """Post the fact. "ok", "dropped" (a replayed code: already recorded), or the text of why it was not recorded."""
     try:
         got = api_json("POST", ROWS_PATH, key, timeout=30,
                        body={"workbook_id": agent["workbook_id"], "tab": STEPCMD_TAB, "key": "key", "rows": [row]})
     except ApiError as e:
-        return str(e.body.get("message") or e.body.get("error") or e.body.get("code") or f"HTTP {e.status}")[:300]
+        return _stepcmd_scrub(e.body.get("message") or e.body.get("error") or e.body.get("code") or f"HTTP {e.status}", code)[:300]
     except (OSError, httpclient.HTTPException):
         return "dds could not be reached"
     res = got.get("row_results") if isinstance(got, dict) else None
@@ -147,7 +159,7 @@ def _stepcmd_post(agent, key, row):
         return "dropped"
     if res.get("outcome") in STEPCMD_OK_OUTCOMES and not reason:
         return "ok"
-    return (reason or str(res.get("outcome") or "dds did not accept the fact"))[:300]
+    return _stepcmd_scrub(reason or str(res.get("outcome") or "dds did not accept the fact"), code)[:300]
 
 
 def _stepcmd_finish(rec, path, argv, top, env, word, agent=None, key=None, row_keys=None):
@@ -160,7 +172,7 @@ def _stepcmd_finish(rec, path, argv, top, env, word, agent=None, key=None, row_k
         print("datastash: the step ran, but dds could not be reached, so it is not recorded; the record is kept.")
         return 5
     row = {k: rec[k] for k in row_keys}
-    got = _stepcmd_post(agent, key, row)
+    got = _stepcmd_post(agent, key, row, rec.get("code"))
     if got in ("ok", "dropped"):
         _drop(path)
         return 2 if (code_ != 0 or pass_word == "no") else 0
@@ -283,8 +295,15 @@ def cmd_step(args):
     if isinstance(got.get("list"), list):
         _stepcmd_cache_put(wb, got.get("repo"), got["list"])
     argv = got.get("argv")
-    if got.get("cleared") is not True or not isinstance(got.get("code"), str) or not isinstance(argv, list) \
-            or not argv or not all(isinstance(a, str) for a in argv):
+    if got.get("cleared") is True:
+        if not isinstance(got.get("code"), str) or not isinstance(argv, list) or not argv \
+                or not all(isinstance(a, str) for a in argv):
+            # a cleared answer carries a live code: never print it or hand the answer to the refusal printer
+            sid = hashlib.sha256(got["code"].encode()).hexdigest()[:16] if isinstance(got.get("code"), str) else None
+            print(f"datastash: step {step} cleared with no command to run (id {sid}); dds step runs only run steps. Nothing run."
+                  if sid else f"datastash: step {step} cleared with no command to run; dds step runs only run steps. Nothing run.")
+            return 1
+    else:
         _stepcmd_say_refusal(got)
         return 1
     code = got["code"]
