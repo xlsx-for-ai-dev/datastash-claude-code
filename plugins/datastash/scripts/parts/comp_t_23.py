@@ -79,6 +79,31 @@ def _first_line(text):
     return (text.strip().splitlines() or [""])[0].strip() if isinstance(text, str) else ""
 
 
+HELPER_LOG = "helper-finish.log"
+HELPER_LOG_MAX_BYTES = 48 * 1024
+HELPER_LOG_KEEP = 300
+
+
+def _helper_log(step_id, branch, status, outcome, reason=""):
+    """XLI-1217: one line in the local helper log (state dir) for each write outcome and early return of helper_finish: time,
+    step_id, branch, HTTP status, row outcome, reason (its first word only). No code, hash, or output text. Never raises."""
+    try:
+        word = re.sub(r"[^\w.-]", "", (str(reason or "").split(":")[0].split() or [""])[0])[:40]
+        line = " ".join([time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), _clean(str(step_id or "-"), 120).replace(" ", "_") or "-",
+                         re.sub(r"[^\w./-]", "", str(branch or "-"))[:80] or "-", str(status or "-"), outcome, word or "-"]) + "\n"
+        ensure_dirs()
+        path = os.path.join(STATE, HELPER_LOG)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "a+") as f:
+            f.write(line)
+            if os.fstat(f.fileno()).st_size > HELPER_LOG_MAX_BYTES:
+                f.seek(0)
+                keep = "".join(f.read().splitlines(keepends=True)[-HELPER_LOG_KEEP:])
+                write_private(path, keep)
+    except Exception:  # noqa: BLE001  a log never changes the stop
+        pass
+
+
 def _helper_handback(path):
     """XLI-1166: the LAST SubagentHandback message of a subagent's transcript (a helper's final report goes through that
     call, not last_assistant_message), or None. Read here in memory; the caller keeps only its first line."""
@@ -272,15 +297,17 @@ def helper_finish(inp):
     mine = sorted((os.path.getmtime(os.path.join(STATE, n)), n) for n in os.listdir(STATE) if prompt and n.startswith(pre))
     agent, key = _helper_agent(inp) if mine else (None, None)
     if agent is None:
+        _helper_log(None, None, None, "early-return", "helper no note or no agent")
         return
     hand = _helper_handback(inp.get("agent_transcript_path"))
-    first = _first_line(hand if hand is not None else inp.get("last_assistant_message"))
+    first = _first_line(hand if hand is not None else inp.get("last_assistant_message")).strip("` \t\r\n")  # XLI-1217 U1: code marks
     verdict = bool(HELPER_VERDICT_RE.match(first))
     tp = hashlib.sha256(str(inp.get("agent_transcript_path")).encode("utf-8", "replace")).hexdigest()[:16]
     notes = {n: read_json(os.path.join(STATE, n), {}) for _, n in mine}  # the helper's own transcript finds its own note
     own, free = [n for n in notes if notes[n].get("tp") == tp], [n for n in notes if not notes[n].get("tp")]
     pick = [n for n in own if not notes[n].get("verdict")] or (free if verdict else []) or own or free
     if not pick:  # every note belongs to another transcript
+        _helper_log(None, None, None, "early-return", "helper other-transcript")
         return
     note, kept = os.path.join(STATE, pick[0]), notes[pick[0]]
     sid_, tid = kept.get("step_id"), kept.get("helper")
@@ -305,14 +332,18 @@ def helper_finish(inp):
     # XLI-1210 (H1): the write-ahead note ("post pending" + the fact) goes down before any dds call; the verdict is saved
     # only once the step row has ended (a failed write leaves it unsaved, so a later stop ends the row again)
     write_private(note, json.dumps({**kept, "tp": tp, **keep}))
-    res, posted = {}, True
+    res, posted, status, outcome, why = {}, True, None, "skipped", ""
     if isinstance(sid_, str) and not (saved and (not verdict or saved == result)):  # a saved verdict is never undone
         try:
             res = _helper_post(agent, key, os.environ.get("DATASTASH_STEP_TAB", "").strip() or STEP_TAB_DEFAULT, "step_id", row)
+            status, outcome = 200, str(res.get("outcome") or "none")
+            if res.get("outcome") == "refused":  # XLI-1217 U2: a refused end is not posted; the verdict stays unsaved for the next stop
+                posted, why = False, res.get("reason")
         except ApiError as e:  # a step tab that refuses the write (403, 404) never costs the sizes
-            posted = e.status in (403, 404)
+            posted, status, outcome = e.status in (403, 404), e.status, "error"
         except Exception:  # noqa: BLE001  XLI-1210 (H1): dds down (network, timeout, 5xx) never costs the kept fact
-            posted = False
+            posted, outcome = False, "down"
+    _helper_log(sid_, row.get("branch"), status, outcome, why)
     if posted:
         write_private(note, json.dumps({**kept, "tp": tp, "verdict": result if verdict else saved, **keep}))
     try:  # a failed fact never changes the stop (the note keeps it pending)
