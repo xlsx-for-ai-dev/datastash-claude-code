@@ -111,25 +111,19 @@ def _stepcmd_say_refusal(got):
     print(f"datastash: step refused: {str(reason)[:300] or 'dds answered no'}")
 
 
-def _stepcmd_proc_start(pid):
-    """The start time (clock ticks since boot, /proc/<pid>/stat field 22) of a live process, else None."""
-    try:
-        with open(f"/proc/{int(pid)}/stat") as f:
-            return int(f.read().rsplit(")", 1)[1].split()[19])
-    except (OSError, ValueError, IndexError, TypeError):
-        return None
-
-
 def _stepcmd_self():
-    return {"pid": os.getpid(), "pid_started": _stepcmd_proc_start(os.getpid())}
+    return {"pid": os.getpid(), "pid_started": _proc_start(os.getpid())}
 
 
 def _stepcmd_may_be_running(rec, workbook):
-    """True while a record with no end may still be going: its process is alive with the recorded start time and, when the
-    cached list knows the step's minutes, it is not older than those minutes plus STEPCMD_REPLAY_MARGIN. No list entry: pid only."""
-    if rec.get("ended") or type(rec.get("pid")) is not int or type(rec.get("pid_started")) is not int:
+    """True while a record with no end may still be going. A dead pid, or a live one whose start time differs from the recorded one
+    (pid reuse), is not running. When the helper _proc_start (comp_a_2) cannot tell, the run counts as maybe running (fail closed);
+    either way it is given up on once it is older than the step's minutes (from the cached list) plus STEPCMD_REPLAY_MARGIN.
+    No list entry: the pid check alone decides."""
+    if rec.get("ended") or type(rec.get("pid")) is not int or not _alive(rec["pid"]):
         return False
-    if _stepcmd_proc_start(rec["pid"]) != rec["pid_started"]:
+    have, want = _proc_start(rec["pid"]), rec.get("pid_started")
+    if have is not None and isinstance(want, str) and have != want:
         return False
     lst = stepcmd_list(workbook, rec.get("repo")) if isinstance(rec.get("repo"), str) else None
     item = next((i for i in lst or [] if isinstance(i, dict) and i.get("step") == rec.get("step")), None)
@@ -300,11 +294,21 @@ def _stepcmd_record_id(rec):
     return hashlib.sha256(json.dumps(base, sort_keys=True).encode()).hexdigest()
 
 
+def _stepcmd_unexpired(exp):
+    """True when exp is an ISO UTC time (seconds, optional fractional seconds, Z; JS toISOString writes .000Z) still ahead of now."""
+    m = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?Z", exp) if isinstance(exp, str) else None
+    if m is None:
+        return False
+    try:
+        return calendar.timegm(time.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S")) + float(m.group(2) or 0) > time.time()
+    except (ValueError, OverflowError):
+        return False
+
+
 def _stepcmd_replay_row(rec):
     """(row, code or None) of the post contract: coded when its code is unspent and unexpired, else an unreachable row."""
     code, exp = rec.get("code"), rec.get("expires")
-    coded = (isinstance(code, str) and re.fullmatch(r"[0-9a-f]{32}", code) and isinstance(exp, str)
-             and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", exp) is not None and exp > _stepcmd_now())
+    coded = isinstance(code, str) and re.fullmatch(r"[0-9a-f]{32}", code) is not None and _stepcmd_unexpired(exp)
     ended = rec.get("ended") if isinstance(rec.get("ended"), str) else None
     row = {"cards": rec.get("cards"), "step": rec.get("step"), "repo": rec.get("repo"), "pr": rec.get("pr"),
            "sha": rec.get("sha"), "argv": rec.get("argv"),
