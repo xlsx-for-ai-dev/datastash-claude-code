@@ -231,21 +231,26 @@ def _helper_fact_send(agent, key, fact, started, say):
     """Clear the step, write the record ahead, post the fact. "done" (posted or already recorded), "dropped" (clear said no, or
     refused: told, never retried), "kept" (clear held, post did not: the record is kept for the replay, same code) or "pending"
     (the clear itself did not answer: retry later)."""
+    sid = f"{fact['card']}/{fact['step']}/{fact['run_id']}"  # XLI-1217 (H1): one log line per attempt; no code, sha, or text
     try:
         got = api_json("POST", STEPCMD_CLEAR_PATH, key, timeout=HELD_TIMEOUT,
                        body={"workbook_id": agent["workbook_id"], "job": fact["card"], "step": fact["step"]})
     except ApiError as e:
         if e.status >= 500 or e.body.get("error") == "not_json":
+            _helper_log(sid, None, e.status, "pending")
             return "pending"
-        say("datastash: " + fact["step"] + " fact not recorded: "
-            + _stepcmd_scrub(e.body.get("reason") or e.body.get("message") or e.body.get("error") or f"HTTP {e.status}")[:300])
+        why = _stepcmd_scrub(e.body.get("reason") or e.body.get("message") or e.body.get("error") or f"HTTP {e.status}")[:300]
+        say("datastash: " + fact["step"] + " fact not recorded: " + why)
+        _helper_log(sid, None, e.status, "dropped", why)
         return "dropped"
     except (OSError, httpclient.HTTPException):
+        _helper_log(sid, None, None, "pending")
         return "pending"
     code = got.get("code") if isinstance(got, dict) else None
     if not (isinstance(got, dict) and got.get("cleared") is True and isinstance(code, str) and re.fullmatch(r"[0-9a-f]{32}", code)):
         why = (got.get("reason") or got.get("message") or got.get("error")) if isinstance(got, dict) else None
         say("datastash: " + fact["step"] + " fact not recorded: " + (_stepcmd_scrub(why)[:300] if why else "dds answered no"))
+        _helper_log(sid, None, 200, "dropped", _stepcmd_scrub(why)[:300] if why else "")
         return "dropped"
     rec = {"code": code, "cards": got.get("cards"), "step": got.get("step"), "repo": got.get("repo"), "pr": got.get("pr"),
            "sha": got.get("sha"), "expires": got.get("expires"), "helper": True, "run_id": fact["run_id"],
@@ -257,7 +262,12 @@ def _helper_fact_send(agent, key, fact, started, say):
     kind, text = _stepcmd_post_ex(agent, key, row, code)
     if kind in ("ok", "dropped"):
         _drop(path)
+        _helper_log(sid, None, 200, "posted")
         return "done"
+    if kind == "no":
+        _helper_log(sid, None, 200, "refused", text)
+    else:
+        _helper_log(sid, None, None, "kept")
     say("datastash: " + fact["step"] + " fact not recorded yet (" + text + "); it is kept.")
     return "kept"
 
@@ -357,7 +367,20 @@ def helper_finish(inp):
     if isinstance(reason, str) and reason.startswith("rule_broken") and this_session(inp)["sid"]:
         add_outcome(this_session(inp)["sid"], "datastash: " + _clean(reason, 500))
     if isinstance(tid, str):
-        _helper_post(agent, key, HELPER_TAB, "helper", {"helper": tid, **_helper_reads(inp.get("agent_transcript_path"))})
+        try:  # XLI-1217 (H1): the Helper runs write is logged too, and a dds that is down never raises out of the hook
+            ran = _helper_post(agent, key, HELPER_TAB, "helper", {"helper": tid, **_helper_reads(inp.get("agent_transcript_path"))})
+            if ran.get("outcome") == "refused":
+                _helper_log(sid_, None, 200, "refused", ran.get("reason"))
+            else:
+                _helper_log(sid_, None, 200, "posted")
+        except ApiError as e:
+            b = e.body if isinstance(e.body, dict) else {}
+            if e.status in (403, 404) or 400 <= e.status < 500:
+                _helper_log(sid_, None, e.status, "refused", b.get("reason") or b.get("error") or "")
+            else:
+                _helper_log(sid_, None, e.status, "unreachable")
+        except Exception:  # noqa: BLE001
+            _helper_log(sid_, None, None, "unreachable")
     if verdict and head and isinstance(sid_, str):  # XLI-1172a: the reviewed diff's hash, found in the background
         repos = [r for s_, _p, r in _cmd_steps(project_of(inp)) if s_ == "merge" and r]
         if repos:
