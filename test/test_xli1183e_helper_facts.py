@@ -59,6 +59,7 @@ class Facts(hf.HelperFinish):
     def setUp(self):
         super().setUp()
         self.clears, self.n_codes = [], 0
+        self.fact_fail, self.attempts = None, []  # an exception every Job facts post raises; every Job facts attempt
         self.clear_fn = self.cleared
         inner = ds.http
 
@@ -70,6 +71,11 @@ class Facts(hf.HelperFinish):
                 if isinstance(got, BaseException):
                     raise got
                 return 200, "application/json", json.dumps(got)
+            if path == hg.ROWS and isinstance(body, dict) and body.get("tab") == FACTS:
+                self.attempts.append(json.loads(json.dumps(body)))
+                if self.fact_fail is not None:
+                    self.calls.append((method, path, key, body))
+                    raise self.fact_fail
             return inner(method, path, key=key, body=body, form=form, timeout=timeout, **kw)
         ds.http = http
 
@@ -444,6 +450,94 @@ class Facts(hf.HelperFinish):
         self.prompts = {"toolu_nostep": prompt}
         self.end("toolu_nostep", REVIEW)
         self.assertNothing("no step line")
+
+    # ---- round 2, PM rulings 2 and 3 (card XLI-1210)
+    def record_files(self):
+        return sorted(n for n in os.listdir(ds.STATE) if n.startswith("stepcmd-run-"))
+
+    def end_say(self, tid, *msgs, **kw):
+        """end(), and everything it printed or told the parent: (return value, text)."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            ret = self.end(tid, *msgs, **kw)
+        told = ds.take_outcomes(hg.SID)
+        return ret, json.dumps([ret, out.getvalue(), err.getvalue(), told])
+
+    def test_cleared_false_drops_the_post_prints_the_reason_and_never_retries(self):
+        cases = (("review", REVIEW, "no review fact for XLI-1210 yet"), ("build", "Built it.", "feature_off"),
+                 ("plan-review", PLAN_A, "not cleared for plan-review: no plan row"))
+        for step, line, why in cases:
+            with self.subTest(step):
+                del self.clears[:], self.posts[:], self.attempts[:]
+                tid = "toolu_cf_" + step
+                self.start(step, tid=tid)
+                self.clear_fn = lambda body, why=why: {"cleared": False, "reason": why, "step": body.get("step"),
+                                                       "cards": [body.get("job")], "list": []}
+                ret, said = self.end_say(tid, line)
+                self.assertEqual(ret, "", "never a block")
+                self.assertEqual(len(self.clears), 1)
+                self.assertEqual((self.attempts, self.facts()), ([], []), "nothing posted")
+                self.assertNotIn("post pending", self.notes_text(), "no pending note")
+                self.assertEqual(self.record_files(), [], "nothing recorded")
+                self.assertIn(why, said, "the reason is printed")
+                self.clear_fn = self.cleared  # now clear would answer yes: still no retry
+                self.end(tid)  # a stop with no hand-back and no verdict
+                self.replay()
+                self.assertEqual(len(self.clears), 1, "no retry loop: no second clear call")
+                self.assertEqual((self.attempts, self.facts()), ([], []))
+                self.assertNotIn("post pending", self.notes_text())
+
+    def test_an_unreachable_server_after_a_good_clear_keeps_the_record_and_the_replay_posts_the_same_code(self):
+        faults = {"down": urllib.error.URLError("down"), "5xx": ds.ApiError(503, {"error": "down"}),
+                  "timeout": socket.timeout("timed out"), "refused": ConnectionRefusedError("no")}
+        for name, err in faults.items():
+            with self.subTest(name):
+                del self.clears[:], self.posts[:], self.attempts[:]
+                tid = "toolu_pf_" + name
+                self.start("review", tid=tid)
+                self.fact_fail = err
+                self.assertEqual(self.end(tid, REVIEW), "", "never a block")
+                self.assertEqual(len(self.clears), 1)
+                self.assertEqual(self.facts(), [], "not recorded")
+                self.assertEqual(len(self.attempts), 1, "the post was tried once")
+                code = self.attempts[0]["rows"][0]["code"]
+                self.assertRegex(code, r"^[0-9a-f]{32}$")
+                self.assertTrue(self.record_files(), "the write-ahead record is kept")
+                self.assertIn(code, "".join(open(os.path.join(ds.STATE, n)).read() for n in self.record_files()))
+                self.end(tid)  # a stop with no verdict never re-issues a code
+                self.assertEqual(len(self.clears), 1, "no re-issue")
+                self.fact_fail = None
+                self.replay()
+                f = self.only_fact()
+                self.assertEqual(f["code"], code, "the replay posts the same code")
+                self.assertEqual((f["cards"], f["step"], f["repo"], f["pr"], f["sha"]), ([CARD], "review", REPO, 42, SHA))
+                self.assertEqual((f["run_id"], f["verdict"], f["verdict_sha"], f["plan_sha256"]), (tid, REVIEW, SHA, None))
+                self.assertNotIn("argv", f)
+                self.assertEqual(len(self.clears), 1, "the replay never clears again")
+                self.assertEqual(self.record_files(), [], "dropped once accepted")
+                self.replay()
+                self.assertEqual(len(self.facts()), 1, "posted once")
+
+    def test_a_kept_record_replays_build_and_plan_review_facts_too(self):
+        for step, line, psha in (("build", "Built it.", None), ("plan-review", PLAN_B, H64)):
+            with self.subTest(step):
+                del self.clears[:], self.posts[:], self.attempts[:]
+                tid = "toolu_pr_" + step
+                self.start(step, tid=tid)
+                self.fact_fail = urllib.error.URLError("down")
+                self.end(tid, line)
+                code = self.attempts[0]["rows"][0]["code"]
+                self.fact_fail = None
+                self.replay()
+                f = self.only_fact()
+                self.assertEqual((f["code"], f["step"], f["run_id"], f["verdict"], f["plan_sha256"]), (code, step, tid, line, psha))
+                self.assertEqual(len(self.clears), 1)
+
+    def test_a_posted_fact_leaves_no_record_behind(self):
+        self.start("review")
+        self.end(hg.TID, REVIEW)
+        self.assertEqual(len(self.facts()), 1)
+        self.assertEqual(self.record_files(), [], "the record is dropped once the fact is accepted")
 
 
 # the inherited tests of the fixture's parents belong to their own files

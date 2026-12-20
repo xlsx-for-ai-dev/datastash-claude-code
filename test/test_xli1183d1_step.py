@@ -226,13 +226,13 @@ class Exists(unittest.TestCase):
         self.assertIs(ds.command_table().get("step"), getattr(ds, "cmd_step", None))
 
     def test_the_hook_files_are_not_edited(self):
-        """No edit to comp_t_23 / comp_t_24 (step_gate is unchanged in cut 1)."""
+        """No edit to comp_t_24 (step_gate is unchanged in cut 1). comp_t_23.py is not pinned any more: XLI-1210 owns it per
+        plan v8 (PM ruling on XLI-1210, 12-20); every other hook file keeps its pin."""
         got = {}
-        for n in ("comp_t_23.py", "comp_t_24.py"):
+        for n in ("comp_t_24.py",):
             with open(os.path.join(PLUGIN_PARTS, n), "rb") as f:
                 got[n] = hashlib.sha256(f.read()).hexdigest()
-        self.assertEqual(got, {"comp_t_23.py": "b11f5ffd95676a8e7d49e488bfb93dad0948cea5c36bbf665a05b16989319762",
-                               "comp_t_24.py": "409d0141ad158939bba022ecf1d652558749e4d7abc120bd6e094d9501eb44d9"})
+        self.assertEqual(got, {"comp_t_24.py": "409d0141ad158939bba022ecf1d652558749e4d7abc120bd6e094d9501eb44d9"})
 
 
 class Cleared(StepBase):
