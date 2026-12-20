@@ -540,9 +540,114 @@ class Facts(hf.HelperFinish):
         self.assertEqual(self.record_files(), [], "the record is dropped once the fact is accepted")
 
 
+
+class FactsDdsDown(Facts):
+    """Round 2 fix, finding H1 (Opus review 1): dds unreachable for the whole stop (the Card steps write and the clear alike) must
+    still leave the fact kept as "post pending" with the verdict; the next stop or `dds step` posts it once (plan e, ruling 3)."""
+
+    def setUp(self):
+        super().setUp()
+        self.down, self.down_tab, self.refused = None, None, []
+        inner = ds.http
+
+        def http(method, path, key=None, body=None, form=None, timeout=40, **kw):
+            tab = body.get("tab") if isinstance(body, dict) else None
+            if self.down is not None or (self.down_tab is not None and path == hg.ROWS and tab == self.down_tab):
+                self.refused.append((path, tab))
+                err = self.down if self.down is not None else self.down_err
+                raise err
+            return inner(method, path, key=key, body=body, form=form, timeout=timeout, **kw)
+        ds.http = http
+
+    def outage(self):
+        return {"down": urllib.error.URLError("down"), "timeout": socket.timeout("timed out"),
+                "5xx": ds.ApiError(503, {"error": "unavailable"})}
+
+    CASES = (("review", REVIEW, SHA, None), ("plan-review A", PLAN_A, None, None), ("plan-review B", PLAN_B, None, H64),
+             ("build", "Built it, tests pass.", None, None))
+
+    def test_a_stop_with_dds_wholly_down_keeps_post_pending_then_a_later_stop_posts_once(self):
+        for name, line, vsha, psha in self.CASES:
+            for kind, err in self.outage().items():
+                with self.subTest(case=name, outage=kind):
+                    del self.clears[:], self.posts[:], self.attempts[:]
+                    for n in os.listdir(ds.STATE):
+                        if n.startswith(("helper-pend-", "stepcmd-run-")):
+                            os.unlink(os.path.join(ds.STATE, n))
+                    tid = "toolu_dn_" + re.sub(r"\W", "", name + kind)
+                    step = "plan-review" if name.startswith("plan") else name
+                    self.start(step, tid=tid)
+                    self.down = err
+                    self.assertEqual(self.end(tid, line), "", "never a block")
+                    self.assertEqual((self.fact_posts(), self.attempts), ([], []), "nothing could be posted")
+                    self.assertIn("post pending", self.notes_text(), "the note keeps the fact pending")
+                    self.assertIn(line, self.notes_text(), "the pending note keeps the verdict line")
+                    self.down = None
+                    self.assertEqual(self.end(tid), "")  # the next stop: no hand-back, no verdict
+                    f = self.only_fact()
+                    self.assertEqual((f["step"], f["run_id"], f["verdict"], f["verdict_sha"], f["plan_sha256"]),
+                                     (step, tid, line, vsha, psha))
+                    self.assertRegex(f["code"], r"^[0-9a-f]{32}$")
+                    self.assertEqual(len(self.clears), 1, "one fresh clear, when no code was held")
+                    self.assertNotIn("post pending", self.notes_text())
+                    self.end(tid)
+                    self.replay()
+                    self.assertEqual(len(self.facts()), 1, "posted once")
+                    self.assertEqual(len(self.clears), 1)
+
+    def test_a_stop_with_dds_wholly_down_is_retried_and_posted_once_by_dds_step_replay(self):
+        for name, line, vsha, psha in self.CASES:
+            for kind, err in self.outage().items():
+                with self.subTest(case=name, outage=kind):
+                    del self.clears[:], self.posts[:], self.attempts[:]
+                    for n in os.listdir(ds.STATE):
+                        if n.startswith(("helper-pend-", "stepcmd-run-")):
+                            os.unlink(os.path.join(ds.STATE, n))
+                    tid = "toolu_dr_" + re.sub(r"\W", "", name + kind)
+                    step = "plan-review" if name.startswith("plan") else name
+                    self.start(step, tid=tid)
+                    self.down = err
+                    self.assertEqual(self.end(tid, line), "")
+                    self.assertIn("post pending", self.notes_text())
+                    self.assertIn(line, self.notes_text())
+                    self.replay()  # still down: the note stays
+                    self.assertIn("post pending", self.notes_text(), "a failed retry keeps the note")
+                    self.assertEqual(self.fact_posts(), [])
+                    self.down = None
+                    self.replay()
+                    f = self.only_fact()
+                    self.assertEqual((f["step"], f["run_id"], f["verdict"], f["verdict_sha"], f["plan_sha256"]),
+                                     (step, tid, line, vsha, psha))
+                    self.assertEqual(len(self.clears), 1)
+                    self.assertNotIn("post pending", self.notes_text())
+                    self.replay()
+                    self.assertEqual(len(self.facts()), 1, "a second replay posts nothing more")
+                    self.assertEqual(len(self.clears), 1)
+
+    def test_the_card_steps_write_failing_alone_does_not_stop_the_fact(self):
+        for kind, err in self.outage().items():
+            for name, line, vsha, psha in self.CASES:
+                with self.subTest(case=name, outage=kind):
+                    del self.clears[:], self.posts[:], self.attempts[:]
+                    tid = "toolu_cs_" + re.sub(r"\W", "", name + kind)
+                    step = "plan-review" if name.startswith("plan") else name
+                    self.start(step, tid=tid)
+                    self.down_tab, self.down_err = hg.STEPS, err
+                    self.assertEqual(self.end(tid, line), "", "never a block")
+                    self.assertTrue(any(t == hg.STEPS for _p, t in self.refused), "the Card steps write was tried and failed")
+                    f = [x for x in self.facts() if x["run_id"] == tid]
+                    self.assertEqual(len(f), 1, "the fact is posted though the Card steps write failed")
+                    self.assertEqual((f[0]["step"], f[0]["verdict"], f[0]["verdict_sha"], f[0]["plan_sha256"]),
+                                     (step, line, vsha, psha))
+                    self.assertEqual(len(self.clears), 1)
+                    self.down_tab = None
+
+
 # the inherited tests of the fixture's parents belong to their own files
-for _n in [n for n in dir(Facts) if n.startswith("test_") and n not in Facts.__dict__]:
-    setattr(Facts, _n, None)
+for _c in (Facts, FactsDdsDown):
+    for _n in [n for n in dir(_c) if n.startswith("test_") and n not in _c.__dict__]:
+        setattr(_c, _n, None)
+del _c, _n
 
 if __name__ == "__main__":
     unittest.main()
