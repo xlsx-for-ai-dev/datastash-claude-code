@@ -858,5 +858,189 @@ class Unreachable(StepBase):
         self.assertEqual(rc, 3, text)
 
 
+LEAK = "9f3a61b7d2c84e05a7b1c93d4e6f8021"  # a made-up 32-hex code, distinct from CODE so no other hex run can match it
+
+
+def code_runs(code=LEAK):
+    """The whole code and every run of 8 hex chars inside it."""
+    return [code[i:i + 8] for i in range(len(code) - 7)]
+
+
+class NoCodeLeak(StepBase):
+    """XLI-1207 fix round 2, finding H1 (opus review 1): `dds step` never prints the single-use code, whole or in any run of 8+
+    hex chars, in stdout or stderr, and a refusal that ran nothing writes it to no file (name or contents) under STATE.
+    The code may sit only inside the run record's own contents when a command ran; never in a file name."""
+
+    def assertNoLeak(self, text, what=""):
+        low = text.lower()
+        for run in code_runs():
+            self.assertNotIn(run, low, f"{what}: part of the code ({run}...) was printed: {text!r}".replace(LEAK, "<code>"))
+
+    def state_files(self):
+        out = []
+        for d, _, names in os.walk(ds.STATE):
+            for n in names:
+                out.append(os.path.join(d, n))
+        return out
+
+    def assertNoLeakOnDisk(self, what="", contents=True):
+        for path in self.state_files():
+            name = os.path.relpath(path, ds.STATE).lower()
+            for run in code_runs():
+                self.assertNotIn(run, name, f"{what}: the code is in a file name: {name}")
+            if contents:
+                with open(path, "rb") as f:
+                    body = f.read().decode("utf-8", "replace").lower()
+                for run in code_runs():
+                    self.assertNotIn(run, body, f"{what}: the code was written into {name}")
+
+    def refused_no_run(self, step, answer, what):
+        self.clear_fn = lambda body: answer
+        rc, text = self.run_step("XLI-77", step)
+        self.assertEqual(rc, 1, f"{what}: {text}".replace(LEAK, "<code>"))
+        self.assertNothingRan(what)
+        self.assertNoLeak(text, what)
+        self.assertNoLeakOnDisk(what)
+        self.assertTrue(text.strip(), f"{what}: it printed nothing, a refusal must say why")
+        self.assertIn(step, text, f"{what}: the refusal names the step")
+        return text
+
+    def test_a_helper_step_clear_with_no_argv_prints_no_code(self):
+        for step in ("build", "review", "plan-review"):
+            with self.subTest(step=step):
+                self.reset()
+                ans = {"cleared": True, "code": LEAK, "cards": ["XLI-77"], "step": step, "repo": REPO, "pr": None,
+                       "sha": None, "expires": "2026-12-20T20:00:00Z", "list": self.lst()}
+                self.refused_no_run(step, ans, f"helper step {step}, no argv key")
+
+    def test_argv_null_empty_or_not_strings_prints_no_code(self):
+        bad = {"null": None, "empty list": [], "numbers": [1, 2], "mixed": ["tool", 3], "a string": "tool --x",
+               "a dict": {"0": "tool"}, "nested": [["tool"]], "nulls": [None]}
+        for name, argv in bad.items():
+            with self.subTest(argv=name):
+                self.reset()
+                ans = self.cleared("merge", code=LEAK)
+                ans["argv"] = argv
+                self.refused_no_run("merge", ans, f"cleared with argv {name}")
+
+    def test_a_helper_step_with_argv_null_prints_no_code(self):
+        ans = {"cleared": True, "code": LEAK, "argv": None, "cards": ["XLI-77"], "step": "build", "repo": REPO,
+               "pr": None, "sha": None, "list": self.lst()}
+        self.refused_no_run("build", ans, "helper step, argv null")
+
+    def test_the_refusal_prints_at_most_the_id16_of_the_code(self):
+        ans = {"cleared": True, "code": LEAK, "cards": ["XLI-77"], "step": "build", "repo": REPO, "pr": None, "sha": None,
+               "list": self.lst()}
+        text = self.refused_no_run("build", ans, "id16 only")
+        self.assertNoLeak(text.replace(sha(LEAK)[:16], ""), "after removing the id16")
+        self.assertEqual([h for h in re.findall(r"[0-9a-f]{17,}", text.lower())], [], "no long hex run in the refusal")
+
+    def test_the_cached_list_is_kept_and_holds_no_code_when_the_clear_refused_the_run(self):
+        ans = {"cleared": True, "code": LEAK, "cards": ["XLI-77"], "step": "build", "repo": REPO, "pr": None, "sha": None,
+               "list": self.lst()}
+        self.refused_no_run("build", ans, "cache")
+        self.assertTrue([p for p in self.state_files() if "step-list" in p], "the answer's list is still cached")
+
+    def test_not_cleared_with_a_stray_code_and_no_reason_prints_no_code(self):
+        for name, ans in {
+            "code only": {"cleared": False, "code": LEAK, "step": "merge", "cards": ["XLI-77"], "list": self.lst()},
+            "code and empty message": {"cleared": False, "code": LEAK, "message": "", "step": "merge", "cards": ["XLI-77"]},
+            "code and empty error": {"cleared": False, "code": LEAK, "error": "", "step": "merge"},
+        }.items():
+            with self.subTest(answer=name):
+                self.reset()
+                self.clear_fn = lambda body, ans=ans: ans
+                rc, text = self.run_step("XLI-77", "merge")
+                self.assertEqual(rc, 1, text.replace(LEAK, "<code>"))
+                self.assertNothingRan(name)
+                self.assertNoLeak(text, name)
+                self.assertNoLeakOnDisk(name)
+
+    def test_not_cleared_with_a_reason_and_a_stray_code_prints_the_reason_only(self):
+        self.clear_fn = lambda body: {"cleared": False, "code": LEAK, "reason": "no review fact for XLI-77", "step": "merge",
+                                      "cards": ["XLI-77"], "list": self.lst()}
+        rc, text = self.run_step("XLI-77", "merge")
+        self.assertEqual(rc, 1, text)
+        self.assertIn("no review fact for XLI-77", text)
+        self.assertNoLeak(text, "reason plus stray code")
+        self.assertNothingRan(text)
+        self.assertNoLeakOnDisk("reason plus stray code")
+
+    def test_a_refusing_4xx_with_a_stray_code_field_prints_no_code(self):
+        for status in (400, 403, 409, 422):
+            with self.subTest(status=status):
+                self.reset()
+
+                def no(body, status=status):
+                    raise ds.ApiError(status, {"code": LEAK, "step": "merge", "cards": ["XLI-77"], "list": self.lst()})
+                self.clear_fn = no
+                rc, text = self.run_step("XLI-77", "merge")
+                self.assertEqual(rc, 1, text.replace(LEAK, "<code>"))
+                self.assertNothingRan(str(status))
+                self.assertNoLeak(text, f"{status} with a code field")
+                self.assertNoLeakOnDisk(f"{status} with a code field")
+
+    def test_a_refusing_4xx_with_a_code_field_whose_text_echoes_it_prints_no_part_of_it(self):
+        def no(body):
+            raise ds.ApiError(409, {"code": LEAK, "message": f"step merge refused for code {LEAK}", "step": "merge",
+                                    "reason": f"code {LEAK[:12]} is not valid", "list": self.lst()})
+        self.clear_fn = no
+        rc, text = self.run_step("XLI-77", "merge")
+        self.assertEqual(rc, 1, text.replace(LEAK, "<code>"))
+        self.assertNothingRan("echo")
+        self.assertNoLeak(text, "an echoed code")
+        self.assertNoLeakOnDisk("an echoed code")
+
+    # ---- a command ran: the code may be in the record's contents, never in the output, never in a file name
+    def ran_merge(self):
+        self.clear_fn = lambda body: self.cleared(code=LEAK)
+        return self.say("XLI-77", "merge")
+
+    def test_a_post_refused_with_the_code_echoed_prints_no_part_of_it(self):
+        echoes = {"whole code": f"code_mismatch {LEAK}", "first 12": f"bad code {LEAK[:12]}...",
+                  "inside": f"({LEAK[10:22]}) is spent elsewhere"}
+        for name, reason in echoes.items():
+            with self.subTest(echo=name):
+                self.reset()
+                self.post_fn = lambda body, reason=reason: {"row_results": [{"index": 0, "outcome": "refused", "reason": reason}]}
+                rc, text, saw = self.ran_merge()
+                self.assertEqual(rc, 5, text.replace(LEAK, "<code>"))
+                self.assertIsNotNone(saw, "the command ran")
+                self.assertNoLeak(text, f"post refused, echo {name}")
+                self.assertNoLeakOnDisk(f"post refused, echo {name}", contents=False)
+                (rec,) = self.records()
+                self.assertEqual(rec["code"], LEAK, "the record keeps the code in its contents")
+
+    def test_a_failed_post_error_answer_with_the_code_prints_no_part_of_it(self):
+        bodies = {"message": {"error": "forbidden", "message": f"no for {LEAK}"},
+                  "error": {"error": f"bad {LEAK}"},
+                  "code": {"code": LEAK},
+                  "message and code": {"code": LEAK, "message": f"echo {LEAK[4:20]}"}}
+        for name, body in bodies.items():
+            with self.subTest(body=name):
+                self.reset()
+
+                def refuse(b, body=body):
+                    raise ds.ApiError(403, body)
+                self.post_fn = refuse
+                rc, text, saw = self.ran_merge()
+                self.assertEqual(rc, 5, text.replace(LEAK, "<code>"))
+                self.assertNoLeak(text, f"post 4xx, {name}")
+                self.assertNoLeakOnDisk(f"post 4xx, {name}", contents=False)
+
+    def test_a_post_refusal_without_a_code_still_prints_its_reason(self):
+        self.post_fn = lambda body: {"row_results": [{"index": 0, "outcome": "refused", "reason": "code_expired"}]}
+        rc, text, saw = self.ran_merge()
+        self.assertEqual(rc, 5, text)
+        self.assertIn("code_expired", text, "hiding the code must not hide the reason")
+        self.assertNoLeak(text, "a plain reason")
+
+    def test_a_good_run_prints_no_code_in_the_wrappers_own_lines(self):
+        rc, text, saw = self.ran_merge()
+        self.assertEqual(rc, 0, text)
+        self.assertNoLeak(text, "a good run")
+        self.assertNoLeakOnDisk("a good run", contents=False)
+
+
 if __name__ == "__main__":
     unittest.main()
