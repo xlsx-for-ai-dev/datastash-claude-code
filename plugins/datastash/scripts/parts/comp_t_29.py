@@ -253,10 +253,7 @@ def cmd_step(args):
     if not key:
         print("datastash: no key for this agent; nothing run.")
         return 1
-    try:
-        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=here, capture_output=True, text=True, timeout=20).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        top = ""
+    top = _git(here, "rev-parse", "--show-toplevel")
     if not top or not os.path.isdir(top):
         print("datastash: this folder is not in a git project; nothing run.")
         return 1
