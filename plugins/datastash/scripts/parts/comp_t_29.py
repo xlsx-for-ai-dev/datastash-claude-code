@@ -2,6 +2,8 @@
 # writes a private STEPCMD record before it runs the cleared argv (shell off, in the folder's git top level), posts the fact
 # (post contract PC of ops/plans/xli-1183-plan.md) and drops the record once the fact is accepted. Exit codes: 0 ok, 1 refused, 2 ran
 # and failed, 3 unreachable and nothing ran, 4 usage, 5 it ran but is not recorded (the record is kept for the replay).
+# XLI-1208 (XLI-1183d1b): the replay. `dds step --replay` and every `dds step` that reaches dds post the kept records first, oldest
+# first; a code_spent answer drops a record, any other refusal keeps it. Exits of --replay: 0 none left, 5 some kept, 3 unreachable.
 # Only hashes, ids and counts leave the computer: never the command text or its output. step_gate and dogfood_on are never called.
 import codecs
 
@@ -56,8 +58,8 @@ def _stepcmd_cache_put(workbook, repo, lst):
 
 def _stepcmd_parse(args):
     """(card, step, flags) or (None, None, error text). --ping alone is ("--ping", None, {})."""
-    if args == ["--ping"]:
-        return "--ping", None, {}
+    if args in (["--ping"], ["--replay"]):
+        return args[0], None, {}
     pos, flags, i = [], {}, 0
     while i < len(args):
         a = args[i]
@@ -143,23 +145,31 @@ def _stepcmd_run(argv, top, env, word):
     return proc.wait(), h.hexdigest(), seen
 
 
-def _stepcmd_post(agent, key, row, code=None):
-    """Post the fact. "ok", "dropped" (a replayed code: already recorded), or the text of why it was not recorded."""
+def _stepcmd_post_ex(agent, key, row, code=None):
+    """Post the fact. (kind, text): kind "ok", "dropped" (code_spent: already recorded), "down" (no answer or a 5xx) or "no"."""
     try:
         got = api_json("POST", ROWS_PATH, key, timeout=30,
                        body={"workbook_id": agent["workbook_id"], "tab": STEPCMD_TAB, "key": "key", "rows": [row]})
     except ApiError as e:
-        return _stepcmd_scrub(e.body.get("message") or e.body.get("error") or e.body.get("code") or f"HTTP {e.status}", code)[:300]
+        body = e.body if isinstance(e.body, dict) else {}
+        why = _stepcmd_scrub(body.get("message") or body.get("error") or body.get("code") or f"HTTP {e.status}", code)[:300]
+        return ("down" if e.status >= 500 or body.get("error") == "not_json" else "no"), why
     except (OSError, httpclient.HTTPException):
-        return "dds could not be reached"
+        return "down", "dds could not be reached"
     res = got.get("row_results") if isinstance(got, dict) else None
     res = res[0] if isinstance(res, list) and res and isinstance(res[0], dict) else {}
     reason = str(res.get("reason") or "")
     if reason == "code_spent":
-        return "dropped"
+        return "dropped", "dropped"
     if res.get("outcome") in STEPCMD_OK_OUTCOMES and not reason:
-        return "ok"
-    return _stepcmd_scrub(reason or str(res.get("outcome") or "dds did not accept the fact"), code)[:300]
+        return "ok", "ok"
+    return "no", _stepcmd_scrub(reason or str(res.get("outcome") or "dds did not accept the fact"), code)[:300]
+
+
+def _stepcmd_post(agent, key, row, code=None):
+    """Post the fact. "ok", "dropped" (a replayed code: already recorded), or the text of why it was not recorded."""
+    kind, text = _stepcmd_post_ex(agent, key, row, code)
+    return text
 
 
 def _stepcmd_finish(rec, path, argv, top, env, word, agent=None, key=None, row_keys=None):
@@ -231,6 +241,83 @@ def _stepcmd_unreachable(agent, card, step, flags, top, env_base):
     return _stepcmd_finish(rec, path, argv, top, dict(env_base), word)
 
 
+def _stepcmd_kept():
+    """The kept records as (started, file name, path, record or None), oldest first by started (then by name)."""
+    out = []
+    try:
+        names = sorted(n for n in os.listdir(STATE) if n.startswith(STEPCMD_RECORD) and n.endswith(".json"))
+    except OSError:
+        return out
+    for n in names:
+        path = os.path.join(STATE, n)
+        rec = read_json(path, None)
+        ok = isinstance(rec, dict) and isinstance(rec.get("cards"), list) and isinstance(rec.get("step"), str)
+        started = rec.get("started") if ok and isinstance(rec.get("started"), str) else ""
+        out.append((started, n, path, rec if ok else None))
+    out.sort(key=lambda t: (t[0], t[1]))
+    return out
+
+
+def _stepcmd_record_id(rec):
+    rid = rec.get("record_id")
+    if isinstance(rid, str) and re.fullmatch(r"[0-9a-f]{64}", rid):
+        return rid
+    base = {k: v for k, v in rec.items() if k not in ("code", "expires", "record_id")}
+    return hashlib.sha256(json.dumps(base, sort_keys=True).encode()).hexdigest()
+
+
+def _stepcmd_replay_row(rec):
+    """(row, code or None) of the post contract: coded when its code is unspent and unexpired, else an unreachable row."""
+    code, exp = rec.get("code"), rec.get("expires")
+    coded = (isinstance(code, str) and re.fullmatch(r"[0-9a-f]{32}", code) and isinstance(exp, str)
+             and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", exp) is not None and exp > _stepcmd_now())
+    ended = rec.get("ended") if isinstance(rec.get("ended"), str) else None
+    row = {"cards": rec.get("cards"), "step": rec.get("step"), "repo": rec.get("repo"), "pr": rec.get("pr"),
+           "sha": rec.get("sha"), "argv": rec.get("argv"),
+           "exit_code": rec.get("exit_code") if ended and type(rec.get("exit_code")) is int else None,
+           "pass_word": rec.get("pass_word") if rec.get("pass_word") in ("yes", "no", "none") else "none",
+           "output_sha256": rec.get("output_sha256") if ended else None, "started": rec.get("started"), "ended": ended}
+    if coded:
+        row["code"] = code
+        return row, code
+    row["unreachable"] = True
+    row["record_id"] = _stepcmd_record_id(rec)
+    return row, (code if isinstance(code, str) else None)
+
+
+def _stepcmd_replay(agent, key, say_all):
+    """Post the kept records, oldest first. A refusal or a failed post keeps that record and goes on to the next; a dds that does
+    not answer stops it. 0 nothing is left, 5 some are kept, 3 dds is unreachable. Never runs or clears anything."""
+    kept = _stepcmd_kept()
+    if not kept:
+        if say_all:
+            print("datastash: no kept step records.")
+        return 0
+    posted = left = 0
+    for i, (_started, _name, path, rec) in enumerate(kept):
+        if rec is None:
+            left += 1
+            print("datastash: a kept step record is unreadable; it is kept.")
+            continue
+        row, code = _stepcmd_replay_row(rec)
+        kind, text = _stepcmd_post_ex(agent, key, row, code)
+        if kind in ("ok", "dropped"):
+            _drop(path)
+            posted += 1
+            continue
+        if kind == "down" and not stepcmd_reachable(STEPCMD_PING_TIMEOUT):
+            left += len(kept) - i
+            if say_all:
+                print(f"datastash: dds is not reachable; {left} kept step record(s) wait.")
+            return 3
+        left += 1
+        cards = ",".join(c for c in rec["cards"] if isinstance(c, str))
+        print(f"datastash: kept {cards} {rec['step']}: not recorded ({text})")
+    if say_all:
+        print(f"datastash: replay posted {posted}, {left} still kept.")
+    return 5 if left else 0
+
+
 def cmd_step(args):
     """`dds step CARD STEP [--pr N] [--sha SHA] [--repo R]` / `dds step --ping` (XLI-1207)."""
     card, step, flags = _stepcmd_parse(list(args))
@@ -265,6 +352,8 @@ def cmd_step(args):
     if not key:
         print("datastash: no key for this agent; nothing run.")
         return 1
+    if card == "--replay":
+        return _stepcmd_replay(agent, key, True)
     top = _git(here, "rev-parse", "--show-toplevel")
     if not top or not os.path.isdir(top):
         print("datastash: this folder is not in a git project; nothing run.")
@@ -273,6 +362,7 @@ def cmd_step(args):
         print("datastash: --pr, --sha and --repo are for when dds is unreachable; dds carries them in the clear. Nothing run.")
         return 4
     wb = agent["workbook_id"]
+    _stepcmd_replay(agent, key, False)  # the kept records first; it never changes this step's exit
     try:
         got = api_json("POST", STEPCMD_CLEAR_PATH, key, timeout=20, body={"workbook_id": wb, "job": card, "step": step})
     except GoneError:
