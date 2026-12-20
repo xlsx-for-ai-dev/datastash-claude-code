@@ -454,7 +454,19 @@ def cmd_step(args):
         return 1
     if card == "--replay":
         return _stepcmd_replay(agent, key, True)
-    top = _git(here, "rev-parse", "--show-toplevel")
+    try:
+        cwd = os.getcwd()
+    except OSError:
+        cwd = ""
+    top = _git(cwd, "rev-parse", "--show-toplevel") if cwd else ""
+    if top and os.path.isdir(top):
+        sess = os.path.realpath(here)
+        real = os.path.realpath(top)
+        if real != sess and not real.startswith(sess.rstrip(os.sep) + os.sep):
+            print("datastash: this folder's git project is outside this agent's folder; nothing run.")
+            return 1
+    else:
+        top = _git(here, "rev-parse", "--show-toplevel")
     if not top or not os.path.isdir(top):
         print("datastash: this folder is not in a git project; nothing run.")
         return 1
