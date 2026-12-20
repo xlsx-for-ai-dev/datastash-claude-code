@@ -325,6 +325,15 @@ def _stepcmd_replay_row(rec):
                 "exit_code": rec.get("exit_code") if ended and type(rec.get("exit_code")) is int else None,
                 "output_sha256": osha if ended and isinstance(osha, str) else None,
                 "started": rec.get("started"), "ended": ended}, None
+    if rec.get("helper") is True:  # XLI-1210: a review, plan-review or build fact (no argv, no run fields)
+        row = {"cards": rec.get("cards"), "step": rec.get("step"), "repo": rec.get("repo"), "pr": rec.get("pr"),
+               "sha": rec.get("sha"), "run_id": rec.get("run_id"), "verdict": rec.get("verdict"),
+               "verdict_sha": rec.get("verdict_sha"), "plan_sha256": rec.get("plan_sha256"),
+               "started": rec.get("started"), "ended": ended}
+        if coded:
+            row["code"] = code
+            return row, code
+        return None, None
     row = {"cards": rec.get("cards"), "step": rec.get("step"), "repo": rec.get("repo"), "pr": rec.get("pr"),
            "sha": rec.get("sha"), "argv": rec.get("argv"),
            "exit_code": rec.get("exit_code") if ended and type(rec.get("exit_code")) is int else None,
@@ -341,6 +350,7 @@ def _stepcmd_replay_row(rec):
 def _stepcmd_replay(agent, key, say_all):
     """Post the kept records, oldest first. A refusal or a failed post keeps that record and goes on to the next; a dds that does
     not answer stops it. 0 nothing is left, 5 some are kept, 3 dds is unreachable. Never runs or clears anything."""
+    _helper_pending_retry(agent, key, print)  # XLI-1210: a helper fact whose clear did not answer at its stop
     kept = _stepcmd_kept()
     if not kept:
         if say_all:
@@ -357,6 +367,10 @@ def _stepcmd_replay(agent, key, say_all):
             print(f"datastash: kept {','.join(c for c in rec['cards'] if isinstance(c, str))} {rec['step']}: still running")
             continue
         row, code = _stepcmd_replay_row(rec)
+        if row is None:  # a helper fact whose code ran out: it reads "not recorded"
+            _drop(path)
+            print(f"datastash: dropped {','.join(c for c in rec['cards'] if isinstance(c, str))} {rec['step']}: its code expired, not recorded")
+            continue
         kind, text = _stepcmd_post_ex(agent, key, row, code)
         if kind in ("ok", "dropped"):
             _drop(path)

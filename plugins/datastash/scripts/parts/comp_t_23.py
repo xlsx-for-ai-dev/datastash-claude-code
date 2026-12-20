@@ -100,12 +100,12 @@ def _helper_handback(path):
     return got
 
 
-def _helper_pend(prompt, tid, step_id, helper=None, sid=None):
+def _helper_pend(prompt, tid, step_id, helper=None, sid=None, started=None):
     """Keep the ids of the rows to end until the helper stops (found by the brief's sha256; no text is kept)."""
     ensure_dirs()
     write_private(os.path.join(STATE, HELPER_PEND + hashlib.sha256(prompt.encode("utf-8", "replace")).hexdigest()[:32]
                                + "-" + hashlib.sha256(tid.encode()).hexdigest()[:16]),
-                  json.dumps({"step_id": step_id, "helper": helper, "sid": sid}))
+                  json.dumps({"step_id": step_id, "helper": helper, "sid": sid, "started": started}))
 
 
 # XLI-1161: the role is the first prompt line "ROLE: <word>"; a word not on the list is sent as "other", no line as
@@ -179,6 +179,85 @@ def _helper_prompt(path):
     return ""
 
 
+# XLI-1210 (XLI-1183e): at a stop whose note's step is review, plan-review or build, the exact first line (build: any hand-back)
+# makes one "Job facts" fact: clear for that step (HELD_TIMEOUT), then the post of the post contract with run_id (the Agent call's
+# id), verdict (the line, 200 chars at most), verdict_sha and plan_sha256. A clear that fails keeps the note "post pending" (the next
+# stop or `dds step` retries); cleared:false drops it (reason told, no retry); a clear that held but a post that did not keeps the
+# write-ahead record for the replay, same code. Never a block; only the line, hashes and ids leave.
+HELPER_FACT_STEPS = ("review", "plan-review", "build")
+HELPER_FACT_REVIEW_RE = re.compile(r"opus review: (?:PASS|FAIL) at ([0-9a-f]{40})(?: \(plan \+ code\))?")
+HELPER_FACT_PLAN_RES = (re.compile(r"plan review: (?:PASS|FAIL) at Plan v[0-9]+ \(base [0-9a-f]{7,40}\)"),
+                        re.compile(r"opus plan review: (?:PASS|FAIL) sha256 ([0-9a-f]{64})"))
+
+
+def _helper_fact_of(step, first, hand):
+    """The fact's own fields for this stop ({verdict, verdict_sha, plan_sha256}), or None when the line is not one."""
+    if step == "build":
+        line = first if hand is not None else ""
+        return {"verdict": _clean(line, 10 ** 9)[:200], "verdict_sha": None, "plan_sha256": None} if line else None
+    if step == "review":
+        m = HELPER_FACT_REVIEW_RE.fullmatch(first)
+        return {"verdict": first[:200], "verdict_sha": m.group(1), "plan_sha256": None} if m else None
+    a, b = HELPER_FACT_PLAN_RES[0].fullmatch(first), HELPER_FACT_PLAN_RES[1].fullmatch(first)
+    return {"verdict": first[:200], "verdict_sha": None, "plan_sha256": b.group(1) if b else None} if a or b else None
+
+
+def _helper_fact_send(agent, key, fact, started, say):
+    """Clear the step, write the record ahead, post the fact. "done" (posted or already recorded), "dropped" (clear said no, or
+    refused: told, never retried), "kept" (clear held, post did not: the record is kept for the replay, same code) or "pending"
+    (the clear itself did not answer: retry later)."""
+    try:
+        got = api_json("POST", STEPCMD_CLEAR_PATH, key, timeout=HELD_TIMEOUT,
+                       body={"workbook_id": agent["workbook_id"], "job": fact["card"], "step": fact["step"]})
+    except ApiError as e:
+        if e.status >= 500 or e.body.get("error") == "not_json":
+            return "pending"
+        say("datastash: " + fact["step"] + " fact not recorded: "
+            + _stepcmd_scrub(e.body.get("reason") or e.body.get("message") or e.body.get("error") or f"HTTP {e.status}")[:300])
+        return "dropped"
+    except (OSError, httpclient.HTTPException):
+        return "pending"
+    code = got.get("code") if isinstance(got, dict) else None
+    if not (isinstance(got, dict) and got.get("cleared") is True and isinstance(code, str) and re.fullmatch(r"[0-9a-f]{32}", code)):
+        why = (got.get("reason") or got.get("message") or got.get("error")) if isinstance(got, dict) else None
+        say("datastash: " + fact["step"] + " fact not recorded: " + (_stepcmd_scrub(why)[:300] if why else "dds answered no"))
+        return "dropped"
+    rec = {"code": code, "cards": got.get("cards"), "step": got.get("step"), "repo": got.get("repo"), "pr": got.get("pr"),
+           "sha": got.get("sha"), "expires": got.get("expires"), "helper": True, "run_id": fact["run_id"],
+           "verdict": fact["verdict"], "verdict_sha": fact["verdict_sha"], "plan_sha256": fact["plan_sha256"],
+           "started": started or _stepcmd_now(), "ended": _stepcmd_now()}
+    path = os.path.join(STATE, f"{STEPCMD_RECORD}{hashlib.sha256(code.encode()).hexdigest()[:16]}.json")
+    _stepcmd_write(path, rec)
+    row, _c = _stepcmd_replay_row(rec)
+    kind, text = _stepcmd_post_ex(agent, key, row, code)
+    if kind in ("ok", "dropped"):
+        _drop(path)
+        return "done"
+    say("datastash: " + fact["step"] + " fact not recorded yet (" + text + "); it is kept.")
+    return "kept"
+
+
+def _helper_note_settle(path, note, agent, key, say):
+    """Send the fact a note holds as "post pending"; the note keeps it only while the clear does not answer."""
+    state = _helper_fact_send(agent, key, note["fact"], note.get("started"), say)
+    if state != "pending":
+        write_private(path, json.dumps({k: v for k, v in note.items() if k not in ("post", "fact")}))
+    return state
+
+
+def _helper_pending_retry(agent, key, say):
+    """`dds step` and its replay: every note left "post pending" asks clear again and posts."""
+    try:
+        names = sorted(n for n in os.listdir(STATE) if n.startswith(HELPER_PEND))
+    except OSError:
+        return
+    for n in names:
+        path = os.path.join(STATE, n)
+        note = read_json(path, {})
+        if isinstance(note, dict) and note.get("post") == "post pending" and isinstance(note.get("fact"), dict):
+            _helper_note_settle(path, note, agent, key, say)
+
+
 def helper_finish(inp):
     """SubagentStop (XLI-1139b): the helper's step row gets ended, head (a 40-hex sha in the last message's first line)
     and result (that line when it is a review verdict form, else "other"). Never a block: a rule refusal is told to the
@@ -222,7 +301,22 @@ def helper_finish(inp):
         except ApiError as e:  # a step tab that refuses the write (403, 404) never costs the sizes
             if e.status not in (403, 404):
                 raise
-    write_private(note, json.dumps({**kept, "tp": tp, "verdict": result if verdict else saved}))  # kept: a pause is not the end
+    fact = None
+    parts_ = sid_.split("/", 2) if isinstance(sid_, str) else []
+    if len(parts_) == 3 and parts_[1] in HELPER_FACT_STEPS and isinstance(tid, str):  # XLI-1210: the helper's own end
+        got_ = _helper_fact_of(parts_[1], first, hand)
+        fact = {"card": parts_[0], "step": parts_[1], "run_id": tid, **got_} if got_ else None
+        if fact and parts_[1] == "build" and kept.get("post") == "post pending":
+            fact = None  # a build's pending fact is retried as it was; only a review's exact line replaces one (the newest counts)
+    write_private(note, json.dumps({**kept, "tp": tp, "verdict": result if verdict else saved,  # kept: a pause is not the end
+                                    **({"post": "post pending", "fact": fact} if fact else {})}))
+    try:  # a failed fact never changes the stop (the note keeps it pending)
+        sid_now = this_session(inp)["sid"]
+        pend = read_json(note, {})
+        if pend.get("post") == "post pending" and isinstance(pend.get("fact"), dict):
+            _helper_note_settle(note, pend, agent, key, lambda t: add_outcome(sid_now, t) if sid_now else None)
+    except Exception:  # noqa: BLE001
+        pass
     reason = res.get("reason") if res.get("outcome") == "refused" else None
     if isinstance(reason, str) and reason.startswith("rule_broken") and this_session(inp)["sid"]:
         add_outcome(this_session(inp)["sid"], "datastash: " + _clean(reason, 500))
@@ -287,7 +381,7 @@ def helper_gate(inp):
             "gate": "refused" if deny else "started", "brief_role": _helper_role(prompt)})
         runs = runs.get("outcome") == "refused"
         if not deny:
-            _helper_pend(prompt, tid, sid_, tid, this_session(inp)["sid"])
+            _helper_pend(prompt, tid, sid_, tid, this_session(inp)["sid"], now)
     except ApiError as e:  # XLI-1166: a Helper runs tab that refuses the write is told to the AI once (never a block)
         runs = e.status in (403, 404)
     except Exception:  # noqa: BLE001
