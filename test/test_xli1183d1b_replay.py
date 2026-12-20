@@ -30,6 +30,8 @@ ROWS, CLEAR, FEATURES, FACTS, WB = d1.ROWS, d1.CLEAR, d1.FEATURES, d1.FACTS, d1.
 REPO, SHA, SHA2, ISO, PY = d1.REPO, d1.SHA, d1.SHA2, d1.ISO, d1.PY
 FUT = "2099-01-01T00:00:00Z"
 PAST = "2020-01-01T00:00:00Z"
+FUT_MS = "2099-01-01T00:00:00.000Z"  # what the server's new Date(...).toISOString() writes: always milliseconds
+PAST_MS = "2020-01-01T00:00:00.000Z"
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 CODE_ENDED = {"coded": ("a1" * 16), "b": ("b2" * 16), "c": ("c3" * 16), "d": ("d4" * 16)}
 ALL_CODES = list(CODE_ENDED.values())
@@ -45,6 +47,12 @@ def proc_start(pid):
     """The process start time as the OS reports it: /proc/<pid>/stat field 22 (clock ticks since boot), an int."""
     with open(f"/proc/{pid}/stat") as f:
         return int(f.read().rsplit(")", 1)[1].split()[19])
+
+
+def js_iso(offset_seconds):
+    """Exactly what JS new Date(Date.now() + offset).toISOString() prints: 2026-12-20T17:44:53.004Z."""
+    t = time.time() + offset_seconds
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + ".%03dZ" % int((t % 1) * 1000)
 
 
 def iso_ago(seconds):
@@ -256,6 +264,62 @@ class Posting(ReplayBase):
         self.assertEqual(rc, 5, text)
         blob = self.assertNoCodeOut(text)
         self.assertNotIn(CODE_ENDED["coded"], blob)
+
+    # ---- H1 (review 1): the server's expires always carries milliseconds
+    def test_an_unspent_code_with_a_millisecond_expires_in_the_future_posts_with_the_code(self):
+        for label, exp in (("2099 .000Z", FUT_MS), ("an hour ahead, JS shape", js_iso(3600))):
+            with self.subTest(label):
+                self.reset()
+                for n in self.record_files():
+                    os.remove(os.path.join(ds.STATE, n))
+                self.assertRegex(exp, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$")
+                rec = self.put("XLI-81", code=CODE_ENDED["coded"], expires=exp)
+                rc, text = self.replay()
+                self.assertEqual(rc, 0, text)
+                (row,) = self.all_rows()
+                self.assertEqual(set(row), CODED_KEYS, "the coded row, as plan d1b says")
+                self.assertEqual(row, self.coded_row(rec))
+
+    def test_an_unspent_code_with_a_millisecond_expires_in_the_past_posts_unreachable_without_the_code(self):
+        for label, exp in (("2020 .000Z", PAST_MS), ("an hour ago, JS shape", js_iso(-3600))):
+            with self.subTest(label):
+                self.reset()
+                for n in self.record_files():
+                    os.remove(os.path.join(ds.STATE, n))
+                rec = self.put("XLI-81", code=CODE_ENDED["coded"], expires=exp)
+                rc, text = self.replay()
+                self.assertEqual(rc, 0, text)
+                (row,) = self.all_rows()
+                self.assertNotIn("code", row)
+                self.assertEqual(set(row), UNREACH_KEYS)
+                self.check_row(row, self.unreach_row(rec), with_record_id=True)
+                self.assertNotIn(CODE_ENDED["coded"], json.dumps(self.reqs))
+
+    def test_second_precision_expires_still_works_both_ways(self):
+        rec = self.put("XLI-81", code=CODE_ENDED["coded"], expires=FUT)
+        rec2 = self.put("XLI-82", code=CODE_ENDED["b"], expires=PAST, t=1)
+        rc, text = self.replay()
+        self.assertEqual(rc, 0, text)
+        a, b = self.all_rows()
+        self.assertEqual(a, self.coded_row(rec))
+        self.assertNotIn("code", b)
+        self.assertIs(b["unreachable"], True)
+
+    def test_a_malformed_expires_posts_unreachable_without_the_code(self):
+        bad = ["2099-01-01", "garbage", "", "2099-01-01T00:00:00.000", "2099-01-01T00:00:00.Z", "2099-13-45T99:99:99.000Z",
+               "2099-01-01 00:00:00.000Z", 12345, None]
+        for exp in bad:
+            with self.subTest(repr(exp)):
+                self.reset()
+                for n in self.record_files():
+                    os.remove(os.path.join(ds.STATE, n))
+                rec = self.put("XLI-81", code=CODE_ENDED["coded"], expires=exp)
+                rc, text = self.replay()
+                self.assertEqual(rc, 0, text)
+                (row,) = self.all_rows()
+                self.assertNotIn("code", row)
+                self.assertIs(row["unreachable"], True)
+                self.assertNotIn(CODE_ENDED["coded"], json.dumps(self.reqs))
 
 
 class Outcomes(ReplayBase):
@@ -613,14 +677,15 @@ class StillRunning(ReplayBase):
     """Fix round 1 (PM ruling, XLI-1208): a record with no end is replayed as didnt_finish only when its process is gone
     (pid not alive, or alive with a different start time = pid reuse) or the record is older than the step's minutes
     (from the cached list) plus STEPCMD_REPLAY_MARGIN seconds. Never while the run may still be going.
-    Names chosen: record fields `pid` and `pid_started` (int, /proc/<pid>/stat field 22); module constant
+    Names chosen: record fields `pid` and `pid_started` (the string _proc_start returns); module constant
     STEPCMD_REPLAY_MARGIN (seconds, a number); minutes from the cached step list (stepcmd_list)."""
 
     def setUp(self):
         super().setUp()
         self.prime()  # caches the list: merge = 30 minutes
         self.me = os.getpid()
-        self.mine = proc_start(self.me)
+        self.mine = ds._proc_start(self.me)  # round 2 (H2): the plugin's cross-platform helper, a string; was an int from /proc
+        self.assertIsInstance(self.mine, str)
 
     def margin(self):
         m = getattr(ds, "STEPCMD_REPLAY_MARGIN", None)
@@ -683,7 +748,7 @@ class StillRunning(ReplayBase):
                 self.reset()
                 for n in self.record_files():
                     os.remove(os.path.join(ds.STATE, n))
-                rec = self.put("XLI-81", ended=False, started=iso_ago(60), pid=self.me, pid_started=self.mine + 12345, **kw)
+                rec = self.put("XLI-81", ended=False, started=iso_ago(60), pid=self.me, pid_started=self.mine + "-reused", **kw)
                 self.posts_null(rec)
 
     def test_older_than_minutes_plus_the_margin_is_replayed_even_if_the_pid_looks_alive(self):
@@ -729,8 +794,8 @@ class StillRunning(ReplayBase):
         self.assertEqual(rc, 0, text)
         (rec,) = [json.loads(c) for c in saw["snap"].values()]
         self.assertEqual(rec.get("pid"), self.me, "the wrapper's own pid")
-        self.assertIs(type(rec.get("pid_started")), int)
-        self.assertEqual(rec["pid_started"], self.mine, "the wrapper's start time as the OS reports it")
+        self.assertIsInstance(rec.get("pid_started"), str, "whatever _proc_start returns (a string)")
+        self.assertEqual(rec["pid_started"], self.mine, "the wrapper's start time as _proc_start reports it")
         self.assertIsNone(rec.get("ended"))
 
     def test_the_unreachable_write_ahead_record_carries_them_too(self):
@@ -745,3 +810,119 @@ class StillRunning(ReplayBase):
         rc, text, saw = self.say("XLI-77", "merge", "--pr", "7", "--sha", SHA)
         (rec,) = self.records()
         self.assertEqual((rec.get("pid"), rec.get("pid_started")), (self.me, self.mine))
+
+
+class NoProc(StillRunning):
+    """Round 2 (H2): the still-running check must work without /proc (macOS). The helper _proc_start is faked as the OS
+    would answer: a ps -o lstart= string, or None when it cannot tell at all."""
+    LSTART = "Sun Dec 20 10:00:00 2026"
+
+    def setUp(self):
+        super().setUp()
+        self._real = ds._proc_start
+        self.addCleanup(setattr, ds, "_proc_start", self._real)
+        self.mine = self.LSTART
+        self.fake_ps()
+
+    def fake_ps(self):
+        """macOS: ps answers for the live wrapper (this pid) only; a gone pid prints nothing -> None."""
+        ds._proc_start = lambda pid: self.LSTART if pid == self.me else None
+
+    def cannot_tell(self):
+        ds._proc_start = lambda pid: None
+
+    def run_record(self, age, **kw):
+        return self.put("XLI-81", code=CODE_ENDED["coded"], ended=False, started=iso_ago(age), pid=self.me,
+                        pid_started=self.LSTART, **kw)
+
+    def blank_start(self, rec):
+        """A record the wrapper wrote when the helper could not tell: pid_started null."""
+        d = {k: v for k, v in rec.items() if k != "_path"}
+        d["pid_started"] = None
+        ds.write_private(rec["_path"], json.dumps(d))
+
+    # the three cases of the review, with the helper answering like ps
+    def test_no_proc_live_pid_matching_start_and_young_is_kept(self):
+        for label, kw in self.KINDS.items():
+            with self.subTest(label):
+                self.reset()
+                for n in self.record_files():
+                    os.remove(os.path.join(ds.STATE, n))
+                rec = self.put("XLI-81", ended=False, started=iso_ago(60), pid=self.me, pid_started=self.LSTART, **kw)
+                self.keeps(rec)
+
+    def test_no_proc_live_pid_with_a_different_start_string_is_replayed(self):
+        for label, kw in self.KINDS.items():
+            with self.subTest(label):
+                self.reset()
+                for n in self.record_files():
+                    os.remove(os.path.join(ds.STATE, n))
+                rec = self.put("XLI-81", ended=False, started=iso_ago(60), pid=self.me, pid_started="Sat Dec 19 08:00:00 2026", **kw)
+                self.posts_null(rec)
+
+    def test_no_proc_a_gone_pid_is_replayed(self):
+        rec = self.put("XLI-81", code=CODE_ENDED["coded"], ended=False, started=iso_ago(60), pid=self.dead_pid, pid_started=self.LSTART)
+        self.posts_null(rec)
+
+    def test_no_proc_older_than_minutes_plus_margin_is_replayed(self):
+        rec = self.run_record(30 * 60 + self.margin() + 120)
+        self.posts_null(rec)
+
+    def test_no_proc_inside_the_margin_is_still_kept(self):
+        self.keeps(self.run_record(30 * 60 + self.margin() / 2))
+
+    # fail closed: the helper cannot tell for the live pid
+    def test_undeterminable_young_record_is_kept_even_with_a_recorded_start(self):
+        rec = self.run_record(60)
+        self.cannot_tell()
+        self.keeps(rec)
+
+    def test_undeterminable_with_a_blank_recorded_start_young_is_kept(self):
+        rec = self.run_record(60)
+        self.blank_start(rec)
+        self.cannot_tell()
+        self.keeps(rec)
+
+    def test_undeterminable_is_kept_until_minutes_plus_margin(self):
+        rec = self.run_record(30 * 60 + self.margin() / 2)
+        self.blank_start(rec)
+        self.cannot_tell()
+        self.keeps(rec)
+
+    def test_undeterminable_is_replayed_after_minutes_plus_margin(self):
+        for blank in (True, False):
+            with self.subTest("blank recorded start" if blank else "recorded start"):
+                self.reset()
+                for n in self.record_files():
+                    os.remove(os.path.join(ds.STATE, n))
+                rec = self.run_record(30 * 60 + self.margin() + 120)
+                if blank:
+                    self.blank_start(rec)
+                self.cannot_tell()
+                self.posts_null(rec)
+
+    def test_undeterminable_uses_the_steps_own_minutes(self):
+        age = 5 * 60 + self.margin() + 120  # prove is 5 minutes in the cached list, merge 30
+        rec = self.put("XLI-81", step="prove", code=CODE_ENDED["coded"], ended=False, started=iso_ago(age), pid=self.me,
+                       pid_started=None)
+        self.cannot_tell()
+        self.posts_null(rec)
+        rec2 = self.put("XLI-82", step="merge", code=CODE_ENDED["b"], ended=False, started=iso_ago(age), pid=self.me,
+                        pid_started=None)
+        self.blank_start(rec2)
+        self.reset()
+        self.keeps(rec2)
+
+    def test_a_fresh_write_ahead_record_holds_what_the_helper_returns(self):
+        rc, text, saw = self.say("XLI-77", "merge")
+        self.assertEqual(rc, 0, text)
+        (rec,) = [json.loads(c) for c in saw["snap"].values()]
+        self.assertEqual((rec.get("pid"), rec.get("pid_started")), (self.me, self.LSTART))
+
+    def test_a_fresh_record_when_the_helper_cannot_tell_has_a_null_start(self):
+        self.cannot_tell()
+        rc, text, saw = self.say("XLI-77", "merge")
+        self.assertEqual(rc, 0, text)
+        (rec,) = [json.loads(c) for c in saw["snap"].values()]
+        self.assertEqual(rec.get("pid"), self.me)
+        self.assertIsNone(rec.get("pid_started"))
