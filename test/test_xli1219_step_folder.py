@@ -2,8 +2,9 @@
 """XLI-1219: `dds step CARD STEP` takes its git top from the current folder (cwd), not the session's pinned start folder.
 The agent and its key still come from the session folder. Rules under test:
  - session folder is not a git repo, cwd is inside a git repo under it: the step runs in cwd's git top;
- - cwd's git top outside the session folder's tree (realpaths; a name-prefix sibling or a symlink out counts as outside):
-   refused with "outside this agent's folder", exit 1, nothing runs;
+ - cwd's git top outside the session folder's tree (a cwd repo elsewhere, a symlink out, a dotdot out, a name-prefix
+   sibling): NOT refused; falls back to the session folder's git top exactly as 1.1.27 does; the run happens there,
+   exit 0, never in the outside repo (PM ruling, card XLI-1219);
  - cwd not in git: falls back to the session folder's git top (as before); neither in git: "not in a git project", exit 1;
  - the posted fact still names the repo of the cleared answer.
 Fake HTTP and a real child process, as test_xli1183d1_step.py.
@@ -17,7 +18,6 @@ sys.path.insert(0, HERE)
 import test_status as ts  # noqa: E402
 from test_xli1183d1_step import StepBase, REPO  # noqa: E402,F401
 
-OUTSIDE = "outside this agent's folder"
 NOGIT = "not in a git project; nothing run."
 
 
@@ -40,11 +40,11 @@ class StepFolder(StepBase):
         self.assertIsNotNone(saw, "the cleared command never ran")
         self.assertEqual(os.path.realpath(saw["cwd"]), os.path.realpath(top))
 
-    def assertRefusedOutside(self, rc, text, saw):
-        self.assertEqual(rc, 1, text)
-        self.assertIn(OUTSIDE, text)
-        self.assertIsNone(saw, "the command ran, but the folder is outside the agent's tree")
-        self.assertNothingRan(text)
+    def assertFellBack(self, sess, outside, rc, text, saw):
+        self.assertEqual(rc, 0, text)
+        self.assertRanIn(saw, sess)
+        self.assertNotEqual(os.path.realpath(saw["cwd"]), os.path.realpath(outside), "ran in the outside repo")
+        self.assertNotIn("outside this agent's folder", text)
 
     # 1
     def test_session_not_git_cwd_in_git_subfolder_runs_in_cwd_top(self):
@@ -62,12 +62,12 @@ class StepFolder(StepBase):
         self.assertEqual(self.of("/api/v1/agent/job/clear")[0]["key"], "ldgr_ag_test", "the agent key still comes from the session folder")
 
     # 2
-    def test_cwd_git_repo_outside_session_tree_is_refused(self):
+    def test_cwd_git_repo_outside_session_tree_falls_back_to_session_top(self):
         sess = self.mk("sess-", git=True)
         other = self.mk("other-", git=True)
         self.use_folder(sess)
         self.at(other)
-        self.assertRefusedOutside(*self.say("XLI-77", "merge"))
+        self.assertFellBack(sess, other, *self.say("XLI-77", "merge"))
 
     # 3
     def test_cwd_not_git_falls_back_to_session_git_top(self):
@@ -83,7 +83,6 @@ class StepFolder(StepBase):
         rc, text, saw = self.say("XLI-77", "merge")
         self.assertEqual(rc, 1, text)
         self.assertIn(NOGIT, text)
-        self.assertNotIn(OUTSIDE, text)
         self.assertNothingRan(text)
 
     # 5
@@ -104,32 +103,32 @@ class StepFolder(StepBase):
         self.assertEqual(posts[0]["exit_code"], 0)
 
     # 6
-    def test_symlink_out_of_session_tree_is_refused(self):
+    def test_symlink_out_of_session_tree_falls_back_to_session_top(self):
         sess = self.mk("sess-", git=True)
         other = self.mk("other-", git=True)
         link = os.path.join(sess, "sneaky")
         os.symlink(other, link)
         self.use_folder(sess)
         self.at(link)  # getcwd is the real path, outside sess
-        self.assertRefusedOutside(*self.say("XLI-77", "merge"))
+        self.assertFellBack(sess, other, *self.say("XLI-77", "merge"))
 
-    def test_dotdot_out_of_session_tree_is_refused(self):
+    def test_dotdot_out_of_session_tree_falls_back_to_session_top(self):
         sess = self.mk("sess-", git=True, name="agent")
         other = os.path.join(os.path.dirname(sess), "elsewhere")
         os.makedirs(other)
         subprocess.run(["git", "init", "-q", other], check=True)
         self.use_folder(sess)
         self.at(os.path.join(sess, "..", "elsewhere"))
-        self.assertRefusedOutside(*self.say("XLI-77", "merge"))
+        self.assertFellBack(sess, other, *self.say("XLI-77", "merge"))
 
-    def test_name_prefix_sibling_is_refused(self):
+    def test_name_prefix_sibling_falls_back_to_session_top(self):
         sess = self.mk("sess-", git=True, name="agent")
         evil = os.path.join(os.path.dirname(sess), "agent-evil")
         os.makedirs(evil)
         subprocess.run(["git", "init", "-q", evil], check=True)
         self.use_folder(sess)
         self.at(evil)
-        self.assertRefusedOutside(*self.say("XLI-77", "merge"))
+        self.assertFellBack(sess, evil, *self.say("XLI-77", "merge"))
 
     def test_symlink_inside_session_tree_to_inside_is_allowed(self):
         sess = self.mk("sess-")
