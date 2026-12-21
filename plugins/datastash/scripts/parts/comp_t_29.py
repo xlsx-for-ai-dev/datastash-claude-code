@@ -238,6 +238,14 @@ def _stepcmd_post_ex(agent, key, row, code=None):
     except (OSError, httpclient.HTTPException):
         return "down", "dds could not be reached"
     res = got.get("row_results") if isinstance(got, dict) else None
+    if isinstance(got, dict) and not res:
+        refs = got.get("refusals")
+        ref = next((r for r in refs if isinstance(r, dict) and r.get("index") == 0), None) if isinstance(refs, list) else None
+        if ref:
+            why = str(ref.get("reason") or "dds did not accept the fact")
+            return ("dropped", "dropped") if why == "code_spent" else ("no", _stepcmd_scrub(why, code)[:300])
+        if sum(n for n in (got.get(k) for k in ("inserted", "updated", "unchanged")) if isinstance(n, int)) >= 1:
+            return "ok", "ok"
     res = res[0] if isinstance(res, list) and res and isinstance(res[0], dict) else {}
     reason = str(res.get("reason") or "")
     if reason == "code_spent":
