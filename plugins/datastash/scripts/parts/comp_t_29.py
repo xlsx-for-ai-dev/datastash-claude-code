@@ -149,13 +149,48 @@ def _stepcmd_write(path, rec):
     write_private(path, json.dumps(rec))
 
 
-def _stepcmd_run(argv, top, env, word):
-    """Run argv (no shell) in top, passing its output to the terminal, hashing it and scanning it for word in memory only.
-    (exit code, output sha256, saw word)."""
+STEPCMD_LINE_CAP = 4096  # a longer output line can never meet a pass line
+STEPCMD_SLOT_RE = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")
+
+
+def _stepcmd_rule(item, card):
+    """(word, pass lines filled with the card or None, the refusal text or None) of a list item. The item's `pass` counts only
+    as {"lines": [non-empty list of str]}; a line naming any slot but {card} cannot be filled, so the step is refused."""
+    word = item.get("pass_word") if isinstance(item, dict) and isinstance(item.get("pass_word"), str) else None
+    got = item.get("pass") if isinstance(item, dict) else None
+    lines = got.get("lines") if isinstance(got, dict) else None
+    if not (isinstance(lines, list) and lines and all(isinstance(t, str) for t in lines)):
+        return word, None, None
+    filled = [t.replace("{card}", str(card).upper()) for t in lines]
+    if any(STEPCMD_SLOT_RE.search(t) for t in filled):
+        return word, None, "datastash: the step list names a pass line this plugin cannot fill. Nothing run."
+    return word, filled, None
+
+
+def _stepcmd_unfilled(argv):
+    """The first slot still written in a command's words ({any40} is matched by the hook, never filled), else None."""
+    for a in argv:
+        m = STEPCMD_SLOT_RE.search(a)
+        if m:
+            return m.group(0)
+    return None
+
+
+def _stepcmd_say_unfilled(slot):
+    print(f"datastash: this step's command has a word that is matched, not filled ({slot}); run it as your steps file "
+          "names it. Nothing run.")
+    return 4
+
+
+def _stepcmd_run(argv, top, env, word, lines=None):
+    """Run argv (no shell) in top, passing its output to the terminal, hashing it and scanning it in memory only: for word
+    as a substring, and for a whole output line that EQUALS one of lines (one trailing \\r dropped, nothing else trimmed).
+    (exit code, output sha256, saw word, met a line)."""
     argv = list(argv)
     if argv and argv[0].startswith("~/"):
         argv[0] = os.path.expanduser(argv[0])
-    h, seen, tail = hashlib.sha256(), False, b""
+    h, seen, tail, met, part, over = hashlib.sha256(), False, b"", False, b"", False
+    want = {t.encode() for t in lines} if lines else set()
     wb = word.encode() if isinstance(word, str) and word else None
     dec = codecs.getincrementaldecoder("utf-8")("replace")
     try:
@@ -164,7 +199,7 @@ def _stepcmd_run(argv, top, env, word):
         msg = f"datastash: could not start the step command ({type(e).__name__})\n"
         sys.stdout.write(msg)
         sys.stdout.flush()
-        return 127, hashlib.sha256(msg.encode()).hexdigest(), False
+        return 127, hashlib.sha256(msg.encode()).hexdigest(), False, False
     while True:
         chunk = proc.stdout.read1(65536)
         if not chunk:
@@ -174,11 +209,21 @@ def _stepcmd_run(argv, top, env, word):
             buf = tail + chunk
             seen = wb in buf
             tail = buf[-(len(wb) - 1):] if len(wb) > 1 else b""
+        if want and not met:
+            for k, piece in enumerate(chunk.split(b"\n")):
+                if k:  # a newline ended the line being read
+                    met = met or (not over and (part[:-1] if part.endswith(b"\r") else part) in want)
+                    part, over = b"", False
+                if not over:
+                    part += piece
+                    if len(part) > STEPCMD_LINE_CAP:
+                        part, over = b"", True
         sys.stdout.write(dec.decode(chunk))
         sys.stdout.flush()
     sys.stdout.write(dec.decode(b"", True))
     sys.stdout.flush()
-    return proc.wait(), h.hexdigest(), seen
+    met = met or bool(want) and not over and (part[:-1] if part.endswith(b"\r") else part) in want
+    return proc.wait(), h.hexdigest(), seen, met
 
 
 def _stepcmd_post_ex(agent, key, row, code=None):
@@ -208,10 +253,10 @@ def _stepcmd_post(agent, key, row, code=None):
     return text
 
 
-def _stepcmd_finish(rec, path, argv, top, env, word, agent=None, key=None, row_keys=None):
+def _stepcmd_finish(rec, path, argv, top, env, word, agent=None, key=None, row_keys=None, lines=None):
     """Run, update the record, and (with agent) post. The exit code."""
-    code_, out_sha, saw = _stepcmd_run(argv, top, env, word)
-    pass_word = "none" if not word else ("yes" if saw else "no")
+    code_, out_sha, saw, met = _stepcmd_run(argv, top, env, word, lines)
+    pass_word = "none" if not (word or lines) else ("yes" if (not word or saw) and (not lines or met) else "no")
     rec.update({"exit_code": code_, "pass_word": pass_word, "output_sha256": out_sha, "ended": _stepcmd_now()})
     _stepcmd_write(path, rec)
     if agent is None:
@@ -226,12 +271,14 @@ def _stepcmd_finish(rec, path, argv, top, env, word, agent=None, key=None, row_k
     return 5
 
 
-def _stepcmd_fill(argv, pr, sha_):
+def _stepcmd_fill(argv, pr, sha_, card=None):
     out = []
     for a in argv:
         a = a.replace("{pr}", str(pr) if pr is not None else "{pr}")
+        if card:
+            a = a.replace("{card}", str(card).upper())
         if sha_:
-            a = a.replace("{sha}", sha_).replace("{merge}", sha_)
+            a = a.replace("{sha}", sha_).replace("{merge}", sha_).replace("{head}", sha_)
         out.append(a)
     return out
 
@@ -261,20 +308,25 @@ def _stepcmd_unreachable(agent, card, step, flags, top, env_base):
     missing = []
     if "{pr}" in text and "pr" not in flags:
         missing.append("--pr")
-    if ("{sha}" in text or "{merge}" in text) and "sha" not in flags:
+    if ("{sha}" in text or "{merge}" in text or "{head}" in text) and "sha" not in flags:
         missing.append("--sha")
     if missing:
         print("datastash: dds is unreachable and this step needs " + " and ".join(missing) + "; run again with it.")
         return 3
     pr = int(flags["pr"]) if "pr" in flags else None
-    argv = _stepcmd_fill(item["argv"], pr, flags.get("sha"))
+    argv = _stepcmd_fill(item["argv"], pr, flags.get("sha"), card)
+    word, lines, refusal = _stepcmd_rule(item, card)
+    if refusal:
+        print(refusal)
+        return 1
+    if _stepcmd_unfilled(argv):
+        return _stepcmd_say_unfilled(_stepcmd_unfilled(argv))
     rec = {"cards": [card], "step": step, "repo": repo, "pr": pr, "sha": flags.get("sha"), "argv": argv, "unreachable": True,
            "started": _stepcmd_now(), "ended": None, **_stepcmd_self()}
     rec["record_id"] = hashlib.sha256(json.dumps(rec, sort_keys=True).encode()).hexdigest()
     path = os.path.join(STATE, f"{STEPCMD_RECORD}{rec['record_id'][:16]}.json")
     _stepcmd_write(path, rec)
-    word = item.get("pass_word") if isinstance(item.get("pass_word"), str) else None
-    return _stepcmd_finish(rec, path, argv, top, dict(env_base), word)
+    return _stepcmd_finish(rec, path, argv, top, dict(env_base), word, lines=lines)
 
 
 def _stepcmd_kept():
@@ -405,7 +457,7 @@ def _stepcmd_said(agent, key, card, step, said, top):
     path = os.path.join(STATE, f"{STEPCMD_RECORD}{rec['record_id'][:16]}.json")
     _stepcmd_write(path, rec)
     env = {k: v for k, v in os.environ.items() if k != STEPCMD_CODE_ENV}
-    code_, out_sha, _saw = _stepcmd_run(argv, top, env, None)
+    code_, out_sha, _saw, _met = _stepcmd_run(argv, top, env, None)
     rec.update({"exit_code": code_, "output_sha256": out_sha, "ended": _stepcmd_now()})
     _stepcmd_write(path, rec)
     print("datastash: said: this run never counts as a step.")
@@ -510,16 +562,21 @@ def cmd_step(args):
     else:
         _stepcmd_say_refusal(got)
         return 1
+    item = next((i for i in got.get("list") or [] if isinstance(i, dict) and i.get("step") == got.get("step")), None)
+    word, lines, refusal = _stepcmd_rule(item, card)
+    if refusal:
+        print(refusal)
+        return 1
+    if _stepcmd_unfilled(argv):
+        return _stepcmd_say_unfilled(_stepcmd_unfilled(argv))
     code = got["code"]
     rec = {"code": code, "cards": got.get("cards"), "step": got.get("step"), "repo": got.get("repo"), "pr": got.get("pr"),
            "sha": got.get("sha"), "argv": argv, "expires": got.get("expires"), "started": _stepcmd_now(), "ended": None,
            **_stepcmd_self()}
     path = os.path.join(STATE, f"{STEPCMD_RECORD}{hashlib.sha256(code.encode()).hexdigest()[:16]}.json")
     _stepcmd_write(path, rec)
-    item = next((i for i in got.get("list") or [] if isinstance(i, dict) and i.get("step") == rec["step"]), None)
-    word = item.get("pass_word") if isinstance(item, dict) and isinstance(item.get("pass_word"), str) else None
     env = dict(os.environ)
     env[STEPCMD_CODE_ENV] = code
     return _stepcmd_finish(rec, path, argv, top, env, word, agent, key,
                            ("code", "cards", "step", "repo", "pr", "sha", "argv", "exit_code", "pass_word", "output_sha256",
-                            "started", "ended"))
+                            "started", "ended"), lines)

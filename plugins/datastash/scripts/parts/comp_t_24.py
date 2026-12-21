@@ -10,9 +10,11 @@ CMD_WRAP = frozenset("sudo nohup setsid env command exec time nice timeout ssh b
 CMD_WRAP_ARG = ("-u", "-o", "-i", "-p", "-l")  # a wrapper's option that takes the next word
 CMD_HEREDOC_RE = re.compile(r"((?<!<)<<(?!<)-?[ \t]*(['\"]?)(\w+)\2[^\n]*\n).*?(?:^[ \t]*\3[ \t]*$|\Z)", re.S | re.M)
 CMD_SLOTS = {"{pr}": re.compile(r"\d{1,9}"), "{head}": re.compile(r"[0-9a-f]{40}"),
-             "{card}": re.compile(r"[A-Za-z]{2,10}-\d{1,7}")}
+             "{card}": re.compile(r"[A-Za-z]{2,10}-\d{1,7}"), "{any40}": re.compile(r"[0-9a-f]{40}")}
 CMD_READ_LINE = ("datastash: this command is a recorded step ({step}). Run one step per command, with the PR number, the full "
                  "40-character sha or the card id written out in it (no variable). It was not run.")
+CMD_SPLIT_LINE = ("datastash: this command is a recorded step ({step}) and its sha word is an unquoted command substitution, "
+                  "which splits into several words. Put it in double quotes (\"$(...)\"). It was not run.")
 CMD_CARD_LINE = ("datastash: no card was found for this {step}. Put DDS_CARD=<CARD> right before the command. It was not run.")
 CMD_OPEN_NOTE = ("datastash: this {step} was not checked against the process rules (datastash, GitHub or the step tab did not "
                  "answer, or process steps are off here); it ran.")
@@ -75,6 +77,8 @@ def cmd_step_hits(cmd, steps):
                         break
                 elif CMD_SLOTS[p].fullmatch(w):
                     got[p] = w
+                elif p == "{any40}" and ("$" in w or "`" in w):  # a variable: its value is never used, so nothing is recorded
+                    pass
                 elif "$" in w or "`" in w or (p == "{head}" and re.fullmatch(r"[0-9a-f]{7,39}", w)):
                     got[p] = None
                 else:
@@ -83,6 +87,23 @@ def cmd_step_hits(cmd, steps):
                 hits.append((step, repo, got, sets))
                 break
     return hits
+
+
+def cmd_split_step(cmd, steps):
+    """The step whose {any40} word is an unquoted command substitution (it splits into words, so nothing matches and the
+    step would run unrecorded), else None."""
+    for _sets, words in _cmd_runs(cmd):
+        for step, pat, _repo in steps:
+            if os.path.basename(words[0]) != pat[0]:
+                continue
+            for p, w in zip(pat[1:], words[1:]):
+                if p == "{any40}":
+                    if w.endswith("$") or w.count("`") % 2:
+                        return step
+                    break
+                if p in CMD_SLOTS and not CMD_SLOTS[p].fullmatch(w) or p not in CMD_SLOTS and p.lower() != w.lower():
+                    break
+    return None
 
 
 def _cmd_deny(line):
@@ -99,7 +120,10 @@ def step_gate(inp):
     if not any(pat[0] in cmd for _s, pat, _r in steps):
         return None
     hits = cmd_step_hits(cmd, steps)
-    if not hits or not _helper_kept(inp):
+    if not hits:
+        bad = cmd_split_step(cmd, steps)
+        return _cmd_deny(CMD_SPLIT_LINE.format(step=bad)) if bad and _helper_kept(inp) and dogfood_on(HELPER_FEATURE) else None
+    if not _helper_kept(inp):
         return None
     t0, (step, repo, got, sets) = time.time(), hits[0]
     try:
