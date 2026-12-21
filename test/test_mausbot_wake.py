@@ -177,8 +177,10 @@ class BridgeBase(tp.Base):
         super().setUp()
         self.keep = {k: getattr(ds, k) for k in ("computer_cred", "WAKE_MIN_SECONDS", "COMPUTER_LISTEN_WAIT",
                                                  "BRIDGE_IDLE_SECONDS", "MAUSBOT_TIMEOUT", "_maus_opener",
-                                                 "spawn_detached") if hasattr(ds, k)}
+                                                 "spawn_detached", "BRIDGE_LISTEN_WAIT") if hasattr(ds, k)}
         self.addCleanup(lambda: [setattr(ds, k, v) for k, v in self.keep.items()])
+        if "BRIDGE_LISTEN_WAIT" not in self.keep:  # XLI-1231: absent at the old base; the test sets it below
+            self.addCleanup(lambda: hasattr(ds, "BRIDGE_LISTEN_WAIT") and delattr(ds, "BRIDGE_LISTEN_WAIT"))
         envs = ("OMB_DATA_DIR", "OPENMAUSBOT_URL", "OMB_PORT", "OPENMAUSBOT_TOKEN", "http_proxy", "HTTP_PROXY",
                 "ALL_PROXY", "all_proxy", "no_proxy", "NO_PROXY")
         saved_env = {k: os.environ.get(k) for k in envs}
@@ -189,6 +191,7 @@ class BridgeBase(tp.Base):
         ds.computer_cred = lambda: True
         ds.WAKE_MIN_SECONDS = 0
         ds.COMPUTER_LISTEN_WAIT = 0.3
+        ds.BRIDGE_LISTEN_WAIT = 0.3  # XLI-1231: the bridge's own hold (25 s), split from the computer listener's 60 s
         ds._sleep = lambda seconds, parent=None: time.sleep(min(seconds, 0.05))
         self.omb = harness.tmpdir(self, prefix="omb-data-")
         self.folder = os.path.realpath(harness.tmpdir(self, prefix="shop-bot-"))
@@ -251,7 +254,7 @@ class Bridge(BridgeBase):
                                  ds.bot_name_header(ds.kept_folder(c["key"])))
             self.assertIsNone(c["beat"])
             self.assertEqual(c["workbook_id"], WID)  # exactly the state file's workbook: the cursor is kept
-            self.assertLessEqual(c["wait"], ds.COMPUTER_LISTEN_WAIT)
+            self.assertLessEqual(c["wait"], ds.BRIDGE_LISTEN_WAIT)
 
     def test_a_hand_off_to_a_closed_bot_wakes_it_too(self):
         srv = self.mausbot()
@@ -474,7 +477,7 @@ class Bridge(BridgeBase):
                 time.sleep(0.01)
             let_go = time.time()
             self.assertFalse(ds._lock_held(ds.lock_path(self.s)))
-            self.assertLessEqual(let_go - seen["at"], ds.COMPUTER_LISTEN_WAIT + 0.5)
+            self.assertLessEqual(let_go - seen["at"], ds.BRIDGE_LISTEN_WAIT + 0.5)
             n = len(inbox.calls)
             time.sleep(0.3)
             self.assertEqual(len(inbox.calls), n)  # no more polls while the bot's process runs

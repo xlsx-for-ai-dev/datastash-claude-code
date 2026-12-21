@@ -264,13 +264,16 @@ class Computer(tes.EmailSignIn):
                 return 200, "application/json", json.dumps({"items": [], "cursor": None})
             polls.append(dict(urllib.parse.parse_qsl(path.split("?", 1)[1])))
             n = len(polls)
+            # XLI-1231: datastash confirms a beat it recorded with last_seen; the listener asks again on the next poll
+            # after an unconfirmed beat, so the fake answers its beat polls the way prod does
+            seen = {"last_seen": "2026-12-21T12:00:00Z"} if polls[-1].get("beat") else {}
             if n == 2:  # the first page of a page-through: the next read pages on with no beat
-                return 200, "application/json", json.dumps({"messages": [], "cursor": "2", "more": True})
+                return 200, "application/json", json.dumps({"messages": [], "cursor": "2", "more": True, **seen})
             if n == 4:  # within POLL_BEAT_MIN_SECONDS of the last beat: no beat; the fifth is past it
                 ds.POLL_BEAT_MIN_SECONDS = 0
             if n == 5:
-                return 200, "application/json", json.dumps({"messages": [{"message_id": 9, "status": "new"}], "cursor": "9"})
-            return 200, "application/json", json.dumps({"messages": [], "cursor": str(n)})
+                return 200, "application/json", json.dumps({"messages": [{"message_id": 9, "status": "new"}], "cursor": "9", **seen})
+            return 200, "application/json", json.dumps({"messages": [], "cursor": str(n), **seen})
         ds.http = server
         self.addCleanup(setattr, ds, "_session_pid", ds._session_pid)
         ds._session_pid = lambda: None
