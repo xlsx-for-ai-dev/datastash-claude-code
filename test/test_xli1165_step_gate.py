@@ -159,13 +159,21 @@ class StepGate(ts.Base):
             self.assertIn("one step per command", why)
         self.assertEqual(self.posts, [])
 
-    def test_g7_no_card_is_refused_and_dds_card_names_it(self):
+    def test_g7_no_card_found_runs_with_no_row_and_no_dds_card(self):
+        """XLI-1251 (PT simple shape step 2): the deploy's cards come from the server join, never from an agent. A step whose card
+        GitHub does not name is not refused and writes no row; DDS_CARD is not read (no agent types a card)."""
         self.pull = {"title": "tidy", "head": {"sha": A, "ref": "tidy"}}
-        deny, why, _ = self.bash("land-pr 9")
-        self.assertEqual(deny, "deny")
-        self.assertIn("DDS_CARD=", why)
-        self.assertIsNone(self.bash("DDS_CARD=XLI-8 land-pr 9")[0])
-        self.assertEqual([(r["card"], r["head"]) for r in self.rows()], [("XLI-8", A)])
+        self.assertEqual(self.bash("land-pr 9"), (None, "", ""))
+        self.assertEqual(self.bash(f"ship-it {B}", tid="t2"), (None, "", ""), "a plain deploy with no card named")
+        self.conf(json.dumps(XPM))
+        self.assertEqual(self.bash(f"sudo -n /root/bin/xlive-deploy-x1 {B}", tid="t3"), (None, "", ""), "the real door line")
+        self.assertEqual(self.rows(), [])
+        self.conf(json.dumps(CONF))
+        self.pull = {"title": "XLI-77: a thing", "head": {"sha": A, "ref": "xli-77"}}
+        self.assertIsNone(self.bash("DDS_CARD=XLI-8 land-pr 9", tid="t4")[0])
+        self.assertEqual([(r["card"], r["head"]) for r in self.rows()], [("XLI-77", A)], "GitHub names the card, DDS_CARD does not")
+        with open(os.path.join(HERE, "..", "plugins", "datastash", "scripts", "parts", "comp_t_24.py")) as f:
+            self.assertNotIn("DDS_CARD", f.read(), "the refusal and its DDS_CARD line are gone")
 
     def test_g8_fails_open_and_says_so_once(self):
         for name, sid in (("down", "s-a"), ("gh", "s-b"), ("status", "s-c"), ("flag", "s-d")):
