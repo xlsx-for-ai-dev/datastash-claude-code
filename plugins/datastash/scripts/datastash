@@ -1808,7 +1808,10 @@ def computer_workbook(call, timeout=30):
     return None
 
 
-COMPUTER_LISTEN_WAIT = 25  # seconds per long poll
+COMPUTER_LISTEN_WAIT = 60  # XLI-1231: seconds per long poll (the server's cap for the agent's own inbox); a ring answers it at once
+BRIDGE_LISTEN_WAIT = 25  # the MausBot bridge keeps its own 25 s hold
+IDLE_AFTER_SECONDS = float(os.environ.get("DATASTASH_IDLE_AFTER_SECONDS", "600"))  # XLI-1231: no activity this long = idle
+IDLE_POLL_BEAT_MIN_SECONDS = float(os.environ.get("DATASTASH_IDLE_POLL_BEAT_MIN_SECONDS", "100"))  # idle: a beat every second 60 s poll
 COMPUTER_STANDBY_SECONDS = 30  # a second session in the same folder checks this often whether the listener is free
 _BOT_START_QUIET = []  # XLI-1048: set once per process when a bot's SessionStart listener has skipped its first page
 
@@ -1872,6 +1875,7 @@ def computer_listen(inp, project, me, printer=None):
         if quiet:
             _BOT_START_QUIET.append(1)
         paging, beat_asked = False, 0.0  # XLI-681: the poll is the presence beat, as in _listen_loop
+        started = last_items = time.time()  # XLI-1231: idle = nothing since the later of these and the session's last turn file
         while True:
             if parent is not None and not _parent_alive(parent):
                 log(s, "listen: this session's Claude Code process ended; stops")
@@ -1882,6 +1886,7 @@ def computer_listen(inp, project, me, printer=None):
             if main_marked(sid):  # XLI-579: the person typed dds main here: this session is never the folder's agent
                 log(s, "listen: this session is the person's main view now; stops")
                 return 0
+            beat_ask = None
             try:
                 if agent["workbook_id"] is None:  # the inbox lives in the account's agent workbook
                     agent["workbook_id"] = computer_workbook(call)
@@ -1889,23 +1894,32 @@ def computer_listen(inp, project, me, printer=None):
                         raise ApiError(404, {"error": "no_agent_workbook"})
                     start_status_refresher(dict(agent, sid=sid))  # XLI-613: the status copy, read as this folder
                 cur = load_state(agent).get("cursor")
-                beat_ask = None
-                if not paging and time.time() - beat_asked >= POLL_BEAT_MIN_SECONDS:
-                    beat_ask, beat_asked = {"project": _project_name(agent["computer"])}, time.time()
+                if not paging:
+                    now = time.time()
+                    active = max([started, last_items] + [t for t in (_mtime(_turn_path(sid, part)) for part in ("", ".tools")) if t])
+                    gap = IDLE_POLL_BEAT_MIN_SECONDS if now - active >= IDLE_AFTER_SECONDS else POLL_BEAT_MIN_SECONDS
+                    if now - beat_asked >= gap:
+                        beat_ask, beat_asked = {"project": _project_name(agent["computer"])}, now
                 items, nxt, more = fetch_page(agent, call, cur, wait,
                                               timeout=wait + 20 if wait else 20, beat=beat_ask)
             except NoStartFolder:  # XLI-668: no start folder for this session: it stops at once, never waits
                 log(s, "listen: no start folder for this session; stops")
                 return 0
             except ApiError as e:
+                if beat_ask is not None:
+                    beat_asked = 0.0  # XLI-1231: an unconfirmed beat is asked again on the next poll
                 log(s, f"listen: HTTP {e.status} {e.body.get('error') or ''}; waits {int(backoff)}s")
                 _sleep(backoff, parent)
                 backoff = min(backoff * 2, BACKOFF_MAX)
                 continue
             except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
+                if beat_ask is not None:
+                    beat_asked = 0.0
                 _sleep(backoff, parent)
                 backoff = min(backoff * 2, BACKOFF_MAX)
                 continue
+            if beat_ask is not None and not beat_ask.get("last_seen"):
+                beat_asked = 0.0  # braked, or an older datastash: not confirmed, so the next poll asks again
             backoff = BACKOFF_START
             paging = bool(more)
             apply_page(agent, cur, items, nxt, more)
@@ -1915,11 +1929,15 @@ def computer_listen(inp, project, me, printer=None):
             st = load_state(agent)
             ids = [i for i in st["new"] if i not in set(st["announced"])]
             first, quiet = quiet, False
+            if items:
+                last_items = time.time()
             if ids and first:  # XLI-1048: the bot's first page is skipped; nothing marked announced, no last_wake
                 wait = COMPUTER_LISTEN_WAIT
                 continue
-            if ids and ab_off_until(s) is not None:  # XLI-576: the person's typed dds off: no wake-up until it ends
-                wait = COMPUTER_LISTEN_WAIT
+            off_until = ab_off_until(s) if ids else None
+            if off_until is not None:  # XLI-576: the person's typed dds off: no wake-up until it ends
+                # XLI-1231: the next poll waits no longer than the window (a held wake goes out when it ends)
+                wait = min(COMPUTER_LISTEN_WAIT, max(1, math.ceil(off_until - time.time())))
                 continue
             if ids and time.time() - (st.get("last_wake") or 0) >= WAKE_MIN_SECONDS:
                 if parent is not None and not _parent_alive(parent):  # XLI-1013: the new session's listener announces these
@@ -1930,12 +1948,15 @@ def computer_listen(inp, project, me, printer=None):
                 announce_ids(agent, ids, now)
                 if printer is not None:
                     printer(line)
+                    ids = []  # announced: nothing is held for the due-time cap below
                 else:
                     print(line, file=sys.stderr)
                     sys.stderr.flush()
                     log(s, f"listen: woke the session ({len(ids)} new)")
                     return 2
             wait = COMPUTER_LISTEN_WAIT
+            if ids:  # XLI-1231: held by WAKE_MIN_SECONDS: the next poll waits only until the wake is due
+                wait = min(wait, max(1, math.ceil((st.get("last_wake") or 0) + WAKE_MIN_SECONDS - time.time())))
     finally:
         if old_term is not None:
             signal.signal(signal.SIGTERM, old_term)

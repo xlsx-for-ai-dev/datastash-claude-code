@@ -1140,8 +1140,8 @@ def _bridge_hold(agent, folder, fk):
             return False  # the bot's own process runs again: it gets the lock at once
         cur = load_state(agent).get("cursor")
         try:
-            items, nxt, more = fetch_page(agent, FolderCall(fk), cur, COMPUTER_LISTEN_WAIT,
-                                          timeout=COMPUTER_LISTEN_WAIT + 20, beat=None)
+            items, nxt, more = fetch_page(agent, FolderCall(fk), cur, BRIDGE_LISTEN_WAIT,
+                                          timeout=BRIDGE_LISTEN_WAIT + 20, beat=None)
         except ApiError as e:
             if e.status in (404, 410):
                 log(s, f"mausbot bridge: HTTP {e.status}; stops")
