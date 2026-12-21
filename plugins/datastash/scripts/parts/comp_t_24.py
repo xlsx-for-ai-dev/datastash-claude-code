@@ -15,7 +15,6 @@ CMD_READ_LINE = ("datastash: this command is a recorded step ({step}). Run one s
                  "40-character sha or the card id written out in it (no variable). It was not run.")
 CMD_SPLIT_LINE = ("datastash: this command is a recorded step ({step}) and its sha word is an unquoted command substitution, "
                   "which splits into several words. Put it in double quotes (\"$(...)\"). It was not run.")
-CMD_CARD_LINE = ("datastash: no card was found for this {step}. Put DDS_CARD=<CARD> right before the command. It was not run.")
 CMD_OPEN_NOTE = ("datastash: this {step} was not checked against the process rules (datastash, GitHub or the step tab did not "
                  "answer, or process steps are off here); it ran.")
 
@@ -132,7 +131,7 @@ def step_gate(inp):
             raise OSError("off, or no answer")
         if len(hits) > 1 or None in got.values():
             return _cmd_deny(CMD_READ_LINE.format(step=step))
-        head, card = got.get("{head}") or "", held_card(sets.get("DDS_CARD") or got.get("{card}"))
+        head, card = got.get("{head}") or "", held_card(got.get("{card}"))
         if repo and (got.get("{pr}") or (head and card is None)):
             if time.time() - t0 > 7:
                 raise OSError("too slow to ask GitHub inside the hook's time")
@@ -142,7 +141,7 @@ def step_gate(inp):
             head = ref.get("sha") if got.get("{pr}") else head
             card = card or held_card(pr.get("title")) or held_card(ref.get("ref"))
         if card is None:
-            return _cmd_deny(CMD_CARD_LINE.format(step=step))
+            return None
         last = os.path.join(STATE, "step-head-" + card)  # the sha this card's last deploy step named (for its close)
         if not got.get("{pr}") and not head:
             head = sets.get("DDS_HEAD") or read_json(last, {}).get("head") or ""

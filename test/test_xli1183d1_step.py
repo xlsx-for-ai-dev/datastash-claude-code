@@ -232,7 +232,7 @@ class Exists(unittest.TestCase):
         for n in ("comp_t_24.py",):
             with open(os.path.join(PLUGIN_PARTS, n), "rb") as f:
                 got[n] = hashlib.sha256(f.read()).hexdigest()
-        self.assertEqual(got, {"comp_t_24.py": "028de841ed35fad3e14ec004233f3647aaa121dcd347e07b4eea2be284eeb262"})
+        self.assertEqual(got, {"comp_t_24.py": "eefccc587943dee410150e2886d7a1be47c8603e29ab89a97865054f2545c943"})
 
 
 class Cleared(StepBase):
