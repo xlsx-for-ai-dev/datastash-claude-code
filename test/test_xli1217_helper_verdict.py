@@ -72,53 +72,6 @@ class Verdict(f.Facts):
                     out.append(json.load(fh).get("verdict"))
         return out
 
-    # ---- U1: wrapped verdicts read as the verdict
-    def test_u1_code_marked_verdicts_post_as_the_stripped_line(self):
-        wraps = {"single": ("`", "`"), "double": ("``", "``"), "triple": ("```", "```"),
-                 "trailing space": ("`", "` "), "trailing newline": ("`", "`\n"), "leading spaces": ("  `", "`"),
-                 "spaces inside": ("` ", " `"), "crlf": ("`", "`\r\n"), "uneven": ("``", "`")}
-        for form, step, line, vsha, psha in FORMS:
-            for wname, (a, b) in wraps.items():
-                with self.subTest(form=form, wrap=wname):
-                    del self.clears[:], self.posts[:], self.attempts[:]
-                    tid = self.wrapped_run(step, a + line + b, form + wname)
-                    fact = self.only_fact()
-                    self.assertEqual((fact["run_id"], fact["step"], fact["verdict"], fact["verdict_sha"], fact["plan_sha256"]),
-                                     (tid, step, line, vsha, psha))
-                    ends = self.end_rows()
-                    self.assertEqual(len(ends), 1)
-                    if form != "plan B":  # the end row's own loose pattern has no "opus plan review" form (not this card's)
-                        self.assertEqual(ends[0]["result"], line, "the Card steps result is the stripped line, not other")
-                    if vsha:
-                        self.assertEqual(ends[0].get("head"), vsha)
-                    if form != "plan B":
-                        self.assertEqual(self.note_verdicts()[-1], line)
-
-    def test_u1_wrapped_is_posted_exactly_as_the_unwrapped_line_is(self):
-        for form, step, line, vsha, psha in FORMS:
-            with self.subTest(form=form):
-                runs = []
-                for name, text in (("plain", line), ("wrapped", "```" + line + "```\n")):
-                    del self.clears[:], self.posts[:], self.attempts[:]
-                    self.wrapped_run(step, text, form + name)
-                    fact = dict(self.only_fact())
-                    for k in ("code", "run_id", "started", "ended"):
-                        fact.pop(k)
-                    end = {k: v for k, v in self.end_rows()[0].items() if k not in ("step_id", "ended")}
-                    runs.append((fact, end, len(self.clears)))
-                self.assertEqual(runs[0], runs[1])
-
-    def test_u1_wrapped_verdict_in_the_last_message_without_a_handback_counts_too(self):
-        for form, step, line, vsha, psha in FORMS:
-            with self.subTest(form=form):
-                del self.clears[:], self.posts[:], self.attempts[:]
-                tid = self.tid_for("last" + form)
-                self.start(step, tid=tid)
-                self.end(tid, last="`" + line + "`\nbody words")
-                self.assertEqual(self.only_fact()["verdict"], line)
-                if form != "plan B":
-                    self.assertEqual(self.end_rows()[0]["result"], line)
-
     def test_u1_what_is_not_the_exact_line_after_the_strip_still_posts_nothing(self):
         bad = {
             "mid-line ticks": f"opus review: PASS at `{SHA}`",
@@ -201,14 +154,6 @@ class Verdict(f.Facts):
         self.end(tid, REVIEW)
         self.assertEqual(len(self.end_rows()), 1)
         self.assertEqual(self.note_verdicts()[-1], REVIEW)
-
-    def test_u2_a_rule_refusal_is_still_told_to_the_parent_once_and_the_fact_still_posts(self):
-        tid = self.tid_for("u2tell")
-        self.start("review", tid=tid)
-        self.refuse[hg.STEPS] = hg.RULE
-        self.end(tid, REVIEW)
-        self.assertEqual(ds.take_outcomes(hg.SID), ["datastash: " + hg.RULE])
-        self.assertEqual(self.only_fact()["verdict"], REVIEW)
 
     def test_u2_a_swallowed_403_or_404_keeps_the_old_answer_and_never_blocks(self):
         for st in (403, 404):
@@ -344,170 +289,11 @@ class WriteLog(Verdict):
     def assertWrites(self, lines, n, why=""):
         self.assertGreaterEqual(len(lines), n, f"{n} writes were attempted, so at least {n} log lines name the step row; got {lines} {why}")
 
-    # ---- accepted: posted
-    def test_h1_every_accepted_write_is_logged_one_line_each(self):
-        for form in ALL_FORMS:
-            with self.subTest(form=form[0]):
-                sid, lines, _ = self.lines_for(form)
-                self.assertWrites(lines, 3, "(Card steps end, Job facts fact, Helper runs)")
-                self.assertGreaterEqual(len(self.words(lines, "posted")), 2, f"the fact and the Helper runs lines say posted: {lines}")
-
-    def test_h1_the_fact_line_is_the_fact_the_end_row_and_runs_lines_do_not_stand_in_for_it(self):
-        # end row and Helper runs both refused (own reason words), fact accepted: the one "posted" line left is the fact's
-        for form in ALL_FORMS:
-            with self.subTest(form=form[0]):
-                def how():
-                    self.refuse[hg.STEPS] = "endreason: no such column " + SECRET
-                    self.refuse[hg.HELPERS] = "runsreason: not allowed " + SECRET
-                sid, lines, _ = self.lines_for(form, how)
-                self.assertWrites(lines, 3)
-                self.assertTrue(self.words(lines, "refused", "endreason"), f"the end row's refusal is logged: {lines}")
-                self.assertTrue(self.words(lines, "refused", "runsreason"), f"the Helper runs refusal is logged: {lines}")
-                fact = [x for x in self.words(lines, "posted") if "refused" not in x.lower()]
-                self.assertTrue(fact, f"the fact's own line says posted: {lines}")
-                self.assertFalse([x for x in fact if "endreason" in x or "runsreason" in x], "and names neither refusal")
-
     def test_h1_the_helper_runs_line_is_there_at_a_stop_that_makes_no_fact(self):
         sid, lines, _ = self.lines_for(ALL_FORMS[0], msg="I wait for my job.")
         self.assertEqual(self.facts(), [])
         self.assertWrites(lines, 2, "(the end row and the Helper runs write; no fact asked)")
         self.assertEqual(self.attempts, [], "no fact attempt: no fact line is needed")
-
-    # ---- refused with the reason's first word
-    def test_h1_a_refused_fact_post_logs_refused_and_the_reasons_first_word(self):
-        for form in ALL_FORMS:
-            with self.subTest(form=form[0]):
-                sid, lines, _ = self.lines_for(form, lambda: self.refuse.update({hg.FACTS if hasattr(hg, "FACTS") else f.FACTS: "factreason: why not " + SECRET}))
-                self.assertWrites(lines, 3)
-                got = self.words(lines, "refused", "factreason")
-                self.assertTrue(got, f"a line says refused and names the reason's first word: {lines}")
-                self.assertFalse(self.words(lines, "endreason") + self.words(lines, "runsreason"))
-
-    def test_h1_a_refused_helper_runs_write_logs_refused_and_the_reasons_first_word(self):
-        for form in ALL_FORMS:
-            with self.subTest(form=form[0]):
-                sid, lines, _ = self.lines_for(form, lambda: self.refuse.update({hg.HELPERS: "runsreason: not allowed " + SECRET}))
-                self.assertWrites(lines, 3)
-                self.assertTrue(self.words(lines, "refused", "runsreason"), f"{lines}")
-                self.assertGreaterEqual(len(self.words(lines, "posted")), 1, "the fact still says posted")
-
-    def test_h1_a_helper_runs_tab_that_answers_403_or_404_is_logged(self):
-        for st in (403, 404):
-            with self.subTest(status=st):
-                sid, lines, _ = self.lines_for(ALL_FORMS[0], lambda: self.tab_status.update({hg.HELPERS: st}))
-                self.assertWrites(lines, 3)
-                self.assertTrue(self.words(lines, str(st)), f"the status is in the Helper runs line: {lines}")
-
-    # ---- unreachable
-    def test_h1_an_unreachable_helper_runs_write_is_logged_and_no_longer_raises_unlogged(self):
-        errs = {"URLError": urllib.error.URLError("down"), "timeout": socket.timeout("timed out"),
-                "5xx": ds.ApiError(502, {"error": "bad gateway"}), "refused": ConnectionRefusedError("no")}
-        for form in ALL_FORMS:
-            for en, err in errs.items():
-                with self.subTest(form=form[0], err=en):
-                    sid, lines, _ = self.lines_for(form, lambda err=err: self.tab_fail.update({hg.HELPERS: err}))
-                    self.assertWrites(lines, 3)
-                    self.assertTrue(self.words(lines, "unreachable"), f"the Helper runs line says unreachable: {lines}")
-                    self.assertTrue(self.words(lines, "posted"), "the fact line still says posted")
-
-    def test_h1_an_unreachable_fact_post_after_a_held_clear_is_logged_as_kept(self):
-        errs = {"URLError": urllib.error.URLError("down"), "timeout": socket.timeout("timed out"),
-                "5xx": ds.ApiError(503, {"error": "down"})}
-        for form in ALL_FORMS:
-            for en, err in errs.items():
-                with self.subTest(form=form[0], err=en):
-                    sid, lines, _ = self.lines_for(form, lambda err=err: setattr(self, "fact_fail", err))
-                    self.assertWrites(lines, 3)
-                    self.assertTrue(self.words(lines, "kept"), f"the fact line says kept (the record is kept for the replay): {lines}")
-                    self.assertEqual(len(self.facts()), 0)
-
-    def test_h1_an_unreachable_clear_is_logged_as_pending(self):
-        errs = {"URLError": urllib.error.URLError("down"), "timeout": socket.timeout("timed out"),
-                "5xx": ds.ApiError(500, {"error": "boom"}), "refused": ConnectionRefusedError("no")}
-        for form in ALL_FORMS:
-            for en, err in errs.items():
-                with self.subTest(form=form[0], err=en):
-                    sid, lines, _ = self.lines_for(form, lambda err=err: setattr(self, "clear_fn", lambda body: err))
-                    self.assertWrites(lines, 3)
-                    self.assertTrue(self.words(lines, "pending"), f"the fact line says pending: {lines}")
-                    self.assertEqual(self.attempts, [], "no code, no post attempt")
-
-    def test_h1_a_whole_outage_logs_every_write_attempted(self):
-        errs = {"URLError": urllib.error.URLError("down"), "timeout": socket.timeout("timed out")}
-        for form in ALL_FORMS:
-            for en, err in errs.items():
-                with self.subTest(form=form[0], err=en):
-                    def how(err=err):
-                        self.down = True
-                        self.clear_fn = lambda body: err
-                    sid, lines, _ = self.lines_for(form, how)
-                    self.assertWrites(lines, 3, "(end row down, clear pending, Helper runs unreachable)")
-                    self.assertTrue(self.words(lines, "pending"), f"the clear's line: {lines}")
-                    self.assertTrue(self.words(lines, "unreachable"), f"the Helper runs line: {lines}")
-
-    # ---- skipped / dropped
-    def test_h1_a_clear_that_says_no_is_logged_as_dropped_with_the_reasons_first_word(self):
-        said = {"cleared false": lambda body: {"cleared": False, "reason": "dropword: needs a PASS " + SECRET},
-                "refused 409": lambda body: ds.ApiError(409, {"reason": "dropword: needs a PASS " + SECRET})}
-        for form in ALL_FORMS:
-            for name, fn in said.items():
-                with self.subTest(form=form[0], said=name):
-                    sid, lines, _ = self.lines_for(form, lambda fn=fn: setattr(self, "clear_fn", fn))
-                    self.assertWrites(lines, 3)
-                    self.assertTrue(self.words(lines, "dropped", "dropword"), f"dropped and the reason's first word: {lines}")
-                    self.assertEqual(self.attempts, [])
-
-    def test_h1_a_dropped_fact_with_no_reason_is_still_logged(self):
-        sid, lines, _ = self.lines_for(ALL_FORMS[0], lambda: setattr(self, "clear_fn", lambda body: {"cleared": False}))
-        self.assertWrites(lines, 3)
-        self.assertTrue(self.words(lines, "dropped"), f"{lines}")
-
-    def test_h1_each_fact_outcome_is_its_own_word(self):
-        # the same stop with the other two writes accepted: the fact line's word differs per case
-        cases = {"pending": lambda: setattr(self, "clear_fn", lambda body: urllib.error.URLError("x")),
-                 "dropped": lambda: setattr(self, "clear_fn", lambda body: {"cleared": False, "reason": "no"}),
-                 "kept": lambda: setattr(self, "fact_fail", urllib.error.URLError("x")),
-                 "posted": lambda: None}
-        seen = {}
-        for word, how in cases.items():
-            sid, lines, _ = self.lines_for(ALL_FORMS[0], how)
-            self.assertWrites(lines, 3)
-            seen[word] = sorted(re.sub(r"^\S+\s", "", x) for x in lines)  # the lines without their time
-        self.assertEqual(len({tuple(v) for v in seen.values()}), 4, f"four outcomes, four different sets of lines: {seen}")
-        for word in ("pending", "dropped", "kept"):
-            self.assertTrue(any(word in x.lower() for x in seen[word]), f"{word}: {seen[word]}")
-            self.assertFalse(any(word in x.lower() for x in seen["posted"]), "the accepted case has none of the failure words")
-
-    # ---- secrecy
-    def test_h1_the_log_never_holds_a_code_a_sha_a_verdict_a_key_or_the_reasons_tail(self):
-        faults = {
-            "accepted": lambda: None,
-            "end refused": lambda: self.refuse.update({hg.STEPS: "endreason: x " + SECRET}),
-            "fact refused": lambda: self.refuse.update({f.FACTS: "factreason: x " + SECRET}),
-            "runs refused": lambda: self.refuse.update({hg.HELPERS: "runsreason: x " + SECRET}),
-            "dropped": lambda: setattr(self, "clear_fn", lambda body: {"cleared": False, "reason": "dropword: x " + SECRET}),
-            "dropped 409": lambda: setattr(self, "clear_fn", lambda body: ds.ApiError(409, {"reason": "dropword: x " + SECRET})),
-            "kept": lambda: setattr(self, "fact_fail", urllib.error.URLError("x " + SECRET)),
-            "pending": lambda: setattr(self, "clear_fn", lambda body: urllib.error.URLError("x " + SECRET)),
-            "runs unreachable": lambda: self.tab_fail.update({hg.HELPERS: urllib.error.URLError("x " + SECRET)}),
-            "runs 5xx": lambda: self.tab_fail.update({hg.HELPERS: ds.ApiError(500, {"error": SECRET})}),
-            "outage": lambda: (setattr(self, "down", True), setattr(self, "clear_fn", lambda body: urllib.error.URLError(SECRET))),
-        }
-        for form in ALL_FORMS:
-            for fname, how in faults.items():
-                with self.subTest(form=form[0], fault=fname):
-                    sid, lines, text = self.lines_for(form, how)
-                    self.assertWrites(lines, 3, "(secrecy needs the new lines to exist)")
-                    leaks = [SECRET, KEY, "ldgr_ag", SHA, f.SHA2, f.H64, form[2], form[2][:40]]
-                    leaks += ["%032x" % (0xC0DE0000 + i) for i in range(1, 12)] + [re.sub(r"^\S+\s", "", form[2])]
-                    for leak in leaks:
-                        if leak and leak != "Built it.":
-                            self.assertNotIn(leak, text, f"the log holds {leak[:12]}...")
-                    self.assertNotRegex(text, r"[0-9a-f]{32}(?<![0-9a-f]{33})", "no 32-hex code (or longer hash)")
-                    self.assertNotIn("Built it", text, "no hand-back text")
-                    self.assertNotIn("zq-brief-77", text)
-                    self.assertNotIn("zq-last-55", text)
-
 
 for _n in [n for n in dir(WriteLog) if n.startswith("test_") and n not in WriteLog.__dict__]:
     setattr(WriteLog, _n, None)

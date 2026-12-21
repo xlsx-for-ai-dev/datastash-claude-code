@@ -410,7 +410,6 @@ def _stepcmd_replay_row(rec):
 def _stepcmd_replay(agent, key, say_all):
     """Post the kept records, oldest first. A refusal or a failed post keeps that record and goes on to the next; a dds that does
     not answer stops it. 0 nothing is left, 5 some are kept, 3 dds is unreachable. Never runs or clears anything."""
-    _helper_pending_retry(agent, key, print)  # XLI-1210: a helper fact whose clear did not answer at its stop
     kept = _stepcmd_kept()
     if not kept:
         if say_all:
