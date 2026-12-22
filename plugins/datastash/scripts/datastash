@@ -103,6 +103,8 @@ Subcommands (run `datastash help`); `datastash --agent NAME COMMAND ...` runs an
   step CARD STEP [--pr N --sha S --repo R | --ping]  XLI-1207: ask dds to clear a process step, run it here (no shell, in the git
                             top level) and post its fact (hashes only; exit 0 ok, 1 refused, 2 failed, 3 unreachable and nothing
                             ran, 4 usage, 5 ran but not recorded); --ping: is dds reachable (0 yes, 3 no)
+  pt-start --folder F [--after C] ID  XLI-1290: the listener's own run of a process-tracking start note ID: checks the note and its
+                            start row, runs `step` once and marks the note handled; started by the listener, not typed
   jobs                      XLI-397: this folder's agent's open subagents and background commands (from its own job
                             rows): which still run and which died, with the last step; the session start says it by itself;
                             kept on this computer only, never sent to datastash (1.0.84)
