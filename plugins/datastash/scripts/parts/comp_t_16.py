@@ -39,15 +39,20 @@ def _grant_path(kind, sid):
 
 def grant_typed(kind, sid, typed=None):
     """Opens the one connector call for the person's checked typed phrase. typed: {pid, prompt, typed_at (ms)}, what the
-    sync typed proof is signed over (x-live #519); kept in this private state file only for the grant's short life."""
+    sync typed proof is signed over (x-live #519); kept in this private state file only for the grant's short life.
+    XLI-1269: with the answer key's mac; with no key, no grant."""
     ensure_dirs()
-    write_private(_grant_path(kind, sid), json.dumps(dict({"at": time.time()}, **({"typed": typed} if typed else {}))))
+    rec = dict({"at": time.time()}, **({"typed": typed} if typed else {}))
+    mac = grant_mac(kind, sid, rec)
+    if mac is not None:
+        write_private(_grant_path(kind, sid), json.dumps(dict(rec, mac=mac)))
 
 
 def grant_ok(kind, sid):
     g = read_json(_grant_path(kind, sid), {}) if sid else {}
     at = g.get("at") if isinstance(g, dict) else None
-    return isinstance(at, (int, float)) and 0 <= time.time() - at <= GRANT_FRESH and not g.get("used")
+    return isinstance(at, (int, float)) and 0 <= time.time() - at <= GRANT_FRESH and not g.get("used") \
+        and grant_signed(kind, sid, g)
 
 
 def grant_use(kind, sid):
