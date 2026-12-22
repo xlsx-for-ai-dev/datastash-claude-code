@@ -82,6 +82,13 @@ def framed_inner(text):
     j = next(k for k, x in enumerate(lines) if x.startswith("<<end datastash-data "))
     return lines[i + 1:j]
 
+# XLI-1269: the prompt hook's own parent is Claude Code (the shape captured on the build box 12-22), whatever runs the
+# test: from a Claude Code tool call the real table has a shell first, which the Linux parent check refuses.
+PINNED_CHAIN = [{"name": "claude.exe", "bundle": "", "flags": ["--model"], "headless": False, "pid": 4242, "stream": False,
+                 "cc_script": False, "host": ""},
+                {"name": "tmux", "bundle": "", "flags": ["-f"], "headless": False, "pid": 4400, "stream": False,
+                 "cc_script": False, "host": ""}]
+
 
 class Base(unittest.TestCase):
     def setUp(self):
@@ -92,7 +99,8 @@ class Base(unittest.TestCase):
             if n.startswith("status-") or n.startswith("agent-"):
                 os.replace(os.path.join(ds.CONF, n), os.path.join(TMP, f"old-{n}-{time.time()}"))
         self.saved = {k: getattr(ds, k) for k in ("http", "read_key", "hook_input", "_claude_chain", "signed_in",
-                                                    "login_token", "this_session", "spawn_detached")}
+                                                    "login_token", "this_session", "spawn_detached", "process_chain")}
+        ds.process_chain = lambda: [dict(c) for c in PINNED_CHAIN]  # XLI-1269 (see test_install.PINNED_CHAIN)
         self.calls = []
         self.spawned = []
         self.server_rows = [dict(r) for r in EXAMPLE]

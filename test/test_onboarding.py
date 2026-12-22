@@ -15,11 +15,18 @@ import os
 import sys
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_install import Base, LIST, TOOL, ds  # noqa: E402
 import harness  # noqa: E402
+
+
+REAL_CC = {"name": "claude.exe", "bundle": "", "flags": ["--model"], "pid": 4242, "stream": False, "cc_script": False,
+           "host": ""}
+REAL_TMUX = {"name": "tmux", "bundle": "", "flags": ["-f"], "headless": False, "pid": 4400, "stream": False,
+             "cc_script": False, "host": ""}
 
 
 class OnboardBase(Base):
@@ -31,11 +38,17 @@ class OnboardBase(Base):
         ds.HOURS_RUN_PATH = os.path.join(ds.STATE, "hours-run.json")
         ds.ONBOARD_PAD = 0.6
         os.makedirs(ds.STATE, exist_ok=True)
-        self.keep_login = ds.read_answer_key  # XLI-1269: a typed grant is signed with the login's answer key
-        ds.read_answer_key = lambda: self.keep_login() or ("dsak_" + "k" * 43, "0b0c0d0e-1111-4222-8333-944445555666")
+        # XLI-1269: a typed grant is signed with the login's answer key: a stand-in login when the test has none. Patched
+        # with mock so every cleanup, the subclasses' own saves included, puts back exactly what it found.
+        real_login = ds.read_answer_key
+        fake = ("dsak_" + "k" * 43, "0b0c0d0e-1111-4222-8333-944445555666")
+        for p in (mock.patch.object(ds, "read_answer_key", lambda: real_login() or fake),
+                  # the prompt hook's own parent is Claude Code (the captured shape), whatever runs the test
+                  mock.patch.object(ds, "process_chain", lambda: [dict(REAL_CC, headless=False), dict(REAL_TMUX)])):
+            p.start()
+            self.addCleanup(p.stop)
 
     def tearDown(self):
-        ds.read_answer_key = self.keep_login
         for k, v in self.keep.items():
             setattr(ds, k, v)
         super().tearDown()

@@ -24,6 +24,16 @@ from test_xli447 import Server  # noqa: E402
 from computer_fixture import MovedOnComputer  # noqa: E402  (XLI-584: the computer sign-in fixture)
 
 
+
+def stand_in_login(test):
+    """XLI-1269: the typed grant is signed with the login's answer key; a stand-in login when the test has none."""
+    real = ds.read_answer_key
+    fake = ("dsak_" + "k" * 43, "0b0c0d0e-1111-4222-8333-944445555666")
+    p = mock.patch.object(ds, "read_answer_key", lambda: real() or fake)
+    p.start()
+    test.addCleanup(p.stop)
+
+
 class TabServer(Server):
     """The fake DDS tab, with the server's rule that setup items A1 to A4 read "adopted (required)"."""
     def put(self, name, r):
@@ -37,8 +47,9 @@ def cc(*flags):
 
 
 SHELL = {"name": "bash", "bundle": "", "flags": ["-c"], "headless": False}
-TERMINAL = [SHELL, cc("--model"), {"name": "tmux", "bundle": "", "flags": [], "headless": False}]  # the person's terminal
-PRINT = [SHELL, cc("-p", "--model"), SHELL, cc("--model")]  # `claude -p` (here started by another session's tool call)
+# XLI-1269: the captured shape: Claude Code is the hook's own parent (no shell between)
+TERMINAL = [cc("--model"), {"name": "tmux", "bundle": "", "flags": [], "headless": False}]  # the person's terminal
+PRINT = [cc("-p", "--model"), SHELL, cc("--model")]  # `claude -p` (here started by another session's tool call)
 
 
 class Headless(unittest.TestCase):
@@ -91,6 +102,7 @@ class Implement(MovedOnComputer, Base):
 
     def setUp(self):
         super().setUp()
+        stand_in_login(self)
         self.srv = TabServer()
         self.p = [mock.patch.object(ds, "api_json", self.srv.api_json), mock.patch.object(ds, "mcp_tool", self.srv.mcp_tool),
                   mock.patch.object(ds, "VERIFY_WAIT", 0.5), mock.patch.object(ds, "IMPLEMENT_WAIT", 2.0),
@@ -356,6 +368,7 @@ class FolderAgentImplement(Base):
 
     def setUp(self):
         super().setUp()
+        stand_in_login(self)
         self.name = os.path.basename(self.folder)
         self.srv = FolderTabServer(self.name)
         self.wb_calls = []

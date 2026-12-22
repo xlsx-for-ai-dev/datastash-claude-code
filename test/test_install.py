@@ -51,7 +51,14 @@ LIST = {"list_id": LIST_ID, "expires_in_seconds": 600,
 TOOL = "mcp__claude_ai_datastash__"
 OWN_TOOL = "mcp__plugin_datastash_datastash__"  # the plugin's own connector (https://getdatastash.com/mcp): trusted by URL
 PATCHED = ("CONF", "STATE", "PENDING", "OFF", "MAIN_DIR", "http", "_claude_chain", "_kc", "_stop_listener", "_gone_path", "hook_input",
-           "spawn_detached", "_temp_roots", "here_list")
+           "spawn_detached", "_temp_roots", "here_list", "process_chain")
+
+# XLI-1269: the prompt hook's own parent is Claude Code (the shape captured on the build box 12-22), whatever runs the
+# test: from a Claude Code tool call the real table has a shell first, which the Linux parent check refuses.
+PINNED_CHAIN = [{"name": "claude.exe", "bundle": "", "flags": ["--model"], "headless": False, "pid": 4242, "stream": False,
+                 "cc_script": False, "host": ""},
+                {"name": "tmux", "bundle": "", "flags": ["-f"], "headless": False, "pid": 4400, "stream": False,
+                 "cc_script": False, "host": ""}]
 
 
 def real_entries(name):
@@ -107,6 +114,7 @@ class Base(unittest.TestCase):
         os.makedirs(self.folder)
         self.calls, self.answers, self.kc = [], {}, {}
         ds._claude_chain = lambda: [[4242, "start-A"]]
+        ds.process_chain = lambda: [dict(c) for c in PINNED_CHAIN]
         ds._stop_listener = lambda s: self.calls.append(("stop", s))
         gone = os.path.join(root, "gone-tombstone")
         ds._gone_path = lambda: gone

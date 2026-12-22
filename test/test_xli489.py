@@ -776,7 +776,7 @@ class MacTerminal(Base):
             self.EXES = saved
 
     def test_doctor_host_proof_shows_where_the_arguments_came_from(self):
-        with Patched(self.mac()), mock.patch.object(ds, "_darwin_exe_via", lambda pid: ("/x", "libproc")):
+        with Patched(self.mac()), self.live(), mock.patch.object(ds, "_darwin_exe_via", lambda pid: ("/x", "libproc")):
             out = "\n".join(ds.host_proof_lines(None, {"CLAUDE_CODE_ENTRYPOINT": "cli"}))
         self.assertIn("person gate: passes", out)
         self.assertIn("5 processes", out)
