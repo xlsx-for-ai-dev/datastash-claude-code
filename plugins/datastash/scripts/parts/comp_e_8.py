@@ -1,4 +1,4 @@
-def _jobs_start(agent, now):
+def _jobs_start(agent, now, inp=None):
     """SessionStart: the board from this computer's files, the died ones ended; and, once, the delete of 1.0.83's tab
     started in the background (never waited on)."""
     s = agent["slug"]
@@ -10,6 +10,8 @@ def _jobs_start(agent, now):
             log(s, f"jobs: old tab delete not started ({type(e).__name__}); tried again at the next session start")
             _jobs_update(s, lambda st: st.pop("clean_at", None) is not None)
     _jobs_tidy(s, now)
+    if inp is not None:
+        helper_died(inp, died)  # XLI-1280 P
     return jobs_board_text(running, died, now)
 
 

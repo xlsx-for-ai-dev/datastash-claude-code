@@ -15,7 +15,7 @@ def jobs_hook(inp):
     agent, folder = who
     now, ev = time.time(), inp.get("hook_event_name")
     if ev == "SessionStart":
-        return _jobs_start(agent, now)
+        return _jobs_start(agent, now, inp)
     if ev == "SubagentStart":
         _jobs_sub_start(agent, folder, inp, now)
     elif ev == "SubagentStop":

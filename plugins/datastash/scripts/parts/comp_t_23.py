@@ -447,7 +447,92 @@ def helper_gate(inp):
         pass
     if runs is True:
         note = " ".join(x for x in (note, _told_once(inp, "helper-runs-told", HELPER_RUNS_NOTE)) if x) or None
+    if not deny and not m and fill_is_on(agent, key):  # XLI-1280 P: PT can't count this helper's lane (never a block)
+        note = " ".join(x for x in (note, HELPER_NO_LINE) if x)
     if deny:
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                        "permissionDecisionReason": deny}}
     return note
+
+
+# XLI-1280 card P (the lane fill): a running helper's Card steps row says `seen` (at most every 10 minutes, so PT frees a
+# dead helper's lane in 30), a helper the jobs board marks died ends its row as died, and a spawn with no dds-step line is
+# told (once per spawn, never a block) that PT can't count its lane. Only step_id, seen, ended and result leave.
+HELPER_BEAT_SECONDS = 600
+HELPER_BEAT_CAP = 3  # died rows sent at one session start (the hook has 10 s)
+FILL_FACTS, FILL_KEY, FILL_CACHE = "Job facts", "switch / driver / fill / ", "fill-on-cache"
+HELPER_NO_LINE = ("datastash: this helper has no dds-step line, so PT can't count its lane. A resumed helper holds a lane "
+                  "PT reads as free too: while lane fill is on, spawn a fresh helper with a dds-step line; do not resume one.")
+
+
+def _helper_notes(path):
+    """{note path: note} of the helper-pend notes for the brief that opens this subagent transcript."""
+    prompt = _helper_prompt(path)
+    pre = HELPER_PEND + hashlib.sha256(prompt.encode("utf-8", "replace")).hexdigest()[:32]
+    return {os.path.join(STATE, n): read_json(os.path.join(STATE, n), {}) for n in sorted(os.listdir(STATE))
+            if prompt and n.startswith(pre)}
+
+
+def helper_beat(inp):
+    """PostToolUse inside a subagent: bind it to its helper-pend note (its transcript path's hash, kept as "bound"; "tp" is
+    the stop's own) and, at most every 10 minutes, upsert {step_id, seen}. Raises on what it can't tell (the caller goes on)."""
+    aid = inp.get("agent_id")
+    if not isinstance(aid, str) or not _helper_kept(inp):
+        return
+    path, now = _jobs_sub_paths(inp, aid)[0], time.time()
+    bound, notes = hashlib.sha256(path.encode("utf-8", "replace")).hexdigest()[:16], _helper_notes(path)
+    free = sorted((p for p, n in notes.items() if not n.get("bound") and not n.get("tp")), key=os.path.getmtime)
+    pick = [p for p, n in notes.items() if n.get("bound") == bound] or free[:1]
+    if not pick or not isinstance(notes[pick[0]].get("step_id"), str) or now - float(notes[pick[0]].get("beat") or 0) < HELPER_BEAT_SECONDS:
+        return
+    if not dogfood_on(HELPER_FEATURE):  # the flag ask (a network call) only when a beat is due
+        return
+    agent, key = _helper_agent(inp)
+    if agent is not None:  # the beat time is kept first: a dds that is down is asked again in 10 minutes, not at every call
+        write_private(pick[0], json.dumps({**notes[pick[0]], "bound": bound, "beat": now}))
+        _helper_post(agent, key, os.environ.get("DATASTASH_STEP_TAB", "").strip() or STEP_TAB_DEFAULT, "step_id",
+                     {"step_id": notes[pick[0]]["step_id"], "seen": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))})
+
+
+def helper_died(inp, died):
+    """SessionStart: each subagent the jobs board marked died ends its Card steps row as died (once; a stop that ended it
+    first leaves a verdict or no bound note, so nothing is sent). Never raises."""
+    try:
+        notes = {os.path.join(STATE, n): read_json(os.path.join(STATE, n), {}) for n in os.listdir(STATE) if n.startswith(HELPER_PEND)}
+        if not died or not any(n.get("bound") for n in notes.values()) or not _helper_kept(inp):
+            return  # a note exists only where the process-steps flag was on; nothing local to end means no call and no flag ask
+        agent, key = _helper_agent(inp)
+        if agent is None:
+            return
+        sent = 0
+        for rec in died:
+            bound = hashlib.sha256(str(rec.get("local_path") or "").encode("utf-8", "replace")).hexdigest()[:16]
+            for p, n in notes.items():
+                if sent < HELPER_BEAT_CAP and rec.get("local_path") and n.get("bound") == bound and not n.get("died") \
+                        and not n.get("tp") and not n.get("verdict") and isinstance(n.get("step_id"), str):
+                    _helper_post(agent, key, os.environ.get("DATASTASH_STEP_TAB", "").strip() or STEP_TAB_DEFAULT, "step_id",
+                                 {"step_id": n["step_id"], "ended": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "result": "died"})
+                    write_private(p, json.dumps({**n, "died": True}))
+                    sent += 1
+    except Exception:  # noqa: BLE001  fails open: the next session start asks again
+        pass
+
+
+def fill_is_on(agent, key):
+    """True when the newest "switch / driver / fill / <repo>" row of the workbook's Job facts says on (the answer is kept
+    10 minutes; a read that fails is False and not kept)."""
+    p = os.path.join(STATE, FILL_CACHE)
+    kept = read_json(p, None) if os.path.exists(p) else None
+    if isinstance(kept, dict) and kept.get("wb") == agent["workbook_id"] and time.time() - float(kept.get("at") or 0) < HELPER_BEAT_SECONDS:
+        return bool(kept.get("on"))
+    try:
+        on = False
+        for r in all_tab_rows(key, agent["workbook_id"], FILL_FACTS, 3, time.time() + 4) or []:
+            c = r.get("cells") if isinstance(r, dict) and not r.get("deleted") else None
+            if isinstance(c, dict) and str(c.get("key") or "").startswith(FILL_KEY):
+                on = c.get("result") == "on"
+        ensure_dirs()
+        write_private(p, json.dumps({"wb": agent["workbook_id"], "at": time.time(), "on": on}))
+        return on
+    except Exception:  # noqa: BLE001
+        return False

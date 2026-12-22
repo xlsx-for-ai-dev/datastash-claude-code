@@ -243,6 +243,13 @@ def jobs_tool_hook(inp):
                     return
             except OSError:
                 pass
+        if stamp:  # XLI-1280 P: the helper's step row says it is alive (its own check keeps it to every 10 minutes)
+            ensure_dirs()
+            write_private(stamp, "")
+            try:
+                helper_beat(inp)
+            except Exception:  # noqa: BLE001
+                pass
         who = _jobs_who(inp)
         if who is None:
             return
