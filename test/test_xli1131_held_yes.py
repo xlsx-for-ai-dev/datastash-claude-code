@@ -477,6 +477,10 @@ class HeldPath(test_status.Base):
         saved = {n: getattr(ds, n) for n in ("send_held_yes", "VERIFY_WAIT")}
         self.addCleanup(lambda: [setattr(ds, n, v) for n, v in saved.items()])
         ds.VERIFY_WAIT = 1
+        had = hasattr(ds, "HELD_VERIFY_WAIT")  # XLI-1301: a held check waits this long; keep these tests quick
+        old = getattr(ds, "HELD_VERIFY_WAIT", None)
+        self.addCleanup(lambda: setattr(ds, "HELD_VERIFY_WAIT", old) if had else delattr(ds, "HELD_VERIFY_WAIT"))
+        ds.HELD_VERIFY_WAIT = 1
 
         def wrapper(rec, entry, **kw):
             self.sent.append((rec.get("kind"), rec.get("prompt")))
@@ -608,7 +612,7 @@ class HeldPath(test_status.Base):
                 json.dump({"kind": kind, "sid": sid, "pid": pid, "at": time.time()}, fh)
         self.assertFalse(ds.held_pending("sess1"))
         with open(ds._pending_path("pid-c"), "w") as fh:
-            json.dump({"kind": ds.HELD_KIND, "sid": "sess1", "pid": "pid-c", "at": time.time() - ds.VERIFY_WAIT - 60}, fh)
+            json.dump({"kind": ds.HELD_KIND, "sid": "sess1", "pid": "pid-c", "at": time.time() - ds.HELD_VERIFY_WAIT - 60}, fh)
         self.assertTrue(ds.held_pending("sess1"), "still inside the check's wait plus the POST's 70 s")
 
     # --- reset R3: yes CODE approves only a code this session recorded; any other code approves nothing and says so

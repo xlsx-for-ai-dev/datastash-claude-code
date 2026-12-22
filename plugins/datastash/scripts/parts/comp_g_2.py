@@ -885,11 +885,11 @@ def _status_verify(args):
         return login_step_verify(rec, path)  # card 1: the email sign-in and the install and uninstall on that login
     if rec.get("kind") in PERSON_SETTING_KINDS:
         return typed_setting_verify(rec, path, PERSON_SETTING_KINDS[rec["kind"]])  # XLI-489: each setting's off too
-    deadline = time.time() + VERIFY_WAIT
+    deadline = time.time() + (HELD_VERIFY_WAIT if rec.get("kind") == HELD_KIND else VERIFY_WAIT)  # XLI-1301: a mid-turn yes comes late
     found = None
     while found is None and time.time() < deadline:
         if os.path.exists(rec["tp"]) and _transcript_ok(rec["tp"], rec["sid"]):
-            found = find_user_turn(rec["tp"], rec["pid"], rec["prompt"], at=rec.get("at")) if rec.get("kind") == HELD_KIND \
+            found = find_user_turn(rec["tp"], rec["pid"], rec["prompt"], at=rec.get("at"), sid=rec["sid"]) if rec.get("kind") == HELD_KIND \
                 else find_typed(rec["tp"], rec["pid"], rec["prompt"], at=rec.get("at"), desktop=rec.get("desktop") is True)
         if found is None:
             time.sleep(0.2)
@@ -900,17 +900,23 @@ def _status_verify(args):
         log("status", f"verify: {'not marked as typed by a person' if found else 'no typed entry'} for {rec.get('kind')}")
         if found:  # one line, in case it really was the person (Addendum 6 N1); XLI-489: on a person host, where it works
             add_outcome(sid, _plain_typed(HOST_LATER_LINE) if rec.get("host") else NOT_PERSON_LINE)
+        elif rec.get("kind") == HELD_KIND:
+            add_outcome(sid, HELD_UNCONFIRMED_LINE)  # XLI-1301: a yes that cannot be confirmed says so
         return 0
     v, _turns = found
     t = _when(v.get("timestamp"))
     used = read_json(_typed_used_path(sid), {}).get("ids")
     used = used if isinstance(used, list) else []
-    own_pid = v.get("promptId") if isinstance(v.get("promptId"), str) else rec["pid"]
-    if t is None or not (-60 <= t - rec["at"] <= TYPED_FRESH) or rec["pid"] in used or own_pid in used:
+    tid = typed_id(v)
+    queued = isinstance(tid, str) and tid.startswith("q:")  # XLI-1301: a mid-turn line is used up by its own id only
+    own_pid = tid if queued else (v.get("promptId") if isinstance(v.get("promptId"), str) else rec["pid"])
+    if t is None or not (-60 <= t - rec["at"] <= TYPED_FRESH) or (rec["pid"] in used and not queued) or own_pid in used:
         log("status", "verify: stale or used entry")
+        if rec.get("kind") == HELD_KIND:
+            add_outcome(sid, HELD_UNCONFIRMED_LINE)
         return 0
     try:
-        write_private(_typed_used_path(sid), json.dumps({"ids": (used + sorted({rec["pid"], own_pid}))[-50:]}))
+        write_private(_typed_used_path(sid), json.dumps({"ids": (used + sorted({own_pid} if queued else {rec["pid"], own_pid}))[-50:]}))
     except OSError:
         return 0
     typed = {"pid": rec["pid"], "prompt": rec["prompt"], "typed_at": int(t * 1000)}  # x-live #519: the sync typed proof
