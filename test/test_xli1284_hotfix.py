@@ -50,7 +50,7 @@ def test_f1_f2_one_bare_yes_signs_and_posts_every_held_code(tmp_path):
     hold_four(tmp_path)
     f = t.Fakes()
     lines = ds.send_held_yes(rec(), entry(tmp_path), sign=f.sign, http_post=f.post, login=(t.KEY, t.GRANT),
-                             state_dir=str(tmp_path), said=[REPLY])
+                             state_dir=str(tmp_path))
     assert [s[4] for s in f.of("sign")] == ["held_yes:" + c for c in CODES], "one proof per code"
     assert all(s[5] == t.PID and s[6] == "yes" for s in f.of("sign")), "all from the one typed prompt"
     assert [p[2]["code"] for p in f.of("post")] == CODES
@@ -76,7 +76,7 @@ def test_f2_partial_answers_show_one_line_per_step(tmp_path):
     f = t.Fakes()
     f.post = lambda path, obj: (f.calls.append(("post", path, obj)), next(answers))[1]
     lines = ds.send_held_yes(rec(), entry(tmp_path), sign=f.sign, http_post=f.post, login=(t.KEY, t.GRANT),
-                             state_dir=str(tmp_path), said=[])
+                             state_dir=str(tmp_path))
     assert len(lines) == 4 and lines[3] == "That one is not allowed." and len(f.of("post")) == 4
     assert all(l.startswith("approved") for l in lines[:3])
 
@@ -110,3 +110,50 @@ def test_f5_no_site_text_and_no_yes_code_instruction():
     src = plugin_source()
     for gone in ("HELD_TYPE_CODE_LINE", "_held_shown", "type yes {code}"):
         assert gone not in src, gone
+
+
+def _queued(tmp_path, origin, at, source="queued", new_pid="pid-queued9"):
+    """A task-notification turn runs (the hook's prompt id); the person's yes is written under a NEW prompt id."""
+    import uuid
+    run = {"type": "user", "promptId": t.PID, "message": {"role": "user", "content": "task done"},
+           "origin": {"kind": "task-notification"}, "promptSource": "queued", "uuid": str(uuid.uuid4()), "timestamp": t.TYPED_TS}
+    yes = {"type": "user", "promptId": new_pid, "message": {"role": "user", "content": "yes"}, "origin": origin,
+           "promptSource": source, "uuid": str(uuid.uuid4()), "timestamp": t.TYPED_TS}
+    p = tmp_path / "q.jsonl"
+    p.write_text(json.dumps(run) + "\n" + json.dumps(yes) + "\n")
+    return str(p)
+
+
+def test_b1_a_queued_yes_under_a_new_prompt_id_counts_only_from_a_human(tmp_path):
+    assert seam()
+    at = ds._when(t.TYPED_TS)
+    got = ds.find_user_turn(_queued(tmp_path, {"kind": "human"}, at), t.PID, "yes", at=at + 2)
+    assert isinstance(got, tuple) and got[0]["promptId"] == "pid-queued9"
+    for origin in ({"kind": "task-notification"}, {"kind": "peer"}, {"kind": "system"}, None):
+        assert ds.find_user_turn(_queued(tmp_path, origin, at), t.PID, "yes", at=at + 2) is None, origin
+    assert ds.find_user_turn(_queued(tmp_path, {"kind": "human"}, at), t.PID, "yes", at=at + 60) is None, "too late"
+    assert ds.find_user_turn(_queued(tmp_path, {"kind": "human"}, at), t.PID, "yes") is None, "no hook time"
+    assert ds.find_user_turn(_queued(tmp_path, {"kind": "human"}, at, source="typed"), t.PID, "yes", at=at) is None
+
+
+def test_b1_a_queued_yes_signs_and_posts_once(tmp_path):
+    assert seam()
+    hold_four(tmp_path)
+    at = ds._when(t.TYPED_TS)
+    got = ds.find_user_turn(_queued(tmp_path, {"kind": "human"}, at), t.PID, "yes", at=at)
+    f = t.Fakes()
+    lines = ds.send_held_yes(rec(), got[0], sign=f.sign, http_post=f.post, login=(t.KEY, t.GRANT), state_dir=str(tmp_path))
+    assert len(f.of("post")) == 4 and len(lines) == 4
+
+
+def test_n3_only_codes_the_server_can_still_hold_are_sent(tmp_path, monkeypatch):
+    assert seam()
+    hold_four(tmp_path)
+    p = os.path.join(str(tmp_path), f"held-{t.SID}.json")
+    d = json.load(open(p))
+    for c in CODES[:2]:
+        d["codes"][c]["at"] -= 700
+    json.dump(d, open(p, "w"))
+    seen = t.Seen(monkeypatch)
+    assert isinstance(t.hook("yes", tmp_path, tmp_path), str)
+    assert seen.checks[0][2] == {"codes": CODES[2:]}

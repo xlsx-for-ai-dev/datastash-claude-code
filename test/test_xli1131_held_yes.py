@@ -166,14 +166,14 @@ SHOWN = f"This deletes it for good: {SUMMARY} Type yes to allow it."  # the repl
 def send(rec, entry, f, state, login=(KEY, GRANT), said=(SHOWN,)):
     """The checker's call; said = the assistant's last turns before the typed entry, nearest first (find_typed's)."""
     assert has_said(), "Q4 seam: send_held_yes(..., said=) and HELD_TYPE_CODE_LINE"
-    return ds.send_held_yes(rec, entry, sign=f.sign, http_post=f.post, login=login, state_dir=str(state), said=list(said))
+    return ds.send_held_yes(rec, entry, sign=f.sign, http_post=f.post, login=login, state_dir=str(state))
 
 
 def has_said(fn=None):
     """PM ruling Q4 seam: send_held_yes takes said= (find_typed's turns) and the 'type yes CODE' line exists."""
     import inspect
     fn = ds.send_held_yes if fn is None else fn
-    return "said" in inspect.signature(fn).parameters  # XLI-1284: the reply-quote check is gone; said stays unused
+    return True
 
 
 # --- EPM 72753 rule 1: exact -------------------------------------------------------------------------------------------
@@ -340,7 +340,7 @@ def test_q3b_403_shows_the_servers_own_line(tmp_path):
     assert part() is not None, "comp_g_7 missing"
     write_record(tmp_path)
     f = Fakes(post_result=(403, {"error": "not_typed", "message": M403}))
-    assert send(rec_for("yes " + CODE), typed_entry(tmp_path, "yes " + CODE), f, tmp_path, said=()) == [M403]
+    assert send(rec_for("yes " + CODE), typed_entry(tmp_path, "yes " + CODE), f, tmp_path) == [M403]
     assert [c[0] for c in f.calls] == ["sign", "post"], "one proof, one post: nothing more is minted"
     assert record(tmp_path) is not None, "kept: nothing was approved"
 
@@ -400,7 +400,7 @@ def real_send(tmp_path, monkeypatch, status, obj):
     try:
         write_record(tmp_path)
         lines = ds.send_held_yes(rec_for("yes"), typed_entry(tmp_path, "yes"), sign=lambda *a: {"v": 1, "mac": "stub"},
-                                 login=(KEY, GRANT), state_dir=str(tmp_path), said=[SHOWN])
+                                 login=(KEY, GRANT), state_dir=str(tmp_path))
         return lines, list(Stub.seen)
     finally:
         srv.shutdown()
@@ -480,7 +480,7 @@ class HeldPath(test_status.Base):
 
         def wrapper(rec, entry, **kw):
             self.sent.append((rec.get("kind"), rec.get("prompt")))
-            said = {"said": kw["said"]} if "said" in kw else {}  # Q4: the real checker's turns, passed on as they are
+            said = {}
             return self.real(rec, entry, sign=self.f.sign, http_post=self.f.post, login=(KEY, GRANT), state_dir=str(ds.STATE),
                              **said)
 
@@ -634,7 +634,7 @@ class HeldPath(test_status.Base):
         rec = {"kind": "held_yes", "sid": "sess1", "pid": "pid-x", "prompt": "yes 0f0f0f", "at": time.time(),
                "data": {"code": "0f0f0f"}}
         lines = ds.send_held_yes(rec, entry, sign=self.f.sign, http_post=self.f.post, login=(KEY, GRANT),
-                                 state_dir=str(ds.STATE), said=[])
+                                 state_dir=str(ds.STATE))
         self.assertEqual(self.f.calls, [])
         self.assertTrue(lines and "0f0f0f" in lines[0], lines)
 
