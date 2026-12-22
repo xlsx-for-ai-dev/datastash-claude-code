@@ -301,6 +301,30 @@ class PtStart(StepBase):
         self.assertEqual(self.record_files(), [])
         self.assertEqual(self.marks, [])
 
+    # 7b: a failed clear on a PT start never falls back to the offline cache
+    def _clear_fails(self, exc):
+        lst = self.lst() + [{"step": "close", "kind": "run", "argv": [PY, self.child, self.out, "0", "CLOSED", ds.STATE],
+                             "pass_word": None, "minutes": 5}]  # a close step needs no pr or sha offline
+        ds._stepcmd_cache_put(WB, REPO, lst)
+        self.pages = [[note(text=text_of("close", cards=("XLI-1",)))]]
+        self.cells = self.row_cells("close", cards="XLI-1")
+
+        def boom(body):
+            raise exc
+        self.clear_fn = boom
+        rc, text = self.pt()
+        self.assertEqual(rc, 3, text)
+        self.assertIsNone(self.ran(), "the step ran")
+        self.assertEqual(self.record_files(), [], "a step record was written")
+        self.assertEqual(self.marks, [], "the message stays new")
+
+    def test_clear_5xx_on_pt_start_returns_3_and_runs_nothing(self):
+        self._clear_fails(ds.ApiError(503, {"code": "busy"}))
+
+    def test_clear_timeout_on_pt_start_returns_3_and_runs_nothing(self):
+        import socket
+        self._clear_fails(socket.timeout("timed out"))
+
     # 8
     def test_nonzero_exit_wakes_and_stays_new(self):
         self.clear_fn = lambda body: self.cleared(cards=(CARD,), pr=PR, argv=self.cmd_argv(3, "STOP not green"))
