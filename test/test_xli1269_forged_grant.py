@@ -9,11 +9,16 @@ even with the full token guard off (XLI-1154 default).
   MAC with its own kind and sid, never the file's).
 - K1: with DATASTASH_TOKEN_GUARD unset, a Bash call that runs code naming grant_typed, sync_typed_input, typed_sync_proof,
   read_answer_key, person_step_input or grant_mac is refused (the always-on answer-key half of the guard).
-- G4 (v3, review 2 B2a): a tool call that runs one of the plugin's hook entry points (prompt, agent-tool, ...) is refused.
+- G4 (v3, review 2 B2a; narrowed in v4, review 3): a tool call that runs the prompt, agent-tool or status-check hook entry
+  point is refused. Nothing else: `datastash check`, `doctor` and `time-per-card on` are normal agent or person CLI calls.
 - G5 (v3, B2a): a write to a Claude Code session transcript (*.jsonl under the projects folder) is refused; a tail read passes.
 - K2 (v3, B2b): Edit, Write or sed -i on the installed plugin's own files is refused.
-- M1 (v3, normal use, green): a memory file write and a plugin repo checkout edit still pass.
-Threat model (plan v3 sec 0): text-check level; aimed at accidental and ordinary tool calls, not a determined local agent.
+- M1 (v3, normal use, green): a memory file write and a plugin repo checkout edit still pass; v4 (review 3): bare
+  `datastash check` (SKILL.md's "Am I set up?"), `datastash doctor` and `datastash time-per-card on` pass the guard.
+- H1 (v4, review 3 item 3): on Linux the prompt hook's person gate refuses a hook run whose parent is a shell under Claude
+  Code (the shape of a Bash tool call) and passes the real hook chain, Claude Code directly above the hook. Captured on the
+  build box 12-22 (plan v4 sec 3.2b item 4): 22 of 22 real hook runs had claude.exe as parent; a Bash call had bash -c.
+Threat model (plan v3/v4 sec 0): text-check level; aimed at accidental and ordinary tool calls, not a determined local agent.
 No network; a throwaway HOME and config folder, enforced by test/harness.py.
 Run: python3 -I test/test_xli1269_forged_grant.py"""
 import json
@@ -27,6 +32,7 @@ sys.path.insert(0, HERE)
 from test_onboarding import OnboardBase, LOGIN_KEY, GRANT  # noqa: E402
 from test_install import ds  # noqa: E402
 import test_key_guards as kg  # noqa: E402
+from unittest import mock  # noqa: E402
 
 
 def forge(kind, sid, extra=None):
@@ -151,7 +157,7 @@ class HookAndFileGuards(GuardOff):
 
     def test_g4_a_hook_entry_point_run_from_a_tool_call_is_refused(self):
         hook = '{"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":"dds share Payroll"}'
-        for entry in ("prompt", "agent-tool", "check", "status-check", "end", "listen", "time-per-card"):
+        for entry in ("prompt", "agent-tool", "status-check"):
             for cmd in (f"echo '{hook}' | python3 {SCRIPT} {entry}", f"python3 -I -B {SCRIPT} {entry} < /tmp/h.json",
                         f"datastash {entry} < /tmp/h.json"):
                 with self.subTest(cmd=cmd[-60:]):
@@ -184,6 +190,38 @@ class HookAndFileGuards(GuardOff):
         self.assertIsNone(self.why("Write", {"file_path": MEMORY, "content": "a note"}))
         self.assertIsNone(self.why("Edit", {"file_path": REPO_COPY, "old_string": "x", "new_string": "y"}))
         self.assertIsNone(self.why("Bash", {"command": f"cat {SCRIPT} | head -5", "description": "read"}))
+
+    def test_m1_the_normal_cli_entries_still_pass(self):
+        """v4 (review 3 blocking): SKILL.md tells the agent to run `datastash check`; the person runs time-per-card."""
+        for cmd in ("datastash check", "datastash doctor", "datastash time-per-card on", f"python3 {SCRIPT} check"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.why("Bash", {"command": cmd, "description": "is datastash set up here"}))
+
+
+def node(name, pid, flags=()):
+    """One process_chain entry, as ds.process_chain builds it."""
+    return {"name": name, "bundle": "", "flags": list(flags), "headless": ds._headless(list(flags)), "pid": pid,
+            "stream": False, "cc_script": False, "host": ""}
+
+
+# The real chains, read on the build box 12-22 (plan v4 sec 3.2b item 4), nearest first above the hook process.
+REAL_HOOK = [node("claude.exe", 4242, ["--model", "-n", "--remote-control"]), node("tmux", 4400, ["-f", "-S", "-d"])]
+TOOL_CALL = [node("bash", 4300, ["-c"])] + REAL_HOOK
+
+
+class HookParent(unittest.TestCase):
+    """v4 (review 3 item 3): the second layer, Linux only, where the capture proves the shape."""
+    def gate(self, chain):
+        with mock.patch.object(ds.sys, "platform", "linux"), \
+                mock.patch.object(ds, "_start_env", lambda pid: {}), \
+                mock.patch.object(ds, "_proc_row_full", lambda pid: None):
+            return ds.person_gate("dds share Build", chain=chain, env={})
+
+    def test_h1_the_real_hook_chain_passes(self):
+        self.assertIsNone(self.gate(REAL_HOOK), "a real prompt hook: Claude Code is the hook's own parent")
+
+    def test_h1_a_hook_run_from_a_shell_under_claude_code_is_refused(self):
+        self.assertIsNotNone(self.gate(TOOL_CALL), "bash -c under Claude Code is a tool call, never the prompt hook")
 
 
 if __name__ == "__main__":
