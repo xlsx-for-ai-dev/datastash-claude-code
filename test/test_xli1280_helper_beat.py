@@ -89,6 +89,26 @@ class HelperBeat(hg.HelperGate):
         self.assertEqual(len(names), 1)
         self.assertIsNone(json.load(open(os.path.join(ds.STATE, names[0]))).get("tp"))
 
+    def test_no_flag_ask_without_a_note_or_before_a_beat_is_due(self):
+        self.tool()
+        self.assertEqual(self.asked, [])  # no note: only local checks
+        self.spawn()
+        self.tool()
+        self.asked.clear()
+        self.tool()
+        self.assertEqual(self.asked, [])  # a beat 10 minutes not yet due: no network call
+
+    def test_a_note_already_stopped_is_not_ended_as_died(self):
+        self.spawn()
+        self.tool()
+        self.make_job(dead=True)
+        for n in os.listdir(ds.STATE):
+            if n.startswith(ds.HELPER_PEND):
+                p = os.path.join(ds.STATE, n)
+                ds.write_private(p, json.dumps({**json.load(open(p)), "tp": "abc"}))
+        ds.jobs_hook(self.base("SessionStart", source="startup"))
+        self.assertEqual([r for r in self.rows(hg.STEPS) if r.get("result") == "died"], [])
+
     def make_job(self, dead):
         ds.jobs_hook(self.base("SubagentStart", agent_type="general-purpose"))
         if dead:
