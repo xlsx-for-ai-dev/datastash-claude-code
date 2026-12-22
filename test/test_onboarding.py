@@ -32,7 +32,7 @@ class OnboardBase(Base):
         ds.ONBOARD_PAD = 0.6
         os.makedirs(ds.STATE, exist_ok=True)
         self.keep_login = ds.read_answer_key  # XLI-1269: a typed grant is signed with the login's answer key
-        ds.read_answer_key = lambda: ("dsak_" + "k" * 43, "0b0c0d0e-1111-4222-8333-944445555666")
+        ds.read_answer_key = lambda: self.keep_login() or ("dsak_" + "k" * 43, "0b0c0d0e-1111-4222-8333-944445555666")
 
     def tearDown(self):
         ds.read_answer_key = self.keep_login

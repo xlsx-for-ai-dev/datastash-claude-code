@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 import unittest
+from unittest import mock
 import urllib.parse
 import uuid
 from contextlib import redirect_stdout, redirect_stderr
@@ -1025,6 +1026,11 @@ class PersonOnly(Base):
         self.addCleanup(lambda: (setattr(ds, "process_chain", saved[0]), setattr(ds, "DESKTOP_APP_CHAIN", saved[1])))
         got = fx[chain] if isinstance(chain, str) else chain
         ds.process_chain = lambda: got
+        # XLI-1269: these fixture chains are the desktop app's (macOS) and have a shell above the hook; the Linux-only
+        # parent check stays off there, as on a Mac
+        p = mock.patch.object(ds.sys, "platform", "darwin")
+        p.start()
+        self.addCleanup(p.stop)
         if app is not None:
             ds.DESKTOP_APP_CHAIN = tuple(tuple(x) for x in fx[app])
 

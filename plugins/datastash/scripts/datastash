@@ -6576,7 +6576,7 @@ def key_path_deny(inp):
 ALWAYS_FUNC_RE = re.compile(r"\b(?:grant_typed|grant_mac|grant_signed|sync_typed_input|person_step_input|typed_sync_proof"
                             r"|read_answer_key|read_agent_answer)\b")
 HOOK_ENTRY_RE = re.compile(r"(?<![\w.-])(?:datastash|dds)(?:\.py)?[\"']?(?:\s+(?:--agent(?:=|\s+)\S+|-\S+))*"
-                           r"\s+[\"']?(?:prompt|agent-tool|status-check)[\"']?(?![\w-])")
+                           r"\s+[\"']?(?:prompt|agent-tool|status-check|status-verify)[\"']?(?![\w-])")
 ENTRY_DENY = ("datastash: the prompt, agent-tool and status-check commands are the plugin's own hook entry points. Claude "
               "Code runs them; a tool call does not. Use the other datastash commands (`datastash status`).")
 WRITE_DENY = ("datastash: a Claude Code session transcript and the installed plugin's own files are written only by "
@@ -6652,7 +6652,7 @@ def always_tool_deny(inp):
         low = _key_norm(cmd).lower()
         if ALWAYS_FUNC_RE.search(cmd) and KEY_RUN_RE.search(low):
             why = KEY_FUNC_DENY
-        elif "login.answer" in text or "status-verify" in text or (
+        elif "login.answer" in text or (
                 KEYCHAIN_READ_RE.search(cmd) and any(w in low for w in (ANSWER_KEY_ACCOUNT, AGENT_ANSWER_ACCOUNT))) \
                 or all(r.search(cmd) for r in TOKEN_ITEM_RES):
             why = KEY_DENY
