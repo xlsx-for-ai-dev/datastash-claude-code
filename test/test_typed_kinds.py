@@ -252,7 +252,7 @@ class TypedKinds(Base):
         url = ds.ORIGIN + "/confirm/abc"
         self.reply = (403, {"code": "person_approval_needed", "approve_url": url})
         self.prompt(f"undo {n}")
-        self.assertEqual(self.outcomes(), [f"Alpha's ask needs your OK on the datastash site: {url}"])
+        self.assertEqual(self.outcomes(), [ds.ANSWER_HELD_LINE.format(agent="Alpha")])
         for reply in ((409, {"code": "already_undone"}), (404, {"code": "not_found"})):
             self.reply = reply
             self.prompt("status of all my agents")

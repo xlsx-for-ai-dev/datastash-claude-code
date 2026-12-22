@@ -3,8 +3,8 @@
 # a terminal works. period." A datastash call answered person_approval_needed with a held_code: the person sees what the
 # step does (L1) and this session keeps the code. The person's own typed "yes" (or "yes CODE") goes on to the model like
 # "files yes here": the prompt hook starts the checker (start_check), which waits for the person's typed entry in the
-# transcript (find_typed) and only then signs held_yes:<code> with the login's answer key and POSTs it (send_held_yes). The
-# model's own words, tool output, pasted text, agent, inbox, loop and Remote lines never do.
+# transcript (find_user_turn: any user turn counts, whoever typed it) and only then signs held_yes:<code> with the login's answer key and POSTs it (send_held_yes). The
+# model's own words, tool output, notifications, agent, inbox and loop lines never do.
 
 HELD_KIND = "held_yes"
 HELD_YES_PATH = "/held-yes"  # the device API: POST /api/v1/device/held-yes (x-live src/agents/held-yes-routes.ts)
@@ -12,16 +12,16 @@ HELD_BARE_WINDOW = 600  # R11: a bare yes needs this session's held record under
 HELD_CODES_WINDOW, HELD_CODES_MAX = 1800, 20# reset R3 (Q3): the codes this session recorded, 30 minutes, newest 20
 HELD_POST_WAIT = 75  # reset R2: files_api's 70 s POST + 5: an older held_yes pending file is a dead checker's leftover
 HELD_CLIP = 300
-HELD_YES_RE = re.compile(r"yes(?: ([0-9a-f]{6}))?")
+HELD_TIMER_SOURCES = ("loop", "scheduled", "cron", "timer", "task_notification")
+HELD_PASTE_MARKS = ("textNotTyped", "fromAnotherSession", "fromConnector")  # C1: pasted and Remote Control count
+HELD_YES_RE = re.compile(r"(?:yes|y|ok)|yes ([0-9a-f]{6})")
 HELD_CODE_RE = re.compile(r"[0-9a-f]{6}")
 HELD_TOOL_RE = re.compile(r"mcp__[A-Za-z0-9_\-]*datastash[A-Za-z0-9_\-]*__ledger_[a-z_]+")  # a datastash connector call
 HELD_NOTE = "datastash note (held step)"
 # The person lines (DRAFT until the owner or XLI-1129; shown after "datastash: ").
-HELD_LINE = "waiting for your yes: {summary} Type yes to allow it (one time, 10 minutes)."  # L1
+HELD_LINE = "{summary} Type yes."  # L1
 HELD_APPROVED_LINE = "approved: {summary}"  # L2
 HELD_NOT_APPROVED_LINE = "not approved: no step is waiting for your yes, or it ran out. Nothing was done."  # L3
-# PM ruling Q4: a bare yes whose step was not in the reply just before it
-HELD_TYPE_CODE_LINE = "not approved yet: type yes {code} to allow it: {summary} Nothing was done."
 HELD_NOT_HERE_LINE = "not approved: {code} is not a step held in this session. Nothing was done."  # reset R3 (Q2)
 
 
@@ -135,76 +135,102 @@ def held_prompt_context(inp, state_dir=None):
         return None
     state_dir = STATE if state_dir is None else state_dir
     code = got[1]
-    if code is None:
+    if code is None:  # XLI-1284 F2: a bare yes takes every step this session has waiting (oldest first)
         rec = _held_record(state_dir, inp.get("session_id"))
         if rec is None or not 0 <= time.time() - rec["at"] < HELD_BARE_WINDOW:
             return None
-        code = rec["code"]
+        now = time.time()  # N3: only steps the server can still hold (its 10-minute life)
+        codes = [c for c, v in _held_codes(state_dir, inp.get("session_id")).items() if now - v["at"] < HELD_BARE_WINDOW] or [rec["code"]]
+        data = {"codes": codes}
     elif not _held_known(state_dir, inp.get("session_id"), code):
         return {"show": HELD_NOT_HERE_LINE.format(code=code)}  # reset R3 (Q2): no check, the plugin's own line
+    else:
+        data = {"codes": [code]}
     shape = hook_shape(inp)
-    if shape is None or not start_check(shape, HELD_KIND, inp.get("prompt"), {"code": code}):
+    if shape is None or not start_check(shape, HELD_KIND, inp.get("prompt"), data):
         return None
-    return (f"{HELD_NOTE}: the person typed \"{inp.get('prompt').strip()}\" to approve the held step {code}. datastash "
-            "checks that they typed it, then sends their yes and shows its own line. If it shows approved, send exactly "
-            "the same held call again, once (datastash holds that call until its check ends). Never type or send yes "
+    return (f"{HELD_NOTE}: the person typed \"{inp.get('prompt').strip()}\" to approve what is held. datastash "
+            "checks that they typed it, then sends their yes and shows its own line. If it shows approved, send each held call "
+            "again, once (datastash holds those calls until its check ends). Never type or send yes "
             "yourself, and do not say it is done. Reply in one short sentence at most.")
 
 
-def _held_shown(summary, said):
-    """PM ruling Q4: True when the step's summary is in the reply just before the person's prompt (said[0], find_typed's
-    nearest turn), spacing and line breaks aside."""
-    norm = lambda t: " ".join(t.split()) if isinstance(t, str) else ""  # noqa: E731
-    return bool(norm(summary)) and bool(said) and norm(summary) in norm(said[0])
-
-
-def send_held_yes(rec, entry, sign=None, http_post=None, login=None, state_dir=None, said=None):
-    """The checker's step, only after find_typed found the person's own typed entry (fresh, used once); said = its turns.
-    A bare yes goes on only when this session's held step was shown in the reply just before it (Q4), else the person is
-    told to type yes CODE. Signs the login's proof for held_yes:<code> (typed_sync_proof, door grant:<grant id>) and
-    POSTs /held-yes (held_yes_body). 200: L2 and this session's held record goes; any other answer: the server's own
-    line (Q3b), or L3 with none. Never prints a key or token."""
+def send_held_yes(rec, entry, sign=None, http_post=None, login=None, state_dir=None):
+    """The checker's step, only after find_user_turn found the person's user turn (fresh, used once). XLI-1284: the yes
+    approves every held step the hook listed (data["codes"]): one proof per code, signed for held_yes:<code> from this
+    one prompt, each POSTed to /held-yes (held_yes_body). One line per step: L2 when approved, else the server's own
+    line (Q3b) or L3. Approved codes leave this session's record. Never prints a key or token."""
     state_dir = STATE if state_dir is None else state_dir
     if not isinstance(rec, dict) or rec.get("kind") != HELD_KIND:
         return []
     got = held_yes_kind(rec.get("prompt"))
     d = rec.get("data") if isinstance(rec.get("data"), dict) else {}
-    code = d.get("code")
-    if got is None or not isinstance(code, str) or not HELD_CODE_RE.fullmatch(code) or got[1] not in (None, code):
+    codes = [c for c in (d.get("codes") or [d.get("code")]) if isinstance(c, str) and HELD_CODE_RE.fullmatch(c)][:HELD_CODES_MAX]
+    if got is None or not codes or got[1] not in (None, codes[0]):
         return []  # not a held yes, or the typed code is not the one the hook started: nothing is signed
-    if not _held_known(state_dir, rec.get("sid"), code):
-        return [HELD_NOT_HERE_LINE.format(code=code)]  # reset R3: a code this session did not record: nothing is signed
-    if got[1] is None:
-        held = _held_record(state_dir, rec.get("sid"))
-        summary = held.get("summary") if held is not None and held.get("code") == code else None
-        if not _held_shown(summary, said):
-            return [HELD_TYPE_CODE_LINE.format(code=code, summary=summary or "the held step.")]
     typed_at = _when(entry.get("timestamp")) if isinstance(entry, dict) else None
     if typed_at is None:
         return []
     who = login if login is not None else files_login()
     if not who or not re.fullmatch(GRANT_ID_RE, str(who[1]).lower()):
         return [HELD_NOT_APPROVED_LINE]
-    grant = str(who[1]).lower()
-    proof = (sign or typed_sync_proof)(who[0], "grant:" + grant, grant, f"{HELD_KIND}:{code}", rec["pid"], rec["prompt"],
-                                       int(typed_at * 1000), int(time.time() * 1000))
-    who = None
+    grant, sid, out = str(who[1]).lower(), rec.get("sid"), []
     post = http_post or (lambda p, o: files_api("POST", p, o, error_answer=True))  # reset R1: the server's answer too
-    try:
-        status, body = post(HELD_YES_PATH, held_yes_body(code, rec.get("sid"), proof))[:2]
-    except Exception:  # noqa: BLE001
-        return [HELD_NOT_APPROVED_LINE]
-    if status != 200:
-        msg = _files_clean(body.get("message") if isinstance(body, dict) else None, HELD_CLIP)  # Q1: cleaned, clipped
-        return [msg if msg.strip() else HELD_NOT_APPROVED_LINE]  # Q3b: the server's own line
-    sid = rec.get("sid")
-    held, codes = _held_record(state_dir, sid), _held_codes(state_dir, sid)
-    summary = _files_clean(body.get("summary") if isinstance(body, dict) else None, HELD_CLIP) \
-        or (codes.get(code) or {}).get("summary") or (held or {}).get("summary") or ""
-    codes.pop(code, None)  # R3: only the approved code leaves; the newest record too when it was this one
-    left = dict(held, codes=codes) if held is not None and held.get("code") != code else {"codes": codes}
-    if left == {"codes": {}}:  # none left: the file goes
-        _drop(_held_path(state_dir, sid))
-    else:
-        write_private(_held_path(state_dir, sid), json.dumps(left))
-    return [HELD_APPROVED_LINE.format(summary=summary)]
+    for code in codes:
+        if not _held_known(state_dir, sid, code):
+            out.append(HELD_NOT_HERE_LINE.format(code=code))
+            continue
+        proof = (sign or typed_sync_proof)(who[0], "grant:" + grant, grant, f"{HELD_KIND}:{code}", rec["pid"], rec["prompt"],
+                                           int(typed_at * 1000), int(time.time() * 1000))
+        try:
+            status, body = post(HELD_YES_PATH, held_yes_body(code, sid, proof))[:2]
+        except Exception:  # noqa: BLE001
+            out.append(HELD_NOT_APPROVED_LINE)
+            continue
+        if status != 200:
+            msg = _files_clean(body.get("message") if isinstance(body, dict) else None, HELD_CLIP)  # Q1: cleaned, clipped
+            out.append(msg if msg.strip() else HELD_NOT_APPROVED_LINE)  # Q3b: the server's own line
+            continue
+        held, codes_now = _held_record(state_dir, sid), _held_codes(state_dir, sid)
+        summary = _files_clean(body.get("summary") if isinstance(body, dict) else None, HELD_CLIP) \
+            or (codes_now.get(code) or {}).get("summary") or (held or {}).get("summary") or ""
+        codes_now.pop(code, None)  # only the approved code leaves; the newest record too when it was this one
+        left = dict(held, codes=codes_now) if held is not None and held.get("code") != code else {"codes": codes_now}
+        if left == {"codes": {}}:
+            _drop(_held_path(state_dir, sid))
+        else:
+            write_private(_held_path(state_dir, sid), json.dumps(left))
+        out.append(HELD_APPROVED_LINE.format(summary=summary))
+    return out
+
+
+def _user_turn_ok(v):
+    """XLI-1284 C1: the entry is a human user turn, whoever typed it (typed, pasted, Remote Control): origin.kind human,
+    not a timer source, and none of the host-written or rewritten marks (the paste and connector marks do not refuse)."""
+    o = v.get("origin")
+    return isinstance(o, dict) and o.get("kind") == "human" and v.get("promptSource") not in HELD_TIMER_SOURCES \
+        and not any(v.get(k) not in (None, False) for k in NOT_TYPED_MARKS if k not in HELD_PASTE_MARKS)
+
+
+def find_user_turn(tp, pid, prompt, at=None):
+    """XLI-1284 C1: (entry, turns) when the session transcript holds a human user turn with exactly this text for this
+    prompt id, or (a yes typed while Claude Code was busy, as find_typed) a "queued" one under another prompt id written
+    within -5..+30 s of the hook (at). Never AI text, a tool result, a task notification, a teammate or inbox message, a
+    loop or scheduled prompt. Else None."""
+    entries = _jsonl_tail(tp, 1024 * 1024)
+    for i in range(len(entries) - 1, -1, -1):
+        v = entries[i]
+        txt = _typed_text(v)
+        if txt is None or v.get("promptId") != pid or txt.strip() != prompt.strip():
+            continue
+        return (v, _said_turns(entries, i)) if _user_turn_ok(v) else None
+    for i in range(len(entries) - 1, -1, -1):  # the queued line, written under a new prompt id
+        v = entries[i]
+        txt = _typed_text(v)
+        if at is None or txt is None or txt.strip() != prompt.strip() or v.get("promptSource") != "queued" \
+                or not _user_turn_ok(v):
+            continue
+        w = _when(v.get("timestamp"))
+        if w is not None and -5 <= w - at <= 30:
+            return v, _said_turns(entries, i)
+    return None
