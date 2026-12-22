@@ -559,6 +559,10 @@ def cmd_step(args, pt=None):
             return 1
     except (OSError, httpclient.HTTPException):
         got = None
+    if (got is None or not isinstance(got, dict)) and pt is not None:
+        # XLI-1290: a PT start runs only on a clear that names its sha; a failed clear never falls back to the offline list
+        print("datastash: dds could not clear this step (dds unreachable); nothing run.")
+        return 3
     if got is None or not isinstance(got, dict):
         return _stepcmd_unreachable(agent, card, step, flags, top, os.environ)
     if isinstance(got.get("list"), list):
