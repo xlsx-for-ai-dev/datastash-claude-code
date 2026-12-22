@@ -65,7 +65,7 @@ def test_f2_the_hook_hands_every_waiting_code_to_the_check(tmp_path, monkeypatch
         seen.checks.clear()
         assert isinstance(t.hook(word, tmp_path, tmp_path), str)
         assert seen.checks == [("held_yes", word, data_codes())], word
-    for word in ("yes please", "okay", "yeah", "y y", "ok then"):
+    for word in ("y y", "ok then", "yes but wait"):
         assert t.hook(word, tmp_path, tmp_path) is None, word
 
 
@@ -157,3 +157,20 @@ def test_n3_only_codes_the_server_can_still_hold_are_sent(tmp_path, monkeypatch)
     seen = t.Seen(monkeypatch)
     assert isinstance(t.hook("yes", tmp_path, tmp_path), str)
     assert seen.checks[0][2] == {"codes": CODES[2:]}
+
+
+def test_typed_yes_ignores_trailing_punctuation_and_quotes():
+    """a bare yes in any of its forms, with trailing . or ! or quotes, counts; anything longer does not"""
+    forms = ("yes", "y", "ok", "okay", "yep", "yeah", "yup", "sure", "yes please", "go ahead", "do it", "approved",
+             "approve")
+    for f in forms:
+        for tail in ("", ".", "!", "!!", ",", ";", ":", " ."):
+            assert ds.held_yes_kind(f + tail) == ("held_yes", None), repr(f + tail)
+            assert ds.held_yes_kind(f.upper() + tail) == ("held_yes", None), repr(f.upper() + tail)
+    assert ds.held_yes_kind('"yes."') == ("held_yes", None)
+    assert ds.held_yes_kind("yes.") == ("held_yes", None)
+    assert ds.held_yes_kind("yes 3fa9c1.") == ("held_yes", "3fa9c1")
+    assert ds.held_yes_kind("Yes 3FA9C1!") == ("held_yes", "3fa9c1")
+    for text in ("no", "no.", "yes but wait", "not yes", "yes, but not now.", "yes 3fa9c.", "yes 3fa9c1a!",
+                 "yes it is fine to go ahead", "ok yes", "please do it now", ".", "!", "", "yes\nyes"):
+        assert ds.held_yes_kind(text) is None, repr(text)

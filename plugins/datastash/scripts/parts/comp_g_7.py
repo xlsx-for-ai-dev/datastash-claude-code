@@ -14,7 +14,9 @@ HELD_POST_WAIT = 75  # reset R2: files_api's 70 s POST + 5: an older held_yes pe
 HELD_CLIP = 300
 HELD_TIMER_SOURCES = ("loop", "scheduled", "cron", "timer", "task_notification")
 HELD_PASTE_MARKS = ("textNotTyped", "fromAnotherSession", "fromConnector")  # C1: pasted and Remote Control count
-HELD_YES_RE = re.compile(r"(?:yes|y|ok)|yes ([0-9a-f]{6})")
+HELD_YES_RE = re.compile(
+    r"(?:yes|y|ok|okay|yep|yeah|yup|sure|yes please|go ahead|do it|approved?)|yes ([0-9a-f]{6})")
+HELD_EDGE_RE = re.compile(r"""^[\s"'.!,;:]+|[\s"'.!,;:]+$""")  # outer quotes and trailing punctuation do not matter
 HELD_CODE_RE = re.compile(r"[0-9a-f]{6}")
 HELD_TOOL_RE = re.compile(r"mcp__[A-Za-z0-9_\-]*datastash[A-Za-z0-9_\-]*__ledger_[a-z_]+")  # a datastash connector call
 HELD_NOTE = "datastash note (held step)"
@@ -26,11 +28,12 @@ HELD_NOT_HERE_LINE = "not approved: {code} is not a step held in this session. N
 
 
 def held_yes_kind(text):
-    """(HELD_KIND, code or None) when the whole prompt, outer spaces and case ignored, is "yes" or "yes <6 hex>"; else
+    """(HELD_KIND, code or None) when the whole prompt, outer spaces and case ignored, is a bare yes (yes, y, ok, okay, yep, yeah, yup, sure, yes please, go ahead, do it, approve) or "yes <6 hex>",
+    trailing punctuation and quotes ignored; else
     None (EPM 72753 rule 1: a yes inside a longer prompt does not count). Read only."""
     if not isinstance(text, str) or len(text) > 40:
         return None
-    m = HELD_YES_RE.fullmatch(text.strip().lower())
+    m = HELD_YES_RE.fullmatch(HELD_EDGE_RE.sub("", text.lower()))
     return (HELD_KIND, m.group(1)) if m else None
 
 

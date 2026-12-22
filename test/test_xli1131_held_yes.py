@@ -185,8 +185,8 @@ def test_rule1_only_the_whole_prompt_yes_or_yes_code_counts():
         assert ds.held_yes_kind(text) == ("held_yes", None), repr(text)
     assert ds.held_yes_kind("yes 3fa9c1") == ("held_yes", "3fa9c1")
     assert ds.held_yes_kind("  Yes 3FA9C1 ") == ("held_yes", "3fa9c1")
-    for text in ("yes please", "yes, do it", "ok yes", "yes yes", "yes 3fa9c", "yes 3fa9c1a", "yes 3fa9cg",
-                 "yes.", "yeah", "", None, "no", "please yes 3fa9c1", "yes 3fa9c1 now",
+    for text in ("yes, do it", "ok yes", "yes yes", "yes 3fa9c", "yes 3fa9c1a", "yes 3fa9cg",
+                 "", None, "no", "please yes 3fa9c1", "yes 3fa9c1 now",
                  "here is the log:\nyes", "yes\nyes 3fa9c1"):
         assert ds.held_yes_kind(text) is None, repr(text)
 
@@ -311,7 +311,7 @@ def test_the_checker_shows_l3_with_no_server_line_and_signs_nothing_for_a_change
         f = Fakes(post_result=result)
         assert send(rec_for("yes"), entry, f, d) == [ds.HELD_NOT_APPROVED_LINE], repr(result)
         assert record(d) is not None, "kept: nothing was approved"
-    for rec in (rec_for("yes please"), rec_for("yes abcdef", code=CODE), dict(rec_for("yes"), kind="files_no"),
+    for rec in (rec_for("yes, but not now"), rec_for("yes abcdef", code=CODE), dict(rec_for("yes"), kind="files_no"),
                 rec_for("yes", code="zzzzzz")):
         f = Fakes()
         assert send(rec, entry, f, tmp_path) == [], rec["prompt"]
