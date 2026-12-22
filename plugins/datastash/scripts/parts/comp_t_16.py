@@ -37,45 +37,6 @@ def _grant_path(kind, sid):
     return os.path.join(STATE, f"typed-grant-{kind}-{sid}.json")
 
 
-GRANT_MAC_LABEL = "datastash-typed-grant/v1"
-
-
-def _grant_key():
-    """XLI-1269: the key a typed grant is signed with, the one its proof is signed with: this computer's login answer
-    key, else (a connector sign-in) the session's own agent's. None when there is none. Never printed or logged."""
-    try:
-        login = read_answer_key()
-        if login is not None and login[0]:
-            return login[0]
-        agent = identity_agent()
-        return read_agent_answer(agent["slug"]) if agent is not None and agent.get("slug") else None
-    except (Exception, SystemExit):  # noqa: BLE001
-        return None
-
-
-def grant_mac(kind, sid, rec):
-    """XLI-1269: the grant's HMAC-SHA256 under the answer key, over the kind and session id of the one reading it and
-    the record's own fields (absent ones empty), or None with no key. Only the plugin's own checker can write it."""
-    key = _grant_key()
-    typed = rec.get("typed") if isinstance(rec, dict) and isinstance(rec.get("typed"), dict) else {}
-    if not key:
-        return None
-    prompt = typed.get("prompt")
-    sha = hashlib.sha256(prompt.encode("utf-8", "surrogatepass")).hexdigest() if isinstance(prompt, str) else ""
-    at = rec.get("at")
-    fields = [GRANT_MAC_LABEL, kind, sid, typed.get("pid"), sha, typed.get("typed_at"), typed.get("step"),
-              typed.get("W"), typed.get("X"), typed.get("agent"), repr(at) if isinstance(at, float) else at]
-    text = "\n".join("" if f is None else str(f) for f in fields)
-    return hmac.new(key.encode("utf-8"), text.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()
-
-
-def grant_signed(kind, sid, g):
-    """XLI-1269: True when g (a grant file's record) carries the mac the checker wrote for this kind and session."""
-    got = g.get("mac") if isinstance(g, dict) else None
-    want = grant_mac(kind, sid, g) if isinstance(got, str) else None
-    return want is not None and hmac.compare_digest(got, want)
-
-
 def grant_typed(kind, sid, typed=None):
     """Opens the one connector call for the person's checked typed phrase. typed: {pid, prompt, typed_at (ms)}, what the
     sync typed proof is signed over (x-live #519); kept in this private state file only for the grant's short life.

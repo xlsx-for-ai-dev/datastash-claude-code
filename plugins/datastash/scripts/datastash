@@ -6054,8 +6054,7 @@ KEYCHAIN_READ_RE = re.compile(r"\bsecret-tool\b[^;|&]*\b(?:lookup|search)\b|\bse
 # The plugin's own readers of a key, run from a tool call (the script loaded as a module)
 KEY_FUNC_RE = re.compile(r"\b(?:read_key|read_main_key|_keychain_get|_answer_kc_get|read_answer_key|login_token"
                          r"|_read_key_file|read_proof|_kc|read_agent_answer|read_verifier|_chat_sessions"
-                         r"|_read_private_json|_read_private_big|typed_proof|_hook_secret_path"
-                         r"|grant_typed|grant_mac|grant_signed|sync_typed_input|person_step_input|typed_sync_proof)\b")
+                         r"|_read_private_json|_read_private_big|typed_proof|_hook_secret_path)\b")
 KEY_RUN_RE = re.compile(r"\b(?:python[0-9.]*|node|perl|ruby|php|deno|bun|osascript|exec|import|runpy|sourcefileloader"
                         r"|importlib)\b")
 # XLI-992: the key-reader check's own refusal, and its one skip (_key_lone_mention)
@@ -6656,7 +6655,7 @@ def always_tool_deny(inp):
         elif "login.answer" in text or "status-verify" in text or (
                 KEYCHAIN_READ_RE.search(cmd) and any(w in low for w in (ANSWER_KEY_ACCOUNT, AGENT_ANSWER_ACCOUNT))) \
                 or all(r.search(cmd) for r in TOKEN_ITEM_RES):
-            why = TOKEN_DENY
+            why = KEY_DENY
         elif HOOK_ENTRY_RE.search(text):
             why = ENTRY_DENY
         elif _bash_write_hit(cmd, cwd):
@@ -6664,7 +6663,7 @@ def always_tool_deny(inp):
     elif name in FILE_TOOLS:
         paths = json.loads(_file_tool_paths(name, args))
         if any(os.path.basename(_key_norm(x).rstrip("/\\")).lower().startswith("login.answer") for x in paths):
-            why = TOKEN_DENY
+            why = KEY_DENY
         elif name in ("Write", "Edit", "MultiEdit", "NotebookEdit") and any(_write_target(x, cwd) for x in paths):
             why = WRITE_DENY
     if why is None:
@@ -11244,6 +11243,53 @@ def typed_sync_proof(key, door, agent_id, action, prompt_id, typed_text, typed_a
             "typed_at": typed_at, "iat": iat, "mac": mac}
 
 
+GRANT_MAC_LABEL = "datastash-typed-grant/v1"
+
+
+def _typed_key(own):
+    """The key and door a typed proof (and its grant) is signed with: this computer's login (door grant:<id>), else, on a
+    connector sign-in, own's answer key (door "connector"); None when neither. own: the session's keyed agent or None."""
+    login = read_answer_key()
+    if login is not None and re.fullmatch(GRANT_ID_RE, str(login[1]).lower()):
+        return login[0], f"grant:{login[1].lower()}"  # this computer's datastash login (the plugin's connector)
+    if own is None:  # a folder agent has no key of its own: only the computer's login signs for it
+        return None
+    return read_agent_answer(own["slug"]), "connector"  # a connector sign-in: this agent signs
+
+
+def _grant_key():
+    """XLI-1269: the key a typed grant is signed with, the one its proof is signed with (_typed_key). None when there is
+    none. Never printed or logged."""
+    try:
+        got = _typed_key(identity_agent())
+        return got[0] if got else None
+    except (Exception, SystemExit):  # noqa: BLE001
+        return None
+
+
+def grant_mac(kind, sid, rec):
+    """XLI-1269: the grant's HMAC-SHA256 under the answer key, over the kind and session id of the one reading it and
+    the record's own fields (absent ones empty), or None with no key. Only the plugin's own checker can write it."""
+    key = _grant_key()
+    typed = rec.get("typed") if isinstance(rec, dict) and isinstance(rec.get("typed"), dict) else {}
+    if not key:
+        return None
+    prompt = typed.get("prompt")
+    sha = hashlib.sha256(prompt.encode("utf-8", "surrogatepass")).hexdigest() if isinstance(prompt, str) else ""
+    at = rec.get("at")
+    fields = [GRANT_MAC_LABEL, kind, sid, typed.get("pid"), sha, typed.get("typed_at"), typed.get("step"),
+              typed.get("W"), typed.get("X"), typed.get("agent"), repr(at) if isinstance(at, float) else at]
+    text = "\n".join("" if f is None else str(f) for f in fields)
+    return hmac.new(key.encode("utf-8"), text.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()
+
+
+def grant_signed(kind, sid, g):
+    """XLI-1269: True when g (a grant file's record) carries the mac the checker wrote for this kind and session."""
+    got = g.get("mac") if isinstance(g, dict) else None
+    want = grant_mac(kind, sid, g) if isinstance(got, str) else None
+    return want is not None and hmac.compare_digest(got, want)
+
+
 def sync_typed_input(inp, kind, sid):
     """The sync call's input with the plugin's typed_proof (PreToolUse updatedInput), or None when it can't be signed
     here (no typed record, no agent of this session, no key): the call then goes out as sent and the server answers."""
@@ -11264,15 +11310,10 @@ def sync_typed_input(inp, kind, sid):
         aid = folder_agent_id(project_of(inp), this_session(inp))
     if not isinstance(aid, str) or not re.fullmatch(GRANT_ID_RE, aid.lower()):
         return None
-    login = read_answer_key()
-    if login is not None and re.fullmatch(GRANT_ID_RE, str(login[1]).lower()):
-        key, door = login[0], f"grant:{login[1].lower()}"  # this computer's datastash login (the plugin's connector)
-    elif own is None:
-        return None  # a folder agent has no key of its own: only the computer's login signs for it
-    else:
-        key, door = read_agent_answer(own["slug"]), "connector"  # a connector sign-in: this agent signs
-    if not key:
+    got = _typed_key(own)
+    if not got or not got[0]:
         return None
+    key, door = got
     iat = int(time.time() * 1000)
     proof = typed_sync_proof(key, door, aid, act, pid, prompt, min(at, iat), iat)
     key = None
