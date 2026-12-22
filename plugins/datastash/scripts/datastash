@@ -1875,6 +1875,10 @@ def computer_listen(inp, project, me, printer=None):
         if quiet:
             _BOT_START_QUIET.append(1)
         paging, beat_asked = False, 0.0  # XLI-681: the poll is the presence beat, as in _listen_loop
+        try:
+            pt_start_check()  # XLI-1290: old PT start records go; a run with no result is told
+        except Exception:  # noqa: BLE001
+            pass
         started = last_items = time.time()  # XLI-1231: idle = nothing since the later of these and the session's last turn file
         while True:
             if parent is not None and not _parent_alive(parent):
@@ -1886,6 +1890,15 @@ def computer_listen(inp, project, me, printer=None):
             if main_marked(sid):  # XLI-579: the person typed dds main here: this session is never the folder's agent
                 log(s, "listen: this session is the person's main view now; stops")
                 return 0
+            told = pt_wake_take()  # XLI-1290: what a background PT start run left
+            if told:
+                log(s, "listen: a PT start run left a line for the session")
+                if printer is not None:
+                    printer(told)
+                else:
+                    print(told, file=sys.stderr)
+                    sys.stderr.flush()
+                    return 2
             beat_ask = None
             try:
                 if agent["workbook_id"] is None:  # the inbox lives in the account's agent workbook
@@ -1922,7 +1935,9 @@ def computer_listen(inp, project, me, printer=None):
                 beat_asked = 0.0  # braked, or an older datastash: not confirmed, so the next poll asks again
             backoff = BACKOFF_START
             paging = bool(more)
-            apply_page(agent, cur, items, nxt, more)
+            applied = apply_page(agent, cur, items, nxt, more)
+            if items and applied and applied[0]:
+                pt_dispatch(agent, items, cur, project)  # XLI-1290: a PT start note runs its step in the background
             if more:
                 wait = 0
                 continue
@@ -3737,6 +3752,11 @@ def _listen_loop(agent, s, session_id, printer, me=None, mine=None, project=None
         backoff = min(backoff * 2, BACKOFF_MAX)
 
     try:
+        if not is_person(agent):
+            try:
+                pt_start_check()  # XLI-1290: old PT start records go; a run with no result is told
+            except Exception:  # noqa: BLE001
+                pass
         while True:
             try:
                 if parent is not None and not _parent_alive(parent):
@@ -3758,6 +3778,15 @@ def _listen_loop(agent, s, session_id, printer, me=None, mine=None, project=None
                     log(s, "listen: this session runs a newer datastash now; starts again on it")
                     return LISTEN_SWITCH
                 listener_self_update_tick(s)  # XLI-521: the hourly check while this session stays open
+                told = pt_wake_take() if not is_person(agent) else None  # XLI-1290: what a background PT start run left
+                if told:
+                    log(s, "listen: a PT start run left a line for the session")
+                    if printer is not None:
+                        printer(told)
+                    else:
+                        print(told, file=sys.stderr)
+                        sys.stderr.flush()
+                        return 2
                 key = read_key(s)
                 if key is None and person_slug(s) and signed_in():
                     fail("datastash login token not refreshed (network?)")  # XLI-290: a refresh blip backs off, never stops
@@ -3951,6 +3980,8 @@ def _listen_loop(agent, s, session_id, printer, me=None, mine=None, project=None
                 if not applied:
                     pause(random.uniform(0.2, 1.0))  # another process moved the cursor; read again shortly
                     continue
+                if items and not is_person(agent):
+                    pt_dispatch(agent, items, cur, project)  # XLI-1290: a PT start note runs its step in the background
                 got_new = got_new or bool(arrived)
                 paging = bool(more)
                 if more:
