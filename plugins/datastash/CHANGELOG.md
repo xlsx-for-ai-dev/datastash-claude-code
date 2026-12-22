@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.1.32**: **Helper heartbeat:** Helper agents now show they are alive: a helper's presence beat is sent while it works, and at session start a helper that died without finishing is marked died. A builder brief with no dds-step line now gets a one-line warning that no step row will be recorded. Nothing is sent unless the process-steps setting is on.
 - **1.1.31**: **Safer typed commands:** when you type a datastash command, the one-time permission it opens is now signed and checked before it is used. Agents' tool calls can no longer run the plugin's own hook commands, write to Claude Code session transcripts or the installed plugin, or read the answer key. Normal use is unchanged.
 - **1.1.30**: **Fewer idle checks:** a quiet session now checks for mail less often: its listener holds each wait for 60 seconds, not 25, and after 10 minutes with no activity asks for its presence beat about every two minutes, not every minute. Mail still wakes the session at once, and a wake held back by the 30-second pacing goes out when it is due. The MausBot bridge keeps its 25-second wait.
 - **1.1.29**: Fix: `dds step CARD STEP` posts its fact correctly when dds answers with the plain upsert answer (inserted, updated, unchanged or refusals) and no per-row result: it now says recorded and drops the kept record, or names the refusal once. A `prove` step passes only when the command prints the exact line `CARD: PASS` (one whole line, not a substring), and a command word that still holds an unfilled slot is not run.
