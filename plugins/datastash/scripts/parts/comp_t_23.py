@@ -496,12 +496,12 @@ def helper_died(inp, died):
     """SessionStart: each subagent the jobs board marked died ends its Card steps row as died (once; a stop that ended it
     first leaves a verdict or no bound note, so nothing is sent). Never raises."""
     try:
-        if not died or not _helper_kept(inp) or not dogfood_on(HELPER_FEATURE):
-            return
+        notes = {os.path.join(STATE, n): read_json(os.path.join(STATE, n), {}) for n in os.listdir(STATE) if n.startswith(HELPER_PEND)}
+        if not died or not any(n.get("bound") for n in notes.values()) or not _helper_kept(inp):
+            return  # a note exists only where the process-steps flag was on; nothing local to end means no call and no flag ask
         agent, key = _helper_agent(inp)
         if agent is None:
             return
-        notes = {os.path.join(STATE, n): read_json(os.path.join(STATE, n), {}) for n in os.listdir(STATE) if n.startswith(HELPER_PEND)}
         sent = 0
         for rec in died:
             bound = hashlib.sha256(str(rec.get("local_path") or "").encode("utf-8", "replace")).hexdigest()[:16]
