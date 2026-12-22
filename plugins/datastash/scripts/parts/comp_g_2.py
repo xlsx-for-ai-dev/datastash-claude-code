@@ -485,6 +485,8 @@ def person_gate(prompt=None, chain=None, env=None):
             return "headless"
         if any(_strict_cc(x) for x in chain[i + 1:]):
             return "nested"
+        if sys.platform.startswith("linux") and i > 0:
+            return "toolcall"  # XLI-1269: a real hook's own parent is Claude Code; a shell between is a tool call (Linux only)
         se = _start_env(c.get("pid")) if sys.platform.startswith("linux") else None
         if se is not None and se.get("CLAUDECODE") == "1":
             return "started"

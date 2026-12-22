@@ -220,6 +220,14 @@ class HookParent(unittest.TestCase):
     def test_h1_the_real_hook_chain_passes(self):
         self.assertIsNone(self.gate(REAL_HOOK), "a real prompt hook: Claude Code is the hook's own parent")
 
+    def test_h1_the_parent_check_is_off_on_macos(self):
+        """No capture there yet (plan v4 sec 3.2b item 4): the same chain passes with the platform read as macOS."""
+        with mock.patch.object(ds.sys, "platform", "darwin"), mock.patch.object(ds, "_proc_row_full", lambda pid: None):
+            self.assertIsNone(ds.person_gate("dds share Build", chain=TOOL_CALL, env={}))
+
+    def test_h1_an_empty_or_unread_chain_is_left_to_the_other_checks(self):
+        self.assertIsNone(self.gate([]))
+
     def test_h1_a_hook_run_from_a_shell_under_claude_code_is_refused(self):
         self.assertIsNotNone(self.gate(TOOL_CALL), "bash -c under Claude Code is a tool call, never the prompt hook")
 

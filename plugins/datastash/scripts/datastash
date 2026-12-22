@@ -6054,7 +6054,8 @@ KEYCHAIN_READ_RE = re.compile(r"\bsecret-tool\b[^;|&]*\b(?:lookup|search)\b|\bse
 # The plugin's own readers of a key, run from a tool call (the script loaded as a module)
 KEY_FUNC_RE = re.compile(r"\b(?:read_key|read_main_key|_keychain_get|_answer_kc_get|read_answer_key|login_token"
                          r"|_read_key_file|read_proof|_kc|read_agent_answer|read_verifier|_chat_sessions"
-                         r"|_read_private_json|_read_private_big|typed_proof|_hook_secret_path)\b")
+                         r"|_read_private_json|_read_private_big|typed_proof|_hook_secret_path"
+                         r"|grant_typed|grant_mac|grant_signed|sync_typed_input|person_step_input|typed_sync_proof)\b")
 KEY_RUN_RE = re.compile(r"\b(?:python[0-9.]*|node|perl|ruby|php|deno|bun|osascript|exec|import|runpy|sourcefileloader"
                         r"|importlib)\b")
 # XLI-992: the key-reader check's own refusal, and its one skip (_key_lone_mention)
@@ -6569,6 +6570,109 @@ def key_path_deny(inp):
                                    + (" " + advice if advice else "")}}
 
 
+# XLI-1269 (plan v4 sec 3.2b and 3.6): the always-on half of the guard. It runs with DATASTASH_TOKEN_GUARD unset (XLI-1154)
+# and stays narrow. It judges, at the text level only: the answer key's file name and keychain items, the plugin's own signer
+# and grant functions run from a tool call, the hook entry points the plugin's hooks run (prompt, agent-tool, status-check),
+# and writes to a Claude Code session transcript or to the installed plugin. A lone grep or commit that names one passes.
+ALWAYS_FUNC_RE = re.compile(r"\b(?:grant_typed|grant_mac|grant_signed|sync_typed_input|person_step_input|typed_sync_proof"
+                            r"|read_answer_key|read_agent_answer)\b")
+HOOK_ENTRY_RE = re.compile(r"(?<![\w.-])(?:datastash|dds)(?:\.py)?[\"']?(?:\s+(?:--agent(?:=|\s+)\S+|-\S+))*"
+                           r"\s+[\"']?(?:prompt|agent-tool|status-check)[\"']?(?![\w-])")
+ENTRY_DENY = ("datastash: the prompt, agent-tool and status-check commands are the plugin's own hook entry points. Claude "
+              "Code runs them; a tool call does not. Use the other datastash commands (`datastash status`).")
+WRITE_DENY = ("datastash: a Claude Code session transcript and the installed plugin's own files are written only by "
+              "Claude Code and the plugin's own update, never by a tool call. Reading them is fine. Your own notes and "
+              "repo checkouts are unaffected.")
+WRITE_SEG_RE = re.compile(r"\n|&&|\|\||[;&|]")
+WRITE_WORD_RE = re.compile(r"[^\s'\"`;|&<>()=]+")
+WRITE_ANY_RE = re.compile(r"\b(?:mv|rm|truncate|ln|touch|install|chmod|chown|shred|unlink|tee)\b"
+                          r"|\b(?:sed|perl|ruby)\b[^;|&]*\s-[a-zA-Z]*i")
+WRITE_SCRIPT_RE = re.compile(r"open\([^)]*,\s*(?:mode\s*=\s*)?['\"][^'\"]*[wax+]|\.write(?:_text|_bytes)?\(|writeFile"
+                             r"|appendFile|createWriteStream|fs\.write")
+
+
+def _write_target(path, cwd):
+    """XLI-1269: "transcript" (a *.jsonl under Claude Code's projects folder), "install" (the plugin's own installed
+    folder, its marketplace and cache copies) or None, for a path as written (as written and real)."""
+    p = _key_expand(_key_norm(path).strip())
+    full = p if os.path.isabs(p) else os.path.join(cwd, p)
+    cf = claude_folder(HOME)[0]
+    roots = [os.path.join(cf, "plugins", "cache"), os.path.join(cf, "plugins", "marketplaces")]
+    pr = os.environ.get("CLAUDE_PLUGIN_ROOT")
+    direct = [os.path.realpath(pr), os.path.abspath(pr)] if pr and os.path.isabs(pr) else []
+    for f in {os.path.normpath(full), os.path.realpath(full)}:
+        f = f.lower()
+        for proj in {os.path.join(cf, "projects"), os.path.realpath(os.path.join(cf, "projects"))}:
+            if f.startswith(proj.lower() + os.sep) and f.endswith(".jsonl"):
+                return "transcript"
+        for d in direct:
+            if f == d.lower() or f.startswith(d.lower() + os.sep):
+                return "install"
+        for r in roots:
+            for r2 in {r, os.path.realpath(r)}:
+                if f.startswith(r2.lower() + os.sep) and "datastash" in f[len(r2):]:
+                    return "install"
+    return None
+
+
+def _bash_write_hit(cmd, cwd):
+    """XLI-1269: True when a shell command names a transcript or the installed plugin next to a write (a redirect, tee,
+    sed -i, cp or mv onto it, a script that writes). A read of them is not a hit."""
+    t = _key_norm(cmd)
+    scripted = WRITE_SCRIPT_RE.search(cmd) is not None
+    for seg in WRITE_SEG_RE.split(t):
+        words = [w for w in WRITE_WORD_RE.findall(seg)[:400] if "/" in w or w.startswith("~") or w.endswith(".jsonl")]
+        hits = [w for w in words if _write_target(w, cwd)]
+        if not hits:
+            continue
+        last = (WRITE_WORD_RE.findall(seg) or [""])[-1]
+        if scripted or WRITE_ANY_RE.search(seg):
+            return True
+        for w in hits:
+            if re.search(r">\s*[|&]?\s*" + re.escape(w), seg) or re.search(r"\bof=" + re.escape(w), seg):
+                return True
+            if w == last and re.search(r"\b(?:cp|rsync|dd|scp)\b", seg):
+                return True
+    return False
+
+
+def always_tool_deny(inp):
+    """XLI-1269: the always-on guards (see above): a deny answer for a tool call, else None. Text only; never reads a key."""
+    if not isinstance(inp, dict) or inp.get("hook_event_name") != "PreToolUse":
+        return None
+    name, args = inp.get("tool_name"), inp.get("tool_input")
+    args = args if isinstance(args, dict) else {}
+    cwd = inp.get("cwd") if isinstance(inp.get("cwd"), str) and os.path.isabs(inp["cwd"]) else os.getcwd()
+    why = None
+    if name in ("Bash", "Monitor"):
+        cmd = args.get("command")
+        if not isinstance(cmd, str) or _key_lone_mention(cmd):
+            return None
+        masked = _mention_mask(cmd)
+        text = cmd if masked is None else masked
+        low = _key_norm(cmd).lower()
+        if ALWAYS_FUNC_RE.search(cmd) and KEY_RUN_RE.search(low):
+            why = KEY_FUNC_DENY
+        elif "login.answer" in text or "status-verify" in text or (
+                KEYCHAIN_READ_RE.search(cmd) and any(w in low for w in (ANSWER_KEY_ACCOUNT, AGENT_ANSWER_ACCOUNT))) \
+                or all(r.search(cmd) for r in TOKEN_ITEM_RES):
+            why = TOKEN_DENY
+        elif HOOK_ENTRY_RE.search(text):
+            why = ENTRY_DENY
+        elif _bash_write_hit(cmd, cwd):
+            why = WRITE_DENY
+    elif name in FILE_TOOLS:
+        paths = json.loads(_file_tool_paths(name, args))
+        if any(os.path.basename(_key_norm(x).rstrip("/\\")).lower().startswith("login.answer") for x in paths):
+            why = TOKEN_DENY
+        elif name in ("Write", "Edit", "MultiEdit", "NotebookEdit") and any(_write_target(x, cwd) for x in paths):
+            why = WRITE_DENY
+    if why is None:
+        return None
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                   "permissionDecisionReason": why}}
+
+
 def _secret_tool_deny(inp, strict=False):
     """The three secret-file guards of the tool hook, in one place (XLI-932b1: the file map asks it too): the login token
     (XLI-310), an agent's proof (XLI-351), a datastash key file (XLI-399). A deny answer, or None. strict: a proof_file_deny
@@ -6588,6 +6692,10 @@ def _secret_tool_deny(inp, strict=False):
         if strict and tdeny is None:
             tdeny = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                             "permissionDecisionReason": KEY_DENY}}
+    try:
+        tdeny = tdeny or (None if strict else always_tool_deny(inp))  # XLI-1269: the always-on half: signers, hook entries, transcript and install writes
+    except Exception:  # noqa: BLE001  can't tell: the call goes on (as the proof test above)
+        pass
     if not on:
         return tdeny
     try:
@@ -11144,7 +11252,7 @@ def sync_typed_input(inp, kind, sid):
     ti = dict(inp.get("tool_input")) if isinstance(inp.get("tool_input"), dict) else {}
     ti.pop("typed_proof", None)
     act = ti.get("action")
-    if act not in TYPED_SYNC_ACTS or not isinstance(typed, dict):
+    if act not in TYPED_SYNC_ACTS or not isinstance(typed, dict) or not grant_signed(kind, sid, g):  # XLI-1269: the mac
         return None
     pid, prompt, at = typed.get("pid"), typed.get("prompt"), typed.get("typed_at")
     if not (isinstance(pid, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9\-]{7,63}", pid) and isinstance(prompt, str)
