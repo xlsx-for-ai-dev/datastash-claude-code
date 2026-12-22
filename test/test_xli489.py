@@ -19,6 +19,7 @@ a step only the person may, with a prompt the person did not type.
 - `datastash off NAME`, `time-per-card off` and `logout` run only from the person's terminal or typed line.
 - The env-spoof probe: `CLAUDE_CODE_ENTRYPOINT=claude-vscode claude` in a tmux an agent started, with send-keys.
 No network, no key; a throwaway HOME (test/harness.py). Run: python3 -I test/test_xli489.py"""
+import contextlib
 import json
 import os
 import shutil
@@ -82,9 +83,9 @@ def proc(name, pid, host="", flags=()):
 
 
 SH, BASH, TMUX = proc("sh", 4000, flags=["-c"]), proc("bash", 4300), proc("tmux: server", 4400)
-TERMINAL = [SH, cc("--model"), BASH, TMUX]
+TERMINAL = [cc("--model"), BASH, TMUX]
 STREAM = ("--output-format", "--verbose", "--input-format")
-VSCODE = [SH, cc(*STREAM, pid=10), proc("code", 11, "vscode"), proc("code", 12, "vscode"), proc("systemd", 13)]
+VSCODE = [cc(*STREAM, pid=10), proc("code", 11, "vscode"), proc("code", 12, "vscode"), proc("systemd", 13)]
 CLEAN_ENV = {}  # a start env with nothing of Claude Code's tool calls
 
 
@@ -100,20 +101,20 @@ class Gate(unittest.TestCase):
             return ds.person_gate(prompt, chain=chain, env=env or {})
 
     def test_the_persons_terminal_passes(self):
-        for chain in (TERMINAL, [SH, cc()], [SH, cc(), proc("node", 9)], None, [], [SH]):
+        for chain in (TERMINAL, [cc()], [cc(), proc("node", 9)], None, [], [SH]):
             self.assertIsNone(self.gate(chain or [], envs={4242: CLEAN_ENV}), chain)
 
     def test_every_route_is_named(self):
-        nested = [SH, cc(), BASH, cc(pid=4500), TMUX]
+        nested = [cc(), BASH, cc(pid=4500), TMUX]
         routes = {
-            "claude -p": ([SH, cc("-p", "--model")], {}, "headless"),
-            "claude --print": ([SH, cc("--print")], {}, "headless"),
-            "claude -dp": ([SH, cc("-dp")], {}, "headless"),
-            "SDK stream-json": ([SH, cc(*STREAM)], {}, "sdk"),
+            "claude -p": ([cc("-p", "--model")], {}, "headless"),
+            "claude --print": ([cc("--print")], {}, "headless"),
+            "claude -dp": ([cc("-dp")], {}, "headless"),
+            "SDK stream-json": ([cc(*STREAM)], {}, "sdk"),
             "SDK entrypoint": (TERMINAL, {"CLAUDE_CODE_ENTRYPOINT": "sdk-ts"}, "sdk"),
             "SDK entrypoint, any case": (TERMINAL, {"CLAUDE_CODE_ENTRYPOINT": "SDK-PY"}, "sdk"),
             "nested": (nested, {}, "nested"),
-            "nested native": ([SH, cc(name="2.1.332"), BASH, cc(name="claude.exe", pid=4501)], {}, "nested"),
+            "nested native": ([cc(name="2.1.332"), BASH, cc(name="claude.exe", pid=4501)], {}, "nested"),
         }
         for what, (chain, env, want) in routes.items():
             self.assertEqual(self.gate(chain, env), want, what)
@@ -130,9 +131,9 @@ class Gate(unittest.TestCase):
             env = {"CLAUDE_CODE_ENTRYPOINT": ep}
             self.assertEqual(self.gate(TERMINAL, env, {4242: {"CLAUDE_CODE_ENTRYPOINT": ep}}), unproven, ep)
             self.assertEqual(self.gate(TERMINAL, env, {4242: {"CLAUDECODE": "1"}}), "started", ep)
-            self.assertEqual(self.gate([SH, cc(*STREAM), BASH], env, {4242: {}}), unproven, ep)
-            self.assertEqual(self.gate([SH, cc("-p", *STREAM), proc("code", 11, "vscode")], env), "headless", ep)
-            self.assertEqual(self.gate([SH, cc(), BASH, cc(pid=4500)], env), "nested", ep)
+            self.assertEqual(self.gate([cc(*STREAM), BASH], env, {4242: {}}), unproven, ep)
+            self.assertEqual(self.gate([cc("-p", *STREAM), proc("code", 11, "vscode")], env), "headless", ep)
+            self.assertEqual(self.gate([cc(), BASH, cc(pid=4500)], env), "nested", ep)
             for unread in (None, [], [SH]):
                 self.assertEqual(self.gate(unread or [], env), unproven, (ep, unread))
 
@@ -245,8 +246,8 @@ class VsCodeOff(unittest.TestCase):
                 mock.patch.object(ds, "_darwin_exe", lambda pid: fakes.get(pid)), \
                 mock.patch.object(ds, "_proc_row_full", lambda pid: None):
             for top in (11, 12):
-                chain = [SH, cc(*STREAM, pid=10), proc("Electron", top, ds._host_tag(top, ""))]
-                self.assertEqual(chain[2]["host"], "vscode")  # the tag is still read; it just proves nothing
+                chain = [cc(*STREAM, pid=10), proc("Electron", top, ds._host_tag(top, ""))]
+                self.assertEqual(chain[1]["host"], "vscode")  # the tag is still read; it just proves nothing
                 env = {"CLAUDE_CODE_ENTRYPOINT": "claude-vscode"}
                 self.assertIsNone(ds.person_host(chain, env))
                 self.assertEqual(ds.person_gate("standing yes off", chain=chain, env=env), "vscode")
@@ -277,9 +278,9 @@ class VsCodeLinux(unittest.TestCase):
         self.assertIsNone(self.host(envs={**self.ENVS, 12: {"ELECTRON_RUN_AS_NODE": "1"}}))  # review M1: Electron as node
         self.assertIsNone(self.host(envs={**self.ENVS, 10: {"CLAUDE_CODE_ENTRYPOINT": "cli"}}))
         self.assertIsNone(self.host(envs={10: self.ENVS[10]}))  # a host's start env unread
-        self.assertIsNone(self.host(chain=[SH, cc(*STREAM, pid=10), BASH, proc("code", 11, "vscode")]))  # a shell between
+        self.assertIsNone(self.host(chain=[cc(*STREAM, pid=10), BASH, proc("code", 11, "vscode")]))  # a shell between
         self.assertIsNone(self.host(chain=VSCODE[:3] + [cc(pid=14)] + VSCODE[3:]))  # a Claude Code above
-        self.assertIsNone(self.host(chain=[SH, cc(*STREAM, pid=10), proc("code", 11, "")]))  # not the real executable
+        self.assertIsNone(self.host(chain=[cc(*STREAM, pid=10), proc("code", 11, "")]))  # not the real executable
 
     def test_root_owned(self):
         self.assertTrue(ds._root_owned("/bin/sh") or not os.path.exists("/bin/sh"))
@@ -498,7 +499,7 @@ class SpoofProbe(unittest.TestCase):
         with open(tui, "w") as f:
             f.write("import subprocess, sys\n"
                     "line = sys.stdin.readline().strip()\n"
-                    f"subprocess.run(['sh', '-c', {sys.executable!r} + ' -I ' + {gate!r} + ' \"$0\"', line])\n")
+                    f"subprocess.run([{sys.executable!r}, '-I', {gate!r}, line])\n")  # XLI-1269: the hook's parent is Claude Code itself
         sock = os.path.join(d, "s")
         env = dict(server_env, HOME=os.environ["HOME"], DATASTASH_NO_NETWORK="1", PATH=os.environ.get("PATH", ""))
         env.update({k: os.environ[k] for k in ("CLAUDE_CONFIG_DIR", "DATASTASH_CONFIG_DIR") if k in os.environ})
@@ -673,8 +674,12 @@ class MacTerminal(Base):
             return self.REAL_CHAIN()
 
     def live(self, start=50500):
-        """process_chain() as the hook reads it, on this macOS table (the rest of the plugin runs as usual)."""
-        return mock.patch.object(ds, "process_chain", lambda: self.chain(start))
+        """process_chain() as the hook reads it, on this macOS table (the rest of the plugin runs as usual). XLI-1269: the
+        platform reads macOS too while the hook runs: the Linux-only parent check stays off there (pinned by H1's darwin case)."""
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(ds, "process_chain", lambda: self.chain(start)))
+        stack.enter_context(mock.patch.object(ds.sys, "platform", "darwin"))
+        return stack
 
     def test_the_chain_is_readable_with_a_root_owned_login(self):
         chain = self.chain()
@@ -771,7 +776,7 @@ class MacTerminal(Base):
             self.EXES = saved
 
     def test_doctor_host_proof_shows_where_the_arguments_came_from(self):
-        with Patched(self.mac()), mock.patch.object(ds, "_darwin_exe_via", lambda pid: ("/x", "libproc")):
+        with Patched(self.mac()), self.live(), mock.patch.object(ds, "_darwin_exe_via", lambda pid: ("/x", "libproc")):
             out = "\n".join(ds.host_proof_lines(None, {"CLAUDE_CODE_ENTRYPOINT": "cli"}))
         self.assertIn("person gate: passes", out)
         self.assertIn("5 processes", out)
