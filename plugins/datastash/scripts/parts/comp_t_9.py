@@ -139,6 +139,75 @@ def git_context(here):
             "last_commit": _git(here, "log", "-1", "--format=%s") if top else ""}
 
 
+CLAIM_KINDS = ("tests_pass", "pr_open", "merged", "ci_green", "done")
+CLAIM_REF_KEYS = ("repo", "pr", "run_id", "sha")
+_CLAIM_FULL_RE = re.compile(r"(?:github\.com/)?([A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+?)(?:#|/pull/)(\d+)")
+_CLAIM_NUM_RE = re.compile(r"^#?(\d+)$")
+
+
+def _norm_claim(c):
+    """One claim {kind, ref} for the status, or None: a bad kind, an empty or over-long ref is dropped (the server
+    refuses a whole status on a bad kind, so one bad claim never costs it)."""
+    if not isinstance(c, dict) or c.get("kind") not in CLAIM_KINDS:
+        return None
+    ref = c.get("ref")
+    if isinstance(ref, str):
+        ref = ref.strip()
+        if not ref or len(ref) > 200:
+            return None
+    elif isinstance(ref, dict):
+        ref = {k: (v if isinstance(v, int) and not isinstance(v, bool) else _clean(v, 200)) for k, v in ref.items()
+               if k in CLAIM_REF_KEYS and (isinstance(v, str) and 0 < len(v.strip()) <= 200
+                                           or isinstance(v, int) and not isinstance(v, bool))}
+        if not ref:
+            return None
+    else:
+        return None
+    return {"kind": c["kind"], "ref": ref}
+
+
+def _repo_slug(here):
+    """owner/repo from the folder's origin (a GitHub host only), else ''."""
+    url = _git(here, "remote", "get-url", "origin")
+    m = FP_REMOTE_RE.search(url) if url else None
+    if not m or "github" not in url.lower():
+        return ""
+    return m.group(1)
+
+
+def _derive_claims(data, ctx, slug):
+    """PR claims from the agent's own words: pr, its cards' steps, its done answers. Nothing without a slug."""
+    out = []
+    if not slug:
+        return out
+    pr = str(ctx.get("pr") or "")
+    m = _CLAIM_NUM_RE.match(pr.strip())
+    num = m.group(1) if m else ""
+    ref = f"{slug}#{num}" if num else ""
+    if not num:
+        f = _CLAIM_FULL_RE.search(pr)
+        ref, num = (f"{f.group(1)}#{f.group(2)}", f.group(2)) if f else ("", "")
+    if ref:
+        merged = False
+        for c in _list(data.get("cards")):
+            cc = _norm_card(c)
+            if cc and (_CLAIM_NUM_RE.match(cc["id"]) or _CLAIM_FULL_RE.search(cc["id"])):
+                n = (_CLAIM_NUM_RE.match(cc["id"]) or _CLAIM_FULL_RE.search(cc["id"]))
+                if n.group(n.lastindex) == num and cc["step"] in ("merged", "live", "live_check"):
+                    merged = True
+        out.append({"kind": "merged" if merged else "pr_open", "ref": ref})
+    for d in _list(data.get("done_asked")):
+        d = _norm_done(d)
+        if not d or not d["done"]:
+            continue
+        f = _CLAIM_FULL_RE.search(d["proof"])
+        if f:
+            out.append({"kind": "done", "ref": f"{f.group(1)}#{f.group(2)}"})
+        elif ref and re.search(r"(?<![\w/])#" + num + r"\b", d["proof"]):
+            out.append({"kind": "done", "ref": ref})
+    return out
+
+
 def build_status(data, here, agent_name, project):
     """The row this agent writes for one project: its words, plus what git says where it did not say it."""
     if not isinstance(data, dict):
@@ -152,6 +221,10 @@ def build_status(data, here, agent_name, project):
     ctx = {"project": project, "branch": pick("branch") or g["branch"], "pr": pick("pr"),
            "tests": pick("tests"), "last_change": pick("last_change") or _clean(g["last_commit"], 80),
            "as_of": {"git": int(time.time())}}
+    claims = []
+    for c in [x for x in (_norm_claim(c) for c in _list(data.get("claims"))) if x] + _derive_claims(data, ctx, _repo_slug(here)):
+        if not any(c["kind"] == k["kind"] and c["ref"] == k["ref"] for k in claims):
+            claims.append(c)
     asks = [x for x in (_norm_ask(a) for a in _list(data.get("asks"))) if x]
     return {"agent": agent_name, "project": project, "doing": doing, "details": _clean(data.get("details"), 2000),
             "context": ctx, "asks": asks, "cards": [x for x in (_norm_card(c) for c in _list(data.get("cards"))) if x],
@@ -159,7 +232,7 @@ def build_status(data, here, agent_name, project):
             "health": _norm_health(data.get("health")),
             "done_asked": [x for x in (_norm_done(c) for c in _list(data.get("done_asked"))) if x],
             "waiting_on": [x for x in (_norm_waiting(c) for c in _list(data.get("waiting_on"))) if x],
-            "version": None, "sequence": None, "updated_at": time.time()}
+            "claims": claims, "version": None, "sequence": None, "updated_at": time.time()}
 
 
 def status_body(row, workbook_id, setup=None):
@@ -173,7 +246,8 @@ def status_body(row, workbook_id, setup=None):
             "context": row["context"],
             "asks": [{k: a[k] for k in ("id", "text", "touches", "if_yes", "if_no", "details")} for a in row["asks"]],
             "cards": row["cards"], "running": row["running"], "health": health,
-            "done_asked": row["done_asked"], "waiting_on": row["waiting_on"]}
+            "done_asked": row["done_asked"], "waiting_on": row["waiting_on"],
+            **({"claims": row["claims"]} if row.get("claims") else {})}
 
 
 def _written_path(s):
