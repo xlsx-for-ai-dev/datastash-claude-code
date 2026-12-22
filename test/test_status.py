@@ -1685,7 +1685,7 @@ class TypedAnswer(Base):
         url = ds.ORIGIN + "/confirm/abc123"
         self.answer_reply = (403, {"code": "person_approval_needed", "approve_url": url})
         self.prompt(f"do {n}")
-        self.assertEqual(self.outcomes(), [f"api's ask needs your OK on the datastash site: {url}"])
+        self.assertEqual(self.outcomes(), [ds.ANSWER_HELD_LINE.format(agent="api")])
         self.assertEqual(self.browser, [url])
         self.answer_reply = (409, {"code": "ask_changed"})
         self.prompt("status of all my agents")

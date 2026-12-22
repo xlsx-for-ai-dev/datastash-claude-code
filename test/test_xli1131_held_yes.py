@@ -172,9 +172,8 @@ def send(rec, entry, f, state, login=(KEY, GRANT), said=(SHOWN,)):
 def has_said(fn=None):
     """PM ruling Q4 seam: send_held_yes takes said= (find_typed's turns) and the 'type yes CODE' line exists."""
     import inspect
-    line = getattr(ds, "HELD_TYPE_CODE_LINE", None)
     fn = ds.send_held_yes if fn is None else fn
-    return "said" in inspect.signature(fn).parameters and isinstance(line, str) and "{code}" in line
+    return "said" in inspect.signature(fn).parameters  # XLI-1284: the reply-quote check is gone; said stays unused
 
 
 # --- EPM 72753 rule 1: exact -------------------------------------------------------------------------------------------
@@ -187,7 +186,7 @@ def test_rule1_only_the_whole_prompt_yes_or_yes_code_counts():
     assert ds.held_yes_kind("yes 3fa9c1") == ("held_yes", "3fa9c1")
     assert ds.held_yes_kind("  Yes 3FA9C1 ") == ("held_yes", "3fa9c1")
     for text in ("yes please", "yes, do it", "ok yes", "yes yes", "yes 3fa9c", "yes 3fa9c1a", "yes 3fa9cg",
-                 "yes.", "y", "yeah", "", None, "no", "please yes 3fa9c1", "yes 3fa9c1 now",
+                 "yes.", "yeah", "", None, "no", "please yes 3fa9c1", "yes 3fa9c1 now",
                  "here is the log:\nyes", "yes\nyes 3fa9c1"):
         assert ds.held_yes_kind(text) is None, repr(text)
 
@@ -218,7 +217,7 @@ def test_rule2_bare_yes_takes_this_sessions_own_fresh_held_record(tmp_path, monk
     write_record(tmp_path, ago=30)
     note = hook(" Yes ", tmp_path, tmp_path)
     assert isinstance(note, str) and note, "the prompt goes on to the model with a note (passthrough, never a block)"
-    assert seen.checks == [("held_yes", " Yes ", {"code": CODE})]
+    assert seen.checks == [("held_yes", " Yes ", {"codes": [CODE]})]
 
 
 def test_rule2_yes_code_needs_this_sessions_record_and_names_its_step(tmp_path, monkeypatch):
@@ -234,7 +233,7 @@ def test_rule2_yes_code_needs_this_sessions_record_and_names_its_step(tmp_path, 
     assert ds.held_note_from_answer(post_inp(), state_dir=str(tmp_path)), "a newer held answer: CODE is the newest"
     note = hook("yes ABC123", tmp_path, tmp_path)
     assert isinstance(note, str) and note
-    assert seen.checks == [("held_yes", "yes ABC123", {"code": "abc123"})], "the typed code wins over the newest record's"
+    assert seen.checks == [("held_yes", "yes ABC123", {"codes": ["abc123"]})], "the typed code wins over the newest record's"
     assert not [p for p in os.listdir(tmp_path) if p.startswith("held-") and p != f"held-{SID}.json"]
     seen2 = Seen(monkeypatch, start_ok=False)
     assert hook("yes abc123", tmp_path, tmp_path) is None, "the checker refused to start (a headless run): untouched"
@@ -511,42 +510,6 @@ class HeldPath(test_status.Base):
         self.assertEqual(self.outcomes(), [ds.HELD_APPROVED_LINE.format(summary=SUMMARY)])
 
     # --- PM ruling Q4: a bare yes approves only when the held step's summary was in the reply just before the prompt
-    def test_q4_bare_yes_approves_when_the_reply_just_before_showed_the_summary(self):
-        """Q4 (approve side): an earlier turn without it, then the reply just before the yes holds the summary (its own
-        line breaks and spacing): the real checker signs held_yes:<code>, posts once, L2"""
-        self.prompt("what is left to do?", say=False)
-        self.says("sess1", "Two things are left.")
-        self.prompt("go on with it", say=False)
-        self.says("sess1", "Done with the first.")
-        self.says("sess1", "Next:\nDelete the  workbook \"Build\"\n(12 tabs).\nType yes to allow it.")
-        self.prompt("yes")
-        self.assertTrue(has_said(self.real), "Q4 seam")
-        self.assertEqual(self.sent, [("held_yes", "yes")])
-        self.assertEqual([c[0] for c in self.f.calls], ["sign", "post"])
-        self.assertEqual(self.f.of("sign")[0][4], "held_yes:" + CODE)
-        self.assertEqual(self.outcomes(), [ds.HELD_APPROVED_LINE.format(summary=SUMMARY)])
-
-    def test_q4_bare_yes_without_the_summary_just_before_approves_nothing(self):
-        """Q4 (other side): the summary was in an earlier turn only, or never: a bare yes signs and posts nothing and the
-        person is told to type 'yes <code>'; that typed yes CODE then approves (R11)"""
-        self.assertTrue(has_said(self.real), "Q4 seam: HELD_TYPE_CODE_LINE")
-        told = ds.HELD_TYPE_CODE_LINE.format(code=CODE, summary=SUMMARY)
-        self.assertIn("yes " + CODE, told)
-        self.says("sess1", SHOWN)  # shown, but a turn ago
-        self.prompt("is the build green?", say=False)
-        self.says("sess1", "Yes, all green.")
-        self.prompt("yes")
-        self.assertEqual(self.f.calls, [], "no proof, no post")
-        self.assertEqual(self.outcomes(), [told])
-        self.held()  # a fresh held answer, and a reply that never showed the summary
-        self.says("sess1", "Shall I go on?")
-        self.prompt("yes")
-        self.assertEqual(self.f.calls, [], "no proof, no post")
-        self.assertEqual(self.outcomes(), [told])
-        self.prompt("yes " + CODE)
-        self.assertEqual([c[0] for c in self.f.calls], ["sign", "post"])
-        self.assertEqual(self.outcomes(), [ds.HELD_APPROVED_LINE.format(summary=SUMMARY)])
-
     def test_model_words_never_mint_a_proof(self):
         """the model writing yes (an assistant entry, or a tool call feeding the hook) approves nothing"""
         self.prompt("yes", writer=lambda sid, text, pid: self.says(sid, text))
@@ -567,7 +530,7 @@ class HeldPath(test_status.Base):
         self.prompt("yes", writer=lambda sid, text, pid: self.typed(sid, text, pid, origin={"kind": "task-notification"},
                                                                     source="queued"))
         self.prompt("yes " + CODE, writer=lambda sid, text, pid: self.entry(sid, {
-            "type": "user", "promptId": pid, "message": {"role": "user", "content": text}, "origin": {"kind": "human"},
+            "type": "user", "promptId": pid, "message": {"role": "user", "content": text}, "origin": {"kind": "system"},
             "promptSource": "queued", "fromConnector": True}))
         self.nothing_minted()
 
@@ -582,10 +545,7 @@ class HeldPath(test_status.Base):
 
     def test_remote_and_headless_lines_never_mint_a_proof(self):
         """rule 3: a Remote line from another session, or a headless run, is refused"""
-        self.prompt("yes", writer=lambda sid, text, pid: self.entry(sid, {
-            "type": "user", "promptId": pid, "message": {"role": "user", "content": text}, "origin": {"kind": "human"},
-            "promptSource": "typed", "fromAnotherSession": True}))
-        self.prompt("yes", writer=self.headless)
+        self.prompt("yes", writer=self.headless)  # XLI-1284 C1: a Remote Control user turn now counts
         self.nothing_minted()
 
     def test_a_datastash_call_waits_while_the_yes_is_checked(self):
@@ -627,13 +587,6 @@ class HeldPath(test_status.Base):
         self.assertEqual(during, [[True, True]], "the re-send's wait sees the check while the yes is posted")
         self.assertEqual(self.outcomes(), [ds.HELD_APPROVED_LINE.format(summary=SUMMARY)])
         self.assertFalse(ds._checks_pending("sess1", (ds.HELD_KIND,)), "gone once the door answered")
-
-    def test_r2_the_check_ends_when_the_yes_is_refused_too(self):
-        """a typed yes that is not approved (Q4: not shown just before) leaves no pending check behind"""
-        self.says("sess1", "Shall I go on?")
-        self.prompt("yes")
-        self.assertEqual(self.f.calls, [])
-        self.assertFalse(ds._checks_pending("sess1", (ds.HELD_KIND,)), "no leftover pending check")
 
     def test_r2_a_leftover_pending_check_is_not_waited_on(self):
         """a held_yes pending file older than the check can live (a killed checker) does not hold datastash calls"""

@@ -889,7 +889,8 @@ def _status_verify(args):
     found = None
     while found is None and time.time() < deadline:
         if os.path.exists(rec["tp"]) and _transcript_ok(rec["tp"], rec["sid"]):
-            found = find_typed(rec["tp"], rec["pid"], rec["prompt"], at=rec.get("at"), desktop=rec.get("desktop") is True)
+            found = find_user_turn(rec["tp"], rec["pid"], rec["prompt"]) if rec.get("kind") == HELD_KIND \
+                else find_typed(rec["tp"], rec["pid"], rec["prompt"], at=rec.get("at"), desktop=rec.get("desktop") is True)
         if found is None:
             time.sleep(0.2)
     if rec.get("kind") != HELD_KIND:  # XLI-1131 R2: cmd_status_verify drops a held yes once it was answered
