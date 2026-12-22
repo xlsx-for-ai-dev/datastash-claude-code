@@ -25,9 +25,11 @@ AID = "a1"
 class HelperBeat(hg.HelperGate):
     def setUp(self):
         super().setUp()
-        self.saved["fill_is_on"] = getattr(ds, "fill_is_on", None)
+        self.saved["fill_is_on"] = ds.fill_is_on
         self.fill = False
         ds.fill_is_on = lambda agent, key: self.fill
+        self.saved["_jobs_who"] = ds._jobs_who  # the jobs board's own agent lookup is not under test (test_xli397 has it)
+        ds._jobs_who = lambda inp: ({"slug": "web-app", "workbook_id": hg.ts.WB if hasattr(hg.ts, "WB") else "w"}, self.folder)
         self.sub = os.path.join(self.folder, hg.SID, "subagents")
         os.makedirs(self.sub, exist_ok=True)
         with open(os.path.join(self.sub, f"agent-{AID}.jsonl"), "w") as f:
@@ -97,7 +99,7 @@ class HelperBeat(hg.HelperGate):
             ds._jobs_update(self.agent_slug(), fn)
 
     def agent_slug(self):
-        return ds._jobs_who(self.base("SessionStart"))[0]["slug"]
+        return "web-app"
 
     def test_a_died_job_ends_its_row_as_died_at_session_start(self):
         self.spawn()
