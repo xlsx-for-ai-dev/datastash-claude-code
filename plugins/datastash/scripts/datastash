@@ -13883,6 +13883,7 @@ def command_table():
             "filemap-work": cmd_filemap_work,  # XLI-932h
             "step-facts": cmd_step_facts,  # XLI-1172a
             "step": cmd_step,  # XLI-1207
+            "pt-start": cmd_pt_start,  # XLI-1290
             "jobs": cmd_jobs}  # XLI-397 A
 
 
@@ -13917,6 +13918,8 @@ _part("comp_t_27")
 _part("comp_t_28")
 # XLI-1207: dds step CARD STEP, the cleared step run and its fact
 _part("comp_t_29")
+# XLI-1290: the listener runs a PT start note's step itself (datastash pt-start)
+_part("comp_t_30")
 
 
 if __name__ == "__main__":

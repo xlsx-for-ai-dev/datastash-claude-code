@@ -478,8 +478,10 @@ def _stepcmd_said(agent, key, card, step, said, top):
     return 5
 
 
-def cmd_step(args):
-    """`dds step CARD STEP [--pr N] [--sha SHA] [--repo R]` / `dds step --ping` (XLI-1207)."""
+def cmd_step(args, pt=None):
+    """`dds step CARD STEP [--pr N] [--sha SHA] [--repo R]` / `dds step --ping` (XLI-1207). XLI-1290: pt = {"agent", "here", "sha"}
+    is the listener's own run of a PT start (parts/comp_t_30.py): the agent is given, and the step runs only when clear names that
+    sha and the step is a run step. Without pt nothing here differs."""
     card, step, flags = _stepcmd_parse(list(args))
     if card is None:
         print(f"datastash: {flags}\n{STEPCMD_USAGE}")
@@ -490,9 +492,12 @@ def cmd_step(args):
         return 0 if ok else 3
     try:
         ensure_dirs()
-        agent, here = _agent_here([])
-        if agent is None:
-            agent = dds_folder_agent(here)
+        if pt is not None:
+            agent, here = pt["agent"], pt["here"]
+        else:
+            agent, here = _agent_here([])
+            if agent is None:
+                agent = dds_folder_agent(here)
     except GoneError:
         print("datastash: datastash was removed from this computer; nothing run.")
         return 1
@@ -571,6 +576,9 @@ def cmd_step(args):
         _stepcmd_say_refusal(got)
         return 1
     item = next((i for i in got.get("list") or [] if isinstance(i, dict) and i.get("step") == got.get("step")), None)
+    if pt is not None and (got.get("sha") != pt["sha"] or not isinstance(item, dict) or item.get("kind") != "run"):
+        print(f"datastash: step {step} is not the one the start named; nothing run.")
+        return 1
     word, lines, refusal = _stepcmd_rule(item, card)
     if refusal:
         print(refusal)
