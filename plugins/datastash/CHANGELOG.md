@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.1.31**: **Safer sign-in:** sign-in grants are now signed and checked before they are trusted, and the sign-in and status entry points only act when you have asked for them. Normal use is unchanged.
 - **1.1.30**: **Fewer idle checks:** a quiet session now checks for mail less often: its listener holds each wait for 60 seconds, not 25, and after 10 minutes with no activity asks for its presence beat about every two minutes, not every minute. Mail still wakes the session at once, and a wake held back by the 30-second pacing goes out when it is due. The MausBot bridge keeps its 25-second wait.
 - **1.1.29**: Fix: `dds step CARD STEP` posts its fact correctly when dds answers with the plain upsert answer (inserted, updated, unchanged or refusals) and no per-row result: it now says recorded and drops the kept record, or names the refusal once. A `prove` step passes only when the command prints the exact line `CARD: PASS` (one whole line, not a substring), and a command word that still holds an unfilled slot is not run.
 - **1.1.28**: Fix: `dds step CARD STEP` now runs in the git project of the folder you run it from, so it works from a repo inside the agent's folder. Before, it used the session's start folder and refused when that folder was not a git project. A folder outside the agent's own folder still falls back to the agent's folder.
