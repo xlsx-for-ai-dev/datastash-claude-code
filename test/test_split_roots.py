@@ -40,7 +40,7 @@ SUBCOMMANDS = ["agent-tool", "check", "end", "jobs hook", "listen", "prompt", "s
                "time-per-card hook"]
 SELF_RUN = ("_heal_kick _jobs_start _map_for_here _spawn_poller _spawn_starter _step_spawn _tpc_hook _waits_kick chat_auto_start cmd_self_update "
             "dds_auto_kick dds_rows_kick filemap_kick mausbot_bridge_kick one_copy_kick outbox_kick probe_connector resend_unsent "
-            "save_own_status self_update_kick setup_row_kick skills_sync_kick start_check step_touch_hook "
+            "pt_dispatch save_own_status self_update_kick setup_row_kick skills_sync_kick start_check step_touch_hook "
             "tpc_install_kick").split()
 STARTS = sorted([("self-run", f, 1) for f in SELF_RUN] + [("os.execve", "exec_into", 1), ("load", "_tab_pages", 3),
                                                           ("load", "_part", 1), ("launcher text", "<module>", 1)])
@@ -157,7 +157,7 @@ class Roots(unittest.TestCase):
         got = inventory()
         self.assertEqual(got, (COMMANDS, SUBCOMMANDS, STARTS, SCRIPTS, CLI),
                          "a start path changed: list it in test_split_roots.py with how it loads every part")
-        self.assertEqual(len(STARTS), 29)
+        self.assertEqual(len(STARTS), 30)
 
     def test_real_child_kinds_are_listed(self):
         got = child_kinds()
