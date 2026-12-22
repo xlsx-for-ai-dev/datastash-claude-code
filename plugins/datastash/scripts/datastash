@@ -6787,9 +6787,13 @@ def cmd_agent_tool(_args):
         return _agent_tool(inp)
     hsid = _sid(inp)
     if hsid and inp.get("hook_event_name") == "PreToolUse" and HELD_TOOL_RE.fullmatch(str(inp.get("tool_name") or "")):
-        deadline = time.time() + 6  # XLI-1131: the AI's re-send waits (6 s at most) while this session's typed yes is checked
+        deadline = time.time() + HELD_RESEND_WAIT  # XLI-1131: the AI's re-send waits while this session's typed yes is checked
         while held_pending(hsid) and time.time() < deadline:  # R2: until the held-yes door answered
             time.sleep(0.2)
+        if held_pending(hsid):  # XLI-1301: still checking: this call is told to wait and send again, never a duplicate
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                     "permissionDecisionReason": HELD_STILL_CHECKING}}), flush=True)
+            return 0
     try:  # XLI-932b1: the file-map recorder; silent, never changes this hook's answer
         filemap_note(inp)
     except (Exception, SystemExit):  # noqa: BLE001
