@@ -12,6 +12,11 @@ HELD_BARE_WINDOW = 600  # R11: a bare yes needs this session's held record under
 HELD_CODES_WINDOW, HELD_CODES_MAX = 1800, 20# reset R3 (Q3): the codes this session recorded, 30 minutes, newest 20
 HELD_POST_WAIT = 75  # reset R2: files_api's 70 s POST + 5: an older held_yes pending file is a dead checker's leftover
 HELD_CLIP = 300
+HELD_VERIFY_WAIT = 90  # XLI-1301: a yes typed mid-turn is written only when the running call ends, so a held check looks this long
+HELD_RESEND_WAIT = 10  # XLI-1301: the AI's re-send waits this long at most (the PreToolUse hook's timeout is 15 s)
+HELD_OWN_LINE_BOUND = 15  # XLI-1301: a same-turn user entry written this much before the hook is the hook's own line
+HELD_UNCONFIRMED_LINE = "not approved: datastash could not confirm that you typed that yes. Nothing was done. Type yes again."  # DRAFT until XLI-1129
+HELD_STILL_CHECKING = "datastash is still checking the person's yes. Wait for its approved line, then send this call again, once."
 HELD_TIMER_SOURCES = ("loop", "scheduled", "cron", "timer", "task_notification")
 HELD_PASTE_MARKS = ("textNotTyped", "fromAnotherSession", "fromConnector")  # C1: pasted and Remote Control count
 HELD_YES_RE = re.compile(
@@ -72,12 +77,12 @@ def _held_known(state_dir, sid, code):
 
 def held_pending(sid):
     """Reset R2: this session's held_yes check is still pending (until the door answered), and young enough to be a live
-    checker (VERIFY_WAIT + the POST's 75 s); an older file is a killed checker's leftover and is not waited on."""
+    checker (HELD_VERIFY_WAIT + the POST's 75 s); an older file is a killed checker's leftover and is not waited on."""
     for n in os.listdir(STATE):
         if n.startswith("status-pending-"):
             r = read_json(os.path.join(STATE, n), {}) or {}
             if r.get("sid") == sid and r.get("kind") == HELD_KIND and isinstance(r.get("at"), (int, float)) \
-                    and 0 <= time.time() - r["at"] < VERIFY_WAIT + HELD_POST_WAIT:
+                    and 0 <= time.time() - r["at"] < HELD_VERIFY_WAIT + HELD_POST_WAIT:
                 return True
     return False
 
@@ -215,23 +220,52 @@ def _user_turn_ok(v):
         and not any(v.get(k) not in (None, False) for k in NOT_TYPED_MARKS if k not in HELD_PASTE_MARKS)
 
 
-def find_user_turn(tp, pid, prompt, at=None):
+def _held_midturn(v, prompt):
+    """XLI-1301: a yes the person typed while a tool call was running. Claude Code writes it as one "queued_command"
+    attachment (no user entry) once that call ends. The person's own only with origin.kind human, humanTurn, commandMode
+    "prompt", exactly this text, an id of its own, and none of the not-typed marks (paste and Remote Control count, C1)."""
+    a = v.get("attachment") if v.get("type") == "attachment" and not v.get("isSidechain") else None
+    if not isinstance(a, dict) or a.get("type") != "queued_command" or a.get("commandMode") != "prompt":
+        return False
+    o = a.get("origin")
+    marks = [k for k in NOT_TYPED_MARKS if k not in HELD_PASTE_MARKS]
+    return (isinstance(o, dict) and o.get("kind") == "human" and a.get("humanTurn") is True
+            and isinstance(a.get("prompt"), str) and a["prompt"].strip() == prompt.strip()
+            and isinstance(a.get("source_uuid"), str)
+            and not any(d.get(k) not in (None, False) for d in (v, a) for k in marks))
+
+
+def find_user_turn(tp, pid, prompt, at=None, sid=None):
     """XLI-1284 C1: (entry, turns) when the session transcript holds a human user turn with exactly this text for this
     prompt id, or (a yes typed while Claude Code was busy, as find_typed) a "queued" one under another prompt id written
-    within -5..+30 s of the hook (at). Never AI text, a tool result, a task notification, a teammate or inbox message, a
-    loop or scheduled prompt. Else None."""
+    within -5..+30 s of the hook (at). XLI-1301: also a mid-turn yes (a queued_command attachment, _held_midturn). A
+    same-turn entry that is not this hook's own line (written over 15 s before the hook, or its id already used in this
+    session, sid) gives way to the newest queued line, and a used line is skipped. Never AI text, a tool result, a task
+    notification, a teammate or inbox message, a loop or scheduled prompt. Else None."""
     entries = _jsonl_tail(tp, 1024 * 1024)
+    used = read_json(_typed_used_path(sid), {}).get("ids") if sid else None
+    used = used if isinstance(used, list) else []
     for i in range(len(entries) - 1, -1, -1):
         v = entries[i]
         txt = _typed_text(v)
         if txt is None or v.get("promptId") != pid or txt.strip() != prompt.strip():
             continue
+        w = _when(v.get("timestamp"))
+        if at is not None and w is not None and (w < at - HELD_OWN_LINE_BOUND or pid in used):
+            break  # an older same-text line of this turn: the newest human-typed entry wins
         return (v, _said_turns(entries, i)) if _user_turn_ok(v) else None
-    for i in range(len(entries) - 1, -1, -1):  # the queued line, written under a new prompt id
+    for i in range(len(entries) - 1, -1, -1):  # the queued line, written under a new prompt id or as an attachment
         v = entries[i]
+        if at is None or typed_id(v) in used:
+            continue
+        if _held_midturn(v, prompt):
+            a = v["attachment"]
+            w = _when(v.get("timestamp")) if v.get("timestamp") else _when(a.get("timestamp"))
+            if w is not None and -5 <= w - at <= 30:
+                return v, _said_turns(entries, i)
+            continue
         txt = _typed_text(v)
-        if at is None or txt is None or txt.strip() != prompt.strip() or v.get("promptSource") != "queued" \
-                or not _user_turn_ok(v):
+        if txt is None or txt.strip() != prompt.strip() or v.get("promptSource") != "queued" or not _user_turn_ok(v):
             continue
         w = _when(v.get("timestamp"))
         if w is not None and -5 <= w - at <= 30:
