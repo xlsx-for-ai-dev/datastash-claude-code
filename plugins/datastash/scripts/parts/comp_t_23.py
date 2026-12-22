@@ -477,13 +477,15 @@ def helper_beat(inp):
     """PostToolUse inside a subagent: bind it to its helper-pend note (its transcript path's hash, kept as "bound"; "tp" is
     the stop's own) and, at most every 10 minutes, upsert {step_id, seen}. Raises on what it can't tell (the caller goes on)."""
     aid = inp.get("agent_id")
-    if not isinstance(aid, str) or not _helper_kept(inp) or not dogfood_on(HELPER_FEATURE):
+    if not isinstance(aid, str) or not _helper_kept(inp):
         return
     path, now = _jobs_sub_paths(inp, aid)[0], time.time()
     bound, notes = hashlib.sha256(path.encode("utf-8", "replace")).hexdigest()[:16], _helper_notes(path)
     free = sorted((p for p, n in notes.items() if not n.get("bound") and not n.get("tp")), key=os.path.getmtime)
     pick = [p for p, n in notes.items() if n.get("bound") == bound] or free[:1]
     if not pick or not isinstance(notes[pick[0]].get("step_id"), str) or now - float(notes[pick[0]].get("beat") or 0) < HELPER_BEAT_SECONDS:
+        return
+    if not dogfood_on(HELPER_FEATURE):  # the flag ask (a network call) only when a beat is due
         return
     agent, key = _helper_agent(inp)
     if agent is not None:  # the beat time is kept first: a dds that is down is asked again in 10 minutes, not at every call
@@ -507,7 +509,7 @@ def helper_died(inp, died):
             bound = hashlib.sha256(str(rec.get("local_path") or "").encode("utf-8", "replace")).hexdigest()[:16]
             for p, n in notes.items():
                 if sent < HELPER_BEAT_CAP and rec.get("local_path") and n.get("bound") == bound and not n.get("died") \
-                        and not n.get("verdict") and isinstance(n.get("step_id"), str):
+                        and not n.get("tp") and not n.get("verdict") and isinstance(n.get("step_id"), str):
                     _helper_post(agent, key, os.environ.get("DATASTASH_STEP_TAB", "").strip() or STEP_TAB_DEFAULT, "step_id",
                                  {"step_id": n["step_id"], "ended": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "result": "died"})
                     write_private(p, json.dumps({**n, "died": True}))
