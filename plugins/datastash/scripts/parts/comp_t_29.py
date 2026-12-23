@@ -524,12 +524,8 @@ def cmd_step(args, pt=None):
     except OSError:
         cwd = ""
     top = _git(cwd, "rev-parse", "--show-toplevel") if cwd else ""
-    inside = False
-    if top and os.path.isdir(top):
-        sess = os.path.realpath(here)
-        real = os.path.realpath(top)
-        inside = real == sess or real.startswith(sess.rstrip(os.sep) + os.sep)
-    if not inside:
+    if not top or not os.path.isdir(top):
+        # XLI-1315: the cwd is not in git; fall back to the agent's linked folder as before
         top = _git(here, "rev-parse", "--show-toplevel")
     if not top or not os.path.isdir(top):
         print("datastash: this folder is not in a git project; nothing run.")
