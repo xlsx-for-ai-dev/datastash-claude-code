@@ -168,6 +168,9 @@ This computer's datastash login (XLI-278; the person approves it once in their b
   remove NAME               typed by the person ("datastash remove NAME"): takes that one agent out of datastash (its
                             key stops; its files here go to the datastash trash). The person's /datastash:uninstall asks
                             first, and only their typed yes deletes everything for all of their agents (XLI-511)
+  move NAME                 typed by the person in the agent's NEW session ("datastash move NAME"): that agent moves to this
+                            computer and folder, and the old session stops being it (type it there to move it back). If
+                            this folder's own agent was used, switch that one off first (XLI-1303b)
   fleet-key create NAME [--expires 1d] | list | revoke NAME
                             typed by the person: makes a fleet key and saves it on this computer (mode 600); it is never
                             shown. A machine holding it (DATASTASH_FLEET_KEY or the config folder's fleet.key, mode 600)
@@ -477,6 +480,10 @@ def lock_path(s):
 def challenge_of(verifier):
     """S256: base64url(SHA-256(verifier)) with no padding (43 characters)."""
     return base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+
+
+AGENT_MOVE_PATH = "/api/v1/device/agent/move"  # XLI-1303b: the person's typed move, on the computer's login alone
+AGENT_MOVE_ACTION = "agent_move"  # the login-signed typed action: agent_move:<name lower>:<sha256 of the folder path>
 
 
 def verifier_path(kind):
@@ -4025,6 +4032,26 @@ _part("comp_a_10")
 _part("comp_a_29")
 
 
+def _fetch_key(s, code, verifier, kind=None):
+    """XLI-1303b: trade a pickup code (with this machine's verifier, if any) for agent `s`'s key: saved at key_path(s)
+    (mode 600) and the verifier file of `kind` (if given) dropped. die() on any failure, saving nothing. Never prints the key."""
+    try:
+        status, _ctype, text = http("POST", PICKUP_PATH, form=pickup_form(code, verifier), timeout=30)
+    except ApiError as e:
+        die(f"pickup refused (HTTP {e.status}): the code is unknown, used or expired, or was asked for on another machine "
+            "or another name. Never ask for a new one yourself (it stops this agent's key on any other computer); tell "
+            "the person in one plain line. " + _key_fix())
+    except (urllib.error.URLError, httpclient.HTTPException, OSError) as e:
+        die(f"could not reach datastash ({type(e).__name__}); the code may not have been used, try again")
+    key = text.strip()
+    if status != 200 or not re.fullmatch(r"ldgr_ag_[A-Za-z0-9_\-]+", key):
+        die("datastash answered something that is not an agent key; nothing saved")
+    write_private(key_path(s), key + "\n")
+    key = None
+    if kind:
+        _drop(verifier_path(kind))
+
+
 def cmd_fetch(args):
     force = "--force" in args
     args = [a for a in args if a != "--force"]
@@ -4048,21 +4075,7 @@ def cmd_fetch(args):
     if other and other != name and not force:
         die(f'"{name}" and the agent "{disp(other)}" share the file name agent-{s}; nothing fetched, the code was not '
             "used. Pick a different name, or add --force to replace that agent's key on this machine.")
-    verifier = read_verifier(f"agent-{s}")
-    try:
-        status, _ctype, text = http("POST", PICKUP_PATH, form=pickup_form(code, verifier), timeout=30)
-    except ApiError as e:
-        die(f"pickup refused (HTTP {e.status}): the code is unknown, used or expired, or was asked for on another machine "
-            "or another name. Never ask for a new one yourself (it stops this agent's key on any other computer); tell "
-            "the person in one plain line. " + _key_fix())
-    except (urllib.error.URLError, httpclient.HTTPException, OSError) as e:
-        die(f"could not reach datastash ({type(e).__name__}); the code may not have been used, try again")
-    key = text.strip()
-    if status != 200 or not re.fullmatch(r"ldgr_ag_[A-Za-z0-9_\-]+", key):
-        die("datastash answered something that is not an agent key; nothing saved")
-    write_private(key_path(s), key + "\n")
-    key = None
-    _drop(verifier_path(f"agent-{s}"))
+    _fetch_key(s, code, read_verifier(f"agent-{s}"), f"agent-{s}")
     c = read_json(conf_path(s), {})
     c["name"] = name
     write_private(conf_path(s), json.dumps(c, indent=2))
@@ -13957,6 +13970,8 @@ _part("comp_t_28")
 _part("comp_t_29")
 # XLI-1290: the listener runs a PT start note's step itself (datastash pt-start)
 _part("comp_t_30")
+# XLI-1303b: datastash move NAME, typed by the person in the agent's new session (no CLI verb)
+_part("comp_t_31")
 
 
 if __name__ == "__main__":

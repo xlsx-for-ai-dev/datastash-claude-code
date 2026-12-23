@@ -97,6 +97,10 @@ Only when the person says "Get dds agent <name> a new key on this computer." (or
    (the code goes in on stdin, so it never shows in the process list). The code works only with a secret the plugin kept on this machine when you asked for it. This saves the key to `~/.config/datastash/agent-<name>.key`, mode 600. The key is never shown. Never print, cat, echo, copy or paste the key file, and never put the key in chat, a file, a log or a command line.
 2. If this folder is not linked yet: `datastash link "<name>" --workbook <workbook_id>` (the agent workbook from `ledger_workbook_list`).
 
+## Moving an agent to a new computer (only the person does this)
+
+To move an agent to a new computer, the person types `dds move NAME` in that agent's new session there, in the folder it will work in. The AI never types or runs it, and there is no tool for it. If that folder's own agent was already used, the person switches that agent off first (or picks a new folder).
+
 ## Each session
 
 - Saved sessions: in Claude Code the plugin saves each exchange of this chat itself, after your reply is shown, while session saving is on, and tells the person once. Never call `chat_save` for this chat and never write a "Saved" line; just give your full answer.

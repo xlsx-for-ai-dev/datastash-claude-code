@@ -102,7 +102,7 @@ def typed_step_phrase(prompt):
         if p is None or not p.strip() or len(p) > 4000:
             return False
         if any(r.fullmatch(p) for r in (INSTALL_RE, UNINSTALL_RE, SYNC_EMAIL_RE, SYNC_CODE_RE, FLEET_PROMPT_RE,
-                                         COMPUTERS_PROMPT_RE, REMOVE_PROMPT_RE)):
+                                         COMPUTERS_PROMPT_RE, REMOVE_PROMPT_RE, MOVE_PROMPT_RE)):
             return True
         if (is_main_phrase(p) or standing_phrase(p) or timers_phrase(p) or self_update_phrase(p)
                 or keep_phrase(p) or ab_kind(p) or est_onoff_kind(p) or est_recalc_kind(p) or cli_step_phrase(p)):
