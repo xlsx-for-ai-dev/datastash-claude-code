@@ -16,7 +16,8 @@ STEPCMD_TAB = "Job facts"
 STEPCMD_RECORD = "stepcmd-run-"
 STEPCMD_CODE_ENV = "DATASTASH_STEP_CODE"
 STEPCMD_PING_TIMEOUT = 2
-STEPCMD_USAGE = "usage: dds step CARD STEP [--pr N] [--sha SHA40] [--repo OWNER/NAME]   |   dds step --ping"
+STEPCMD_USAGE = ("usage: dds step CARD STEP [--pr N] [--sha SHA40] [--repo OWNER/NAME]   |   dds step --ping   |   dds step --inside\n"
+                 "  --inside: exit 0 when called from inside a running dds step command, 1 otherwise (no output on 0)")
 STEPCMD_REPLAY_MARGIN = 300  # seconds past the step's minutes before a run with no end is given up on (XLI-1208 fix 1)
 STEPCMD_OK_OUTCOMES = ("inserted", "updated", "unchanged", "created", "ok")
 
@@ -63,7 +64,7 @@ def _stepcmd_cache_put(workbook, repo, lst):
 
 def _stepcmd_parse(args):
     """(card, step, flags) or (None, None, error text). --ping alone is ("--ping", None, {})."""
-    if args in (["--ping"], ["--replay"]):
+    if args in (["--ping"], ["--replay"], ["--inside"]):
         return args[0], None, {}
     pos, flags, i = [], {}, 0
     while i < len(args):
@@ -143,6 +144,34 @@ def _stepcmd_may_be_running(rec, workbook):
     except (ValueError, TypeError, KeyError):
         return True
     return time.time() - began <= mins * 60 + STEPCMD_REPLAY_MARGIN
+
+
+def _stepcmd_inside():
+    """XLI-1310: True only when DATASTASH_STEP_CODE is set AND the record that code names shows that step still running, with its
+    pid an ancestor of this process. Local only: no dds call."""
+    code = os.environ.get(STEPCMD_CODE_ENV)
+    if not code:
+        return False
+    path = os.path.join(STATE, f"{STEPCMD_RECORD}{hashlib.sha256(code.encode()).hexdigest()[:16]}.json")
+    try:
+        with open(path) as f:
+            rec = json.load(f)
+    except (OSError, ValueError):
+        return False
+    pid = rec.get("pid") if isinstance(rec, dict) else None
+    if rec.get("code") != code or rec.get("ended") or type(pid) is not int or pid <= 1 or not _alive(pid):
+        return False
+    have, want = _proc_start(pid), rec.get("pid_started")
+    if have is None or not isinstance(want, str) or have != want:
+        return False
+    cur = os.getppid()
+    for _ in range(64):
+        if cur == pid:
+            return True
+        if not isinstance(cur, int) or cur <= 1:
+            return False
+        cur = _ppid_of(cur)
+    return False
 
 
 def _stepcmd_write(path, rec):
@@ -486,6 +515,11 @@ def cmd_step(args, pt=None):
     if card is None:
         print(f"datastash: {flags}\n{STEPCMD_USAGE}")
         return 4
+    if card == "--inside":
+        if _stepcmd_inside():
+            return 0
+        print("datastash: not inside a running dds step command.", file=sys.stderr)
+        return 1
     if card == "--ping":
         ok = stepcmd_reachable(STEPCMD_PING_TIMEOUT)
         print("datastash: dds is reachable." if ok else "datastash: dds is not reachable.")
