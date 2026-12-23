@@ -125,6 +125,10 @@ class StepBase(ts.Base):
         os.environ["CLAUDE_PROJECT_DIR"] = folder
         self.session_in(folder)
         self.folder = folder
+        # XLI-1315: a real session runs in its folder; the step takes its git top from the cwd
+        old = os.getcwd()
+        os.chdir(folder)
+        self.addCleanup(os.chdir, old)
 
     # ---- the clear answer and the list
     def lst(self):
