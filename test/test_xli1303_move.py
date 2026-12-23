@@ -252,13 +252,13 @@ class Answer(Move):
         self.assertEqual(leftovers, [], "no verifier is left on disk")
         self.no_secret_in(self.stop()["systemMessage"])
 
-    def test_bound_answer_writes_new_proof_0600(self):
+    def test_bound_answer_keeps_no_old_key_proof_file(self):
+        """The old per-agent proof file is frozen (old-key ratchet): a move never writes one; the login signs for the agent."""
         self.answers[ds.AGENT_MOVE_PATH] = (200, {**SAID, "bound": True})
         self.type_move()
-        body = self.move_calls()[0][3]
-        path = ds.proof_path(self.cslug())
-        self.assertEqual(open(path).read().strip(), body["agent_proof"])
-        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        self.assertEqual(len(self.move_calls()), 1)
+        self.assertFalse(os.path.lexists(ds.proof_path(self.cslug())))
+        self.assertIn("moved", self.stop()["systemMessage"])
 
     def test_unbound_answer_keeps_no_proof(self):
         self.type_move()
