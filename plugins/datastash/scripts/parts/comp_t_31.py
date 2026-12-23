@@ -162,8 +162,6 @@ def _agent_move(rec, typed_ms):
                 c["name"], c["agent_id"] = moved, aid.lower()
                 c["projects"] = [p for p in (c.get("projects") or []) if p != fk] + [fk]
                 write_private(conf_path(s), json.dumps(c, indent=2))
-        if got.get("bound") is True:  # its session proof is the new one, kept 0600 for the connector's calls
-            write_private(proof_path(s), agent_proof + "\n")
     except OSError as e:
         log("uninstall", f"move: local files not saved ({type(e).__name__})")
         return [MOVE_BAD_ANSWER_LINE]
