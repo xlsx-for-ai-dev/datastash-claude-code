@@ -170,7 +170,7 @@ class PtStart(StepBase):
         self.assertIsNotNone(saw, "the step never ran")
         self.assertEqual(os.path.realpath(saw["cwd"]), self.repo_dir)
         self.assertEqual(len(self.of(CLEAR)), 1)
-        self.assertEqual(self.of(CLEAR)[0]["body"], {"workbook_id": WB, "job": CARD, "step": "merge"})
+        self.assertEqual(self.of(CLEAR)[0]["body"], {"workbook_id": WB, "job": CARD, "step": "merge", "folder_repo": "senoff/x-live"})
         reads = [r["q"] for r in self.of(INBOX)]
         self.assertEqual(reads[0].get("after"), "c0", "the child reads from the cursor the listener held")
         self.assertEqual(reads[1].get("after"), "p0", "and follows more")
@@ -198,7 +198,7 @@ class PtStart(StepBase):
         self.clear_fn = lambda body: self.cleared(step="close", argv=self.cmd_argv(0, "CLOSED"), cards=("XLI-1",), lst=lst)
         rc, text = self.pt()
         self.assertEqual(rc, 0, text + str(wakes()))
-        self.assertEqual(self.of(CLEAR)[0]["body"], {"workbook_id": WB, "job": "XLI-1", "step": "close"})
+        self.assertEqual(self.of(CLEAR)[0]["body"], {"workbook_id": WB, "job": "XLI-1", "step": "close", "folder_repo": "senoff/x-live"})
         self.assertIsNotNone(self.ran())
         self.assertEqual(len(self.marks), 1)
 
