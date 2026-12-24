@@ -106,3 +106,55 @@ class StepHead(StepBase):
         self.say("XLI-77", "merge")
         recs = [r for r in self.records()]
         self.assertTrue(recs and all(r.get("head") == want for r in recs), recs)
+
+
+class FolderRepo(StepBase):
+    """The clear body carries folder_repo (OWNER/NAME from the folder's remote), never repo."""
+    CLEAR = "/api/v1/agent/job/clear"
+
+    def remote(self, name, url):
+        subprocess.run(["git", "-C", self.top, "remote", "add", name, url], check=True)
+
+    def body(self):
+        rc, text, saw = self.say("XLI-77", "merge")
+        self.assertEqual(rc, 0, text)
+        return self.of(self.CLEAR)[0]["body"]
+
+    # (e)
+    def test_clear_body_carries_repo_of_origin(self):
+        self.remote("deploy", "https://example.com/other/thing.git")
+        self.remote("origin", "https://github.com/senoff/x-live.git")
+        self.assertEqual(self.body()["folder_repo"], "senoff/x-live")
+
+    def test_only_remote_is_used_when_no_origin(self):
+        self.remote("deploy", "https://git.example.org/acme/Some-Repo.v2/")
+        self.assertEqual(self.body()["folder_repo"], "acme/Some-Repo.v2")
+
+    def test_two_remotes_without_origin_sends_none(self):
+        self.remote("a", "https://github.com/o/a.git")
+        self.remote("b", "https://github.com/o/b.git")
+        self.assertNotIn("folder_repo", self.body())
+
+    # (f)
+    def test_no_remote_sends_no_folder_repo(self):
+        self.assertNotIn("folder_repo", self.body())
+
+    def test_unparseable_remote_sends_none(self):
+        self.remote("origin", "https://github.com/just-one-part")
+        self.assertNotIn("folder_repo", self.body())
+
+    # (g)
+    def test_ssh_forms_are_parsed(self):
+        for url in ("git@github.com:senoff/x-live.git", "git@github-alias:senoff/x-live", "ssh://git@host.example/senoff/x-live.git"):
+            with self.subTest(url=url):
+                self.reqs.clear()
+                subprocess.run(["git", "-C", self.top, "remote", "remove", "origin"], capture_output=True)
+                self.remote("origin", url)
+                self.assertEqual(self.body()["folder_repo"], "senoff/x-live")
+
+    # (h)
+    def test_clear_body_never_carries_repo(self):
+        self.remote("origin", "https://github.com/senoff/x-live.git")
+        body = self.body()
+        self.assertNotIn("repo", body)
+        self.assertEqual(set(body) - {"folder_repo"}, {"workbook_id", "job", "step"})
