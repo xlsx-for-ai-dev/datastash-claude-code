@@ -377,6 +377,17 @@ def _stepcmd_unexpired(exp):
         return False
 
 
+def _stepcmd_folder_repo(top):
+    """XLI-1328: OWNER/NAME from the folder's remote (origin, else the only remote), or None."""
+    names = _git(top, "remote").split()
+    name = "origin" if "origin" in names else (names[0] if len(names) == 1 else None)
+    if name is None:
+        return None
+    url = _git(top, "remote", "get-url", name).strip()
+    m = re.fullmatch(r"(?:[A-Za-z][A-Za-z0-9+.\-]*://(?:[^/@]+@)?[^/]+/|[^/@:\s]+@[^/:\s]+:)([\w.\-]+/[\w.\-]+?)(?:\.git)?/?", url)
+    return m.group(1) if m else None
+
+
 def _stepcmd_head(top):
     """XLI-1328: the folder's git HEAD as 40 lower-case hex, or None (no commit yet)."""
     h = _git(top, "rev-parse", "HEAD").strip().lower()
@@ -559,8 +570,12 @@ def cmd_step(args, pt=None):
         return 4
     wb = agent["workbook_id"]
     _stepcmd_replay(agent, key, False)  # the kept records first; it never changes this step's exit
+    clear_body = {"workbook_id": wb, "job": card, "step": step}
+    folder_repo = _stepcmd_folder_repo(top)
+    if folder_repo:
+        clear_body["folder_repo"] = folder_repo
     try:
-        got = api_json("POST", STEPCMD_CLEAR_PATH, key, timeout=20, body={"workbook_id": wb, "job": card, "step": step})
+        got = api_json("POST", STEPCMD_CLEAR_PATH, key, timeout=20, body=clear_body)
     except GoneError:
         print("datastash: datastash was uninstalled from this computer; nothing run.")
         return 1
