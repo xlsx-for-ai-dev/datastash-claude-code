@@ -16,7 +16,10 @@ STEPCMD_TAB = "Job facts"
 STEPCMD_RECORD = "stepcmd-run-"
 STEPCMD_CODE_ENV = "DATASTASH_STEP_CODE"
 STEPCMD_PING_TIMEOUT = 2
-STEPCMD_USAGE = "usage: dds step CARD STEP [--pr N] [--sha SHA40] [--repo OWNER/NAME]   |   dds step --ping"
+STEPCMD_USAGE = "usage: dds step CARD STEP [--pr N] [--sha SHA40] [--repo OWNER/NAME]   |   dds step --ping   |   dds step --replay"
+# XLI-1330: waits (seconds) before each further try of a fact post, and of the clear, on a short dds blip
+STEPCMD_POST_WAITS = (1, 2, 4)
+STEPCMD_CLEAR_WAITS = (2, 4, 8)
 STEPCMD_REPLAY_MARGIN = 300  # seconds past the step's minutes before a run with no end is given up on (XLI-1208 fix 1)
 STEPCMD_OK_OUTCOMES = ("inserted", "updated", "unchanged", "created", "ok")
 
@@ -63,8 +66,10 @@ def _stepcmd_cache_put(workbook, repo, lst):
 
 def _stepcmd_parse(args):
     """(card, step, flags) or (None, None, error text). --ping alone is ("--ping", None, {})."""
-    if args in (["--ping"], ["--replay"]):
+    if args == ["--ping"]:
         return args[0], None, {}
+    if "--replay" in args:  # XLI-1330: the replay alone, or beside other words (never runs a step); it ignores them
+        return "--replay", None, {}
     pos, flags, i = [], {}, 0
     while i < len(args):
         a = args[i]
@@ -255,10 +260,44 @@ def _stepcmd_post_ex(agent, key, row, code=None):
     return "no", _stepcmd_scrub(reason or str(res.get("outcome") or "dds did not accept the fact"), code)[:300]
 
 
+def _stepcmd_busy(text):
+    """XLI-1330: True when dds's words say another write to the workbook is still running."""
+    low = str(text).lower()
+    return "another write to the workbook" in low or "busy" in low
+
+
 def _stepcmd_post(agent, key, row, code=None):
-    """Post the fact. "ok", "dropped" (a replayed code: already recorded), or the text of why it was not recorded."""
+    """Post the fact. "ok", "dropped" (a replayed code: already recorded), or the text of why it was not recorded.
+    XLI-1330: no answer, a 5xx or a busy refusal is posted again (after 1, 2, 4 s); the step is never run again."""
     kind, text = _stepcmd_post_ex(agent, key, row, code)
+    for wait in STEPCMD_POST_WAITS:
+        if not (kind == "down" or (kind == "no" and _stepcmd_busy(text))):
+            break
+        time.sleep(wait)
+        kind, text = _stepcmd_post_ex(agent, key, row, code)
     return text
+
+
+def _stepcmd_clear_busy(body):
+    return isinstance(body, dict) and "busy" in (body.get("code"), body.get("error"))
+
+
+def _stepcmd_clear(key, body):
+    """XLI-1330: the clear call. No answer, a 5xx or a "busy" refusal is asked again (after 2, 4, 8 s); then it is as before."""
+    for n in range(len(STEPCMD_CLEAR_WAITS) + 1):
+        last = n == len(STEPCMD_CLEAR_WAITS)
+        try:
+            got = api_json("POST", STEPCMD_CLEAR_PATH, key, timeout=20, body=body)
+        except ApiError as e:
+            if last or not (e.status >= 500 or e.body.get("error") == "not_json" or _stepcmd_clear_busy(e.body)):
+                raise
+        except (OSError, httpclient.HTTPException):
+            if last:
+                raise
+        else:
+            if last or not _stepcmd_clear_busy(got):
+                return got
+        time.sleep(STEPCMD_CLEAR_WAITS[n])
 
 
 def _stepcmd_finish(rec, path, argv, top, env, word, agent=None, key=None, row_keys=None, lines=None):
@@ -303,7 +342,7 @@ def _stepcmd_unreachable(agent, card, step, flags, top, env_base):
     repo = flags.get("repo")
     if repo is None:
         if len(cache) > 1:
-            print("datastash: dds is unreachable and the cached lists name several repos; run again with --repo " + " or ".join(sorted(cache)))
+            print("datastash: dds did not answer; wait a moment and run the same command again (use --repo only if dds stays unreachable)")
             return 3
         repo = next(iter(cache))
     elif repo not in cache:
@@ -575,7 +614,7 @@ def cmd_step(args, pt=None):
     if folder_repo:
         clear_body["folder_repo"] = folder_repo
     try:
-        got = api_json("POST", STEPCMD_CLEAR_PATH, key, timeout=20, body=clear_body)
+        got = _stepcmd_clear(key, clear_body)
     except GoneError:
         print("datastash: datastash was uninstalled from this computer; nothing run.")
         return 1
