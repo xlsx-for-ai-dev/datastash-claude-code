@@ -399,6 +399,9 @@ def self_update_now():
     if not self_update_on():
         print(f"datastash: {SELF_UPDATE_OFF_SAY} Nothing was changed.")
         return 0
+    if step_running():  # XLI-1348
+        print(step_running_line())
+        return 0
     res = self_update_locked(force=True, trigger="now")
     folder = session_here()
     t = switch_target(folder)

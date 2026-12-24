@@ -145,6 +145,33 @@ def _stepcmd_may_be_running(rec, workbook):
     return time.time() - began <= mins * 60 + STEPCMD_REPLAY_MARGIN
 
 
+STEP_MARKER = "step-marker-"
+STEP_MARKER_STEPS = ("merge", "deploy")
+
+
+def step_running():
+    """XLI-1348: the step name of a live marker (a merge or deploy `dds step` running on this computer), else None. A marker
+    whose pid is gone (or reused: the start time differs) is ignored."""
+    try:
+        names = sorted(n for n in os.listdir(STATE) if n.startswith(STEP_MARKER) and n.endswith(".json"))
+    except OSError:
+        return None
+    for n in names:
+        rec = read_json(os.path.join(STATE, n), {})
+        if not isinstance(rec, dict) or type(rec.get("pid")) is not int or not _alive(rec["pid"]):
+            continue
+        have, want = _proc_start(rec["pid"]), rec.get("pid_started")
+        if have is None or not isinstance(want, str) or have == want:
+            return str(rec.get("step"))[:40]
+    return None
+
+
+def step_running_line():
+    """One plain line naming the running step, or "" when none runs."""
+    step = step_running()
+    return f"datastash: a dds {step} step is running here; the update waits until it ends." if step else ""
+
+
 def _stepcmd_write(path, rec):
     write_private(path, json.dumps(rec))
 
@@ -632,6 +659,13 @@ def cmd_step(args, pt=None):
     _stepcmd_write(path, rec)
     env = dict(os.environ)
     env[STEPCMD_CODE_ENV] = code
-    return _stepcmd_finish(rec, path, argv, top, env, word, agent, key,
-                           ("code", "cards", "step", "repo", "pr", "sha", "argv", "exit_code", "pass_word", "output_sha256",
-                            "started", "ended"), lines)
+    mark = os.path.join(STATE, f"{STEP_MARKER}{os.getpid()}.json") if got.get("step") in STEP_MARKER_STEPS else None
+    if mark:  # XLI-1348: a restart or update waits while this merge or deploy runs
+        _stepcmd_write(mark, {"pid": os.getpid(), "pid_started": rec.get("pid_started"), "step": got["step"]})
+    try:
+        return _stepcmd_finish(rec, path, argv, top, env, word, agent, key,
+                               ("code", "cards", "step", "repo", "pr", "sha", "argv", "exit_code", "pass_word", "output_sha256",
+                                "started", "ended"), lines)
+    finally:
+        if mark:
+            _drop(mark)
