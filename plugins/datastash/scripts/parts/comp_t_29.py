@@ -271,6 +271,8 @@ def _stepcmd_finish(rec, path, argv, top, env, word, agent=None, key=None, row_k
         print("datastash: the step ran, but dds could not be reached, so it is not recorded; the record is kept.")
         return 5
     row = {k: rec[k] for k in row_keys}
+    if _stepcmd_head_ok(rec):
+        row["head"] = rec["head"]
     got = _stepcmd_post(agent, key, row, rec.get("code"))
     if got in ("ok", "dropped"):
         _drop(path)
@@ -331,6 +333,8 @@ def _stepcmd_unreachable(agent, card, step, flags, top, env_base):
         return _stepcmd_say_unfilled(_stepcmd_unfilled(argv))
     rec = {"cards": [card], "step": step, "repo": repo, "pr": pr, "sha": flags.get("sha"), "argv": argv, "unreachable": True,
            "started": _stepcmd_now(), "ended": None, **_stepcmd_self()}
+    if _stepcmd_head(top):
+        rec["head"] = _stepcmd_head(top)
     rec["record_id"] = hashlib.sha256(json.dumps(rec, sort_keys=True).encode()).hexdigest()
     path = os.path.join(STATE, f"{STEPCMD_RECORD}{rec['record_id'][:16]}.json")
     _stepcmd_write(path, rec)
@@ -373,6 +377,28 @@ def _stepcmd_unexpired(exp):
         return False
 
 
+def _stepcmd_folder_repo(top):
+    """XLI-1328: OWNER/NAME from the folder's remote (origin, else the only remote), or None."""
+    names = _git(top, "remote").split()
+    name = "origin" if "origin" in names else (names[0] if len(names) == 1 else None)
+    if name is None:
+        return None
+    url = _git(top, "remote", "get-url", name).strip()
+    m = re.fullmatch(r"(?:[A-Za-z][A-Za-z0-9+.\-]*://(?:[^/@]+@)?[^/]+/|[^/@:\s]+@[^/:\s]+:)([\w.\-]+/[\w.\-]+?)(?:\.git)?/?", url)
+    return m.group(1) if m else None
+
+
+def _stepcmd_head(top):
+    """XLI-1328: the folder's git HEAD as 40 lower-case hex, or None (no commit yet)."""
+    h = _git(top, "rev-parse", "HEAD").strip().lower()
+    return h if re.fullmatch(r"[0-9a-f]{40}", h) else None
+
+
+def _stepcmd_head_ok(rec):
+    h = rec.get("head")
+    return h if isinstance(h, str) and re.fullmatch(r"[0-9a-f]{40}", h) else None
+
+
 def _stepcmd_replay_row(rec):
     """(row, code or None) of the post contract: coded when its code is unspent and unexpired, else an unreachable row."""
     code, exp = rec.get("code"), rec.get("expires")
@@ -399,6 +425,8 @@ def _stepcmd_replay_row(rec):
            "exit_code": rec.get("exit_code") if ended and type(rec.get("exit_code")) is int else None,
            "pass_word": rec.get("pass_word") if rec.get("pass_word") in ("yes", "no", "none") else "none",
            "output_sha256": rec.get("output_sha256") if ended else None, "started": rec.get("started"), "ended": ended}
+    if _stepcmd_head_ok(rec):
+        row["head"] = rec["head"]
     if coded:
         row["code"] = code
         return row, code
@@ -542,8 +570,12 @@ def cmd_step(args, pt=None):
         return 4
     wb = agent["workbook_id"]
     _stepcmd_replay(agent, key, False)  # the kept records first; it never changes this step's exit
+    clear_body = {"workbook_id": wb, "job": card, "step": step}
+    folder_repo = _stepcmd_folder_repo(top)
+    if folder_repo:
+        clear_body["folder_repo"] = folder_repo
     try:
-        got = api_json("POST", STEPCMD_CLEAR_PATH, key, timeout=20, body={"workbook_id": wb, "job": card, "step": step})
+        got = api_json("POST", STEPCMD_CLEAR_PATH, key, timeout=20, body=clear_body)
     except GoneError:
         print("datastash: datastash was uninstalled from this computer; nothing run.")
         return 1
@@ -593,6 +625,9 @@ def cmd_step(args, pt=None):
     rec = {"code": code, "cards": got.get("cards"), "step": got.get("step"), "repo": got.get("repo"), "pr": got.get("pr"),
            "sha": got.get("sha"), "argv": argv, "expires": got.get("expires"), "started": _stepcmd_now(), "ended": None,
            **_stepcmd_self()}
+    head = _stepcmd_head(top)  # XLI-1328: read once, before the command runs
+    if head:
+        rec["head"] = head
     path = os.path.join(STATE, f"{STEPCMD_RECORD}{hashlib.sha256(code.encode()).hexdigest()[:16]}.json")
     _stepcmd_write(path, rec)
     env = dict(os.environ)
