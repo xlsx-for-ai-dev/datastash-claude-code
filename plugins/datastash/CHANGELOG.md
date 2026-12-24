@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.1.36**: **Steps record their commit and repo:** dds step now records the commit each step ran at, and the repo of the folder it ran in, so a step list can name more than one repo.
 - **1.1.35**: **Status lines carry their proof:** a status line can now carry claims, each a kind and a reference such as the PR it is about, so a reader can check it. datastash fills in a PR claim from the PR you name and from this folder's GitHub origin, and drops a claim that is malformed while the status still goes. Only references are sent, never titles or text.
 - **1.1.34**: **Typing yes counts more ways, and PT starts run themselves:** a yes you type now counts with trailing punctuation (yes. or yes!) and as yep, yeah, sure, okay, go ahead, do it or approve. A yes you type while the agent is mid-turn now counts, and a yes that datastash cannot confirm says so instead of staying silent. A process-tracking start note from datastash now runs its step by itself in the background: the listener checks the note against its start row and runs `dds step` once, with no model turn, and tells the agent only when the step did not run or failed.
 - **1.1.33**: **Typing yes works again:** a plain yes (or y, ok) you type now approves every step the session is holding at once, with no code to copy, and a yes you paste or send from Remote Control counts too. The held-step line is shorter: it says what is waiting and Type yes.
