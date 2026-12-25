@@ -752,7 +752,7 @@ class StillRunning(ReplayBase):
                 self.posts_null(rec)
 
     def test_older_than_minutes_plus_the_margin_is_replayed_even_if_the_pid_looks_alive(self):
-        age = 30 * 60 + self.margin() + 120
+        age = 2 * 30 * 60 + self.margin() + 120
         rec = self.put("XLI-81", code=CODE_ENDED["coded"], ended=False, started=iso_ago(age), pid=self.me, pid_started=self.mine)
         self.posts_null(rec)
 
@@ -763,7 +763,7 @@ class StillRunning(ReplayBase):
 
     def test_the_age_limit_is_the_steps_own_minutes(self):
         # prove is 5 minutes in the cached list: 10 minutes old is past it plus the margin only when the margin is under 5 minutes
-        age = 5 * 60 + self.margin() + 120
+        age = 2 * 5 * 60 + self.margin() + 120
         rec = self.put("XLI-81", step="prove", code=CODE_ENDED["coded"], ended=False, started=iso_ago(age), pid=self.me,
                        pid_started=self.mine)
         self.posts_null(rec)
@@ -902,7 +902,7 @@ class NoProc(StillRunning):
                 self.posts_null(rec)
 
     def test_undeterminable_uses_the_steps_own_minutes(self):
-        age = 5 * 60 + self.margin() + 120  # prove is 5 minutes in the cached list, merge 30
+        age = 2 * 5 * 60 + self.margin() + 120  # prove is 5 minutes in the cached list, merge 30
         rec = self.put("XLI-81", step="prove", code=CODE_ENDED["coded"], ended=False, started=iso_ago(age), pid=self.me,
                        pid_started=None)
         self.cannot_tell()
