@@ -19,6 +19,28 @@ STEPCMD_PING_TIMEOUT = 2
 STEPCMD_USAGE = "usage: dds step CARD STEP [--pr N] [--sha SHA40] [--repo OWNER/NAME]   |   dds step --ping"
 STEPCMD_REPLAY_MARGIN = 300  # seconds past the step's minutes before a run with no end is given up on (XLI-1208 fix 1)
 STEPCMD_OK_OUTCOMES = ("inserted", "updated", "unchanged", "created", "ok")
+# XLI-1358: a step's result is never lost. The run stops STEPCMD_POST_HEADROOM s before its code dies (exit 124); a save
+# that gets no answer is tried again after each wait; a result still unsaved STEPCMD_ALERT_AFTER s after its end sends an ALERT.
+STEPCMD_POST_HEADROOM = 120
+STEPCMD_POST_RETRY_WAITS = (10, 30)
+STEPCMD_ALERT_AFTER = 15 * 60
+STEPCMD_KEPT_LINE = ("datastash: the step ran; its result is kept on disk and is sent again by every dds step and by this computer's "
+                     "listener until dds has it (an ALERT goes out if dds still lacks it 15 minutes after the step ended).")
+_STEPCMD_CHILD = []  # the running step command (Popen) and its timer, for the kill in cmd_step's finally
+
+
+def _stepcmd_epoch(t):
+    """Seconds since 1970 of an ISO UTC time (optional fractional seconds, Z), else None."""
+    m = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?Z", t) if isinstance(t, str) else None
+    try:
+        return calendar.timegm(time.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S")) + float(m.group(2) or 0) if m else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def _stepcmd_minutes(item):
+    m = item.get("minutes") if isinstance(item, dict) else None
+    return m if isinstance(m, (int, float)) and not isinstance(m, bool) and m > 0 else None
 
 
 def _stepcmd_now():
@@ -142,7 +164,7 @@ def _stepcmd_may_be_running(rec, workbook):
         began = calendar.timegm(time.strptime(rec["started"], "%Y-%m-%dT%H:%M:%SZ"))
     except (ValueError, TypeError, KeyError):
         return True
-    return time.time() - began <= mins * 60 + STEPCMD_REPLAY_MARGIN
+    return time.time() - began <= 2 * mins * 60 + STEPCMD_REPLAY_MARGIN  # XLI-1358: the code's life (2 x minutes) plus margin
 
 
 STEP_MARKER = "step-marker-"
@@ -209,7 +231,7 @@ def _stepcmd_say_unfilled(slot):
     return 4
 
 
-def _stepcmd_run(argv, top, env, word, lines=None):
+def _stepcmd_run(argv, top, env, word, lines=None, limit=None, minutes=None):
     """Run argv (no shell) in top, passing its output to the terminal, hashing it and scanning it in memory only: for word
     as a substring, and for a whole output line that EQUALS one of lines (one trailing \\r dropped, nothing else trimmed).
     (exit code, output sha256, saw word, met a line)."""
@@ -221,12 +243,26 @@ def _stepcmd_run(argv, top, env, word, lines=None):
     wb = word.encode() if isinstance(word, str) and word else None
     dec = codecs.getincrementaldecoder("utf-8")("replace")
     try:
-        proc = subprocess.Popen(argv, cwd=top, env=env, shell=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen(argv, cwd=top, env=env, shell=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                start_new_session=True)
     except (OSError, ValueError) as e:
         msg = f"datastash: could not start the step command ({type(e).__name__})\n"
         sys.stdout.write(msg)
         sys.stdout.flush()
         return 127, hashlib.sha256(msg.encode()).hexdigest(), False, False
+    fired = []
+
+    def kill():  # XLI-1358: past the limit, the command's whole process group is stopped
+        fired.append(True)
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    timer = threading.Timer(limit, kill) if limit is not None else None
+    _STEPCMD_CHILD[:] = [proc] + ([timer] if timer else [])
+    if timer:
+        timer.daemon = True
+        timer.start()
     while True:
         chunk = proc.stdout.read1(65536)
         if not chunk:
@@ -250,7 +286,16 @@ def _stepcmd_run(argv, top, env, word, lines=None):
     sys.stdout.write(dec.decode(b"", True))
     sys.stdout.flush()
     met = met or bool(want) and not over and (part[:-1] if part.endswith(b"\r") else part) in want
-    return proc.wait(), h.hexdigest(), seen, met
+    rc = proc.wait()
+    if timer:
+        timer.cancel()
+    _STEPCMD_CHILD[:] = []
+    if fired and rc == -signal.SIGKILL:  # 124 only when the kill ended the child
+        sys.stdout.write(f"datastash: the step ran out of time after {int(-(-limit // 60))} min"
+                         + (f" (its Step list row allows {minutes:g} min)" if minutes else "") + "; it is recorded as a fail.\n")
+        sys.stdout.flush()
+        rc = 124
+    return rc, h.hexdigest(), seen, met
 
 
 def _stepcmd_post_ex(agent, key, row, code=None):
@@ -288,23 +333,31 @@ def _stepcmd_post(agent, key, row, code=None):
     return text
 
 
-def _stepcmd_finish(rec, path, argv, top, env, word, agent=None, key=None, row_keys=None, lines=None):
+def _stepcmd_finish(rec, path, argv, top, env, word, agent=None, key=None, row_keys=None, lines=None, limit=None, minutes=None):
     """Run, update the record, and (with agent) post. The exit code."""
-    code_, out_sha, saw, met = _stepcmd_run(argv, top, env, word, lines)
+    code_, out_sha, saw, met = _stepcmd_run(argv, top, env, word, lines, limit, minutes)
     pass_word = "none" if not (word or lines) else ("yes" if (not word or saw) and (not lines or met) else "no")
     rec.update({"exit_code": code_, "pass_word": pass_word, "output_sha256": out_sha, "ended": _stepcmd_now()})
     _stepcmd_write(path, rec)
     if agent is None:
-        print("datastash: the step ran, but dds could not be reached, so it is not recorded; the record is kept.")
+        print(STEPCMD_KEPT_LINE)
         return 5
     row = {k: rec[k] for k in row_keys}
     if _stepcmd_head_ok(rec):
         row["head"] = rec["head"]
-    got = _stepcmd_post(agent, key, row, rec.get("code"))
-    if got in ("ok", "dropped"):
+    kind, why = _stepcmd_post_ex(agent, key, row, rec.get("code"))
+    exp = _stepcmd_epoch(rec.get("expires"))
+    for wait in STEPCMD_POST_RETRY_WAITS:  # XLI-1358: no answer: the same row and code again, while the code lives
+        if kind != "down":
+            break
+        if exp is not None and time.time() < exp < time.time() + wait:
+            continue
+        time.sleep(wait)
+        kind, why = _stepcmd_post_ex(agent, key, row, rec.get("code"))
+    if kind in ("ok", "dropped"):
         _drop(path)
         return 2 if (code_ != 0 or pass_word == "no") else 0
-    print(f"datastash: the step ran, but its fact was not recorded ({got}); the record is kept.")
+    print(f"{STEPCMD_KEPT_LINE} dds answered: {why}")
     return 5
 
 
@@ -365,7 +418,8 @@ def _stepcmd_unreachable(agent, card, step, flags, top, env_base):
     rec["record_id"] = hashlib.sha256(json.dumps(rec, sort_keys=True).encode()).hexdigest()
     path = os.path.join(STATE, f"{STEPCMD_RECORD}{rec['record_id'][:16]}.json")
     _stepcmd_write(path, rec)
-    return _stepcmd_finish(rec, path, argv, top, dict(env_base), word, lines=lines)
+    return _stepcmd_finish(rec, path, argv, top, dict(env_base), word, lines=lines,
+                           limit=2 * _stepcmd_minutes(item) * 60 if _stepcmd_minutes(item) else None, minutes=_stepcmd_minutes(item))
 
 
 def _stepcmd_kept():
@@ -389,7 +443,7 @@ def _stepcmd_record_id(rec):
     rid = rec.get("record_id")
     if isinstance(rid, str) and re.fullmatch(r"[0-9a-f]{64}", rid):
         return rid
-    base = {k: v for k, v in rec.items() if k not in ("code", "expires", "record_id")}
+    base = {k: v for k, v in rec.items() if k not in ("code", "expires", "record_id", "alerted")}
     return hashlib.sha256(json.dumps(base, sort_keys=True).encode()).hexdigest()
 
 
@@ -462,29 +516,29 @@ def _stepcmd_replay_row(rec):
     return row, (code if isinstance(code, str) else None)
 
 
-def _stepcmd_replay(agent, key, say_all):
+def _stepcmd_replay(agent, key, say_all, say=print):
     """Post the kept records, oldest first. A refusal or a failed post keeps that record and goes on to the next; a dds that does
     not answer stops it. 0 nothing is left, 5 some are kept, 3 dds is unreachable. Never runs or clears anything."""
-    _helper_pending_retry(agent, key, print)  # XLI-1210: a helper fact whose clear did not answer at its stop
+    _helper_pending_retry(agent, key, say)  # XLI-1210: a helper fact whose clear did not answer at its stop
     kept = _stepcmd_kept()
     if not kept:
         if say_all:
-            print("datastash: no kept step records.")
+            say("datastash: no kept step records.")
         return 0
     posted = left = 0
     for i, (_started, _name, path, rec) in enumerate(kept):
         if rec is None:
             left += 1
-            print("datastash: a kept step record is unreadable; it is kept.")
+            say("datastash: a kept step record is unreadable; it is kept.")
             continue
         if _stepcmd_may_be_running(rec, agent["workbook_id"]):
             left += 1
-            print(f"datastash: kept {','.join(c for c in rec['cards'] if isinstance(c, str))} {rec['step']}: still running")
+            say(f"datastash: kept {','.join(c for c in rec['cards'] if isinstance(c, str))} {rec['step']}: still running")
             continue
         row, code = _stepcmd_replay_row(rec)
         if row is None:  # a helper fact whose code ran out: it reads "not recorded"
             _drop(path)
-            print(f"datastash: dropped {','.join(c for c in rec['cards'] if isinstance(c, str))} {rec['step']}: its code expired, not recorded")
+            say(f"datastash: dropped {','.join(c for c in rec['cards'] if isinstance(c, str))} {rec['step']}: its code expired, not recorded")
             continue
         kind, text = _stepcmd_post_ex(agent, key, row, code)
         if kind in ("ok", "dropped"):
@@ -494,13 +548,28 @@ def _stepcmd_replay(agent, key, say_all):
         if kind == "down" and not stepcmd_reachable(STEPCMD_PING_TIMEOUT):
             left += len(kept) - i
             if say_all:
-                print(f"datastash: dds is not reachable; {left} kept step record(s) wait.")
+                say(f"datastash: dds is not reachable; {left} kept step record(s) wait.")
             return 3
         left += 1
         cards = ",".join(c for c in rec["cards"] if isinstance(c, str))
-        print(f"datastash: kept {cards} {rec['step']}: not recorded ({text})")
+        say(f"datastash: kept {cards} {rec['step']}: dds has not taken it yet ({text}); it is sent again later.")
+        when = rec.get("ended") if isinstance(rec.get("ended"), str) else rec.get("started")
+        t = _stepcmd_epoch(when)
+        if t is None or time.time() - t < STEPCMD_ALERT_AFTER or rec.get("alerted"):
+            continue
+        try:  # XLI-1358: one ALERT to the agent's own inbox per record still unsaved 15 minutes after its step ended
+            api_json("POST", INBOX_PATH, key, timeout=30, body={
+                "workbook_id": agent["workbook_id"], "to": agent["name"], "kind": "alert",
+                "subject": f"ALERT: {cards} {rec['step']} result not saved by dds",
+                "message": f"The result of {cards} {rec['step']} (ended {when}) is kept on this computer and dds has not taken it "
+                           f"({text}). It is sent again by every dds step and by the listener.",
+                "idempotency_key": "stepcmd|" + _stepcmd_record_id(rec)})
+            if os.path.exists(path):
+                _stepcmd_write(path, {**rec, "alerted": _stepcmd_now()})
+        except Exception:  # noqa: BLE001  not sent: tried again at the next replay
+            pass
     if say_all:
-        print(f"datastash: replay posted {posted}, {left} still kept.")
+        say(f"datastash: replay posted {posted}, {left} still kept.")
     return 5 if left else 0
 
 
@@ -662,10 +731,26 @@ def cmd_step(args, pt=None):
     mark = os.path.join(STATE, f"{STEP_MARKER}{os.getpid()}.json") if got.get("step") in STEP_MARKER_STEPS else None
     if mark:  # XLI-1348: a restart or update waits while this merge or deploy runs
         _stepcmd_write(mark, {"pid": os.getpid(), "pid_started": rec.get("pid_started"), "step": got["step"]})
+    # XLI-1358: the limit is the code's own life less the save's headroom (floor 5 s), else 2 x the row's minutes, else none
+    mins, exp = _stepcmd_minutes(item), _stepcmd_epoch(rec.get("expires"))
+    limit = max(exp - time.time() - STEPCMD_POST_HEADROOM, 5) if exp is not None else (2 * mins * 60 if mins else None)
+    olds = {}
+    if pt is None and threading.current_thread() is threading.main_thread():  # a SIGTERM or SIGHUP also runs the finally
+        olds = {s: signal.signal(s, lambda n, _f: sys.exit(128 + n)) for s in (signal.SIGTERM, signal.SIGHUP)}
     try:
         return _stepcmd_finish(rec, path, argv, top, env, word, agent, key,
                                ("code", "cards", "step", "repo", "pr", "sha", "argv", "exit_code", "pass_word", "output_sha256",
-                                "started", "ended"), lines)
+                                "started", "ended"), lines, limit, mins)
     finally:
+        for s, h in olds.items():
+            signal.signal(s, h if h is not None else signal.SIG_DFL)
+        for t in _STEPCMD_CHILD[1:]:
+            t.cancel()
+        if _STEPCMD_CHILD and _STEPCMD_CHILD[0].poll() is None:  # Ctrl-C or a kill: the step command does not run on
+            try:
+                os.killpg(_STEPCMD_CHILD[0].pid, signal.SIGKILL)
+            except OSError:
+                pass
+        _STEPCMD_CHILD[:] = []
         if mark:
             _drop(mark)
