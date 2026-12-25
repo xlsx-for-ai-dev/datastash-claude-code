@@ -294,6 +294,8 @@ def self_update(now=None, force=False, trigger="hour"):
     began = time.time()
     if not self_update_on():
         return "off"  # the person's choice: no check, no network, no Claude Code run
+    if step_running():
+        return "step-running"  # XLI-1348: a merge or deploy step is running here; the next pass after it ends updates
     st = read_json(SELF_UPDATE_FILE, {})
     # XLI-475 (owner 11-29, self-heal): copies at different versions that no pass has tried yet (a new split, or one a
     # pre-1.0.60 pass left) are healed at this session start, not an hour later; the same split is tried again only
