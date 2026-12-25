@@ -278,6 +278,10 @@ def burn_thread(agent, folder, live, stop, sid=None):
     while not stop.wait(wait * random.uniform(0.9, 1.1)):
         wait = BURN_EVERY
         if live.get("key"):
+            try:  # XLI-1358: kept step results are sent again about every 10 min, quietly
+                _stepcmd_replay(agent, live["key"], False, say=lambda *a: None)
+            except Exception:  # noqa: BLE001
+                pass
             burn_hourly(agent, live["key"], folder, datetime.now(timezone.utc), sid)
 
 

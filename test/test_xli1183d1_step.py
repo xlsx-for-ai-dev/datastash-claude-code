@@ -81,6 +81,10 @@ class StepBase(ts.Base):
         self.asked = []
         for k in ("dogfood_on", "_dogfood_names", "step_gate"):
             self.saved[k] = getattr(ds, k)
+        had = hasattr(ds, "STEPCMD_POST_RETRY_WAITS")  # XLI-1358: no real waits between in-place post tries
+        old = getattr(ds, "STEPCMD_POST_RETRY_WAITS", None)
+        ds.STEPCMD_POST_RETRY_WAITS = (0, 0)
+        self.addCleanup(lambda: setattr(ds, "STEPCMD_POST_RETRY_WAITS", old) if had else delattr(ds, "STEPCMD_POST_RETRY_WAITS"))
         ds.dogfood_on = lambda name: self.asked.append(name) or True
         ds._dogfood_names = lambda *a, **k: self.asked.append("_dogfood_names") or frozenset({"process-steps"})
 
