@@ -225,6 +225,21 @@ def _stepcmd_unfilled(argv):
     return None
 
 
+STEPCMD_CARDS_RE = re.compile(rb"datastash-cards: ([A-Z]+-[0-9]+(?: [A-Z]+-[0-9]+)*)\r?")
+_STEPCMD_RUN_CARDS = {"part": b"", "lists": set()}
+
+
+def _stepcmd_cards(chunk):
+    """XLI-1354: keep each whole output line `datastash-cards: XLI-a XLI-b` of the run (b"" ends it)."""
+    st = _STEPCMD_RUN_CARDS
+    *done, st["part"] = (st["part"] + chunk).split(b"\n")
+    st["part"] = st["part"] if len(st["part"]) <= STEPCMD_LINE_CAP else b"x"
+    for ln in done + ([] if chunk else [st["part"]]):
+        m = STEPCMD_CARDS_RE.fullmatch(ln)
+        if m:
+            st["lists"].add(tuple(dict.fromkeys(m.group(1).decode().split())))
+
+
 def _stepcmd_say_unfilled(slot):
     print(f"datastash: this step's command has a word that is matched, not filled ({slot}); run it as your steps file "
           "names it. Nothing run.")
@@ -242,6 +257,7 @@ def _stepcmd_run(argv, top, env, word, lines=None, limit=None, minutes=None):
     want = {t.encode() for t in lines} if lines else set()
     wb = word.encode() if isinstance(word, str) and word else None
     dec = codecs.getincrementaldecoder("utf-8")("replace")
+    _STEPCMD_RUN_CARDS.update(part=b"", lists=set())
     try:
         proc = subprocess.Popen(argv, cwd=top, env=env, shell=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 start_new_session=True)
@@ -268,6 +284,7 @@ def _stepcmd_run(argv, top, env, word, lines=None, limit=None, minutes=None):
         if not chunk:
             break
         h.update(chunk)
+        _stepcmd_cards(chunk)
         if wb and not seen:
             buf = tail + chunk
             seen = wb in buf
@@ -338,11 +355,17 @@ def _stepcmd_finish(rec, path, argv, top, env, word, agent=None, key=None, row_k
     code_, out_sha, saw, met = _stepcmd_run(argv, top, env, word, lines, limit, minutes)
     pass_word = "none" if not (word or lines) else ("yes" if (not word or saw) and (not lines or met) else "no")
     rec.update({"exit_code": code_, "pass_word": pass_word, "output_sha256": out_sha, "ended": _stepcmd_now()})
+    _stepcmd_cards(b"")
+    named = _STEPCMD_RUN_CARDS["lists"] if rec.get("step") in STEP_MARKER_STEPS else set()
+    rec.update({"run_cards": list(min(named))} if len(named) == 1 and len(min(named)) <= 20 else {})
+    if len(named) > 1:
+        print("datastash: the run named two different card lists; the fact is posted for the cleared card only.")
     _stepcmd_write(path, rec)
     if agent is None:
         print(STEPCMD_KEPT_LINE)
         return 5
     row = {k: rec[k] for k in row_keys}
+    row.update({"run_cards": rec["run_cards"]} if rec.get("run_cards") else {})
     if _stepcmd_head_ok(rec):
         row["head"] = rec["head"]
     kind, why = _stepcmd_post_ex(agent, key, row, rec.get("code"))
@@ -509,6 +532,8 @@ def _stepcmd_replay_row(rec):
     if _stepcmd_head_ok(rec):
         row["head"] = rec["head"]
     if coded:
+        if isinstance(rec.get("run_cards"), list) and all(re.fullmatch(r"[A-Z]+-[0-9]+", str(c)) for c in rec["run_cards"]):
+            row["run_cards"] = rec["run_cards"]
         row["code"] = code
         return row, code
     row["unreachable"] = True
