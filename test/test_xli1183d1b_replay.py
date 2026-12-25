@@ -109,6 +109,15 @@ class ReplayBase(d1.StepBase):
         with open(rec["_path"]) as f:
             return f.read()
 
+    def assertOnlyAlerted(self, rec, before):
+        """XLI-1358 T4: a kept record is as it was, except that an old one has `alerted` added once."""
+        import json
+        now = json.loads(self.raw(rec))
+        was = json.loads(before)
+        self.assertIn("alerted", now, "a kept record older than the alert time is marked alerted")
+        now.pop("alerted")
+        self.assertEqual(now, was, "a kept record is left as it was, apart from alerted")
+
     def kept(self, rec):
         return os.path.exists(rec["_path"])
 
@@ -353,7 +362,7 @@ class Outcomes(ReplayBase):
                 rc, text = self.replay()
                 self.assertEqual(rc, 5, text)
                 self.assertTrue(self.kept(rec), f"a {reason} refusal keeps the record")
-                self.assertEqual(self.raw(rec), before, "a kept record is left as it was")
+                self.assertOnlyAlerted(rec, before)
                 self.assertEqual(text.count(reason), 1, "the refusal is printed once")
                 self.assertNoCodeOut(text)
 
@@ -368,7 +377,7 @@ class Outcomes(ReplayBase):
                 self.verdicts["XLI-81"] = ("raise", exc)
                 rc, text = self.replay()
                 self.assertEqual(rc, 5, text)
-                self.assertEqual(self.raw(rec), before)
+                self.assertOnlyAlerted(rec, before)
 
     def test_the_same_record_id_is_sent_on_every_try(self):
         rec = self.put("XLI-81", expires=PAST)
@@ -585,7 +594,7 @@ class BeforeAStep(ReplayBase):
         rc, text, saw = self.say("XLI-77", "prove")
         self.assertEqual(rc, 0, text)
         self.assertEqual([r["cards"][0] for r in self.all_rows()][:1], ["XLI-81"], "the kept record was tried first")
-        self.assertEqual(self.raw(a), before)
+        self.assertOnlyAlerted(a, before)
         self.assertEqual(self.record_files(), [os.path.basename(a["_path"])])
 
     def test_a_step_dds_refuses_still_exits_1(self):
@@ -865,7 +874,7 @@ class NoProc(StillRunning):
         self.posts_null(rec)
 
     def test_no_proc_older_than_minutes_plus_margin_is_replayed(self):
-        rec = self.run_record(30 * 60 + self.margin() + 120)
+        rec = self.run_record(2 * 30 * 60 + self.margin() + 120)
         self.posts_null(rec)
 
     def test_no_proc_inside_the_margin_is_still_kept(self):
@@ -895,7 +904,7 @@ class NoProc(StillRunning):
                 self.reset()
                 for n in self.record_files():
                     os.remove(os.path.join(ds.STATE, n))
-                rec = self.run_record(30 * 60 + self.margin() + 120)
+                rec = self.run_record(2 * 30 * 60 + self.margin() + 120)
                 if blank:
                     self.blank_start(rec)
                 self.cannot_tell()
