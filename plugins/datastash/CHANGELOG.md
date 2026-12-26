@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.1.39**: **The token refresh is safe across sessions:** when several sessions or agents on this computer refresh the datastash sign-in at the same time, they now take turns, so one cannot cut the sign-in for the others; a sign-in that was cut is healed from the fleet key.
 - **1.1.38**: **A step's result is never lost, and a bundle step records every card:** a `dds step` result is kept on this computer until it is saved, retried on later runs, and sends an ALERT through dds if it is still unsaved after 15 minutes; a step that runs out of time is recorded as a fail with the reason. A bundle merge or deploy that names its cards in one `datastash-cards:` line now records the step for each of those cards.
 - **1.1.37**: **A plugin update waits for a merge or deploy:** while a `dds step` merge or deploy runs on this computer, the plugin does not update itself; an update you ask for says in one line which step is running, and the update goes through once the step ends.
 - **1.1.36**: **Steps record their commit and repo:** dds step now records the commit each step ran at, and the repo of the folder it ran in, so a step list can name more than one repo.
