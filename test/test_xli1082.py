@@ -369,6 +369,22 @@ class Send(unittest.TestCase):
             self.assertRefusalCounted(self.send(agent), f"bad agent {agent!r}")
             self.assertEqual(self.calls, [], f"R20: a bad agent {agent!r} makes no call")
 
+    def test_s7_xli1391_no_rows_no_tab(self):
+        """XLI-1391: with no rows burn_send makes no tab, no upsert and no delete, and answers "no_rows"."""
+        for rows in ([], ()):
+            self.calls, self.made = [], []
+            self.assertEqual(self.send(dict(AGENT), rows), "no_rows", "XLI-1391: no rows, no work")
+            self.assertEqual(self.calls, [], "XLI-1391: no rows makes no call (no tab POST)")
+            self.assertEqual(self.made, [], "XLI-1391: no rows makes no tab")
+
+    def test_s8_xli1391_one_row_makes_tab_and_writes_it(self):
+        """XLI-1391: with one row burn_send makes the tab and writes that row."""
+        got = self.send(dict(AGENT), SEND_ROWS[:1])
+        self.assertEqual(got, "written")
+        self.assertEqual(self.made, [("wb-1", "Agent burn: XPM")], "XLI-1391: the tab is made for the first row")
+        ups = [a for n, a in self.calls if n == "ledger_rows_upsert"]
+        self.assertEqual([r for a in ups for r in a.get("rows") or []], SEND_ROWS[:1], "XLI-1391: the row is written")
+
 
 if __name__ == "__main__":
     unittest.main()
