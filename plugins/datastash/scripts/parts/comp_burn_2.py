@@ -117,10 +117,13 @@ def burn_send(agent, key, rows, now):
     """Make "Agent burn: <name>" in the agent's own workbook if it is missing (R21; a 409 means it is there), upsert rows
     by "key" (R15, R20), then one where-delete of the hours before the 48 h window. Never raises, never prints (R22):
     "written" when every call went through, "bad_agent" when agent is not a dict or has no workbook_id (no call made),
-    "refused" when any call was refused (an error flag or a raised error); the rest is then not tried."""
+    "no_rows" when rows is empty (no call made), "refused" when any call was refused (an error flag or a raised error);
+    the rest is then not tried."""
     from datetime import timedelta
     if not isinstance(agent, dict) or not agent.get("workbook_id"):
         return "bad_agent"
+    if not rows:  # XLI-1391: no rows, no tab: the tab is made with the first row
+        return "no_rows"
     try:
         wb, tab = agent["workbook_id"], BURN_TAB.format(name=_clean(agent.get("name"), 64))
         cut = (_burn_hour(now) - timedelta(hours=BURN_HISTORY_HOURS)).strftime("%Y-%m-%dT%H:00:00Z")
