@@ -877,7 +877,48 @@ def _store_refresh(refresh):
         return False
 
 
+def _take_login_locks(deadline):
+    """XLI-1400: this folder's login.lock, then the TOKEN STORE's lock (the keychain item every folder of this OS user
+    shares, or the realpath of the refresh file), so two folders on one store renew one after the other. The held fds,
+    or None (nothing held) when a lock isn't free by the deadline."""
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    store = (os.path.join(tempfile.gettempdir(), f"datastash-keychain-{uid}.lock")
+             if read_json(LOGIN_FILE, {}).get("store") == "keychain" else os.path.realpath(LOGIN_REFRESH_FILE) + ".lock")
+    fds = []
+    try:
+        ensure_dirs()
+        for path in (LOGIN_LOCK_FILE, store):
+            fds.append(os.open(path, os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600))
+            while True:
+                try:
+                    fcntl.flock(fds[-1], fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    if time.time() > deadline:
+                        raise
+                    time.sleep(0.1)
+        return fds
+    except OSError:
+        for fd in fds:
+            os.close(fd)
+        return None
+
+
 def login_token(force=False, lock_wait=None):
+    """_login_token, then XLI-1400's heal: a refresh refused for a reason a person didn't give (absent, copied,
+    lifetime) with a fleet key file here joins again naming the cut grant (previous_refresh_token). Never after a
+    person's sign-out; the lock is released first (the join takes login.lock itself)."""
+    tok = _login_token(force, lock_wait)
+    if tok is not _HEAL:
+        return tok
+    fleet_join()
+    return _cached_access()
+
+
+_HEAL = object()
+
+
+def _login_token(force=False, lock_wait=None):
     """A live access token of this computer's datastash login (refreshed within a minute of its end), or None: not
     signed in, signed out at datastash (then the local login is removed), or datastash can't be reached. Never printed
     or logged by this function.
@@ -892,21 +933,10 @@ def login_token(force=False, lock_wait=None):
             return tok
     if fcntl is None:
         return None  # no file locks here: never risk two refreshes with one rotating token
-    try:
-        ensure_dirs()
-        lock = os.open(LOGIN_LOCK_FILE, os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    except OSError:
+    locks = _take_login_locks(time.time() + (LOGIN_LOCK_WAIT if lock_wait is None else lock_wait))
+    if locks is None:
         return None
     try:
-        deadline = time.time() + (LOGIN_LOCK_WAIT if lock_wait is None else lock_wait)
-        while True:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except OSError:
-                if time.time() > deadline:
-                    return None
-                time.sleep(0.1)
         if not force:
             tok = _cached_access()  # another process refreshed while this one waited
             if tok:
@@ -929,6 +959,9 @@ def login_token(force=False, lock_wait=None):
             if e.status in (400, 401):
                 _forget_login()  # signed out at datastash (account page, logout elsewhere, or a copied token)
                 note_signed_out(e.body)  # XLI-419: why and when, for the next session start and the Setup row
+                so = e.body.get("signed_out") if isinstance(e.body, dict) else None
+                if e.status == 401 and (not isinstance(so, dict) or so.get("why") in (None, "copied", "lifetime")):
+                    return _HEAL
             return None
         except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
             return None
@@ -952,11 +985,12 @@ def login_token(force=False, lock_wait=None):
                 pass
         return tok
     finally:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_UN)
-        except OSError:
-            pass
-        os.close(lock)
+        for fd in locks:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            os.close(fd)
 
 
 def _read_key_file(p, pattern, s, decrypt=True):
