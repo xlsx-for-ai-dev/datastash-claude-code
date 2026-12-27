@@ -160,3 +160,51 @@ def agent_move_step(rec, typed_ms):
     """The person's typed `datastash move NAME` (the checker found it): signed by this computer's login itself. Plain
     lines."""
     return [_plain_typed(x) for x in _agent_move(rec, typed_ms)]
+
+
+# XLI-1417 P1-P3: an agent whose sign-in ended and whose folder a new agent took over. datastash marks it was_here on this
+# folder's agent list (x-live XLI-1417 S5); the session start asks once, and the very next typed yes sends the move above.
+MOVE_BACK_ASK_LINE = "{name} used to work in this folder. Move it back here? Type yes."
+
+
+def _move_back_told_path(sid):
+    return os.path.join(STATE, f"move-back-told-{sid}")
+
+
+def move_back_name(call, project, me, sid):
+    """The one agent datastash marks was_here for this folder (one ledger_agent_list call, made with `call`), or None:
+    none or two, a main folder or session, a folder left off, or already asked in this session."""
+    if not (isinstance(sid, str) and re.fullmatch(SID_RE, sid)) or os.path.exists(_move_back_told_path(sid)):
+        return None
+    if main_root(project) is not None or is_main_session(me) or is_off(folder_key(project)):
+        return None
+    is_err, got = mcp_tool(call, "ledger_agent_list", {}, timeout=FOLDER_ID_TIMEOUT)
+    rows = got.get("agents") if not is_err and isinstance(got, dict) else None
+    names = [a["name"] for a in rows or [] if isinstance(a, dict) and a.get("was_here") is True
+             and isinstance(a.get("name"), str) and a["name"].strip() and len(a["name"]) <= 64
+             and not re.search(r"[\x00-\x1f\x7f]", a["name"])]
+    return names[0].strip() if len(names) == 1 else None
+
+
+def move_back_ask(sid, name):
+    """Shown at this session's start: the question stays open for the very next prompt only. The line, or None."""
+    try:
+        ensure_dirs()
+        write_private(_move_back_told_path(sid), "1")
+        save_cmd(sid, {"kind": "agent_move_back", "data": {"name": name}, "at": time.time()})
+    except OSError:
+        return None
+    return MOVE_BACK_ASK_LINE.format(name=show_name(name))
+
+
+def move_back_answer(shape, prompt, rec):
+    """The very next prompt after the question: a plain yes sends the move (the checker signs it for this typed yes);
+    anything else closes the question and goes on as usual (None)."""
+    name = (rec.get("data") or {}).get("name")
+    if not yes_answer(prompt) or not isinstance(name, str) or not name:
+        return None
+    if gate_refused(prompt):  # a yes the person did not type here: nothing starts
+        return gate_line(prompt, _GATE.get("route")), None, True
+    if not start_check(shape, "agent_move", prompt, {"name": name}):
+        return MOVE_FAILED_LINE, None, True
+    return None, LOGIN_STEP_AI.format(line="Moving it here."), False

@@ -9,11 +9,17 @@ def command_prompt(inp):
     # else runs, so any other prompt (a datastash command too: sync, fleet-key, computers, install, make private/public)
     # closes it and a later yes does nothing.
     open_q = load_cmd(sid)
-    open_q = open_q if isinstance(open_q, dict) and open_q.get("kind") == "uninstall_all" else None
+    back_q = open_q if isinstance(open_q, dict) and open_q.get("kind") == "agent_move_back" else None  # XLI-1417 P2
+    open_q = open_q if isinstance(open_q, dict) and open_q.get("kind") in ("uninstall_all", "agent_move_back") else None
     if open_q is not None:
         _drop(_cmd_path(sid))
+        open_q = None if back_q else open_q
     if not isinstance(prompt, str) or len(prompt) > 4000:
         return None
+    if back_q is not None:  # XLI-1417 P2: the move-back question's answer, before any other step
+        got = move_back_answer(shape, prompt, back_q)
+        if got is not None:
+            return got
     base = {"sid": sid, "tp": tp, "pid": pid, "prompt": prompt, "at": time.time()}
     got = login_step_prompt(inp, shape, prompt)  # card 1: `datastash sync <email>` / `datastash sync <code>`
     if got is not None:
