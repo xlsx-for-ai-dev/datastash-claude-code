@@ -2882,16 +2882,16 @@ def _folder_has_agent(folder):
     return any(os.path.realpath(p) == rp for a in all_agents() for p in (a.get("projects") or []) if isinstance(p, str))
 
 
-def _free_name(folder, taken=None, prefer=None):
-    """The name for folder's new agent: the folder's name (or prefer: the name the person used), -2, -3 ... past any
-    agent on this computer (or a name datastash refused as taken)."""
+def _free_name(folder, prefer=None):
+    """The name for folder's new agent: the folder's name (or prefer: the name the person used); one reserved or held by
+    another agent on this computer takes the folder's fallback_name once (XLI-1376: never a counter); None when that is
+    taken too."""
     mine = {a["slug"] for a in all_agents()} | {slug(r["name"]) for r in _enrolled().values()}
-    name = _next_name(taken) if taken else ((_folder_name(prefer) if prefer else _folder_name(folder)) or user_name()
-                                            or fallback_name(folder))  # XLI-470: never no name
-    for _ in range(1000):
+    fb = fallback_name(folder)
+    name = (_folder_name(prefer) if prefer else _folder_name(folder)) or user_name() or fb  # XLI-470: never no name
+    for name in (name, fb):
         if not name_reserved(name) and slug(name) not in mine:
             return name
-        name = _next_name(name)
     return None
 
 
@@ -2912,30 +2912,25 @@ def _register_once(tok, folder, rec=None, prefer=None):
         return rec, (ans if isinstance(ans, dict) else {})
     proof = secrets.token_urlsafe(32)
     name = _free_name(folder, prefer=prefer)
-    for _ in range(20):
-        if name is None:
-            break
-        try:
-            ans = api_json("POST", AGENT_REGISTER_PATH, tok, body={"name": name, "agent_proof": proof}, timeout=30)
-        except ApiError as e:
-            if _body_code(e) == "agent_name_taken":
-                name = _free_name(folder, taken=name)
-                continue
-            raise
-        ans = ans if isinstance(ans, dict) else {}
-        agent_id = ans.get("agent_id")
-        if not isinstance(agent_id, str) or not re.fullmatch(AGENT_ID_RE, agent_id):
-            return None, ans
-        srv = ans.get("name").strip() if isinstance(ans.get("name"), str) else ""
-        if srv and slug(srv) == slug(name):
-            name = srv
-        lid = _login_id()
-        if lid is None:
-            return None, ans  # signed out meanwhile: nothing kept for a login that is gone
-        rec = {"name": name, "agent_id": agent_id, "proof": proof, "login": lid, "at": int(time.time())}
-        _set_enrolled(folder, rec)
-        return rec, ans
-    return None, {}
+    if name is None:
+        return None, {}
+    ans = api_json("POST", AGENT_REGISTER_PATH, tok, body={"name": name, "agent_proof": proof}, timeout=30)
+    ans = ans if isinstance(ans, dict) else {}
+    agent_id = ans.get("agent_id")
+    if not isinstance(agent_id, str) or not re.fullmatch(AGENT_ID_RE, agent_id):
+        return None, ans
+    srv = ans.get("name").strip() if isinstance(ans.get("name"), str) else ""
+    if srv and slug(srv) == slug(name):
+        name = srv
+    lid = _login_id()
+    if lid is None:
+        return None, ans  # signed out meanwhile: nothing kept for a login that is gone
+    rec = {"name": name, "agent_id": agent_id, "proof": proof, "login": lid, "at": int(time.time())}
+    _set_enrolled(folder, rec)
+    return rec, ans
+
+
+NAME_STOP_CODES = ("agent_name_taken", "agent_bound", "folder_agent_only")  # XLI-1376: the stops that end with NAME_STEP
 
 
 def _body_code(e):
@@ -2946,8 +2941,8 @@ def enroll_folder(folder, prefer=None):
     """XLI-328: the person's own typed "add <folder>" (or "put <name> back on datastash"), checked by the checker:
     register the agent for this one folder now, as enroll does for recent folders. Only the registration: the key comes
     later, once the agent is switched on by dds install in its session. Returns "joined", "already", "off", "signed_out",
-    "not_reached" or "folder_agent" (XLI-632: the computer sign-in: datastash's folder agent is reused, nothing
-    registered)."""
+    "not_reached", "taken" (XLI-1376: datastash refused the name; NAME_STEP) or "folder_agent" (XLI-632: the computer
+    sign-in: datastash's folder agent is reused, nothing registered)."""
     folder = os.path.realpath(folder)
     if is_off(folder):
         return "off"
@@ -2970,7 +2965,7 @@ def enroll_folder(folder, prefer=None):
             rec, _ans = _register(tok, folder, prefer=prefer)
         except (ApiError, urllib.error.URLError, httpclient.HTTPException, OSError, ValueError) as e:
             log("enroll", f"add: not registered ({type(e).__name__})")
-            return "not_reached"
+            return "taken" if _body_code(e) in NAME_STOP_CODES else "not_reached"  # XLI-1376: never a -N retry
         return "joined" if rec is not None else "not_reached"
     finally:
         _unlock(lock)
@@ -5458,25 +5453,17 @@ def claude_md_name(here):
 
 def _folder_name(here):
     """The agent name a folder gives: its own name, made plain (plain_agent_name, at most 40 characters); "" when
-    nothing is left. A name that is reserved or taken gets -2, -3 ... (_next_name) where it is used."""
+    nothing is left. A name that is reserved or taken gets fallback_name where it is used (XLI-1376: never a counter)."""
     return plain_agent_name(os.path.basename(here.rstrip("/")) or "")
 
 
 def fallback_name(here):
     """XLI-470: the name when neither the session, an earlier install, the folder nor the computer's user gives one:
     the computer's name made plain, with a short tag of this folder (so two such folders differ), else "computer-<tag>".
-    Always a plain name; -2, -3 ... where it is taken."""
+    Always a plain name; one per folder, never a counter (XLI-1376)."""
     tag = hashlib.sha256(os.path.realpath(here or "/").encode("utf-8", "surrogatepass")).hexdigest()[:4]
     host = without_reserved_words(plain_agent_name(_device_name(), 30))
     return f"{host}-{tag}" if host else f"computer-{tag}"
-
-
-def _next_name(name):
-    """name -> name-2, name-2 -> name-3."""
-    m = re.fullmatch(r"(.*)-(\d{1,4})", name)
-    if m and m.group(1):
-        return f"{m.group(1)}-{int(m.group(2)) + 1}"
-    return f"{name}-2"
 
 
 def _home_or_root(here):
@@ -5484,12 +5471,12 @@ def _home_or_root(here):
     return bool(here) and os.path.realpath(here) in ("/", os.path.realpath(HOME))
 
 
-def auto_name(here, me, after=None, session_name=None):
+def auto_name(here, me, session_name=None):
     """("linked", name) when this folder already has its agent (reuse it), ("main", None) for the person's session (never
     registers), else ("name", the name to register): the session's own agent name (`claude --agent`), else the folder's
-    name (the computer's user name for the home folder or "/"), with -2, -3 when another agent on this machine has it
-    (or datastash refused `after` as taken). XLI-470: never asks the person: when nothing gives a name, the computer's
-    name and this folder's (fallback_name); never "agent"."""
+    name (the computer's user name for the home folder or "/"), or this folder's fallback_name once when it is reserved
+    or another agent on this machine has it (XLI-1376: never a counter). XLI-470: never asks the person: when nothing
+    gives a name, the computer's name and this folder's (fallback_name); never "agent"."""
     if is_main_session(me) or main_root(here) is not None:
         return "main", None
     if _home_or_root(here) and desktop_login():
@@ -5502,23 +5489,19 @@ def auto_name(here, me, after=None, session_name=None):
     mine = {a["slug"]: a for a in all_agents()}
     # 1.0.16: never "agent": the session's own name, else the name this session or folder had before an uninstall,
     # else the folder's name (the computer's user name for the home folder or "/"); none of them: fallback_name.
-    from_file = None
-    if after:
-        name = plain_agent_name(after, 44)
-        name = _next_name(name) if name else None
-    else:
-        # XLI-515 B: the AI's own name in this folder's CLAUDE.md comes before the folder's name. It is read from a file,
-        # so it is untrusted: only the suggested name of a NEW agent (a clash gets -2), never a link to an agent here.
-        known = session_name or last_name(here, me)
-        from_file = None if known else claude_md_name(here)
-        name = known or from_file or (user_name() if _home_or_root(here) else _folder_name(here)) or user_name()
-        name = (without_reserved_words(name) or without_reserved_words(user_name())) if name else name  # XLI-419
-    name = name or fallback_name(here)  # XLI-470 (owner): an install never asks for a name
+    # XLI-515 B: the AI's own name in this folder's CLAUDE.md comes before the folder's name. It is read from a file,
+    # so it is untrusted: only the suggested name of a NEW agent (a clash gets fallback_name), never a link to one here.
+    known = session_name or last_name(here, me)
+    from_file = None if known else claude_md_name(here)
+    name = known or from_file or (user_name() if _home_or_root(here) else _folder_name(here)) or user_name()
+    name = (without_reserved_words(name) or without_reserved_words(user_name())) if name else name  # XLI-419
+    fb = fallback_name(here)
+    name = name or fb  # XLI-470 (owner): an install never asks for a name
     # XLI-504 r2 (L2): in the home folder (never linked), this computer's own agent of that name is that agent again,
-    # with or without its key file: never a "-2" for it. Only on this computer's own login, whose install registers it
-    # again as itself with its own id and proof (_login_install); the connector's install keeps the -2 rule.
-    home_own = not after and not from_file and _home_or_root(here) and email_login()
-    for _ in range(1000):
+    # with or without its key file: never another name for it. Only on this computer's own login, whose install registers
+    # it again as itself with its own id and proof (_login_install); the connector's install takes fallback_name.
+    home_own = not from_file and _home_or_root(here) and email_login()
+    for name in (name, fb):
         other = mine.get(slug(name))
         here_linked = other is not None and not from_file \
             and any(os.path.realpath(p) == here for p in other.get("projects") or [])
@@ -5526,7 +5509,6 @@ def auto_name(here, me, after=None, session_name=None):
             return "name", other.get("name") or name
         if not name_reserved(name) and (other is None or here_linked):
             return "name", name
-        name = _next_name(name)
     die("no free agent name for this folder")
 
 
@@ -8383,7 +8365,8 @@ def install_answer(kind, data):
     name = _clean(data.get("name"), 64) or "it"
     joined = {"joined": "Type **dds install** in its session to switch it on.", "already": "", "signed_out":
               "It joins once this computer is signed in to datastash.", "not_reached":
-              "datastash was not reached; it joins at the next Claude Code session in that folder.", "off": "", "folder_agent": ""}
+              "datastash was not reached; it joins at the next Claude Code session in that folder.", "off": "", "folder_agent": "",
+              "taken": NAME_STEP}
     if kind == "back_on":
         folders = [f for f in (data.get("folders") or []) if isinstance(f, str) and f.startswith("/")]
         if not folders:
@@ -8392,6 +8375,8 @@ def install_answer(kind, data):
         pin_on_session(data.get("session"))  # XLI-668: the session it was typed in works at once
         said = [joined.get(enroll_folder(f, prefer=name), "") for f in folders]
         return [" ".join(x for x in [f'"{name}" is back on datastash.'] + sorted(set(said)) if x)] + install_update_lines()
+    if kind == "taken":  # XLI-1376: datastash refused the name; the step that works, never "was not reached"
+        return [f'"{name}" did not join yet. ' + NAME_STEP]
     folder = data.get("folder")
     if not isinstance(folder, str) or not folder.startswith("/") or not os.path.isdir(folder) or not linkable(folder):
         return []
@@ -9594,8 +9579,8 @@ def _auto_setup_stopped(here):
 def _login_install(name, here, auto=False, fresh_only=False):
     """This folder's agent on this computer's login: register, its first key (bound, only_if_no_key), the pickup with its
     answer key, saved here (mode 600) and linked. fresh_only (XLI-515 B): the name came from a file, so it is only ever
-    a NEW agent's: a name the account already has gets -2, -3 ..., and an existing agent is never taken. The person's
-    one line."""
+    a NEW agent's: a name the account already has takes this folder's fallback_name once, and an existing agent is never
+    taken. XLI-1376: one POST, never a counter; a name datastash refuses ends with NAME_STEP. The person's one line."""
     tok = login_token() if isinstance(name, str) and name and isinstance(here, str) and here else None
     if not tok:
         return INSTALL_FAILED_LINE
@@ -9614,34 +9599,25 @@ def _login_install(name, here, auto=False, fresh_only=False):
             return INSTALL_FAILED_LINE
         taken = {plain_agent_name(a.get("name"), 64) for a in lst["agents"]}
         taken = {re.sub(r"[^a-z0-9]+", "-", t).strip("-")[:64] for t in taken if t}
-        while name_reserved(name) or slug(name) in mine or slug(name) in taken \
-                or (auto and _name_gone_elsewhere(name, here)):
-            name = _next_name(name)
-    for _ in range(20):  # XLI-470 (owner): a name datastash says is taken: the next free one (-2, -3 ...), never asked
-        try:
-            body = {"name": name, "agent_proof": proof}
-            if own is not None:
-                body["agent_id"] = own["agent_id"]
-            reg = api_json("POST", AGENT_REGISTER_PATH, tok, body=body, timeout=30)
-            break
-        except ApiError as e:
-            if own is not None:  # XLI-504: never a second agent for this computer's own one, and no name line
-                return INSTALL_FAILED_LINE if _body_code(e) in ("agent_name_taken", "agent_bound") \
-                    else server_refused(e.body, INSTALL_FAILED_LINE)
-            msg = e.body.get("message") if isinstance(e.body.get("message"), str) else ""
-            # XLI-419's "X is on laptop (last seen ...). Type dds computer remove laptop ..." comes only for an
-            # agent on ANOTHER of the person's computers (the server leaves this computer's own login out): the same
-            # folder name on a second computer takes the next free name too, never a dead end. This computer's own
-            # agent answers as "existing" and is reused.
-            other = _body_code(e) in ("agent_name_taken", "agent_bound") and "datastash computer remove" in msg
-            if _body_code(e) != "agent_name_taken" and not other:
-                return server_refused(e.body, INSTALL_FAILED_LINE)
-            name = _next_name(name)
-            while name_reserved(name) or slug(name) in mine or (auto and _name_gone_elsewhere(name, here)):
-                name = _next_name(name)
-        except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
-            return INSTALL_FAILED_LINE
-    else:
+        def busy(n):
+            return name_reserved(n) or slug(n) in mine or slug(n) in taken or (auto and _name_gone_elsewhere(n, here))
+        if busy(name):
+            name = fallback_name(here)
+            if busy(name):
+                return NAME_TAKEN_LINE.format(name=show_name(asked))
+    try:
+        body = {"name": name, "agent_proof": proof}
+        if own is not None:
+            body["agent_id"] = own["agent_id"]
+        reg = api_json("POST", AGENT_REGISTER_PATH, tok, body=body, timeout=30)
+    except ApiError as e:
+        if own is not None:  # XLI-504: never a second agent for this computer's own one, and no name line
+            return INSTALL_FAILED_LINE if _body_code(e) in ("agent_name_taken", "agent_bound") \
+                else server_refused(e.body, INSTALL_FAILED_LINE)
+        if _body_code(e) in NAME_STOP_CODES:  # XLI-1376: the server's line, then the step that works; no second POST
+            return server_refused(e.body, INSTALL_FAILED_LINE) + " " + NAME_STEP
+        return server_refused(e.body, INSTALL_FAILED_LINE)
+    except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
         return INSTALL_FAILED_LINE
     reg = reg if isinstance(reg, dict) else {}
     agent_id = reg.get("agent_id")
@@ -9650,7 +9626,7 @@ def _login_install(name, here, auto=False, fresh_only=False):
     if own is not None and agent_id.lower() != own["agent_id"].lower():
         return INSTALL_FAILED_LINE  # XLI-504: datastash answered another agent than this computer's own
     if fresh_only and reg.get("already_registered") is True:
-        return INSTALL_FAILED_LINE  # XLI-515 B: a name from a file never takes an agent the account already has
+        return NAME_TAKEN_LINE.format(name=show_name(asked))  # XLI-515 B: never an agent the account already has
     wbs = [t.get("workbook_id") for t in reg.get("notes_tabs") or [] if isinstance(t, dict)
            and isinstance(t.get("workbook_id"), str) and re.fullmatch(AGENT_ID_RE, t["workbook_id"])]
     if not wbs:
@@ -9845,7 +9821,7 @@ def _heal_locked_line(name, heal, live):
 #    agent list names it; its proof when it is here; only_if_no_key, so a key that works elsewhere is never stopped),
 #    collected through the existing pickup (bound to this computer's verifier). Healed: no person step.
 # 2. ELSE REPLACE: datastash says this sign-in can't have that agent (agent_not_found, agent_bound, has_key, not_allowed):
-#    the folder gets a FRESH agent through the plugin's own automatic setup (_login_install, fresh_only: the clash suffix),
+#    the folder gets a FRESH agent through the plugin's own automatic setup (_login_install, fresh_only: the fallback name),
 #    its "made" record written after success; the old agent's local files are moved to the trash folder (never deleted);
 #    nothing on datastash is changed for the old agent. Never in a private, off or main folder, never for a private agent,
 #    never off this computer's login, at most once per folder ever (the mark is kept until the person's own install
@@ -12032,9 +12008,10 @@ def command_tool(inp):
             # XLI-518 (515 review M2): the name came from a file: an agent the account already has is never taken
             taken = [x for x in rec.get("taken") or [] if isinstance(x, str)] + [slug(nm)]
             mine = {a["slug"] for a in all_agents()}
-            nxt = _next_name(plain_agent_name(nm, 44) or nm)
-            while name_reserved(nxt) or slug(nxt) in mine or slug(nxt) in taken:
-                nxt = _next_name(nxt)
+            nxt = fallback_name(rec.get("here"))  # XLI-1376: the folder's own fallback once, never a counter
+            if name_reserved(nxt) or slug(nxt) in mine or slug(nxt) in taken:
+                save_cmd(sid, dict(rec, taken=taken[-20:]))
+                return _post(None, NAME_TAKEN_AI.format(name=show_name(nm)))
             save_cmd(sid, dict(rec, taken=taken[-20:], name=nxt))
             return _post(None, FRESH_TAKEN_AI.format(old=show_name(nm), name=nxt))
         if rec.get("fresh") and isinstance(body, dict) and body.get("agent_id") and isinstance(nm, str):
@@ -13627,15 +13604,12 @@ def auto_setup_name(project, me, inp=None):
     if kind != "name":
         return None
     # XLI-493 review M2: never an uninstalled agent's name from another folder (datastash would bring that agent back):
-    # the next free name, as /datastash:install picks one for a taken name; only the person's typed install revives it
+    # this folder's fallback_name once (XLI-1376: never a counter); only the person's typed install revives it
     mine = {a["slug"] for a in all_agents()}
-    for _ in range(100):
-        if not _name_gone_elsewhere(name, project):
-            return name
-        name = _next_name(name)
-        while name_reserved(name) or slug(name) in mine:
-            name = _next_name(name)
-    return None
+    if not _name_gone_elsewhere(name, project):
+        return name
+    name = fallback_name(project)
+    return None if name_reserved(name) or slug(name) in mine or _name_gone_elsewhere(name, project) else name
 
 
 def no_agent_setup_note(inp, project, me):
