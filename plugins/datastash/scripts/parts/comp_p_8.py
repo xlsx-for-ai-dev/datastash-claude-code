@@ -88,6 +88,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.1.41": ("**Ask once to move an agent back to its old folder:** when you open Claude in a folder an agent used to work in, it asks once \"NAME used to work in this folder. Move it back here? Type yes.\", and typing yes moves that agent back here."),
     "1.1.40": ("**An agent can save its own box key, and a person can move an agent to a new computer:** an agent run on its own fleet box can save that box's own key with `datastash fleet-key self` (the key is never shown); and typing `datastash move NAME` in the agent's new session moves that agent, with its inbox and tabs, to this computer and folder."),
     "1.1.39": ("**The token refresh is safe across sessions:** when several sessions or agents on this computer refresh the datastash sign-in at the same time, they now take turns, so one cannot cut the sign-in for the others; a sign-in that was cut is healed from the fleet key."),
     "1.1.38": ("**A step's result is never lost, and a bundle step records every card:** a `dds step` result is kept on this computer until it is saved, retried on later runs, and sends an ALERT through dds if it is still unsaved after 15 minutes; a step that runs out of time is recorded as a fail with the reason. A bundle merge or deploy that names its cards in one `datastash-cards:` line now records the step for each of those cards."),
