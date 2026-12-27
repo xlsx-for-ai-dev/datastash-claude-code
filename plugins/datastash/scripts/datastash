@@ -10929,6 +10929,22 @@ def take_setup_run(run, kind=None):
     return name, folder
 
 
+
+def _fleet_env_key_set():
+    """XLI-1406: a fleet key is set in this computer's environment (key code stays in the main file, XLI-751)."""
+    return bool(os.environ.get("DATASTASH_FLEET_KEY", "").strip())
+
+
+def _fleet_self_send():
+    """XLI-1406: the self-key POST, signed by this computer's login (key/token code stays in the main file, XLI-751).
+    None when the login is missing; else the answer; api_json's errors pass through."""
+    tok = login_token()
+    try:
+        return api_json("POST", FLEET_CREATE_PATH, tok, body={"self": True}, timeout=30) if tok else None
+    finally:
+        tok = None
+
+
 _part("comp_f_3")
 
 
