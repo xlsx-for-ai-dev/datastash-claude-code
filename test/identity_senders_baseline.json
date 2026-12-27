@@ -9,5 +9,5 @@
  "_next_name": {"_free_name": 2, "_login_install": 3, "auto_name": 2, "auto_setup_name": 2, "command_tool": 2},
  "AGENT_REGISTER_PATH": {"<module>": 1, "_login_install": 1, "_register_once": 2, "_rekey": 1, "self_bind": 1},
  "AGENT_KEY_PATH": {"_heal_ask": 1, "_login_install": 1, "_rekey": 1},
- "PICKUP_PATH": {"_heal_ask": 1, "_login_install": 1, "_rekey": 1, "cmd_fetch": 1}
+ "PICKUP_PATH": {"_heal_ask": 1, "_login_install": 1, "_rekey": 1, "_fetch_key": 1}
 }
