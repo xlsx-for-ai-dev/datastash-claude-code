@@ -3194,10 +3194,11 @@ def cmd_check(_args):
     waiting = {}  # XLI-408: the person's one short line about kept writes, set below
     back = {}  # XLI-1417 P1: the one agent that used to work in this folder, looked up beside the counts
 
-    def _back_kick(call):
+    def _back_kick(call_of):
         def _look():
             try:
-                back["name"] = move_back_name(call, project, me, _sid(inp))
+                call = call_of()
+                back["name"] = move_back_name(call, project, me, _sid(inp)) if call is not None else None
             except Exception:  # noqa: BLE001  never in the session's way
                 pass
         back["t"] = threading.Thread(target=_look, daemon=True)
@@ -3293,7 +3294,7 @@ def cmd_check(_args):
                 pass
         fc = {}
         if fa is not None:
-            _back_kick(ComputerCall(project, me.get("sid") if isinstance(me, dict) else None))
+            _back_kick(lambda: getattr(identity(me=me, inp=inp, lookup=True), "call", None))  # XLI-963: as this folder
         if fa is not None:  # XLI-624: this folder agent's own line (its workbook and inbox count), as a keyed agent's
             t_fc = threading.Thread(target=_folder_check_counts, args=(fa, project, me, fc), daemon=True)
             t_fc.start()
@@ -3345,7 +3346,7 @@ def cmd_check(_args):
         out = {"sid": _sid(inp)}
         extras = {}
         if not is_person(agent):
-            _back_kick(key)
+            _back_kick(lambda: key)
         if not is_person(agent):  # XLI-416: the held-card line and the remembered facts, beside the counts
             t_extras = threading.Thread(target=session_extras, args=(agent, key, project, extras), daemon=True)
             t_extras.start()
