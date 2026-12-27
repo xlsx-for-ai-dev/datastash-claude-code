@@ -3180,6 +3180,10 @@ def cmd_check(_args):
             pass
         out = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": ctx.strip()}}
         person = " ".join(x for x in (upd, person, waiting.get("line")) if x)
+        if "t" in back:  # XLI-1417 P1: the move-back question, once per session, shown with the start lines
+            back["t"].join(max(0.0, t0 + CHECK_WAIT_SECONDS + 0.5 - time.time()))
+            line = move_back_ask(_sid(inp), back["name"]) if back.get("name") else None
+            person = " ".join(x for x in (person, line) if x)
         if waiting.get("welcome"):  # XLI-415: the welcome-back asks, on their own lines
             person = (person + "\n\n" if person else "") + waiting["welcome"]
         if person:
@@ -3188,6 +3192,17 @@ def cmd_check(_args):
         sys.stdout.flush()
 
     waiting = {}  # XLI-408: the person's one short line about kept writes, set below
+    back = {}  # XLI-1417 P1: the one agent that used to work in this folder, looked up beside the counts
+
+    def _back_kick(call_of):
+        def _look():
+            try:
+                call = call_of()
+                back["name"] = move_back_name(call, project, me, _sid(inp)) if call is not None else None
+            except Exception:  # noqa: BLE001  never in the session's way
+                pass
+        back["t"] = threading.Thread(target=_look, daemon=True)
+        back["t"].start()
     me = this_session(inp)
     cleared = False
     try:  # XLI-434: which copy this session loaded (doctor), its connector's stale mark, and an older copy said once
@@ -3278,6 +3293,8 @@ def cmd_check(_args):
             except Exception:  # noqa: BLE001 — the session start goes on whatever this hits
                 pass
         fc = {}
+        if fa is not None:
+            _back_kick(lambda: getattr(identity(me=me, inp=inp, lookup=True), "call", None))  # XLI-963: as this folder
         if fa is not None:  # XLI-624: this folder agent's own line (its workbook and inbox count), as a keyed agent's
             t_fc = threading.Thread(target=_folder_check_counts, args=(fa, project, me, fc), daemon=True)
             t_fc.start()
@@ -3328,6 +3345,8 @@ def cmd_check(_args):
         # DNS lookup or connection can never hold the session start up (the answer is then "counts unknown").
         out = {"sid": _sid(inp)}
         extras = {}
+        if not is_person(agent):
+            _back_kick(lambda: key)
         if not is_person(agent):  # XLI-416: the held-card line and the remembered facts, beside the counts
             t_extras = threading.Thread(target=session_extras, args=(agent, key, project, extras), daemon=True)
             t_extras.start()
