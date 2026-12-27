@@ -26,6 +26,7 @@ LOGIN_STEP_KINDS = ("sync_email", "sync_code", "login_install", "login_uninstall
                     "install_email",  # XLI-470: the install command with an email: the email sign-in's first step
                     "login_sync",  # XLI-494: the typed datastash sync on an emailed-code login, done by the plugin
                     "uninstall_all", "agent_remove",  # XLI-511: the uninstall's typed yes; datastash remove NAME
+                    "agent_move",  # XLI-1303b: datastash move NAME
                     "account_delete",  # XLI-987: dds delete my account EMAIL
                     "login_vis",  # XLI-577: make NAME private|public on the computer's sign-in
                     "dds_main", "dds_name", "dds_vis",  # XLI-579: dds main, dds name NAME, dds private|public
