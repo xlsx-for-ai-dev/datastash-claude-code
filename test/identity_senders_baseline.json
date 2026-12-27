@@ -6,7 +6,7 @@
  "FolderCall": {"_bridge_hold": 1, "filemap_sync_gate": 1, "lookup_folder_agent": 1, "outbox_send": 1},
  "session_agent": {"identity": 1},
  "_about_creators": "XLI-1058 (XLI-963 6b slice B): the creators half, (enclosing function, name) -> uses: calls of _next_name( and Load reads of AGENT_REGISTER_PATH / AGENT_KEY_PATH / PICKUP_PATH, the scan after slice B (no _replace_why_not / _heal_replace pair). Shrink only: slice C / 7p remove the key-mode creators.",
- "_next_name": {"_free_name": 2, "_login_install": 3, "auto_name": 2, "auto_setup_name": 2, "command_tool": 2},
+ "_next_name": {},
  "AGENT_REGISTER_PATH": {"<module>": 1, "_login_install": 1, "_register_once": 2, "_rekey": 1, "self_bind": 1},
  "AGENT_KEY_PATH": {"_heal_ask": 1, "_login_install": 1, "_rekey": 1},
  "PICKUP_PATH": {"_heal_ask": 1, "_login_install": 1, "_rekey": 1, "_fetch_key": 1}

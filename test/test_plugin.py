@@ -7,6 +7,7 @@ config folder (never the real ~/.claude, ~/.claude.json or ~/.config), and a tes
 it or by any process it starts."""
 import importlib.machinery
 import importlib.util
+import inspect
 import io
 import json
 import re
@@ -1705,11 +1706,12 @@ class SelfRegistration(MainBase):
     """Owner ruling 11-19: agents name themselves. An unlinked session that is not main registers on first datastash
     use, named after its folder (-2, -3 when taken); main never registers; an existing link is reused."""
 
-    def name_in(self, folder, after=None, me=None):
-        """XLI-585: auto_name's answer for this session in folder (the auto-name command is gone)."""
+    def name_in(self, folder, me=None):
+        """XLI-585: auto_name's answer for this session in folder (the auto-name command is gone). XLI-1376: auto_name
+        has no "after" (the -N counter) any more."""
         os.environ["CLAUDE_PROJECT_DIR"] = folder
         self.session_in(folder)  # XLI-669: a session started in that folder
-        return ds.auto_name(os.path.realpath(folder), ds.this_session(), after)
+        return ds.auto_name(os.path.realpath(folder), ds.this_session())
 
     def test_first_use_is_named_from_the_folder(self):
         self.be("sess-R", (1201, "tR"))
@@ -1741,7 +1743,7 @@ class SelfRegistration(MainBase):
         finally:
             os.replace(ds.conf_path("q4-launch-plan"), os.path.join(TMP, f"old-q4-{time.time()}"))
 
-    def test_a_duplicate_name_gets_a_suffix(self):
+    def test_a_duplicate_name_gets_the_folders_fallback_name(self):
         self.be("sess-S", (1301, "tS"))
         other = os.path.join(harness.tmpdir(self, dir=TMP), "app")
         mine = os.path.join(harness.tmpdir(self, dir=TMP), "app")
@@ -1750,9 +1752,9 @@ class SelfRegistration(MainBase):
         ds.write_private(ds.conf_path("app"), json.dumps({"name": "app", "workbook_id": "wb", "projects": [other]}))
         ds.write_private(ds.conf_path("app-2"), json.dumps({"name": "app-2", "workbook_id": "wb", "projects": ["/elsewhere"]}))
         try:
-            self.assertEqual(self.name_in(mine), ("name", "app-3"))
-            # datastash refused a name as taken (another connection has it): the next suffix.
-            self.assertEqual(self.name_in(mine, after="app-3"), ("name", "app-4"))
+            # XLI-1376: a name another agent here holds takes this folder's fallback_name once, never "app-3"
+            self.assertEqual(self.name_in(mine), ("name", ds.fallback_name(os.path.realpath(mine))))
+            self.assertNotIn("after", inspect.signature(ds.auto_name).parameters)  # no "next suffix" after a taken one
             # Reserved names are never used. XLI-419: nor as a word ("person-2" is refused by datastash too), so a
             # folder named "person" takes the computer's user name.
             person_dir = os.path.join(harness.tmpdir(self, dir=TMP), "person")

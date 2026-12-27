@@ -92,7 +92,8 @@ class EmailInstallOnboarding(EmailSignIn):
     def test_a_failed_install_has_no_onboarding(self):
         self.answers[ds.AGENT_REGISTER_PATH] = (409, {"code": "agent_name_taken"})
         msg = self.install_by_email()
-        self.assertEqual(msg, signed_in_msg(failed=ds.INSTALL_FAILED_LINE))  # XLI-530: the sign-in stands
+        taken = ds.server_refused({"code": "agent_name_taken"}, ds.INSTALL_FAILED_LINE) + " " + ds.NAME_STEP
+        self.assertEqual(msg, signed_in_msg(failed=taken))  # XLI-530: the sign-in stands; XLI-1376: the server's line + the step
         self.assertEqual(ds.onboard_state("s1"), {})
 
     def test_every_install_on_the_login_shows_it_again(self):

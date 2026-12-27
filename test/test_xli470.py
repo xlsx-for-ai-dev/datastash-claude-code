@@ -153,9 +153,10 @@ class NeverAsksForAName(signin.EmailSignIn):
                 self.assertRegex(ds.auto_name(odd, None)[1], r"^computer-[0-9a-f]{4}$")
         print(f"\n  picked: home folder or / (no user name) -> {home_name}; odd folder '...' -> {odd_name}", file=sys.stderr)
 
-    def test_a_taken_name_becomes_the_next_free_one(self):
+    def test_a_taken_name_takes_the_fallback_once_then_the_servers_line(self):
         ds.save_agent("web-app", signin.OWN, signin.KEY, signin.WB, os.path.join(os.path.dirname(self.folder), "other"))
-        self.assertEqual(ds.auto_name(self.folder, None), ("name", "web-app-2"))  # taken here: -2
+        fb = ds.fallback_name(self.folder)
+        self.assertEqual(ds.auto_name(self.folder, None), ("name", fb))  # XLI-1376: held here: the fallback, never -2
         seq = iter([(409, {"code": "agent_name_taken"}), (409, {"code": "agent_name_taken"})])
         inner = ds.http
 
@@ -169,14 +170,17 @@ class NeverAsksForAName(signin.EmailSignIn):
         ds.http = http
         self.signed_in_by_code()
         names = [c[3]["name"] for c in self.calls if c[1] == ds.AGENT_REGISTER_PATH]
-        self.assertEqual(names, ["web-app-2", "web-app-3", "web-app-4"])  # taken by datastash twice: the next free one
-        print(f"\n  picked: taken here and twice on datastash -> {names[-1]}", file=sys.stderr)
+        self.assertEqual(names, [fb])  # XLI-1376: taken by datastash: one POST, never a counter name
+        taken = ds.server_refused({"code": "agent_name_taken"}, ds.INSTALL_FAILED_LINE) + " " + ds.NAME_STEP
+        self.assertEqual(self.stop()["systemMessage"], signed_in_msg(failed=taken))
+        print(f"\n  picked: taken here -> {fb}; taken on datastash -> the server's line and the sign-in step", file=sys.stderr)
 
 
 class SameFolderOnAnotherComputer(signin.EmailSignIn):
     """Review MEDIUM (1.0.56): the same folder name already an agent on another of the person's computers. The server
     answers XLI-419's line ("web-app is on laptop ... datastash computer remove laptop ... Or pick another name"), only for
-    another computer's login; the plugin takes the next free name by itself, never that line, never a question."""
+    another computer's login. XLI-1376: the plugin makes no counter name; it shows that line plus NAME_STEP (either step
+    works), one POST, nothing registered, never a question."""
     def server(self, elsewhere):
         """A register that answers names in elsewhere ({name: (code, computer)}) as on another computer, else made."""
         inner = ds.http
@@ -200,30 +204,29 @@ class SameFolderOnAnotherComputer(signin.EmailSignIn):
         self.assertNotIn("pick another", msg.lower())
         self.assertNotIn("computer remove", msg)
 
-    def test_a_second_computer_gets_name_2_and_installs(self):
-        self.server({"web-app": ("agent_name_taken", "laptop")})
-        self.signed_in_by_code()
-        msg = self.stop()["systemMessage"]
-        self.assertEqual(msg, signed_in_msg(ds._plain_typed(ds.SYNCED_LINE), agent="web-app-2"))  # XLI-492: the onboarding after Done
-        self.no_pick_line(msg)
-        self.assertEqual(self.names(), ["web-app", "web-app-2"])
-        self.assertEqual(ds.read_key("web-app-2"), signin.KEY)
-        print(f"\n  second computer shows: {msg}", file=sys.stderr)
-        n = len(self.calls)
-        v, _pid = self.slash("/datastash:install")  # a reinstall on this computer: the same agent, never -3
-        self.assertEqual(v["systemMessage"], ds.DONE_LINE + "\n" + ds._plain_typed(ds.SYNCED_LINE))  # XLI-492; XLI-530: a notice
-        # nothing registered again; XLI-956 (EPM 4): only the install's one read of the agent list
-        self.assertEqual([(c[1], (c[3] or {}).get("params", {}).get("name")) for c in self.calls[n:]],
-                         [(ds.MCP_PATH, "ledger_agent_list")])
-        self.assertNotIn("web-app-3", self.names())
+    def refused(self, code, pc):
+        """The stop line for the server's answer about another computer: its own line, then NAME_STEP (XLI-1376)."""
+        body = {"code": code, "message": f"web-app is on {pc} (last seen 3 days ago). Type **datastash computer remove "
+                                         f"{pc}** to free it. Or pick another name. Nothing was saved."}
+        return ds.server_refused(body, ds.INSTALL_FAILED_LINE) + " " + ds.NAME_STEP
 
-    def test_a_third_computer_gets_name_3(self):
-        self.server({"web-app": ("agent_name_taken", "laptop"), "web-app-2": ("agent_bound", "desktop")})
+    def test_a_second_computer_gets_the_servers_line_and_the_sign_in_step(self):
+        self.server({"web-app": ("agent_name_taken", "laptop"), "web-app-2": ("agent_name_taken", "laptop")})
         self.signed_in_by_code()
         msg = self.stop()["systemMessage"]
-        self.assertEqual(msg, signed_in_msg(ds._plain_typed(ds.SYNCED_LINE), agent="web-app-3"))  # XLI-492: the onboarding after Done
-        self.no_pick_line(msg)
-        self.assertEqual(self.names(), ["web-app", "web-app-2", "web-app-3"])
+        self.assertEqual(msg, signed_in_msg(failed=self.refused("agent_name_taken", "laptop")))  # XLI-530: the sign-in stands
+        self.assertIn(ds._plain_typed(ds.NAME_STEP), msg)
+        self.assertEqual(self.names(), ["web-app"])  # XLI-1376: one POST, never "web-app-2"
+        self.assertIsNone(ds.read_key("web-app"))
+        self.assertIsNone(ds.read_key("web-app-2"))
+        print(f"\n  second computer shows: {msg}", file=sys.stderr)
+
+    def test_a_third_computer_bound_name_gets_the_same_step(self):
+        self.server({"web-app": ("agent_bound", "desktop"), "web-app-2": ("agent_name_taken", "laptop")})
+        self.signed_in_by_code()
+        msg = self.stop()["systemMessage"]
+        self.assertEqual(msg, signed_in_msg(failed=self.refused("agent_bound", "desktop")))
+        self.assertEqual(self.names(), ["web-app"])  # XLI-1376: agent_bound stops too, no "web-app-2" or "-3"
 
     def test_a_reinstall_on_the_same_computer_reuses_its_name(self):
         self.server({})  # this computer's own agent: the server answers it as existing, never the other-computer line

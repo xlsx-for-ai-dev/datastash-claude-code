@@ -592,35 +592,43 @@ class ReservedWords(Base):
         self.assertEqual(set(ds._RESERVED) | {"and"}, set(ds.PICK_WORDS))
 
     # 2. every naming path
-    def test_install_folder_named_a_pick_word_gets_the_next_free_name(self):
-        for word in ("all", "This", "and", "a-ll", "ALL"):
-            self.assertEqual(ds._free_name(self.mkdir(word)), word.lower() + "-2", word)  # names are lowercase
-            self.assertEqual(ds._free_name(self.mkdir(word), prefer=word), word.lower() + "-2", word)
+    def test_install_folder_named_a_pick_word_gets_the_folders_fallback_name(self):
+        for word in ("all", "This", "and", "a-ll", "ALL"):  # XLI-1376: the folder's fallback_name once, never "all-2"
+            d = self.mkdir(word)
+            self.assertEqual(ds._free_name(d), ds.fallback_name(d), word)
+            self.assertEqual(ds._free_name(d, prefer=word), ds.fallback_name(d), word)
+            self.assertIsNone(ds.pick_word_like(ds._free_name(d)), word)
+            self.assertFalse(ds._free_name(d).startswith(word.lower() + "-"), word)
 
     def test_auto_name_never_gives_a_pick_word(self):
-        for word in WORDS + ("AND",):
-            kind, name = ds.auto_name(self.mkdir(word), None)
-            self.assertEqual((kind, name), ("name", word.lower() + "-2"), word)
-            kind, name = ds.auto_name(self.mkdir("plain-" + word), None, session_name=ds._folder_name(word))
-            self.assertEqual((kind, name), ("name", word.lower() + "-2"), word)  # claude --agent <word>
+        for word in WORDS + ("AND",):  # XLI-1376: the folder's fallback_name once, never "<word>-2"
+            d = self.mkdir(word)
+            kind, name = ds.auto_name(d, None)
+            self.assertEqual((kind, name), ("name", ds.fallback_name(d)), word)
+            d = self.mkdir("plain-" + word)
+            kind, name = ds.auto_name(d, None, session_name=ds._folder_name(word))
+            self.assertEqual((kind, name), ("name", ds.fallback_name(d)), word)  # claude --agent <word>
+            self.assertIsNone(ds.pick_word_like(name), word)
 
-    def test_register_sends_the_next_free_name(self):
+    def test_register_sends_the_folders_fallback_name(self):
         rid = str(uuid.UUID(int=0x91))
-        self.answers[ds.AGENT_REGISTER_PATH] = (200, {"agent_id": rid, "name": "all-2"})
-        ds._register_once("tok", self.mkdir("all"))
+        d = self.mkdir("all")
+        self.answers[ds.AGENT_REGISTER_PATH] = (200, {"agent_id": rid, "name": ds.fallback_name(d)})
+        ds._register_once("tok", d)
         sent = [c[3]["name"] for c in self.calls if c[1] == ds.AGENT_REGISTER_PATH]
         self.assertTrue(sent, self.calls)
         self.assertNotIn("all", sent)
-        self.assertEqual(sent[0], "all-2")
+        self.assertEqual(sent, [ds.fallback_name(d)])  # XLI-1376: one POST, never "all-2"
 
-    def test_install_command_in_a_folder_named_all_names_the_agent_all_2(self):
+    def test_install_command_in_a_folder_named_all_names_the_agent_its_fallback_name(self):
         self.folder = self.mkdir("all")
         self.session_in(self.folder)  # XLI-669: a session started in that folder
         _, ai = self.slash("/datastash:install")
         v = self.prompt("/datastash:install")[0]
         ctx = (v or {}).get("hookSpecificOutput", {}).get("additionalContext", "")
-        self.assertIn('ledger_agent_register with name "all-2"', ctx)
+        self.assertIn('ledger_agent_register with name "%s"' % ds.fallback_name(self.folder), ctx)  # XLI-1376
         self.assertNotIn('name "all"', ctx)
+        self.assertNotIn('name "all-2"', ctx)
 
     def test_the_ai_registering_a_pick_word_is_denied(self):
         for n in WORD_SPELLINGS:
@@ -798,9 +806,11 @@ class PlainNames(Base):
         self.assertEqual(ds._free_name(self.mkdir("\u13aall")), "ll")  # the ruling's example
         with mock.patch("getpass.getuser", return_value="pat"):  # 1.0.16: nothing left: the computer's user, never "agent"
             self.assertEqual(ds._free_name(self.mkdir("\u1d00\u029f\u029f")), "pat")
-        self.assertEqual(ds._free_name(self.mkdir("a\u200bll")), "a-ll-2")  # reads as "all": the -2 rule
-        self.assertEqual(ds._free_name(self.mkdir("ALL")), "all-2")
-        self.assertEqual(ds.auto_name(self.mkdir("q"), None, after="My Agent")[1], "my-agent-2")
+        d = self.mkdir("a\u200bll")  # reads as "all": XLI-1376, the folder's fallback_name, never "a-ll-2"
+        self.assertEqual(ds._free_name(d), ds.fallback_name(d))
+        d = self.mkdir("ALL")
+        self.assertEqual(ds._free_name(d), ds.fallback_name(d))
+        self.assertNotIn("after", __import__("inspect").signature(ds.auto_name).parameters)  # XLI-1376: no counter tail
 
     def test_the_install_command_registers_the_plain_name(self):
         self.folder = self.mkdir("\u13a2his Project")

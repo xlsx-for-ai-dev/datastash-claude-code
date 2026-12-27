@@ -304,15 +304,17 @@ class FreshNameOnTheConnector(Base):
                "tool_response": [{"type": "text", "text": json.dumps({"agent_id": STRAY, "name": "atlas",
                                                                       "already_registered": True})}]}
         out = ds.command_tool(inp)
-        self.assertIn('name "atlas-2"', out["hookSpecificOutput"]["additionalContext"])
+        fb = ds.fallback_name(self.folder)  # XLI-1376: the folder's fallback_name once, never "atlas-2"
+        self.assertIn('name "%s"' % fb, out["hookSpecificOutput"]["additionalContext"])
+        self.assertNotIn('"atlas-2"', out["hookSpecificOutput"]["additionalContext"])
         pre = ds.command_tool({"session_id": "s1", "hook_event_name": "PreToolUse",
                                "tool_name": TOOL + "ledger_agent_key", "tool_input": {"name": "atlas"}})
         self.assertEqual(pre["hookSpecificOutput"]["permissionDecision"], "deny")
         key2 = {"session_id": "s1", "hook_event_name": "PreToolUse", "tool_name": TOOL + "ledger_agent_key",
-                "tool_input": {"name": "atlas-2"}}
+                "tool_input": {"name": fb}}
         self.assertEqual(ds.command_tool(key2)["hookSpecificOutput"]["permissionDecision"], "deny")  # not registered yet
-        ds.command_tool(dict(inp, tool_input={"name": "atlas-2"}, tool_response=[
-            {"type": "text", "text": json.dumps({"agent_id": STRAY, "name": "atlas-2"})}]))
+        ds.command_tool(dict(inp, tool_input={"name": fb}, tool_response=[
+            {"type": "text", "text": json.dumps({"agent_id": STRAY, "name": fb})}]))
         self.assertIsNone(ds.command_tool(key2))
 
     def test_the_key_before_the_register_is_refused(self):
