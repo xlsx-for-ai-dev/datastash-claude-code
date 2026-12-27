@@ -13970,6 +13970,30 @@ _part("comp_t_28")
 _part("comp_t_29")
 # XLI-1290: the listener runs a PT start note's step itself (datastash pt-start)
 _part("comp_t_30")
+def _agent_move_send(rec, typed_ms, name, fk, verifier, agent_proof):
+    """XLI-1303b: the move POST, signed by this computer's login (key/token code stays in the main file, XLI-751).
+    (False, None) when the login is missing; else (True, the answer); api_json's errors pass through."""
+    tok, login = login_token(), read_answer_key()
+    if not tok or login is None or not re.fullmatch(GRANT_ID_RE, str(login[1]).lower()):
+        return False, None
+    grant = str(login[1]).lower()
+    iat = int(time.time() * 1000)
+    action = f"{AGENT_MOVE_ACTION}:{name.lower()}:{hashlib.sha256(fk.encode('utf-8')).hexdigest()}"
+    proof = typed_sync_proof(login[0], f"grant:{grant}", grant, action, rec["pid"], rec["prompt"], min(typed_ms, iat), iat)
+    login = None
+    body = {"name": name, "folder": folder_header_value(fk), "code_challenge": challenge_of(verifier),
+            "agent_proof": agent_proof, "typed_proof": proof}
+    for k, h in (("host", HOST_HEADER), ("os_user", OS_USER_HEADER)):
+        v = host_facts().get(h)
+        if v:
+            body[k] = v
+    log("uninstall", "move: sent")
+    try:
+        return True, api_json("POST", AGENT_MOVE_PATH, tok, body=body, timeout=30)
+    finally:
+        tok = body = proof = None
+
+
 # XLI-1303b: datastash move NAME, typed by the person in the agent's new session (no CLI verb)
 _part("comp_t_31")
 

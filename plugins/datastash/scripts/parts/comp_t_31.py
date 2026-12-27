@@ -113,32 +113,17 @@ def _agent_move(rec, typed_ms):
         return [MOVE_MAIN_LINE]
     if is_off(fk):
         return [MOVE_OFF_LINE]
-    tok, login = login_token(), read_answer_key()
-    if not tok or login is None or not re.fullmatch(GRANT_ID_RE, str(login[1]).lower()):
-        return [MOVE_SIGN_IN_LINE]
-    grant = str(login[1]).lower()
     verifier = secrets.token_urlsafe(48)  # memory only: a keyed agent's pickup needs it, nothing else does
     agent_proof = secrets.token_urlsafe(32)
-    iat = int(time.time() * 1000)
-    action = f"{AGENT_MOVE_ACTION}:{name.lower()}:{hashlib.sha256(fk.encode('utf-8')).hexdigest()}"
-    proof = typed_sync_proof(login[0], f"grant:{grant}", grant, action, rec["pid"], rec["prompt"], min(typed_ms, iat), iat)
-    login = None
-    body = {"name": name, "folder": folder_header_value(fk), "code_challenge": challenge_of(verifier),
-            "agent_proof": agent_proof, "typed_proof": proof}
-    for k, h in (("host", HOST_HEADER), ("os_user", OS_USER_HEADER)):
-        v = host_facts().get(h)
-        if v:
-            body[k] = v
-    log("uninstall", "move: sent")
     try:
-        got = api_json("POST", AGENT_MOVE_PATH, tok, body=body, timeout=30)
+        signed, got = _agent_move_send(rec, typed_ms, name, fk, verifier, agent_proof)
     except ApiError as e:
         log("uninstall", f"move: refused {e.status}")
         return [_move_refusal(e, name)]
     except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
         return [MOVE_FAILED_LINE]
-    finally:
-        tok = body = proof = None
+    if not signed:
+        return [MOVE_SIGN_IN_LINE]
     got = got if isinstance(got, dict) else {}
     moved, kind, pick, aid = got.get("name"), got.get("kind"), got.get("pickup_code"), got.get("agent_id")
     if not (isinstance(moved, str) and moved.strip() and len(moved) <= 64 and not re.search(r"[\x00-\x1f\x7f]", moved)
