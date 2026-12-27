@@ -52,6 +52,11 @@ for _name in ("HOME", "CONF", "STATE", "CLAUDE_DIR", "CLAUDE_USER_CONFIG", "LOGI
 ds.signin_state()  # this test computer is a fresh install (the device mode); Transition tests make their own computers
 
 AGENT = {"name": "Tester", "slug": "tester", "workbook_id": "wb1"}
+# XLI-1427: a person's terminal Claude Code under tmux, the hook right below it (test_install.PINNED_CHAIN's shape)
+PERSON_CHAIN = [{"name": "claude.exe", "bundle": "", "flags": ["--model"], "headless": False, "pid": 4242, "stream": False,
+                 "cc_script": False, "host": ""},
+                {"name": "tmux", "bundle": "", "flags": ["-f"], "headless": False, "pid": 4400, "stream": False,
+                 "cc_script": False, "host": ""}]
 
 # XLI-645: the single helper in scripts/datastash that reads which config folder Claude Code uses, pinned by its exact
 # text: the secret-store guard below lets the banned name through only inside it.
@@ -135,7 +140,8 @@ class Base(unittest.TestCase):
                                                     "announce_ids", "WAKE_IDLE_MAX_SECONDS", "_claude_chain",
                                                     "signed_in", "imported_connector_hint", "http", "_spawn_poller",
                                                     "_open_browser", "_login_recorded", "_spawn_starter",
-                                                    "login_present", "fcntl", "_standby")}
+                                                    "login_present", "fcntl", "_standby", "process_chain",
+                                                    "_start_env")}
         # Offline: no test ever reaches datastash, starts a background poll or opens a browser unless it fakes them.
         ds.http = _offline_http
         ds._spawn_poller = lambda: True
@@ -148,6 +154,10 @@ class Base(unittest.TestCase):
         ds.read_key = lambda s: "ldgr_ag_test"
         ds.resolve = lambda p, me=None: (dict(AGENT), [])
         ds._claude_chain = lambda: [[4242, "start-A"]]  # this test's "Claude Code process"
+        # XLI-1427: the person gate reads a person-run chain (test_install.PINNED_CHAIN), never this box's real process
+        # table, so a run inside a Claude Code agent tree answers as one from cron (XLI-1269 test_xli1269 pattern)
+        ds.process_chain = lambda: [dict(c) for c in PERSON_CHAIN]
+        ds._start_env = lambda pid: {}  # that Claude Code's start env: a person's, not a tool call's (no CLAUDECODE=1)
         ds.hook_input = lambda: {"session_id": "s1"}
         ds._session_pid = lambda: os.getpid()
         ds.hook_heartbeat("check", {})  # the plugin's hooks run on this test machine (see SetupDoctor for when not)
