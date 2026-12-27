@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.1.42**: **No numbered agent names:** datastash never makes a second agent with a number on its name (such as NAME-2); when a name is already taken it stops once and shows the server's line and how to set the folder up.
 - **1.1.41**: **Ask once to move an agent back to its old folder:** when you open Claude in a folder an agent used to work in, it asks once "NAME used to work in this folder. Move it back here? Type yes.", and typing yes moves that agent back here.
 - **1.1.40**: **An agent can save its own box key, and a person can move an agent to a new computer:** an agent run on its own fleet box can save that box's own key with `datastash fleet-key self` (the key is never shown); and typing `datastash move NAME` in the agent's new session moves that agent, with its inbox and tabs, to this computer and folder.
 - **1.1.39**: **The token refresh is safe across sessions:** when several sessions or agents on this computer refresh the datastash sign-in at the same time, they now take turns, so one cannot cut the sign-in for the others; a sign-in that was cut is healed from the fleet key.
