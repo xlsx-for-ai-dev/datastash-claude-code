@@ -11,6 +11,7 @@ TYPED_COMMANDS = (
     ("dds sync pat@sample.org", "datastash sync pat@sample.org", "sync_email"),
     ("dds sync 123456", "datastash sync 123456", "sync_code"),
     ("dds remove web-app", "datastash remove web-app", "remove"),
+    ("dds move web-app", "datastash move web-app", "move"),  # XLI-1303b
     ("dds main", "datastash main", "main"),
     ("main dds", "main datastash", "main"),
     ("dds fleet-key create ci", "datastash fleet-key create ci", "fleet_create"),
@@ -69,6 +70,8 @@ def typed_command_kind(text):
             return "sync_code"
         if REMOVE_PROMPT_RE.fullmatch(text):
             return "remove"
+        if MOVE_PROMPT_RE.fullmatch(text):  # XLI-1303b
+            return "move"
         m = FLEET_PROMPT_RE.fullmatch(text)
         if m:
             return "fleet_" + m.group(1).lower()
