@@ -65,6 +65,8 @@ Subcommands (run `datastash help`); `datastash --agent NAME COMMAND ...` runs an
   week [yes|no]             your own week in numbers, measured from this computer's Claude Code history (plain local
                             code, nothing sent): asks first; after the person's yes, one line: hours agents waited on
                             the person, time messages between agents sat unread, minutes on repeated lookups
+  savings                   XLI-1432: your free savings report: last full week of this computer's Claude Code history,
+                            sent as weekly totals only (counts and minutes; no paths, links or names); shows the report
   where WORDS               where something is in this git project, from the project map (plain code, no AI): file:line
                             and the file's purpose; try it before grep for "where is X"
   file PATH                 a file's purpose and its exports, routes, env vars and MCP tools, from the project map
@@ -13977,6 +13979,7 @@ def command_table():
             "step-facts": cmd_step_facts,  # XLI-1172a
             "step": cmd_step,  # XLI-1207
             "pt-start": cmd_pt_start,  # XLI-1290
+            "savings": cmd_savings,  # XLI-1432
             "jobs": cmd_jobs}  # XLI-397 A
 
 
@@ -14039,6 +14042,8 @@ def _agent_move_send(rec, typed_ms, name, fk, verifier, agent_proof):
 
 # XLI-1303b: datastash move NAME, typed by the person in the agent's new session (no CLI verb)
 _part("comp_t_31")
+# XLI-1432: dds savings, the free savings report (weekly totals of this computer's Claude Code history)
+_part("comp_savings")
 
 
 if __name__ == "__main__":
