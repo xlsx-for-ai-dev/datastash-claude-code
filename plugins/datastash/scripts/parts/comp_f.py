@@ -37,6 +37,8 @@ FLEET_SAVE_FAILED_LINE = ("Not done: the fleet key could not be saved on this co
                           "{name}**.")
 FLEET_HOLD_OFF_LINE = "Hold lifted: this computer joins at its next session start."
 FLEET_FORGET_LINE = "Fleet key removed from this computer."
+FLEET_SELF_SAVED_LINE = "Box key {name} saved on this computer (never shown). It signs this computer back in if datastash ends its sign-in by itself."
+FLEET_SELF_THERE_LINE = "This computer already has a box key."
 FLEET_JOINED_LINE = "This machine joined the fleet **{fleet}** and is signed in to datastash."
 FLEET_REFUSED_LINE = ("This machine's fleet key did not sign it in (wrong, revoked or expired). Ask for a new one, or "
                       "type **dds sync you@email.com**.")
