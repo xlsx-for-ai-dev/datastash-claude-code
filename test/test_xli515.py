@@ -183,9 +183,10 @@ class NameHint(Base515):
         ds.desktop_login = lambda: True
         self.add("xpm", OWN, KEY, PROOF, here=self.folder)
         self.claude_md(self.sub, "You are XPM, the agent for one line of business.\n")
-        self.assertEqual(ds.auto_name(self.sub, None), ("name", "xpm-2"))
+        fb = ds.fallback_name(self.sub)  # XLI-1376: the folder's fallback_name once, never "xpm-2"
+        self.assertEqual(ds.auto_name(self.sub, None), ("name", fb))
         inp = self.start_inp(folder=self.sub)
-        self.assertEqual(ds.auto_setup_name(self.sub, ds.this_session(inp), inp), "xpm-2")
+        self.assertEqual(ds.auto_setup_name(self.sub, ds.this_session(inp), inp), fb)
         self.assertIsNone(ds.agent_for(self.sub))
         self.assertEqual(ds.read_json(ds.conf_path("xpm"), {})["projects"], [os.path.realpath(self.folder)])
 
@@ -197,21 +198,23 @@ class NameHint(Base515):
         self.assertEqual(ds.auto_name(self.sub, None), ("linked", "shop"))
         self.assertEqual(ds.read_json(ds.conf_path("atlas"), {})["projects"], [os.path.realpath(self.folder)])
 
-    def test_a_name_the_account_has_elsewhere_gets_the_next_free_name(self):
-        """The file's name is on the account (another computer) but not here: never that agent, a new "-2"."""
+    def test_a_name_the_account_has_elsewhere_gets_the_folders_fallback_name(self):
+        """The file's name is on the account (another computer) but not here: never that agent, a new one named the
+        folder's fallback_name (XLI-1376: once, never "atlas-2")."""
         ds.desktop_login = lambda: True
         self.signed_in()
         self.claude_md(self.sub, "You are Atlas.\n")
+        fb = ds.fallback_name(self.sub)
         self.answers[ds.AGENTS_LIST_PATH] = (200, {"list_id": LIST_ID, "agents": [
             {"agent_id": SPARE, "name": "atlas", "visibility": "public"}]})
-        self.answers[ds.AGENT_REGISTER_PATH] = (200, {"agent_id": STRAY, "name": "atlas-2", "registered": True,
+        self.answers[ds.AGENT_REGISTER_PATH] = (200, {"agent_id": STRAY, "name": fb, "registered": True,
                                                       "notes_tabs": [{"workbook_id": WB}]})
-        self.answers[ds.PICKUP_PATH] = (200, {"agent_id": STRAY, "name": "atlas-2", "key": KEY2})
+        self.answers[ds.PICKUP_PATH] = (200, {"agent_id": STRAY, "name": fb, "key": KEY2})
         line = ds.login_install("atlas", self.sub)
         reg = [c for c in self.calls if c[1] == ds.AGENT_REGISTER_PATH]
-        self.assertEqual(reg[0][3]["name"], "atlas-2")
-        self.assertIn("atlas-2", line)
-        self.assertEqual(ds.agent_for(self.sub)["slug"], "atlas-2")
+        self.assertEqual([c[3]["name"] for c in reg], [fb])
+        self.assertIn(fb, line)
+        self.assertEqual(ds.agent_for(self.sub)["slug"], fb)
 
     def test_an_already_registered_answer_takes_nothing_for_a_file_name(self):
         ds.desktop_login = lambda: True
@@ -220,7 +223,8 @@ class NameHint(Base515):
         self.answers[ds.AGENTS_LIST_PATH] = (200, {"list_id": LIST_ID, "agents": []})
         self.answers[ds.AGENT_REGISTER_PATH] = (200, {"agent_id": SPARE, "name": "atlas", "already_registered": True,
                                                       "notes_tabs": [{"workbook_id": WB}]})
-        self.assertEqual(ds.login_install("atlas", self.sub), ds.INSTALL_FAILED_LINE)
+        # XLI-1376 (v1 F2): the taken-name stop with the sign-in step, never "type install again"
+        self.assertEqual(ds.login_install("atlas", self.sub), ds.NAME_TAKEN_LINE.format(name=ds.show_name("atlas")))
         self.assertNotIn(ds.AGENT_KEY_PATH, self.paths())
         self.assertIsNone(ds.agent_for(self.sub))
 

@@ -35,7 +35,8 @@ BASELINE = os.path.join(HERE, "identity_senders_baseline.json")
 CALL_NAMES = ("agent_for", "read_key", "ComputerCall", "FolderCall", "session_agent", "_next_name")
 LOAD_NAMES = ("AGENT_REGISTER_PATH", "AGENT_KEY_PATH", "PICKUP_PATH")  # XLI-1058: creators' routes, any read of the name
 NAMES = CALL_NAMES + LOAD_NAMES
-MAX_PAIRS = 106 + 17  # XLI-1058: 106 senders + 17 creator pairs after slice B, raised once; it may only go down
+MAX_PAIRS = 106 + 17 - 5  # XLI-1058: 106 senders + 17 creator pairs after slice B, raised once; it may only go down
+# XLI-1376: the five _next_name pairs left with _next_name (the plugin makes no -N agent names)
 
 
 def scan(trees):
@@ -135,10 +136,12 @@ class Senders(unittest.TestCase):
         self.assertEqual(got, [("not listed", "k", "_next_name", 2, 0), ("not listed", "m", "AGENT_KEY_PATH", 1, 0)])
 
     def test_the_creators_half_lists_no_fresh_agent_maker(self):
-        """XLI-1058: after slice B no pair of key heal's old fresh-agent path is listed, and the creators are listed."""
+        """XLI-1058: after slice B no pair of key heal's old fresh-agent path is listed, and the creators are listed.
+        XLI-1376: _next_name is gone, so it is still scanned but has no pair (a new call of it fails as "not listed")."""
         allowed = load_baseline()
         self.assertEqual([k for k in allowed if k[0] in ("_replace_why_not", "_heal_replace")], [])
-        for name in ("_next_name",) + LOAD_NAMES:
+        self.assertEqual([k for k in allowed if k[1] == "_next_name"], [])
+        for name in LOAD_NAMES:
             self.assertTrue([k for k in allowed if k[1] == name], name)
 
 

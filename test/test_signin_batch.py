@@ -108,20 +108,26 @@ class Computers(FleetKey):
         self.assertIn("not signed in", v["reason"])
         self.assertEqual(self.calls, [])
 
-    def test_a_name_on_another_computer_takes_the_next_free_name(self):
-        """1.0.56 review MEDIUM: the server's "is on old-laptop" line (another computer's agent) is never shown; the
-        install takes the next free name by itself (test_xli470 SameFolderOnAnotherComputer installs it)."""
+    def test_a_name_on_another_computer_is_the_servers_line_and_the_sign_in_step(self):
+        """XLI-1376 (was 1.0.56: the next free name): a name datastash answers taken is one POST, never a counter name;
+        the person's line is the server's own line (here "is on old-laptop ... computer remove") plus NAME_STEP."""
         self.signed_in_person()
         line = ("web-app is on old-laptop (last seen 12 days ago). Type **datastash computer remove old-laptop** to free "
                 "it. Or pick another name. Nothing was saved.")
-        self.answers[ds.AGENT_REGISTER_PATH] = (409, {"code": "agent_name_taken", "message": line})
+        body = {"code": "agent_name_taken", "message": line}
+        self.answers[ds.AGENT_REGISTER_PATH] = (409, body)
         n = len(self.calls)
         got = ds.login_install("web-app", self.folder)
-        self.assertEqual(got, ds.INSTALL_FAILED_LINE)  # every name answered taken here: the plain retry line
+        self.assertEqual(got, ds.server_refused(body, ds.INSTALL_FAILED_LINE) + " " + ds.NAME_STEP)
+        self.assertIn("old-laptop", got)
         names = [c[3]["name"] for c in self.calls[n:] if c[1] == ds.AGENT_REGISTER_PATH]
-        self.assertEqual(names[:3], ["web-app", "web-app-2", "web-app-3"])
-        self.answers[ds.AGENT_REGISTER_PATH] = (409, {"code": "agent_name_taken", "message": "Pick another name."})
-        self.assertEqual(ds.login_install("web-app", self.folder), ds.INSTALL_FAILED_LINE)  # XLI-470: 20 names tried
+        self.assertEqual(names, ["web-app"])  # one POST, never "web-app-2"
+        body = {"code": "agent_name_taken", "message": "Pick another name."}
+        self.answers[ds.AGENT_REGISTER_PATH] = (409, body)
+        n = len(self.calls)
+        self.assertEqual(ds.login_install("web-app", self.folder),
+                         ds.server_refused(body, ds.INSTALL_FAILED_LINE) + " " + ds.NAME_STEP)
+        self.assertEqual([c[3]["name"] for c in self.calls[n:] if c[1] == ds.AGENT_REGISTER_PATH], ["web-app"])
 
     # --- the signed-out line
     def test_a_signed_out_refresh_is_kept_and_said_once_at_the_next_start(self):
