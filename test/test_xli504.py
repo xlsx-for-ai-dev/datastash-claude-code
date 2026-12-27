@@ -275,10 +275,11 @@ class NoSecondAgent(Base504):
         self.assertEqual(ds.read_key("shop"), NEWKEY)
         self.assertEqual(ds.agent_for(self.home)["slug"], "shop")
 
-    def test_the_connectors_install_keeps_the_2_rule_in_the_home_folder(self):
+    def test_the_connectors_install_takes_the_fallback_name_in_the_home_folder(self):
         self.add("shop", OWN, None or KEY, PROOF)
         os.replace(ds.key_path("shop"), ds.key_path("shop") + ".gone")
-        self.assertEqual(ds.auto_name(self.home, None), ("name", "shop-2"))  # no login of its own: as before
+        # no login of its own: another name, as before; XLI-1376: the folder's fallback_name, never "shop-2"
+        self.assertEqual(ds.auto_name(self.home, None), ("name", ds.fallback_name(self.home)))
 
 
 class Spares(Base504):

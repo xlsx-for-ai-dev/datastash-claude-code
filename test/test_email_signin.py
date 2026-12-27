@@ -139,9 +139,10 @@ class EmailSignIn(Base):
     def test_a_name_taken_everywhere_is_one_plain_line(self):
         self.answers[ds.AGENT_REGISTER_PATH] = (409, {"code": "agent_name_taken"})
         self.signed_in_by_code()
-        self.assertEqual(self.stop()["systemMessage"], signed_in_msg(failed=ds.INSTALL_FAILED_LINE))  # XLI-470/530
+        taken = ds.server_refused({"code": "agent_name_taken"}, ds.INSTALL_FAILED_LINE) + " " + ds.NAME_STEP
+        self.assertEqual(self.stop()["systemMessage"], signed_in_msg(failed=taken))  # XLI-1376: the server's line + the step
         names = [c[3]["name"] for c in self.calls if c[1] == ds.AGENT_REGISTER_PATH]
-        self.assertEqual(names[:3], ["web-app", "web-app-2", "web-app-3"])  # the next free names, never asked
+        self.assertEqual(names, ["web-app"])  # XLI-1376: one POST, never a counter name
         self.assertIsNone(ds.read_key("web-app"))
         self.assertTrue(ds.email_login())  # the computer is signed in; only the name needs a retry
 

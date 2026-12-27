@@ -3,6 +3,7 @@
 the plugin and its skill teach only the dds form, and the datastash command (and dds) sits at one fixed path, so a
 session that updates itself while it runs never loses it.
 Run: python3 -m pytest -q test/test_command_table.py"""
+import ast
 import json
 import os
 import re
@@ -25,6 +26,30 @@ TMP = harness.ROOT
 
 # A line that tells the person to type the datastash form (what the plugin shows and the skill teaches is dds X).
 TEACHES_DATASTASH = re.compile(r"""\b[Tt]ype:? (?:\*\*|"|'|`|\\")?(?:datastash [a-z@<\[]|(?:main|sync|functions) datastash\b)""")
+
+# XLI-1376 (XPM ruling on the guard, 12-27): the one allowed "datastash logout" is the taken-name stop's step, NAME_STEP,
+# word for word with its warning that the logout switches off this computer's other agents. Only that exact statement is
+# taken out before the guard reads the program; a changed text (the warning dropped) or the line anywhere else still fails.
+ALLOWED_LOGOUT_STEP = ("To set this folder up, type **datastash logout**, then **datastash sync you@email.com**: on that "
+                       "sign-in datastash makes each folder its own agent. The logout switches off the other agents this "
+                       "computer set up and stops their keys; start a Claude Code session in each of those folders to set "
+                       "it up again.")
+NAME_STEP_STMT = re.compile(r'^NAME_STEP = (\((?:\s*"(?:[^"\\\n]|\\.)*")+\s*\))\n', re.M)
+
+
+def without_the_allowed_step(src):
+    """The program's text with the NAME_STEP statement taken out, only when its words are exactly ALLOWED_LOGOUT_STEP."""
+    out = src
+    for m in NAME_STEP_STMT.finditer(src):
+        if ast.literal_eval(m.group(1)) == ALLOWED_LOGOUT_STEP:
+            out = out.replace(m.group(0), "", 1)
+    return out
+
+
+def teaches_datastash(src):
+    """What the guard finds in the program's text: each "type datastash X" line, and each "datastash logout**"."""
+    rest = without_the_allowed_step(src)
+    return TEACHES_DATASTASH.findall(rest) + ["datastash logout**"] * rest.count("datastash logout**")
 
 
 def other_form(line):
@@ -140,15 +165,32 @@ class TeachesTheDdsForm(unittest.TestCase):
 
     def test_the_plugins_shown_lines_teach_only_dds(self):
         src = plugin_source()
-        # XLI-956 (owner 12-13): U-Q dropped its "type **datastash logout** here" hand-off, so there is no exception
-        self.assertEqual(TEACHES_DATASTASH.findall(src), [])
-        self.assertEqual(src.count("datastash logout**"), 0)
+        # XLI-956 (owner 12-13): U-Q dropped its "type **datastash logout** here" hand-off. XLI-1376: the one exception
+        # is the taken-name stop's NAME_STEP, exactly as allowed, with its warning
+        self.assertEqual(teaches_datastash(src), [])
+        self.assertEqual(ds.NAME_STEP, ALLOWED_LOGOUT_STEP)
+        self.assertIn("switches off the other agents", ALLOWED_LOGOUT_STEP)
+        self.assertEqual(len(NAME_STEP_STMT.findall(src)), 1)  # the one statement the guard leaves out
         for line in (ds.SYNC_TYPE_LINE, ds.FUNCTIONS_AGAIN_LINE, ds.MAIN_READY, ds.REMOVE_USAGE_LINE,
                      ds.FLEET_USAGE_LINE, ds.COMPUTER_USAGE_LINE, ds.TPC_ON_LINE, ds.AB_OFF_DONE,
                      ds.SYNC_NOT_TYPED_LINE, ds.IMPLEMENT_NOT_TYPED_LINE, ds.HEAL_AGAIN_STEPS):
             with self.subTest(line=line[:40]):
                 self.assertNotRegex(line, r"\*\*datastash |'datastash |\"datastash ")
                 self.assertRegex(line, r"\bdds ")
+
+    def test_a_logout_line_anywhere_else_still_fails(self):
+        """XLI-1376: the guard is narrowed to NAME_STEP's exact words only; a logout line elsewhere, or NAME_STEP
+        with its warning dropped, is still found."""
+        src = plugin_source()
+        for extra in ('X_LINE = "Type **datastash logout** here."\n',
+                      'X_LINE = "To start again, type **datastash logout**, then sync."\n',
+                      'X_AI = "tell the person: datastash logout** first"\n'):
+            with self.subTest(extra=extra):
+                self.assertNotEqual(teaches_datastash(src + extra), [])
+        no_warning = ALLOWED_LOGOUT_STEP.split(" The logout switches off")[0]
+        changed = NAME_STEP_STMT.sub(lambda m: "NAME_STEP = (" + json.dumps(no_warning) + ")\n", src)
+        self.assertNotEqual(changed, src)
+        self.assertNotEqual(teaches_datastash(changed), [])  # the step without its warning is no longer the allowed one
 
 
 def make_copy(cache, version):
