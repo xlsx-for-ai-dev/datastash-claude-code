@@ -454,8 +454,8 @@ Nobody names an agent, and no AI registers itself. Once this computer is signed 
 1. finds the folders Claude Code was used in during the last 30 days, from Claude Code's own transcript folders (never
    the home folder, `/` or "datastash main"; nothing a prompt, a hook's input or an environment value says changes the
    list);
-2. registers one agent per folder over the REST door on this computer's login (named after the folder, `-2`, `-3` when
-   taken), and keeps each `agent_id` in `~/.config/datastash/enroll.json` (mode 600) with no key yet. A retry reuses
+2. registers one agent per folder over the REST door on this computer's login (named after the folder; a reserved or held
+   name gets the folder's own fallback name, never `-2`; a taken name stops with datastash's line and the sign-in step), and keeps each `agent_id` in `~/.config/datastash/enroll.json` (mode 600) with no key yet. A retry reuses
    it, never a second agent;
 3. On a computer signed in with dds sync these agents are on at once; nothing opens in a browser.
 
@@ -511,9 +511,11 @@ Uninstall keeps a small record of the names it removed, next to the plugin's fol
 `/datastash:install` again in that session, or later in that folder, brings the same name back. If there is no record,
 the agent takes the folder's name, or the computer's user name in the home folder or `/`. If no name can be made at all,
 it takes the computer's name with a short tag of the folder (XLI-470). The plugin never asks for a name and never falls
-back to "agent"; a name datastash says is taken becomes the next free one (-2, -3), also when the same folder name
-is already an agent on another of the person's computers: the second computer gets name-2, the third name-3, and the
-install says "Done. Datastash is on for name-2." A reinstall on the same computer reuses its agent. The command takes only an email:
+back to "agent"; a reserved or held name gets the folder's own fallback name, and a name datastash says is taken
+(also when the same folder name is already an agent on another of the person's computers) stops with datastash's line
+and the sign-in step: **datastash logout**, then **datastash sync you@email.com** (XLI-1376: never -2, -3). The line
+says the logout switches off this computer's other agents, and a session in each folder sets them up again. A
+reinstall on the same computer reuses its agent. The command takes only an email:
 `/datastash:install [email]`; any other argument gets one line and nothing is done.
 
 **First session, reinstall, local cleanup (1.0.14).** `/datastash:install` and `/datastash:uninstall` work in the
@@ -547,9 +549,9 @@ name, so no name can pass for another one or for "all", "this" or "and". Every n
 2. the name is lowercased;
 3. runs of "-" become one "-", and "-" is trimmed from both ends; at most 40 characters, as before;
 4. if nothing is left the name is the computer's user name (1.0.16; never "agent"), else the computer's name with a short tag of the folder (XLI-470; never asked); if the result is a reserved word ("person", "datastash", or a
-   word below) or another agent here has it, the install suffix rule adds -2, -3 ...
+   word below) or another agent here has it, the folder's own fallback name (XLI-1376: never -2, -3)
 So "Ꭺll" (a Cherokee A) is agent "ll", "My Project" is "my-project", "ᴀʟʟ" is the computer's user name and a folder named "all" is
-"all-2". A name sent for a new agent (the AI's `ledger_agent_register` call, `datastash api POST
+that fallback name. A name sent for a new agent (the AI's `ledger_agent_register` call, `datastash api POST
 /api/v1/agent/register` and `/api/v1/agent/join/redeem`) that is not plain is refused, unless an agent on this computer
 already has exactly that name (registering it again answers that agent). `datastash link` and `datastash fetch` name an
 agent datastash already has; they refuse a name with any character that is not plain ASCII. The plugin's checks do not
@@ -557,8 +559,8 @@ depend on datastash: the datastash server in use today still accepts some names 
 "all and" or "a b"), and no agent is renamed.
 
 "all", "this" and "and" are words of these commands, never agent names (compared ignoring case, spaces, dashes, dots,
-underscores and look-alike digits, so "ALL", "a-ll" and "a11" count too). No naming path gives one (see the -2 rule
-above), and the register paths refuse it. Typed names are ASCII only: if a token has any character that is not plain
+underscores and look-alike digits, so "ALL", "a-ll" and "a11" count too). No naming path gives one (see the fallback
+rule above), and the register paths refuse it. Typed names are ASCII only: if a token has any character that is not plain
 ASCII (a look-alike, an accent, a zero-width or other invisible character), the whole command is refused and nothing
 changes. Typed tokens follow the same strict rule as stored names: a token that is not a plain name ("x;y", "alpha!")
 never picks anything. An agent made before these rules keeps its name, and:
