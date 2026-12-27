@@ -28,6 +28,30 @@ def cmd_fleet_key(args):
             _drop(p)
         print(FLEET_FORGET_LINE)
         return 0
+    if list(args or []) == ["self"]:
+        line = fleet_self_key()
+        print(line)
+        return 0 if line.startswith("Box key ") else 1
     print("datastash: type dds fleet-key create NAME, list or revoke NAME in your own Claude Code session; the "
           "plugin checks you typed it. Nothing was done.")
     return 2
+
+
+def fleet_self_key():
+    """XLI-1406: this box's own key from its live typed login (no proof), saved to fleet.key only (no copy, no hold)."""
+    if not login_present() or fleet_login() is not None:
+        return FLEET_NO_LOGIN_LINE
+    if os.path.lexists(FLEET_KEY_FILE) or _fleet_env_key_set():
+        return FLEET_FILE_THERE_LINE
+    try:
+        got = _fleet_self_send()
+    except ApiError as e:
+        return FLEET_SELF_THERE_LINE if e.status == 409 else server_refused(e.body, FLEET_FAILED_LINE)
+    except (ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
+        return FLEET_FAILED_LINE
+    if got is None:
+        return FLEET_NO_LOGIN_LINE
+    key, name = (got.get("fleet_key"), got.get("name")) if isinstance(got, dict) else (None, None)
+    if not (isinstance(key, str) and re.fullmatch(FLEET_KEY_RE, key) and isinstance(name, str) and re.fullmatch(FLEET_NAME_RE, name)):
+        return FLEET_FAILED_LINE
+    return FLEET_SELF_SAVED_LINE.format(name=name) if fleet_key_save(FLEET_KEY_FILE, key) else FLEET_SAVE_FAILED_LINE.format(name=name)
