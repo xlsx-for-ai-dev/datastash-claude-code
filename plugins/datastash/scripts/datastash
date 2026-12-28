@@ -13468,6 +13468,8 @@ def cmd_estimate(args):
     me = agent or _own_agent({})  # XLI-1433: the lanes running now (local files) and the list's one landing (own facts)
     lanes = est_lanes(me, os.getcwd(), now) if me else 1
     tail = est_tail(client, me["name"], spans, now, since) if me and client is not None else 0
+    sizes = est_sizes(client, me["name"]) if me and client is not None else {}  # XLI-1433 Part C: card size
+    sized = {"sizes": sizes} if sizes else {}  # no size data: today's call, byte for byte
     for name, ids in groups:
         if name:
             print(f"{name}:")
@@ -13481,7 +13483,8 @@ def cmd_estimate(args):
             for c in ids:
                 m, n = est_estimate(hist, c, now, each.get(c), since, done)
                 rows.append((c, m, n, float((hist.get(c) or {}).get("minutes") or 0) or None if c in done else None))
-        figs = {c: est_figure(hist, c, now, each.get(c), since, done) for c, _m, _n, actual in rows if not actual}
+        figs = {c: est_figure(hist, c, now, each.get(c), since, done, **sized) for c, _m, _n, actual in rows
+                if not actual}
         for c, m, n, actual in rows:
             print(est_line(c, m, n, actual, figs.get(c)))
         if len(rows) > 1:
@@ -13500,7 +13503,7 @@ def cmd_estimate(args):
                     if client is not None and tab:
                         got = est_record(client, tab, hist, [c], now, marks, actuals, each, since)
                         actual = got[0][3] if got else None
-                fig = None if actual else figs.get(c) or est_figure(hist, c, now, each.get(c), since, done)
+                fig = None if actual else figs.get(c) or est_figure(hist, c, now, each.get(c), since, done, **sized)
                 where = trk_comment(c, m, n, actual, fig)
                 if where:
                     comments.append(f"{c}: \"{EST_COMMENT_TITLE}\" kept on {where}.")

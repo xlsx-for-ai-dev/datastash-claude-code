@@ -438,14 +438,15 @@ def _est_quantile(vals, q):
     return vals[-1][0]
 
 
-def est_figure(history, card, now=None, parts=None, since=None, done=None):
+def est_figure(history, card, now=None, parts=None, since=None, done=None, sizes=None):
     """XLI-451: the card's figure from the account's finished cards: {"minutes", "low", "high", "rests_on", "so_far",
     "finished"}. One sample is one finished card's whole time (est_history: every stage, PR and session, subagents
     included); a card is finished once it has no work in the last EST_ACTIVE_HOURS (or is marked done), and under
     EST_MIN_STAGE_MINUTES was only a look. Of the card's shape when EST_MIN_CARDS have it, else of all. A card already
     at work (so_far) rests only on cards that took longer. minutes: the recency-weighted typical card (half the weight
     every EST_HALF_LIFE_DAYS; before `since`, the agent's recalc, EST_RECALC_OLD_WEIGHT as much); low / high: the middle
-    half of those cards. minutes None: fewer than EST_MIN_CARDS cards to rest on (no made-up number)."""
+    half of those cards. minutes None: fewer than EST_MIN_CARDS cards to rest on (no made-up number). XLI-1433 Part C:
+    with sizes (est_sizes), the pool is the finished cards of the card's own size band when EST_MIN_CARDS share it."""
     now = time.time() if now is None else now
     done = done or {}
     parts = est_shape(history, card, now, parts)
@@ -463,8 +464,14 @@ def est_figure(history, card, now=None, parts=None, since=None, done=None):
         pool.append((c, m, last, _est_card_shape(p)))
     finished = len(pool)
     same = [x for x in pool if parts is not None and x[3] == parts]
-    rough = False
-    if len(same) >= EST_MIN_CARDS:
+    rough, size = False, None
+    bands = est_size_bands({c: v for c, v in sizes.items() if c != card}) if sizes and card in sizes else None
+    band = est_size_band(sizes[card]["lines"], bands) if bands else None
+    sized = [x for x in pool if band and (sizes.get(x[0]) or {}).get("actual")
+             and est_size_band(sizes[x[0]]["lines"], bands) == band]
+    if len(sized) >= EST_MIN_CARDS:
+        pool, size = sized, (band, sizes[card]["lines"])
+    elif len(same) >= EST_MIN_CARDS:
         pool = same
     else:  # XLI-455: else the cards of the same id prefix (XLI-, owner/repo#) when enough and narrower; else "rough"
         pre = [x for x in pool if _est_prefix(x[0]) == _est_prefix(card)]
@@ -477,6 +484,8 @@ def est_figure(history, card, now=None, parts=None, since=None, done=None):
         pool = [x for x in pool if x[1] > so_far]
     fig = {"minutes": None, "low": None, "high": None, "rests_on": len(pool), "so_far": so_far, "finished": finished,
            "like": like, "rough": rough}
+    if size:
+        fig["size"] = size
     if len(pool) < EST_MIN_CARDS:
         return fig
     vals = []
@@ -537,8 +546,9 @@ def _est_what(fig):
         return "not enough data yet (" + "; ".join(x for x in (so_far, why) if x) + ")"
     lo, hi = fig.get("low"), fig.get("high")
     rng = est_span(lo, hi) if lo and hi and hi >= EST_WIDE * lo else None
+    size = f"size {fig['size'][0]} (about {fig['size'][1]} lines)" if fig.get("size") else None
     return f"about {est_hours(fig['minutes'])} (" + "; ".join(
-        x for x in ("rough" if fig.get("rough") else None, rng, so_far, f"from {fig['rests_on']} of your cards") if x) + ")"
+        x for x in ("rough" if fig.get("rough") else None, size, rng, so_far, f"from {fig['rests_on']} of your cards") if x) + ")"
 
 
 def est_line(card, minutes, rests_on, actual=None, fig=None):

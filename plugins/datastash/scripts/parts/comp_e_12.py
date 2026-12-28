@@ -112,6 +112,70 @@ def est_tail(client, agent_name, spans, now, since):
     return _est_quantile(sorted(vals), 0.5)
 
 
+def _est_int(v):
+    """A whole count of lines, or None (a bool, a word or a negative is no count)."""
+    if isinstance(v, str) and v.strip().isdigit():
+        v = int(v.strip())
+    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else None
+
+
+def est_sizes(client, agent_name):
+    """XLI-1433 Part C: {card: {"lines", "actual"}} from this agent's own pass facts: the plan fact's planned_lines (the
+    latest), until a merge fact lists the card in `lines`; then the added + deleted of its own member PRs. A card with
+    neither is not in the result. No client (--local) or any read problem: {}."""
+    if client is None:
+        return {}
+    try:
+        rows = client.filter(STEPCMD_TAB, {"and": [{"eq": ["agent", agent_name]}, {"eq": ["result", "pass"]}]})
+    except CiProblem:
+        return {}
+    planned, merged = {}, {}
+    for r in rows if isinstance(rows, list) else []:
+        if not isinstance(r, dict) or r.get("agent") != agent_name or r.get("result") != "pass":
+            continue
+        at = ci_instant(r.get("at")) or 0
+        if r.get("step") == "plan" and _est_int(r.get("planned_lines")) is not None:
+            for c in {x.strip() for x in str(r.get("cards") or "").split(",") if x.strip()}:
+                if at >= planned.get(c, (-1, 0))[0]:
+                    planned[c] = (at, _est_int(r["planned_lines"]))
+        elif r.get("step") == "merge":
+            lines = r.get("lines")
+            if isinstance(lines, str):
+                try:
+                    lines = json.loads(lines)
+                except ValueError:
+                    lines = None
+            for x in lines if isinstance(lines, list) else []:
+                a, d = (_est_int(x.get("added")), _est_int(x.get("deleted"))) if isinstance(x, dict) else (None, None)
+                if a is not None and d is not None and _est_card_arg(str(x.get("card") or "")):
+                    merged.setdefault(_est_card_arg(x["card"]), {})[str(x.get("pr"))] = a + d  # one per member PR
+    out = {c: {"lines": n, "actual": False} for c, (_t, n) in planned.items()}
+    out.update({c: {"lines": sum(prs.values()), "actual": True} for c, prs in merged.items()})
+    return out
+
+
+def est_size_bands(sizes):
+    """XLI-1433 Part C: the quartile cuts (q1, q2, q3) of the actual sizes only (Hyndman and Fan's type 4: the
+    empirical distribution, interpolated); None when no card has one."""
+    xs = sorted(v["lines"] for v in (sizes or {}).values() if isinstance(v, dict) and v.get("actual"))
+    if not xs:
+        return None
+
+    def q(p):
+        h = len(xs) * p
+        lo = int(h)
+        return xs[0] if lo < 1 else xs[-1] if lo >= len(xs) else xs[lo - 1] + (h - lo) * (xs[lo] - xs[lo - 1])
+    return (q(0.25), q(0.5), q(0.75))
+
+
+def est_size_band(lines, bands):
+    """XLI-1433 Part C: "S" up to q1, "M" up to q2, "L" up to q3, "XL" above (a size at a cut is in the lower band)."""
+    for name, cut in zip(("S", "M", "L"), bands):
+        if lines <= cut:
+            return name
+    return "XL"
+
+
 def est_report(client, tab, agent, weeks, now, problem=None):
     """XLI-1433 Part B: `datastash estimate report [--weeks N]`: per ISO week (the person's zone), the cards marked
     done with an estimate and an actual: count, sums and median error ((actual - estimate) / estimate); before vs now;
