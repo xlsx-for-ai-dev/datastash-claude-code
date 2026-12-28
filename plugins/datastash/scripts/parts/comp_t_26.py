@@ -111,8 +111,8 @@ def _text_sources(inp, checks):
         for place, rx in (data.get("card_tools") or {}).items():
             try:
                 if place in TEXT_PLACES and re.search(rx, name):
-                    text = "\n".join(str(ti.get(k)) for k in ("title", "body", "description") if isinstance(ti.get(k), str))
-                    src.append((place, text[:TEXT_CAP], held_card(str(ti.get("id") or ti.get("issueId") or "")), (None, "description" in ti)))
+                    text = "\n".join(str(ti.get(k)) for k in ("title", "summary", "body", "commentBody", "description") if isinstance(ti.get(k), str))
+                    src.append((place, text[:TEXT_CAP], held_card(str(ti.get("id") or ti.get("issueId") or ti.get("issueIdOrKey") or "")), (None, "description" in ti)))
             except (re.error, TypeError):
                 pass
     return src

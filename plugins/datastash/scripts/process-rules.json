@@ -1,8 +1,8 @@
 {
   "hardened": [],
   "card_tools": {
-    "card-create": "(?i)^mcp__.*linear.*__(create_issue|save_issue|update_issue|issueCreate|issueUpdate)$",
-    "card-comment": "(?i)^mcp__.*linear.*__(create_comment|save_comment|commentCreate)$"
+    "card-create": "(?i)^mcp__.*linear.*__(create_issue|save_issue|update_issue|issueCreate|issueUpdate)$|^mcp__.*(atlassian|jira).*__(createJiraIssue|editJiraIssue)$",
+    "card-comment": "(?i)^mcp__.*linear.*__(create_comment|save_comment|commentCreate)$|^mcp__.*(atlassian|jira).*__addCommentToJiraIssue$"
   },
   "text_facts": [
     {"tab": "Card text facts", "field": "plan_sections", "regex": "^[ \\t#*>-]*\\(([a-j])\\)", "max": 10}

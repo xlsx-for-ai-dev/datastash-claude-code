@@ -169,7 +169,7 @@ def _helper_reads(path):
                     text = json.dumps(ti, ensure_ascii=False)
                     if name.endswith(("ledger_rows_filter", "ledger_rows_get")) and str(ti.get("tab")).lower() == HELPER_RULES_TAB:
                         kind[x.get("id")] = "rules_chars"
-                    elif HELPER_CARD_RE.search(str(ti.get("command"))) or name.endswith("__get_issue"):
+                    elif HELPER_CARD_RE.search(str(ti.get("command"))) or name.endswith(("__get_issue", "__getJiraIssue")):
                         kind[x.get("id")] = "card_chars"
                     else:
                         kind[x.get("id")] = next((k for p, k in saved.items() if p in text), None)

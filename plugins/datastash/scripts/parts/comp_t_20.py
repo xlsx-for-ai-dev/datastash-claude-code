@@ -33,6 +33,9 @@ HELD_CARD_RE = re.compile(r"(?<![A-Za-z0-9])(?:(\d{1,4})-)?([A-Za-z]{2,10})-(\d{
 
 def held_card(text):
     """XLI-1018: the first full card key ("08-AR-9" is its own card, not "AR-9"; "xli-378e" -> "XLI-378"), or None."""
+    b = HELD_CARD_RE.fullmatch(text.strip()) if isinstance(text, str) else None  # XLI-1446: a bare upper-case key (DEV-12) is a card
+    if b and b.group(2).isupper():
+        return f"{b.group(1) + '-' if b.group(1) else ''}{b.group(2)}-{int(b.group(3))}"
     for m in HELD_CARD_RE.finditer(text if isinstance(text, str) else ""):
         if m.group(2).lower() not in TPC_NOT_CARD:
             return f"{m.group(1) + '-' if m.group(1) else ''}{m.group(2).upper()}-{int(m.group(3))}"

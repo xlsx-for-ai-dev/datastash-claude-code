@@ -74,6 +74,9 @@ TPC_NEUTRAL_RE = re.compile(r"^\s*(?:(?:cd|pushd|popd|export|set|true|echo|print
 def tpc_card(text):
     """The first card id in a branch name or a description ("xli-378e" -> "XLI-378"), or None. Ids are letters, a dash
     and digits only, so a sent id never holds a wildcard or an operator."""
+    m = TPC_CARD_RE.fullmatch(text.strip()) if isinstance(text, str) else None  # XLI-1446: a bare upper-case key (DEV-12) is a card
+    if m and m.group(1).isupper():
+        return f"{m.group(1)}-{int(m.group(2))}"
     for m in TPC_CARD_RE.finditer(text if isinstance(text, str) else ""):
         if m.group(1).lower() not in TPC_NOT_CARD:
             return f"{m.group(1).upper()}-{int(m.group(2))}"
