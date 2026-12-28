@@ -88,6 +88,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.1.46": ("**The PT kit from datastash:** `dds kit` installs the process-tracking tools (the PT kit) from datastash, at PT_BIN (default ~/pt-kit), checking each file's sha256 first; `dds kit update` gets only what changed and keeps any file you changed, saving the new copy beside it as <file>.new."),
     "1.1.45": ("**Estimate report:** `datastash estimate report [--weeks N]` shows, for each week, the cards you marked done with an estimate, how many hours were estimated and how many they took, and the median error, so you can see whether the estimates are getting better; it also lists cards closed with no `estimate done`."),
     "1.1.44": ("**A list's estimate counts the lanes running now:** for a list of cards, `datastash estimate` now counts the cards your live helpers are working on at once and adds one landing for the whole list, so \"about X left in N lanes\" is the longest lane plus that landing; the plain sum of what is left shows as \"of card work\"."),
     "1.1.43": ("**The savings report:** typing `dds savings` reads last week's Claude Code history on this computer, sends only weekly totals (counts and minutes, no paths, links or names) and shows your savings report; it says so when the report is not on for your account yet."),
