@@ -13380,6 +13380,35 @@ def _est_server_off():
     return est_off()
 
 
+def est_who(inp=None, local=False):
+    """XLI-1442 (XLS-13334 d1; here, as key code stays in this file): (agent, key, folder) for `datastash estimate` and time per card. A keyed agent: its own
+    record and key, as before. Else this session's folder agent on the computer's sign-in: the session's pinned folder
+    (never the cwd), its label, its cached datastash id, the account's agent workbook, and the sign-in call as the key.
+    No sign-in, no folder agent here (the person's main session or folder, a folder left off) or no workbook: (None,
+    None, cwd), the local answer. local (--local): no workbook lookup, no key."""
+    here = os.getcwd()
+    a = _own_agent(inp if inp is not None else {})
+    if a is not None:
+        return a, None if local else read_key(a["slug"]), here
+    try:
+        idn = identity(inp=inp, lookup=True)
+    except NoFolder:
+        idn = None
+    fa = folder_agent_here(idn.folder, this_session(inp)) if idn is not None and idn.mode == "folder" else None
+    if fa is None:
+        return None, None, here
+    call = ComputerCall(idn.folder, idn.sid)
+    try:
+        wb = None if local else computer_workbook(call)
+    except (ApiError, ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
+        wb = None
+    if wb is None and not local:
+        return None, None, here
+    fid = read_json(_folder_identity_path(fa["slug"]), {})
+    aid = fid.get("agent_id") if isinstance(fid, dict) else None
+    return dict(fa, name=agent_label(fa), agent_id=aid, workbook_id=wb), None if local else call, idn.folder
+
+
 def cmd_estimate(args):
     """`datastash estimate [CARD ...] [--lists] [--local]`, `datastash estimate done CARD ...` and
     `datastash estimate report [--weeks N]`."""
