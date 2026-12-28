@@ -226,11 +226,14 @@ def _stepcmd_unfilled(argv):
 
 
 STEPCMD_CARDS_RE = re.compile(rb"datastash-cards: ([A-Z]+-[0-9]+(?: [A-Z]+-[0-9]+)*)\r?")
-_STEPCMD_RUN_CARDS = {"part": b"", "lists": set()}
+_STEPCMD_RUN_CARDS = {"part": b"", "lists": set(), "planned": None, "lines": {}}
+STEPCMD_PLANNED_RE = re.compile(rb"datastash-planned-lines: ([0-9]{1,9})\r?")  # XLI-1433 Part C: pt-kit plan-check
+STEPCMD_LINES_RE = re.compile(rb"datastash-lines: ([A-Z]+-[0-9]+) ([0-9]{1,9}|[0-9a-f]{12,40}) \+([0-9]{1,9}) -([0-9]{1,9})\r?")  # pr-lines (a plugin card: its merge sha)
 
 
 def _stepcmd_cards(chunk):
-    """XLI-1354: keep each whole output line `datastash-cards: XLI-a XLI-b` of the run (b"" ends it)."""
+    """XLI-1354: keep each whole output line `datastash-cards: XLI-a XLI-b` of the run (b"" ends it). XLI-1433 Part C:
+    and the size lines: the last `datastash-planned-lines: N`, and each `datastash-lines: CARD PR +A -D` (per PR)."""
     st = _STEPCMD_RUN_CARDS
     *done, st["part"] = (st["part"] + chunk).split(b"\n")
     st["part"] = st["part"] if len(st["part"]) <= STEPCMD_LINE_CAP else b"x"
@@ -238,6 +241,14 @@ def _stepcmd_cards(chunk):
         m = STEPCMD_CARDS_RE.fullmatch(ln)
         if m:
             st["lists"].add(tuple(dict.fromkeys(m.group(1).decode().split())))
+        m = STEPCMD_PLANNED_RE.fullmatch(ln)
+        if m:
+            st["planned"] = int(m.group(1))
+        m = STEPCMD_LINES_RE.fullmatch(ln)
+        if m:
+            c, pr, a, d = m.group(1).decode(), m.group(2).decode(), int(m.group(3)), int(m.group(4))
+            pr = int(pr) if pr.isdigit() else pr
+            st["lines"][(c, pr)] = {"card": c, "pr": pr, "added": a, "deleted": d}
 
 
 def _stepcmd_say_unfilled(slot):
@@ -257,7 +268,7 @@ def _stepcmd_run(argv, top, env, word, lines=None, limit=None, minutes=None):
     want = {t.encode() for t in lines} if lines else set()
     wb = word.encode() if isinstance(word, str) and word else None
     dec = codecs.getincrementaldecoder("utf-8")("replace")
-    _STEPCMD_RUN_CARDS.update(part=b"", lists=set())
+    _STEPCMD_RUN_CARDS.update(part=b"", lists=set(), planned=None, lines={})
     try:
         proc = subprocess.Popen(argv, cwd=top, env=env, shell=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 start_new_session=True)
@@ -358,6 +369,9 @@ def _stepcmd_finish(rec, path, argv, top, env, word, agent=None, key=None, row_k
     _stepcmd_cards(b"")
     named = _STEPCMD_RUN_CARDS["lists"] if rec.get("step") in STEP_MARKER_STEPS else set()
     rec.update({"run_cards": list(min(named))} if len(named) == 1 and len(min(named)) <= 20 else {})
+    st = _STEPCMD_RUN_CARDS  # XLI-1433 Part C: the card's size, on its plan and merge facts only
+    rec.update({"planned_lines": st["planned"]} if rec.get("step") == "plan" and st["planned"] is not None else {})
+    rec.update({"lines": list(st["lines"].values())} if rec.get("step") == "merge" and st["lines"] else {})
     if len(named) > 1:
         print("datastash: the run named two different card lists; the fact is posted for the cleared card only.")
     _stepcmd_write(path, rec)
@@ -366,6 +380,7 @@ def _stepcmd_finish(rec, path, argv, top, env, word, agent=None, key=None, row_k
         return 5
     row = {k: rec[k] for k in row_keys}
     row.update({"run_cards": rec["run_cards"]} if rec.get("run_cards") else {})
+    row.update({k: rec[k] for k in ("planned_lines", "lines") if k in rec})
     if _stepcmd_head_ok(rec):
         row["head"] = rec["head"]
     kind, why = _stepcmd_post_ex(agent, key, row, rec.get("code"))
@@ -534,6 +549,7 @@ def _stepcmd_replay_row(rec):
     if coded:
         if isinstance(rec.get("run_cards"), list) and all(re.fullmatch(r"[A-Z]+-[0-9]+", str(c)) for c in rec["run_cards"]):
             row["run_cards"] = rec["run_cards"]
+        row.update({k: rec[k] for k in ("planned_lines", "lines") if k in rec})  # XLI-1433 Part C: kept on a resend
         row["code"] = code
         return row, code
     row["unreachable"] = True
