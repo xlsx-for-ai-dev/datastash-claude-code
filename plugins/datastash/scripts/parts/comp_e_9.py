@@ -79,10 +79,10 @@ def cmd_jobs(args):
 # login (gh, LINEAR_API_KEY, JIRA_*); the actual and difference are added once the card is done.
 EST_TZ_LINE = "Times show in this computer's time zone; set DATASTASH_TZ (like America/New_York) to use another."
 EST_USAGE = ("usage: datastash estimate [CARD[=server|plugin|both] ...] [--parts server|plugin|both] [--lists] [--local] | "
-             "estimate done CARD ...   (one best estimate per card from your own finished cards; several cards: a total and "
+             "estimate done CARD ... | estimate report [--weeks N]   (one best estimate per card from your own finished cards; several cards: a total and "
              "a done-around time in your own time; no card: the cards in progress; CARD=parts or --parts: what a new card "
              "will change, so it rests on cards like it, kept for the card; --lists: your tracker's build lists; done: "
-             "record a finished card's actual). A list's total counts the lanes your live helpers run and lands the list as one "
+             "record a finished card's actual; report: estimate vs actual per week). A list's total counts the lanes your live helpers run and lands the list as one "
              "batch. " + EST_TZ_LINE)
 EST_HALF_LIFE_DAYS = 3.0  # how a team builds changes fast: newer cards weigh more
 EST_STAGE_GAP_HOURS = 3.0  # a card's work this far apart is a new stage
