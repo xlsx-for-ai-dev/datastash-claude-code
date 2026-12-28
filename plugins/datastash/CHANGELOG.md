@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.1.44**: **A list's estimate counts the lanes running now:** for a list of cards, `datastash estimate` now counts the cards your live helpers are working on at once and adds one landing for the whole list, so "about X left in N lanes" is the longest lane plus that landing; the plain sum of what is left shows as "of card work".
 - **1.1.43**: **The savings report:** typing `dds savings` reads last week's Claude Code history on this computer, sends only weekly totals (counts and minutes, no paths, links or names) and shows your savings report; it says so when the report is not on for your account yet.
 - **1.1.42**: **No numbered agent names:** datastash never makes a second agent with a number on its name (such as NAME-2); when a name is already taken it stops once and shows the server's line and how to set the folder up.
 - **1.1.41**: **Ask once to move an agent back to its old folder:** when you open Claude in a folder an agent used to work in, it asks once "NAME used to work in this folder. Move it back here? Type yes.", and typing yes moves that agent back here.
