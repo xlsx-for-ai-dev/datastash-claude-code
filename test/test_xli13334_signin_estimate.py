@@ -164,7 +164,8 @@ class SignIn(Base):
         self.assertTrue(facts and all(json.dumps(["agent", LABEL]) in r[2] for r in facts), facts)
 
     def test_left_off_folder_sends_nothing(self):
-        ds.record_consent([], [self.folder])
+        ds.record_left_off([self.folder])  # the person's "leave it off": the fixture's keep goes, the folder is off
+        self.assertTrue(ds.is_off(self.folder))
         out = self.est("XC-100")
         self.assertRegex(out, r"(?m)^XC-100: about 1\.0 h")
         self.assertEqual([c for c in self.calls if isinstance(c[2], ds.ComputerCall)], [])
