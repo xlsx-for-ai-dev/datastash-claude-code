@@ -210,15 +210,15 @@ def cmd_savings(args):
     if args:
         print(SAVINGS_USAGE)
         return 0 if args[0] in ("-h", "--help", "help") else 1
-    key = login_token()
-    if not key:
+    if not signed_in():
         print(SAVINGS_SIGN_IN)
         return 1
     now = time.time()
     _week, start, _end = savings_last_week(now)
     body = savings_body(savings_lines(start), now)
-    try:
-        r = api_json("POST", SAVINGS_PATH, key, body=body, timeout=60)
+    try:  # the computer's sign-in, as the other parts' calls (http() adds it): no key code in a part
+        call = ComputerCall(session_here(), this_session()["sid"])
+        r = api_json("POST", SAVINGS_PATH, call, body=body, timeout=60)
     except ApiError as e:
         print(f"The savings report did not come back (HTTP {e.status}"
               + (f", {e.body.get('error')} {e.body.get('field')}" if e.body.get("error") else "") + ").")
