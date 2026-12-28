@@ -15,6 +15,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -137,7 +138,13 @@ class EstimateCommandOn(Stubbed):
         for args in (["XLI-1", "--local"], ["SV-1", "XLI-2=both", "--local"], ["SV-1", "SV-2", "SV-3", "--local"]):
             rc_new, out_new = self.run_est(ds, args)
             rc_old, out_old = self.run_est(old, args)
-            self.assertEqual((rc_new, out_new), (rc_old, out_old), args)
+            # XLI-1433 Part A (PM ruling 12-28): a list total with time left is the lane line by design; --local with no
+            # live helper is 1 lane and no landing tail (plan v2 a/c, E1, E8). Every other line is 1.0.64's.
+            want = [re.sub(r"^(All \d+ cards: about (.+?) left)(?: \((.+)\))?(; done around .+)$",
+                           lambda m: f"{m.group(1)} in 1 lane ({m.group(2)} of card work"
+                                     f"{'; ' + m.group(3) if m.group(3) else ''}){m.group(4)}", x)
+                    for x in out_old.splitlines()]
+            self.assertEqual((rc_new, out_new.splitlines()), (rc_old, want), args)
             self.assertNotIn(ds.EST_OFF_LINE, out_new)
             self.assertIn("XLI-" if "XLI-1" in args else "SV-1:", out_new)
         self.assertFalse(ds.est_off())
