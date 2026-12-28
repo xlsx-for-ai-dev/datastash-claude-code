@@ -12689,6 +12689,8 @@ def cmd_time_per_card(args):
     agent = _own_agent({})
     if sub == "on":
         key = read_key(agent["slug"]) if agent else None
+        if agent is None:  # XLI-1442 (XLS-13334 d3): the folder agent on the computer's sign-in
+            agent, key, _here = est_who(None)
         if agent is None or not key:
             print("time per card: this folder has no datastash agent with a key yet; nothing changed")
             return 1
@@ -12750,7 +12752,7 @@ def _tpc_hook():
             return 0
         if not on or not isinstance(sid, str) or not re.fullmatch(SID_RE, sid) or not isinstance(tp, str):
             return 0
-        agent, key, _here = est_who(inp)  # XLI-1442 (XLS-13334 d3): the folder agent on the sign-in too
+        agent, key, _here = est_who(inp, wb=False)  # XLI-1442 d3: the folder agent too; no lookup in a hook
         if agent is None or not key:
             return 0
         if tpc_choice(folder) is None and (off_here(inp) or not tpc_default_due(folder)):
@@ -13380,12 +13382,13 @@ def _est_server_off():
     return est_off()
 
 
-def est_who(inp=None, local=False):
+def est_who(inp=None, local=False, wb=True):
     """XLI-1442 (XLS-13334 d1; here, as key code stays in this file): (agent, key, folder) for `datastash estimate` and time per card. A keyed agent: its own
     record and key, as before. Else this session's folder agent on the computer's sign-in: the session's pinned folder
     (never the cwd), its label, its cached datastash id, the account's agent workbook, and the sign-in call as the key.
     No sign-in, no folder agent here (the person's main session or folder, a folder left off) or no workbook: (None,
-    None, cwd), the local answer. local (--local): no workbook lookup, no key."""
+    None, cwd), the local answer. local (--local): no workbook lookup, no key. wb False (a hook): no workbook lookup
+    (workbook_id None), the key kept."""
     here = os.getcwd()
     a = _own_agent(inp if inp is not None else {})
     if a is not None:
@@ -13399,14 +13402,14 @@ def est_who(inp=None, local=False):
         return None, None, here
     call = ComputerCall(idn.folder, idn.sid)
     try:
-        wb = None if local else computer_workbook(call)
+        book = computer_workbook(call) if wb and not local else None
     except (ApiError, ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
-        wb = None
-    if wb is None and not local:
+        book = None
+    if book is None and wb and not local:
         return None, None, here
     fid = read_json(_folder_identity_path(fa["slug"]), {})
     aid = fid.get("agent_id") if isinstance(fid, dict) else None
-    return dict(fa, name=agent_label(fa), agent_id=aid, workbook_id=wb), None if local else call, idn.folder
+    return dict(fa, name=agent_label(fa), agent_id=aid, workbook_id=book), None if local else call, idn.folder
 
 
 def cmd_estimate(args):
