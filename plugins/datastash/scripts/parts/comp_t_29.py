@@ -228,7 +228,7 @@ def _stepcmd_unfilled(argv):
 STEPCMD_CARDS_RE = re.compile(rb"datastash-cards: ([A-Z]+-[0-9]+(?: [A-Z]+-[0-9]+)*)\r?")
 _STEPCMD_RUN_CARDS = {"part": b"", "lists": set(), "planned": None, "lines": {}}
 STEPCMD_PLANNED_RE = re.compile(rb"datastash-planned-lines: ([0-9]{1,9})\r?")  # XLI-1433 Part C: pt-kit plan-check
-STEPCMD_LINES_RE = re.compile(rb"datastash-lines: ([A-Z]+-[0-9]+) ([0-9]{1,9}) \+([0-9]{1,9}) -([0-9]{1,9})\r?")  # pr-lines
+STEPCMD_LINES_RE = re.compile(rb"datastash-lines: ([A-Z]+-[0-9]+) ([0-9]{1,9}|[0-9a-f]{12,40}) \+([0-9]{1,9}) -([0-9]{1,9})\r?")  # pr-lines (a plugin card: its merge sha)
 
 
 def _stepcmd_cards(chunk):
@@ -246,7 +246,8 @@ def _stepcmd_cards(chunk):
             st["planned"] = int(m.group(1))
         m = STEPCMD_LINES_RE.fullmatch(ln)
         if m:
-            c, pr, a, d = m.group(1).decode(), int(m.group(2)), int(m.group(3)), int(m.group(4))
+            c, pr, a, d = m.group(1).decode(), m.group(2).decode(), int(m.group(3)), int(m.group(4))
+            pr = int(pr) if pr.isdigit() else pr
             st["lines"][(c, pr)] = {"card": c, "pr": pr, "added": a, "deleted": d}
 
 
