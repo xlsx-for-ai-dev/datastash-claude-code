@@ -13375,7 +13375,15 @@ def _est_server_off():
 
 
 def cmd_estimate(args):
-    """`datastash estimate [CARD ...] [--lists] [--local]` and `datastash estimate done CARD ...`."""
+    """`datastash estimate [CARD ...] [--lists] [--local]`, `datastash estimate done CARD ...` and
+    `datastash estimate report [--weeks N]`."""
+    report, weeks, problem = bool(args) and args[0] == "report", None, None  # XLI-1433 Part B: estimate vs actual
+    if report:
+        if args[1:2] == ["--weeks"] and len(args) == 3 and args[2].isdigit() and int(args[2]) > 0:
+            weeks = int(args[2])
+        elif len(args) > 1:
+            die(EST_USAGE)
+        args = []
     done_mode = bool(args) and args[0] == "done"
     if done_mode:
         args = args[1:]
@@ -13430,8 +13438,10 @@ def cmd_estimate(args):
             tab = est_tab(agent, key, now) if tpc_is_on(os.getcwd()) else None  # time per card off here: no burn tabs
         except CiProblem as e:
             log(agent["slug"], f"estimate: {e}")
-            client, tab = None, None
+            client, tab, problem = None, None, e
     key = None
+    if report:
+        return est_report(client, tab, agent, weeks, now, problem)
     hist = est_history(spans, acct)
     aid = (agent or _own_agent({}) or {}).get("agent_id")
     since = est_recalc_since(aid, now)  # XLI-428: the agent's own recalc (typed, or monthly by itself)

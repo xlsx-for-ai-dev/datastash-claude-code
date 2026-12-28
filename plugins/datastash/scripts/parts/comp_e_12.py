@@ -110,3 +110,69 @@ def est_tail(client, agent_name, spans, now, since):
     if len(vals) < EST_MIN_CARDS:
         return 0
     return _est_quantile(sorted(vals), 0.5)
+
+
+def est_report(client, tab, agent, weeks, now, problem=None):
+    """XLI-1433 Part B: `datastash estimate report [--weeks N]`: per ISO week (the person's zone), the cards marked
+    done with an estimate and an actual: count, sums and median error ((actual - estimate) / estimate); before vs now;
+    the cards Process Tracking closed with no `estimate done`; bulk marks (several cards on one done_at second), named
+    and left out of the figures. Never fails: no data or a read problem prints a plain line, exit 0. cmd_estimate
+    gives it the account door it opened (client None: no key)."""
+    import statistics
+    head = "Estimate report:"
+    try:
+        if problem is not None:
+            raise problem
+        rows = client.filter(tab, {"ne": ["card", ""]}) if client is not None and tab else []
+        closes = client.filter(STEPCMD_TAB, {"and": [{"eq": ["agent", agent["name"]]}, {"eq": ["step", "close"]},
+                                                     {"eq": ["result", "pass"]}]}) if client is not None else []
+    except CiProblem as e:
+        print(f"{head} could not read datastash ({e}); try again later.")
+        return 0
+
+    def week(t):
+        y, w, _d = _est_local(t)[0].isocalendar()
+        return f"{y}-W{w:02d}"
+    cut = est_day_start(now, _est_local(now)[0].isoweekday() - 1 + 7 * (weeks - 1)) if weeks else None
+    marks, done = {}, set(est_done_cards())
+    for r in rows:
+        t = ci_instant(r.get("done_at"))
+        if isinstance(r.get("card"), str) and t is not None:
+            done.add(r["card"])
+            if cut is None or t >= cut:
+                marks.setdefault(int(t), []).append(r)
+    bulk, per = [], {}
+    for t, rs in sorted(marks.items()):
+        if len(rs) > 1:
+            bulk.append(f"{week(t)} " + ", ".join(sorted(r["card"] for r in rs)))
+            continue
+        e, a = _est_num(rs[0].get("estimate_minutes")), _est_num(rs[0].get("actual_minutes"))
+        if e and a is not None:
+            per.setdefault(week(t), []).append((e, a, (a - e) / e * 100.0))
+    closed = {}
+    for r in closes:
+        t = ci_instant(r.get("at"))
+        if r.get("agent") == agent["name"] and r.get("step") == "close" and r.get("result") == "pass" and \
+                t is not None and (cut is None or t >= cut):
+            for c in {x.strip() for x in str(r.get("cards") or "").split(",") if x.strip()} - done:
+                closed.setdefault(c, t)
+    med = lambda xs: statistics.median(x[2] for x in xs)  # noqa: E731
+    pc = lambda v: f"{v:+.0f}%"  # noqa: E731
+    out = [head] if per else [f"{head} not enough data yet (no single card marked done with an estimate"
+                              f"{' in these weeks' if weeks else ''})"]
+    for w in sorted(per):
+        xs = per[w]
+        out.append(f"  {w}: {len(xs)} card{'s' if len(xs) != 1 else ''}, estimated {est_hours(sum(x[0] for x in xs))}, "
+                   f"actual {est_hours(sum(x[1] for x in xs))}, median error {pc(med(xs))}")
+    if per:
+        last = max(per)
+        old = [x for w in per if w != last for x in per[w]]
+        out.append("  Median error: " + (f"before {pc(med(old))} ({len(old)} cards), " if old else "") +
+                   f"now {pc(med(per[last]))} ({len(per[last])} cards, {last})")
+    if closed:
+        out.append("  Closed by Process Tracking with no `estimate done`: " +
+                   ", ".join(sorted(closed, key=lambda c: (closed[c], c))))
+    if bulk:
+        out.append("  Bulk marks (one done time for several cards; left out of the figures): " + "; ".join(bulk))
+    print("\n".join(out))
+    return 0
