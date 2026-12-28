@@ -86,11 +86,13 @@ class Lanes(Need):
         self.assertIn(f"done around {ds.est_when(NOW + 144 * 60)}", line)
         self.assertNotIn("landing as one batch", line)
 
-    def test_lpt_two_lanes(self):  # 3. 5, 4, 3, 3, 3 h in 2 lanes: 9 h, never 18 h or 9.5 h
+    def test_lpt_two_lanes(self):  # 3. 5, 4, 3, 3, 3 h in 2 lanes: 10 h by the plan's rule, never 18 h
         self.need("est_lanes_schedule")
-        got = ds.est_lanes_schedule([300, 240, 180, 180, 180], 2)  # the plan says 9 h; plain greedy LPT gives 10 h here
-        self.assertEqual(got, 540)
-        self.assertNotIn(got, (1080, 570))
+        # Plan v2 c/D1 (PM ruling 12-28: the rule wins over test 3's 9 h): sort high to low, each to the least-loaded
+        # lane: 5 -> A, 4 -> B, 3 -> B (7), 3 -> A (8), 3 -> B (10). The largest load is 10 h.
+        got = ds.est_lanes_schedule([300, 240, 180, 180, 180], 2)
+        self.assertEqual(got, 600)
+        self.assertNotIn(got, (1080, 540))
         self.assertEqual(ds.est_lanes_schedule([300, 240, 180, 180, 180], 1), 1080)
         self.assertEqual(ds.est_lanes_schedule([], 3), 0)
 
