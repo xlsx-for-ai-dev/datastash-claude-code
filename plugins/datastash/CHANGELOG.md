@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.1.49**: **Ten fixes:** a yes you type while the agent is mid-turn now counts; typed dds share, unshare and allow agents commands work from your own Claude Code session; `datastash fetch` and `move` save the agent key from the pickup; "Signed in. Nothing more to do." shows after `datastash sync <code>`; a self-update no longer removes a version folder that open sessions still use; the status nudge skips when nothing changed; dds checks of running processes are faster, so card-facts and the promise hook no longer time out; `datastash engine-token` prints the engine identity token; a savings study reads your own logs (numbers only) and reports what dds and PT would save; and the plugin lane lock allows EPM-ruled stacks.
 - **Next**: Typed dds share / unshare / allow agents commands now work from your own Claude Code session.
 - **1.1.47**: **Estimates use card size:** when enough of your finished cards have a known size (lines planned and merged), `datastash estimate` bases a card's figure on your finished cards of the same size band (S, M, L or XL) and shows it, for example "size M (about 300 lines)"; with too few, it works as before.
 - **1.1.46**: **The PT kit from datastash:** `dds kit` installs the process-tracking tools (the PT kit) from datastash, at PT_BIN (default ~/pt-kit), checking each file's sha256 first; `dds kit update` gets only what changed and keeps any file you changed, saving the new copy beside it as <file>.new.
