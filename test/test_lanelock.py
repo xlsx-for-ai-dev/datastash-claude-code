@@ -29,6 +29,7 @@ DROP = ("LANELOCK_STATE", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
 def clean_env(extra=None):
     env = {k: v for k, v in os.environ.items() if k not in DROP and not k.startswith("GIT_CONFIG")}
     env.update(extra or {})
+    env.setdefault("LANELOCK_COMMENTS", "false")  # XLI-1471: no Linear read; no stack, today's rule
     return env
 
 
