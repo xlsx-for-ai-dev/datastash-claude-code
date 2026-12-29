@@ -3,15 +3,12 @@
 `dds kit` / `datastash kit`, the PT kit from the free dds service.
 The part under test is plugins/datastash/scripts/parts/comp_kit.py (the build writes it):
   ds.KIT_PATH = "/api/v1/agent/kit"
-  ds.cmd_kit([])          first install: GET KIT_PATH (no have), check every file's sha256, then write the kit to PT_BIN
-  ds.cmd_kit(["update"])  GET KIT_PATH?have=<installed release>, check every sha256, write what changed
+  ds.cmd_kit([])          GET KIT_PATH (no have), check every file's sha256, then write the kit to a new folder
+                          ~/src/pt-kit-<release> (XLI-1458; its own tests are test/test_xli1458_kit_folder.py)
   "kit" in ds.command_table()
 The server's reply (x-live src/agents/kit.ts, kit-pack's row format):
   {"release": "fleet-r1", "files": [{"path", "mode" (octal string), "sha256", "content" (UTF-8 text)}], "removed": [path]}
-PT_BIN comes from the environment here. The plugin keeps the installed release's sha256s on this computer (as dpkg keeps
-md5sums) so an update can tell a file the person changed: that file is kept byte for byte, the new copy is written beside
-it as <file>.new, and the output names it (dpkg conffile rule). The person's own conf (PT_KIT_CONF, never in a release)
-is never touched. A reply with any file whose sha256 does not match its content writes nothing and names the file.
+A reply with any file whose sha256 does not match its content writes nothing and names the file.
 Every value is made up. No network, no key: the server reply is a fixture through ds.http; under test/harness.py.
 Run: python3 -m pytest -q test/test_xli1430_kit.py"""
 import hashlib
@@ -28,7 +25,7 @@ import harness  # noqa: E402  (a throwaway HOME, datastash folder and Claude Cod
 from test_status import Base, ds  # noqa: E402
 
 KIT_PATH = "/api/v1/agent/kit"
-R1, R2 = "fleet-r1", "fleet-r2"
+R1 = "fleet-r1"
 
 
 def sha(text):
@@ -45,15 +42,6 @@ R1_FILES = [
     kit_file("pt-kit.conf", "# REQUIRED: your agent name\nPT_AGENT=\n"),
     kit_file("lib/pt_kit_config.py", 'def get(name):\n    return ""\n'),
 ]
-# r2 since r1: capacity, INSTALL.md and the conf template changed, card-ready added
-R2_DELTA = [
-    kit_file("capacity", '#!/usr/bin/env python3\nprint("capacity r2")\n', "755"),
-    kit_file("INSTALL.md", "# Install the PT kit\n\n1. Put the kit at KIT (r2).\n"),
-    kit_file("pt-kit.conf", "# REQUIRED: your agent name\nPT_AGENT=\n# REQUIRED: your card prefix\nPT_CARD_PREFIX=\n"),
-    kit_file("card-ready", "#!/bin/sh\necho ready\n", "755"),
-]
-R2_FULL = [R2_DELTA[0], R2_DELTA[1], R2_DELTA[2], R1_FILES[3], R2_DELTA[3]]
-
 
 def reply(release, files, removed=()):
     return {"release": release, "files": [dict(f) for f in files], "removed": list(removed)}
@@ -75,19 +63,10 @@ class Kit(Base):
                 return 200, "application/json", json.dumps(r)
             return 200, "application/json", json.dumps({"ok": True})
         ds.http = fake_http
-        self.pt_bin = os.path.join(harness.tmpdir(self, prefix="ptbin-"), "pt-kit")  # not made yet: install makes it
-        self.user_conf = os.path.join(harness.FAKE_HOME, "pt-kit.conf")
-        self.saved_env = {k: os.environ.get(k) for k in ("PT_BIN", "PT_KIT_CONF")}
-        os.environ["PT_BIN"] = self.pt_bin
-        os.environ["PT_KIT_CONF"] = self.user_conf
-        self.addCleanup(self._env_back)
-
-    def _env_back(self):
-        for k, v in self.saved_env.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
+        src = os.path.join(os.path.realpath(os.path.expanduser("~")), "src")
+        if os.path.lexists(src):  # a fresh ~/src per test: an earlier test's folder is moved aside, never deleted
+            os.replace(src, os.path.join(harness.tmpdir(self, prefix="old-src-"), "src"))
+        self.pt_bin = os.path.join(src, "pt-kit-" + R1)  # XLI-1458: each release in its own new folder; not made yet
 
     def cmd(self):
         fn = getattr(ds, "cmd_kit", None)
@@ -158,69 +137,6 @@ class FirstInstall(Kit):
         rc, out, err = self.run_cmd(self.cmd(), [])
         self.assertIn("no kit yet", out + err)
         self.assertEqual(self.written(), [])
-
-
-class Update(Kit):
-    USER_CONF = b"# my own conf\nPT_AGENT=Alpha\nPT_BIN=/somewhere/mine\n\xe2\x9c\x93 kept as typed, no newline at end"
-
-    def test_update_keeps_the_conf_byte_for_byte_and_a_changed_kit_file_as_new_named(self):
-        self.install_r1()
-        with open(self.user_conf, "wb") as f:
-            f.write(self.USER_CONF)
-        mine = b'#!/usr/bin/env python3\nprint("capacity r1, my local fix")\n'
-        with open(os.path.join(self.pt_bin, "capacity"), "wb") as f:
-            f.write(mine)
-        conf_template_mine = b"# REQUIRED: your agent name\nPT_AGENT=Alpha\n"
-        with open(os.path.join(self.pt_bin, "pt-kit.conf"), "wb") as f:
-            f.write(conf_template_mine)
-        self.sent.clear()
-        self.replies[R1] = reply(R2, R2_DELTA)
-        rc, out, err = self.run_cmd(self.cmd(), ["update"])
-        self.assertEqual(rc, 0, out + err)
-        calls = self.kit_calls()
-        self.assertEqual(len(calls), 1, self.sent)
-        self.assertEqual(calls[0][0], "GET")
-        self.assertEqual(self.have_of(calls[0][1]), R1, "update asks with the release it has")
-        # the person's own conf: never touched
-        with open(self.user_conf, "rb") as f:
-            self.assertEqual(f.read(), self.USER_CONF)
-        # files the person changed: kept byte for byte, the new copy beside as .new, each named
-        self.assertEqual(self.read("capacity"), mine)
-        self.assertEqual(self.read("capacity.new"), R2_DELTA[0]["content"].encode())
-        self.assertEqual(self.read("pt-kit.conf"), conf_template_mine)
-        self.assertEqual(self.read("pt-kit.conf.new"), R2_DELTA[2]["content"].encode())
-        self.assertIn("capacity", out)
-        self.assertIn("pt-kit.conf", out)
-        self.assertIn(".new", out)
-        # files the person did not change: the new release in place; added files written; the rest as installed
-        self.assert_files([R2_DELTA[1], R2_DELTA[3], R1_FILES[3]])
-        self.assertNotIn("INSTALL.md.new", self.written())
-        self.assertIn(R2, out)
-
-    def test_after_an_update_the_next_update_asks_with_the_new_release(self):
-        self.install_r1()
-        self.replies[R1] = reply(R2, R2_DELTA)
-        rc, out, err = self.run_cmd(self.cmd(), ["update"])
-        self.assertEqual(rc, 0, out + err)
-        self.assert_files(R2_FULL)
-        self.sent.clear()
-        self.replies[R2] = reply(R2, [])
-        rc, out, err = self.run_cmd(self.cmd(), ["update"])
-        self.assertEqual(rc, 0, out + err)
-        self.assertEqual([self.have_of(c[1]) for c in self.kit_calls()], [R2])
-        self.assert_files(R2_FULL)
-        self.assertFalse([p for p in self.written() if p.endswith(".new")], self.written())
-
-    def test_a_bad_sha256_in_an_update_changes_nothing(self):
-        self.install_r1()
-        before = {p: self.read(p) for p in self.written()}
-        bad = dict(R2_DELTA[1], content="# Install the PT kit\n\nswapped on the way\n")
-        self.replies[R1] = reply(R2, [R2_DELTA[0], bad, R2_DELTA[3]])
-        rc, out, err = self.run_cmd(self.cmd(), ["update"])
-        self.assertNotEqual(rc, 0, out + err)
-        self.assertIn("INSTALL.md", out + err)
-        self.assertRegex(out + err, r"(?i)sha256")
-        self.assertEqual({p: self.read(p) for p in self.written()}, before)
 
 
 if __name__ == "__main__":
