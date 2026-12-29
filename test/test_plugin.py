@@ -3187,12 +3187,25 @@ class Transition(Base):
                         # 1.0.18: the local hours counter finds each Claude config folder's projects/ transcripts (and
                         # only them: test_the_counter_reads_only_transcripts); every other name stays banned there
                         continue
+                    if (n == "study_extract.py" and os.path.basename(d) == "scripts"
+                            and b == "claude_config" + "_dir"):
+                        # XLI-1457: EPM's extractor, vendored byte for byte at pin a87666754c77; PM ruling on the card:
+                        # it reads CLAUDE_CONFIG_DIR only to find the projects/ logs, as hours_count.py does; every
+                        # other name stays banned there (test_the_extractor_names_no_sign_in_file)
+                        continue
                     self.assertNotIn(b, low, f"{n} references {b!r}")
                 for line in text.splitlines():
                     if re.search(r'"(security|secret-tool)"\s*,', line):
                         self.assertIn("KEYCHAIN_SERVICE", line, line.strip())
         self.assertGreater(seen, 2)
         self.assertEqual(ds.KEYCHAIN_SERVICE, "datastash")
+
+    def test_the_extractor_names_no_sign_in_file(self):
+        """XLI-1457: the pinned study_extract.py never names Claude Code's sign-in file or an oauth key."""
+        with open(os.path.join(HERE, "..", "plugins", "datastash", "scripts", "study_extract.py")) as f:
+            low = f.read().lower()
+        for b in (".cred" + "entials", "cred" + "entials.json", "oa" + "uth"):
+            self.assertNotIn(b, low)
 
     def test_the_counter_reads_only_transcripts(self):
         """1.0.18: hours_count.py opens only *.jsonl files under a config folder's projects/ (never a sign-in file)."""
