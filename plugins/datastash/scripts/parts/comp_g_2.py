@@ -886,9 +886,15 @@ def _status_verify(args):
     if rec.get("kind") in PERSON_SETTING_KINDS:
         return typed_setting_verify(rec, path, PERSON_SETTING_KINDS[rec["kind"]])  # XLI-489: each setting's off too
     deadline = time.time() + (HELD_VERIFY_WAIT if rec.get("kind") == HELD_KIND else VERIFY_WAIT)  # XLI-1301: a mid-turn yes comes late
-    found = None
+    found, seen = None, None
     while found is None and time.time() < deadline:
-        if os.path.exists(rec["tp"]) and _transcript_ok(rec["tp"], rec["sid"]):
+        try:
+            st = os.stat(rec["tp"])
+            key = (st.st_size, st.st_mtime_ns)
+        except OSError:
+            key = None
+        if key is not None and key != seen and _transcript_ok(rec["tp"], rec["sid"]):  # XLI-1301: parse only on change
+            seen = key
             found = find_user_turn(rec["tp"], rec["pid"], rec["prompt"], at=rec.get("at"), sid=rec["sid"]) if rec.get("kind") == HELD_KIND \
                 else find_typed(rec["tp"], rec["pid"], rec["prompt"], at=rec.get("at"), desktop=rec.get("desktop") is True)
         if found is None:
