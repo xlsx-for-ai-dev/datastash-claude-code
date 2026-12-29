@@ -644,7 +644,8 @@ def self_update_locked(tidy=True, force=False, trigger="hour"):
 # where it is). Kept: the newest one (XLI-500; was two), the copy this process runs, and any folder a running Claude
 # Code still uses (a .in_use/<pid> marker of a live process; a marker that can't be read counts as in use), and every
 # version Claude Code's installed_plugins.json lists for datastash in any scope (user, project or local, for any project
-# path; read only). When that file is missing, can't be read or has a shape this does not know, nothing is moved. Only
+# path; read only), and the version each live session's own start record names (XLI-1288). When installed_plugins.json
+# is missing, can't be read or has a shape this does not know, nothing is moved. Only
 # <plugins>/cache/datastash/datastash is ever read here: no other plugin's cache.
 VERSIONS_KEPT = 1  # XLI-500: the newest one (and the one this process runs); was the newest two
 VERSIONS_TRASH = os.path.join(CONF, "trash", "plugin-versions")
@@ -708,6 +709,11 @@ def tidy_old_versions(base=None):
             for _sid, r in _live_run_records():  # review 1: the copy it loaded and the copy it runs now
                 keep |= {os.path.basename(str(r.get("loaded_root") or "")), str(r.get("version"))}
             keep.add(os.path.basename(os.environ.get("DATASTASH_LOADED_ROOT") or ""))
+            for n in os.listdir(STATE):  # XLI-1288: the copy each live session started on (record_session_plugin's record)
+                m = re.fullmatch(r"session-plugin-(\d+)-(.+)\.json", n)
+                if m and _alive(int(m.group(1))) and re.sub(
+                        r"[^A-Za-z0-9]", "_", str(_proc_start(int(m.group(1)))))[:40] == m.group(2):
+                    keep.add(str(read_json(os.path.join(STATE, n), {}).get("version")))
         except Exception:  # noqa: BLE001
             return moved
         for n in names:
