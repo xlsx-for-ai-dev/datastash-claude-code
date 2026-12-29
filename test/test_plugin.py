@@ -1858,7 +1858,7 @@ class PickupBinding(MainBase):
         self.tool_hook("sess-F7", self.AGENT_KEY_TOOL, {"name": "Res Two"}, event="PreToolUse")
         v = ds.read_verifier("agent-res-two")
         forms = []
-        ds.http = lambda method, path, key=None, body=None, form=None, timeout=40: (forms.append(form) or (200, "text/plain", "ldgr_ag_" + "k" * 43 + "\n"))
+        ds.http = lambda method, path, key=None, body=None, form=None, timeout=40, accept=None: (forms.append(form) or (200, "text/plain", "ldgr_ag_" + "k" * 43 + "\n"))
         with redirect_stdout(io.StringIO()) as out:
             self.assertEqual(ds.cmd_fetch(["Res Two", "dspk_code123"]), 0)
         self.assertEqual(forms, [{"code": "dspk_code123", "verifier": v}])
