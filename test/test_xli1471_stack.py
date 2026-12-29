@@ -25,6 +25,17 @@ sys.stdout.write(m.get(sys.argv[-1], ""))
 sys.exit(m.get("__rc__", 0))
 """
 LINE3 = "stack: XLI-1 XLI-2 XLI-3 (EPM 9)"
+OLD, NEW = "2026-12-29T01:00:00.000Z", "2026-12-29T20:00:00.000Z"
+OLD2, OLD3 = "stack: XLI-1 XLI-2 (EPM 9)", LINE3
+NEW3 = "stack: XLI-1 XLI-2 XLI-3 (EPM 10)"
+
+
+def cmts(*pairs):
+    """Comments as `linear-card comments` prints them: (createdAt, body) pairs, in the order given."""
+    out = ""
+    for i in range(0, len(pairs), 2):
+        out += "--- %s  Robert Senoff\n%s\n\n" % (pairs[i], pairs[i + 1])
+    return out + "%d comments on XLI-0\n" % (len(pairs) // 2)
 
 
 class StackTest(LaneLockTest):
@@ -52,13 +63,13 @@ class StackTest(LaneLockTest):
         with open(self.marker) as f:
             return f.read().split()
 
-    def assert_claimed(self, card, rc_out, areas, hubs, stacks_with, paths=0):
+    def assert_claimed(self, card, rc_out, areas, hubs, stacks_with, paths=0, epm=9):
         rc, out = rc_out
         self.assertEqual(rc, 0, out)
         lines = out.splitlines()
         self.assertEqual(lines[-1], self.claimed(card, self.base12, areas, hubs, paths), out)
         for other in stacks_with:
-            self.assertIn("lanelock: %s stacks with %s (EPM 9)" % (card, other), lines, out)
+            self.assertIn("lanelock: %s stacks with %s (EPM %d)" % (card, other, epm), lines, out)
         self.assertIn(card + ".json", self.claims())
 
     def test_s1_mutual_stack_claims_together(self):
@@ -130,6 +141,45 @@ class StackTest(LaneLockTest):
                          (1, "lanelock: held: XLI-2 waits: XLI-2 reaches hub area 18 and XLI-1 holds the lock"))
         self.assertEqual(self.claims(), ["XLI-1.json"])
 
+
+    # --- follow-up (PM ruling): a card's NEWEST stack comment is its stack; older stack comments are ignored.
+    # The stub prints `linear-card comments` shape: "--- <createdAt>  <who>" then the body; the real tool lists the
+    # newest comment first.
+    def test_n1_newest_stack_line_counts(self):
+        """Each card carries an older 2-card line (EPM 9) and a newer 3-card line (EPM 10): the newer one counts."""
+        card = lambda: cmts(NEW, NEW3, OLD, OLD2)
+        self.comments({"XLI-1": card(), "XLI-2": card(), "XLI-3": card()})
+        c1, c2, c3 = self.card("b", 18), self.card("b", 18), self.card("b", 43)
+        self.assert_claimed("XLI-1", self.claim("XLI-1", c1), "18", "18", [])
+        self.assert_claimed("XLI-2", self.claim("XLI-2", c2), "18", "18", ["XLI-1"], epm=10)
+        self.assert_claimed("XLI-3", self.claim("XLI-3", c3), "43", "43", ["XLI-1", "XLI-2"], epm=10)
+
+    def test_n2_newest_is_by_time_not_print_order(self):
+        """The same two lines printed oldest first: the comment with the later time still counts."""
+        card = lambda: cmts(OLD, OLD2, NEW, NEW3)
+        self.comments({"XLI-1": card(), "XLI-2": card(), "XLI-3": card()})
+        c1, c2 = self.card("b", 18), self.card("b", 18)
+        self.assert_claimed("XLI-1", self.claim("XLI-1", c1), "18", "18", [])
+        self.assert_claimed("XLI-2", self.claim("XLI-2", c2), "18", "18", ["XLI-1"], epm=10)
+
+    def test_n3_newest_line_must_be_mutual(self):
+        """XLI-1 and XLI-2's newest line names XLI-1 XLI-2 XLI-3 (EPM 10); XLI-3's newest is still the old EPM 9 line.
+        The newer line is not on every card it names: held with today's text."""
+        self.comments({"XLI-1": cmts(NEW, NEW3, OLD, OLD3), "XLI-2": cmts(NEW, NEW3, OLD, OLD3),
+                       "XLI-3": cmts(OLD, OLD3)})
+        c1, c2, c3 = self.card("b", 18), self.card("b", 18), self.card("b", 43)
+        self.assertEqual(self.claim("XLI-1", c1)[0], 0)
+        self.assertEqual(self.claim("XLI-2", c2), (1, "lanelock: held: XLI-2 waits: XLI-1 holds hub area 18"))
+        self.assertEqual(self.claim("XLI-3", c3), (1, "lanelock: held: XLI-3 waits: XLI-1 holds hub area 18"))
+        self.assertEqual(self.claims(), ["XLI-1.json"])
+
+    def test_n4_older_mutual_line_does_not_count(self):
+        """Both cards share an older mutual line (EPM 9), but XLI-1's newest line (EPM 10) names XLI-3, which lacks it:
+        the older line is ignored, so XLI-2 is held."""
+        self.comments({"XLI-1": cmts(NEW, NEW3, OLD, OLD2), "XLI-2": cmts(OLD, OLD2), "XLI-3": ""})
+        c1, c2 = self.card("b", 18), self.card("b", 18)
+        self.assertEqual(self.claim("XLI-1", c1)[0], 0)
+        self.assertEqual(self.claim("XLI-2", c2), (1, "lanelock: held: XLI-2 waits: XLI-1 holds hub area 18"))
 
 for _n in dir(LaneLockTest):  # run only the stack cases here, not test_lanelock's W cases again
     if _n.startswith("test_"):
