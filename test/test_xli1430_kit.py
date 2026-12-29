@@ -117,6 +117,7 @@ class FirstInstall(Kit):
         self.assertEqual(calls[0][0], "GET")
         self.assertEqual(self.have_of(calls[0][1]), "", "a first install asks for the full set")
         self.assertIsNone(calls[0][3], "the kit call sends nothing from this computer")
+        self.assertTrue(os.path.isdir(self.pt_bin), "the kit is at ~/src/pt-kit-" + R1)
         self.assert_files(R1_FILES)
         self.assertEqual([p for p in self.written() if not p.startswith(".")],
                          sorted(f["path"] for f in R1_FILES))
