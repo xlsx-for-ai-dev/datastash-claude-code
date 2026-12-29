@@ -6866,6 +6866,12 @@ def cmd_agent_tool(_args):
             bound = strip_challenge(inp) if isinstance(inp, dict) and inp.get("hook_event_name") == "PreToolUse" else None
         except Exception:
             bound = None
+    try:  # XLI-1269b2: the person's typed step's proof and agent_id, before the agent proof binds them
+        stepped_in = person_step_input(inp, bound if bound is not None else inp.get("tool_input"))
+    except (Exception, SystemExit):  # noqa: BLE001  the call goes out as sent
+        stepped_in = None
+    if stepped_in is not None:
+        bound = stepped_in
     try:
         proofed = proof_binding(inp, bound if bound is not None else inp.get("tool_input"))
     except (Exception, SystemExit):  # fail closed: the call goes out with no agent_proof at all
@@ -7256,6 +7262,7 @@ def _prompt_hook(_args):
             person = late + (f"\n\n{person}" if person else "")
         est_note = _est_prompt_note(inp)  # XLI-426: after every other prompt hook, and only added to theirs
         share_note = _share_prompt_note(inp)  # XLI-636: "dds share TAB with AGENT"
+        person_step_start(inp)  # XLI-1269b2: the person's typed dds share / unshare / allow agents (no note)
         if _GATE.get("route"):
             return gate_block(inp)  # XLI-489: the estimates phrases, refused by the gate
         try:
@@ -11420,6 +11427,7 @@ def sync_typed_input(inp, kind, sid):
 
 
 _part("comp_n_10")
+_part("comp_person_step")
 
 
 # --- after the status: the feature list and the chats ask; a late hours line at the next turn
