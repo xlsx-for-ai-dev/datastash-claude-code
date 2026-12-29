@@ -105,18 +105,27 @@ class SyncImplements(t556.Computer):
             self.assertEqual(got[iid][0], "adopted (required)")
         self.assertFalse([r for r in self.server.decision_upserts() if r["item"] in ds.DDS_REQUIRED])
 
+    def run_kicked(self, folder):
+        """XLI-1285: the sync's one background `dds auto` for folder, run here in the foreground."""
+        kicks = [a for a, _cwd in self.spawned if a[-4:-2] == ["dds", "auto"]]
+        self.assertEqual(kicks, [[ds.sys.executable, os.path.realpath(ds.__file__), "dds", "auto", "--folder", folder]])
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(ds.cmd_dds(kicks[0][3:]), 0)
+
     # --- the typed dds sync implements this folder's agent
-    def test_the_accepted_code_implements_dds_for_this_folder_and_says_so_in_one_line(self):
+    def test_the_accepted_code_implements_dds_for_this_folder_in_the_background(self):
         self.signed_in_by_code()
         msg = self.stop()["systemMessage"]
         self.assertTrue(msg.startswith("datastash: " + ds.SIGNED_IN_HEAD), msg)
-        self.assertEqual(msg.count(ds.DDS_AUTO_LINE), 1, msg)
+        self.assertNotIn(ds.DDS_AUTO_LINE, msg)  # XLI-1285: the block never waits on the DDS tab
+        self.run_kicked(self.folder)
         self.assert_implemented(self.folder)
         self.assertEqual(len(self.server.decision_upserts()), len(self.optional_items()))  # each item once
 
     def test_a_second_sync_and_a_rerun_send_no_decision_again(self):
         self.signed_in_by_code()
-        self.stop()
+        self.assertNotIn(ds.DDS_AUTO_LINE, self.stop()["systemMessage"])  # XLI-1285: implemented in the background
+        self.run_kicked(self.folder)
         n = len(self.server.decision_upserts())
         self.assertEqual(ds.dds_auto_at_sync(SID, self.folder), ds.DDS_AUTO_LINE)  # still implemented: the same line
         with redirect_stdout(io.StringIO()):
@@ -162,6 +171,7 @@ class SyncImplements(t556.Computer):
     def test_the_sync_folder_is_not_started_again_at_its_next_session(self):
         self.signed_in_by_code()
         self.stop()
+        self.run_kicked(self.folder)  # XLI-1285: the sync's background job, done
         self.spawned.clear()
         self.session_start(sid="s3")
         self.assertEqual([a for a, _cwd in self.spawned if "auto" in a], [])

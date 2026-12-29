@@ -244,8 +244,8 @@ def dds_auto_implement(agent, here):
 
 
 def dds_auto_at_sync(sid, here):
-    """The signed-in block's DDS line once the typed sync implemented this folder's agent, else None (no folder agent
-    here, or datastash could not be reached: its first session tries again)."""
+    """The signed-in block's DDS line when this folder's agent is already implemented here; else the implement starts in
+    the background (XLI-1285) and the block has no DDS line."""
     try:
         fa = folder_agent_here(here, {"sid": sid, "proc": None}) if isinstance(here, str) and here else None
         if fa is None or is_person(fa):
@@ -253,7 +253,10 @@ def dds_auto_at_sync(sid, here):
         wb = computer_workbook(ComputerCall(here, sid))
         if not wb:
             return None
-        return DDS_AUTO_LINE if dds_auto_implement(dict(fa, workbook_id=wb, sid=sid), here) == "done" else None
+        if dds_auto_marked(fa, wb):
+            return DDS_AUTO_LINE
+        dds_auto_kick(fa, here)  # XLI-1285: the whole-tab reads run in the background, never in the Stop hook's 25 s
+        return None
     except Exception as e:  # noqa: BLE001 — the sign-in stands whatever this hits
         log("status", f"dds auto at sync: not done ({type(e).__name__})")
         return None
