@@ -971,6 +971,8 @@ def _status_verify(args):
         elif rec.get("kind") == IMPLEMENT_KIND:  # XLI-503: only the person's own typed "datastash implement"
             agent = (rec.get("data") or {}).get("agent")
             grant_typed(IMPLEMENT_KIND, sid, dict(typed, agent=agent if isinstance(agent, str) else None))
+        elif rec.get("kind") == PERSON_STEP_KIND and person_step_phrase(rec["prompt"]):  # XLI-1269b2: from the typed
+            grant_typed(PERSON_STEP_KIND, sid, dict(typed, **person_step_phrase(rec["prompt"])))  # prompt, not the file
     except OSError:
         return 0
     return 0

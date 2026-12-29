@@ -6871,6 +6871,12 @@ def cmd_agent_tool(_args):
             bound = strip_challenge(inp) if isinstance(inp, dict) and inp.get("hook_event_name") == "PreToolUse" else None
         except Exception:
             bound = None
+    try:  # XLI-1269b2: the person's typed step's proof and agent_id, before the agent proof binds them
+        stepped_in = person_step_input(inp, bound if bound is not None else inp.get("tool_input"))
+    except (Exception, SystemExit):  # noqa: BLE001  the call goes out as sent
+        stepped_in = None
+    if stepped_in is not None:
+        bound = stepped_in
     try:
         proofed = proof_binding(inp, bound if bound is not None else inp.get("tool_input"))
     except (Exception, SystemExit):  # fail closed: the call goes out with no agent_proof at all
@@ -7261,6 +7267,7 @@ def _prompt_hook(_args):
             person = late + (f"\n\n{person}" if person else "")
         est_note = _est_prompt_note(inp)  # XLI-426: after every other prompt hook, and only added to theirs
         share_note = _share_prompt_note(inp)  # XLI-636: "dds share TAB with AGENT"
+        person_step_start(inp)  # XLI-1269b2: the person's typed dds share / unshare / allow agents (no note)
         if _GATE.get("route"):
             return gate_block(inp)  # XLI-489: the estimates phrases, refused by the gate
         try:
@@ -11424,7 +11431,48 @@ def sync_typed_input(inp, kind, sid):
     return dict(ti, typed_proof=proof)
 
 
+def person_step_input(inp, args):
+    """PreToolUse: args with agent_id and typed_proof for the one call the checked step names (used once), else None."""
+    name = str(inp.get("tool_name") or "")
+    sid = _sid(inp)
+    if inp.get("hook_event_name") != "PreToolUse" or not HELD_TOOL_RE.fullmatch(name) or not sid \
+            or not isinstance(args, dict):
+        return None
+    deadline = time.time() + 3
+    while _checks_pending(sid, (PERSON_STEP_KIND,)) and time.time() < deadline:
+        time.sleep(0.2)
+    path = _grant_path(PERSON_STEP_KIND, sid)
+    g = read_json(path, None)
+    typed = g.get("typed") if isinstance(g, dict) else None
+    if not isinstance(typed, dict) or not isinstance(g.get("at"), (int, float)) \
+            or not 0 <= time.time() - g["at"] <= 120 or not grant_signed(PERSON_STEP_KIND, sid, g):
+        return None
+    step, pid, prompt, at = typed.get("step"), typed.get("pid"), typed.get("prompt"), typed.get("typed_at")
+    if not name.endswith("__" + str(PERSON_STEP_TOOLS.get(step))) \
+            or (step in ("reach_allow", "reach_stop") and args.get("action") != step[len("reach_"):]):
+        return None
+    if not (isinstance(pid, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9\-]{7,63}", pid) and isinstance(prompt, str)
+            and isinstance(at, int) and not isinstance(at, bool) and at >= 0 and isinstance(typed.get("W"), str)):
+        return None
+    own = _own(inp)
+    aid = own["agent_id"] if own is not None else folder_agent_id(project_of(inp), this_session(inp))  # as sync
+    if not isinstance(aid, str) or not re.fullmatch(GRANT_ID_RE, aid.lower()) \
+            or (args.get("agent_id") is not None and str(args.get("agent_id")).lower() != aid.lower()):
+        return None
+    got = _typed_key(own)
+    if not got or not got[0] or not str(got[1]).startswith("grant:"):  # the login door only (v4 3.4)
+        return None
+    _drop(path)  # one use, before signing
+    key, door = got
+    action = f"person_step:{step}:{typed['W']}" + (f":{typed['X']}" if typed.get("X") else "")
+    iat = int(time.time() * 1000)
+    proof = typed_sync_proof(key, door, aid, action, pid, prompt, min(at, iat), iat)
+    key = None
+    return dict({k: v for k, v in args.items() if k != "typed_proof"}, agent_id=aid, typed_proof=proof)
+
+
 _part("comp_n_10")
+_part("comp_person_step")
 
 
 # --- after the status: the feature list and the chats ask; a late hours line at the next turn
