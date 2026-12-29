@@ -20,10 +20,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_install import KEY  # noqa: E402
 import test_xli1303_move as t1303  # noqa: E402  (the module, so its test classes are not collected here)
+from plugin_source import plugin_source  # noqa: E402
 
 ds, own_tests = t1303.ds, t1303.own_tests
 AID, PICKUP, SAID = t1303.AID, t1303.PICKUP, t1303.SAID
-SCRIPT = os.path.join(os.path.dirname(HERE), "plugins", "datastash", "scripts", "datastash")
 
 
 @own_tests
@@ -116,7 +116,7 @@ class JsonPickupsStay(unittest.TestCase):
     """The three pickups that read JSON (setup XLI-493, key heal, rekey XLI-516) still ask for it; only _fetch_key changes."""
 
     def pickup_accepts(self):
-        tree = ast.parse(open(SCRIPT).read())
+        tree = ast.parse(plugin_source())
         got = {}
         for fn in tree.body:
             if not isinstance(fn, ast.FunctionDef):
