@@ -88,6 +88,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.1.48": ("**Fetching an agent key saves it again:** `datastash fetch` and `datastash move` now ask the pickup for the plain-text key, so the key is saved and the one-time code is no longer used up with nothing saved."),
     "1.1.47": ("**Estimates use card size:** when enough of your finished cards have a known size (lines planned and merged), `datastash estimate` bases a card's figure on your finished cards of the same size band (S, M, L or XL) and shows it, for example \"size M (about 300 lines)\"; with too few, it works as before."),
     "1.1.46": ("**The PT kit from datastash:** `dds kit` installs the process-tracking tools (the PT kit) from datastash, at PT_BIN (default ~/pt-kit), checking each file's sha256 first; `dds kit update` gets only what changed and keeps any file you changed, saving the new copy beside it as <file>.new."),
     "1.1.45": ("**Estimate report:** `datastash estimate report [--weeks N]` shows, for each week, the cards you marked done with an estimate, how many hours were estimated and how many they took, and the median error, so you can see whether the estimates are getting better; it also lists cards closed with no `estimate done`."),
