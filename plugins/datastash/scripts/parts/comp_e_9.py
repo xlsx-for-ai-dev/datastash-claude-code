@@ -94,7 +94,7 @@ EST_WIDE = 2.0  # XLI-451: the middle half of those cards this far apart (high /
 EST_V2_AT = 1795910400  # XLI-451 (2026-11-29T00:00Z, after the 1.0.48 release): any estimate stored before it, by
 # 1.0.47 or earlier (rows record no version), is made again while the card is not done
 EST_CACHE_VERSION = 3  # 2: each file keeps the parts its edits touched; 3: every cwd, nothing kept from left-off folders
-EST_PARTS = ("server", "plugin", "both")
+EST_PARTS = ("server", "plugin", "both", "box", "site")  # XLS-13334: box and site cards are kinds of their own too
 EST_LOOKBACK_PATH = os.path.join(STATE, "estimates-lookback.json")
 EST_DONE_PATH = os.path.join(STATE, "estimates-done.json")  # cards an agent marked done here: {card: time}
 EST_TABS_PATH = os.path.join(STATE, "estimates-tabs.json")  # per workbook: the estimates tab burn setup answered
@@ -438,7 +438,7 @@ def _est_quantile(vals, q):
     return vals[-1][0]
 
 
-def est_figure(history, card, now=None, parts=None, since=None, done=None, sizes=None):
+def est_figure(history, card, now=None, parts=None, since=None, done=None, sizes=None, kinds=None):
     """XLI-451: the card's figure from the account's finished cards: {"minutes", "low", "high", "rests_on", "so_far",
     "finished"}. One sample is one finished card's whole time (est_history: every stage, PR and session, subagents
     included); a card is finished once it has no work in the last EST_ACTIVE_HOURS (or is marked done), and under
@@ -446,7 +446,9 @@ def est_figure(history, card, now=None, parts=None, since=None, done=None, sizes
     at work (so_far) rests only on cards that took longer. minutes: the recency-weighted typical card (half the weight
     every EST_HALF_LIFE_DAYS; before `since`, the agent's recalc, EST_RECALC_OLD_WEIGHT as much); low / high: the middle
     half of those cards. minutes None: fewer than EST_MIN_CARDS cards to rest on (no made-up number). XLI-1433 Part C:
-    with sizes (est_sizes), the pool is the finished cards of the card's own size band when EST_MIN_CARDS share it."""
+    with sizes (est_sizes), the pool is the finished cards of the card's own size band when EST_MIN_CARDS share it.
+    XLS-13334: kinds (est_saved_parts: each card's named CARD=parts) wins over a card's edit-derived shape; the pool is
+    the same-kind cards when EST_MIN_CARDS share it, then the size band inside it, then the fallbacks below."""
     now = time.time() if now is None else now
     done = done or {}
     parts = est_shape(history, card, now, parts)
@@ -461,17 +463,18 @@ def est_figure(history, card, now=None, parts=None, since=None, done=None, sizes
             continue
         if now - last < EST_ACTIVE_HOURS * 3600 and c not in done:
             continue  # still at work: not finished yet
-        pool.append((c, m, last, _est_card_shape(p)))
+        pool.append((c, m, last, (kinds or {}).get(c) or _est_card_shape(p)))
     finished = len(pool)
     same = [x for x in pool if parts is not None and x[3] == parts]
     rough, size = False, None
     bands = est_size_bands({c: v for c, v in sizes.items() if c != card}) if sizes and card in sizes else None
     band = est_size_band(sizes[card]["lines"], bands) if bands else None
-    sized = [x for x in pool if band and (sizes.get(x[0]) or {}).get("actual")
+    base = same if len(same) >= EST_MIN_CARDS else pool
+    sized = [x for x in base if band and (sizes.get(x[0]) or {}).get("actual")
              and est_size_band(sizes[x[0]]["lines"], bands) == band]
     if len(sized) >= EST_MIN_CARDS:
         pool, size = sized, (band, sizes[card]["lines"])
-    elif len(same) >= EST_MIN_CARDS:
+    elif base is same:
         pool = same
     else:  # XLI-455: else the cards of the same id prefix (XLI-, owner/repo#) when enough and narrower; else "rough"
         pre = [x for x in pool if _est_prefix(x[0]) == _est_prefix(card)]
@@ -511,7 +514,8 @@ def _est_prefix(card):
 
 def est_estimate(history, card, now=None, parts=None, since=None, done=None):
     """(minutes or None, rests_on): est_figure's typical card; None when there is not enough data yet."""
-    f = est_figure(history, card, now, parts, since, done)
+    kinds = est_saved_parts()  # XLS-13334: none saved: today's call
+    f = est_figure(history, card, now, parts, since, done, **({"kinds": kinds} if kinds else {}))
     return f["minutes"], f["rests_on"]
 
 
@@ -547,8 +551,9 @@ def _est_what(fig):
     lo, hi = fig.get("low"), fig.get("high")
     rng = est_span(lo, hi) if lo and hi and hi >= EST_WIDE * lo else None
     size = f"size {fig['size'][0]} (about {fig['size'][1]} lines)" if fig.get("size") else None
+    past = f"; usually within {fig['past']:.1f}x either way" if fig.get("past") else ""  # XLS-13334 d5
     return f"about {est_hours(fig['minutes'])} (" + "; ".join(
-        x for x in ("rough" if fig.get("rough") else None, size, rng, so_far, f"from {fig['rests_on']} of your cards") if x) + ")"
+        x for x in ("rough" if fig.get("rough") else None, size, rng, so_far, f"from {fig['rests_on']} of your cards") if x) + ")" + past
 
 
 def est_line(card, minutes, rests_on, actual=None, fig=None):

@@ -12686,9 +12686,10 @@ def cmd_time_per_card(args):
         lines, rc = tpc_off_lines(folder)
         print(" ".join(lines))
         return rc
-    agent = _own_agent({})
+    agent, key, here = est_who()  # XLS-13334: a keyed agent, else the sign-in's folder agent
     if sub == "on":
-        key = read_key(agent["slug"]) if agent else None
+        if agent is not None and agent["slug"] != computer_agent(here)["slug"]:
+            key = read_key(agent["slug"])
         if agent is None or not key:
             print("time per card: this folder has no datastash agent with a key yet; nothing changed")
             return 1
@@ -12750,14 +12751,15 @@ def _tpc_hook():
             return 0
         if not on or not isinstance(sid, str) or not re.fullmatch(SID_RE, sid) or not isinstance(tp, str):
             return 0
-        agent = _own_agent(inp)
-        if agent is None or not read_key(agent["slug"]):
+        agent, _key, here = est_who(inp, look=False)  # XLS-13334: the sign-in's folder agent too (its run finds the rest)
+        fa = agent is not None and agent["slug"] == computer_agent(here)["slug"]
+        if agent is None or not (fa or read_key(agent["slug"])):
             return 0
         if tpc_choice(folder) is None and (off_here(inp) or not tpc_default_due(folder)):
             return 0  # never chose: on by default, but never in an off folder, and a failed set-up waits an hour
         ended = "1" if inp.get("hook_event_name") == "SessionEnd" else "0"
         spawn_detached([sys.executable, os.path.realpath(__file__), "time-per-card", "run", agent["slug"], sid, tp, ended],
-                       os.path.realpath(folder))
+                       os.path.realpath(here if fa else folder))
     except Exception:  # noqa: BLE001 a hook never fails a session
         pass
     return 0
@@ -12771,6 +12773,11 @@ def _tpc_bg(args):
     try:
         agent = read_json(conf_path(s), None)
         key = read_key(s)
+        idn = identity(folder=os.getcwd(), lookup=True) if agent is None else None  # XLS-13334: no conf: the folder
+        fa = folder_agent_here(idn.folder) if idn is not None and idn.mode == "folder" else None  # agent run here
+        if fa is not None and fa["slug"] == s:
+            key = idn.call  # no session in a detached run: the folder alone names it
+            agent = dict(fa, workbook_id=computer_workbook(key))
         if not agent or not key or not CI_WB_RE.fullmatch(str(agent.get("workbook_id") or "")):
             return 0
         ensure_dirs()
@@ -13406,8 +13413,9 @@ def cmd_estimate(args):
             lists = True
         elif _est_card_arg(a):
             cards.append(_est_card_arg(a))
-        elif re.fullmatch(r"(.+)[=:](server|plugin|both)", a, re.I) and _est_card_arg(a.rsplit("=" if "=" in a else ":", 1)[0]):
-            c, p = a.rsplit("=" if "=" in a else ":", 1)  # XLI-428: this card's own parts (CARD=server|plugin|both)
+        elif re.fullmatch(rf"(.+)[=:]({'|'.join(EST_PARTS)})", a, re.I) and \
+                _est_card_arg(a.rsplit("=" if "=" in a else ":", 1)[0]):
+            c, p = a.rsplit("=" if "=" in a else ":", 1)  # XLI-428: this card's own parts (CARD=server|plugin|both|box|site)
             cards.append(_est_card_arg(c))
             named[cards[-1]] = p.lower()
         else:
@@ -13429,15 +13437,16 @@ def cmd_estimate(args):
         except OSError:
             pass
     spans = est_spans(est_lookback())
-    agent = None if local else _own_agent({})
-    key = read_key(agent["slug"]) if agent else None
+    agent, key, here = est_who(look=not local)  # XLS-13334: a keyed agent, else the sign-in's folder agent
+    if agent is not None and not local and agent["slug"] != computer_agent(here)["slug"]:
+        key = read_key(agent["slug"])  # a keyed agent: its own key, as before
     client, tab, acct = None, None, {}
     if agent and key:
         try:
             client = CiClient(key, agent["workbook_id"], now + TPC_WAIT_SECONDS)
             client.cards_tab = _tpc_card_tab(agent["workbook_id"])
             acct = est_account(client)
-            tab = est_tab(agent, key, now) if tpc_is_on(os.getcwd()) else None  # time per card off here: no burn tabs
+            tab = est_tab(agent, key, now) if tpc_is_on(here) else None  # time per card off here: no burn tabs
         except CiProblem as e:
             log(agent["slug"], f"estimate: {e}")
             client, tab, problem = None, None, e
@@ -13445,7 +13454,7 @@ def cmd_estimate(args):
     if report:
         return est_report(client, tab, agent, weeks, now, problem)
     hist = est_history(spans, acct)
-    aid = (agent or _own_agent({}) or {}).get("agent_id")
+    aid = (agent or {}).get("agent_id")
     since = est_recalc_since(aid, now)  # XLI-428: the agent's own recalc (typed, or monthly by itself)
     groups = []
     if lists:
@@ -13467,11 +13476,14 @@ def cmd_estimate(args):
     actuals = {c: p["minutes"] for c, p in acct.items()}
     on = est_choice(client.key) if client is not None else "unknown"
     comments, left = [], []
-    me = agent or _own_agent({})  # XLI-1433: the lanes running now (local files) and the list's one landing (own facts)
-    lanes = est_lanes(me, os.getcwd(), now) if me else 1
+    me = agent  # XLI-1433: the lanes running now (local files) and the list's one landing (own facts)
+    lanes = est_lanes(me, here, now) if me else 1
     tail = est_tail(client, me["name"], spans, now, since) if me and client is not None else 0
     sizes = est_sizes(client, me["name"]) if me and client is not None else {}  # XLI-1433 Part C: card size
     sized = {"sizes": sizes} if sizes else {}  # no size data: today's call, byte for byte
+    kinds = est_saved_parts()  # XLS-13334: a saved kind wins over the edit-derived shape
+    sized.update({"kinds": kinds} if kinds else {})
+    past = est_past_error(client, tab)  # XLS-13334: this agent's own error on its finished cards
     for name, ids in groups:
         if name:
             print(f"{name}:")
@@ -13485,8 +13497,8 @@ def cmd_estimate(args):
             for c in ids:
                 m, n = est_estimate(hist, c, now, each.get(c), since, done)
                 rows.append((c, m, n, float((hist.get(c) or {}).get("minutes") or 0) or None if c in done else None))
-        figs = {c: est_figure(hist, c, now, each.get(c), since, done, **sized) for c, _m, _n, actual in rows
-                if not actual}
+        figs = {c: dict(est_figure(hist, c, now, each.get(c), since, done, **sized), past=past)
+                for c, _m, _n, actual in rows if not actual}
         for c, m, n, actual in rows:
             print(est_line(c, m, n, actual, figs.get(c)))
         if len(rows) > 1:
@@ -13520,7 +13532,7 @@ def cmd_estimate(args):
         for line in left:
             print(line)
     try:  # XLI-428: what this command can see of the setup (plugins, subagents); the prompt hook sees the rest
-        if aid and est_setup_changed(aid, est_setup(None, est_setup_root(project_of({}), agent or _own_agent({})))):
+        if aid and est_setup_changed(aid, est_setup(None, est_setup_root(project_of({}), agent))):
             print(f"Tell the person once, in these words: \"{EST_SETUP_CHANGED}\"")
     except Exception as e:  # noqa: BLE001
         log("status", f"estimate setup: {type(e).__name__}")

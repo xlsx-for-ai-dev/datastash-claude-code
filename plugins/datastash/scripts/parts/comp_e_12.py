@@ -240,3 +240,55 @@ def est_report(client, tab, agent, weeks, now, problem=None):
         out.append("  Bulk marks (one done time for several cards; left out of the figures): " + "; ".join(bulk))
     print("\n".join(out))
     return 0
+
+
+def est_who(inp=None, look=True):
+    """XLS-13334 d1: (agent, key, folder) for `datastash estimate` and time per card. A keyed agent: its own record, key
+    None (its caller reads its key, as before; XLI-963 6a: no new sender site). Else, on the computer's sign-in, this session's folder agent (the session's pinned folder, never the
+    cwd): its label as name, its id from the cached folder identity, its workbook by one lookup, and the sign-in call as
+    key. look False: no lookup (no workbook, no key). No sign-in, no agent here or no workbook: (None, None, cwd)."""
+    agent = _own_agent(inp or {})
+    if agent is not None:
+        return agent, None, os.getcwd()
+    try:
+        idn = identity(inp=inp, lookup=True)
+    except NoStartFolder:
+        idn = None
+    fa = folder_agent_here(idn.folder, this_session(inp)) if idn is not None and idn.mode == "folder" else None
+    if fa is None:
+        return None, None, os.getcwd()
+    ident = read_json(_folder_identity_path(fa["slug"]), {})
+    aid = ident.get("agent_id") if isinstance(ident, dict) and isinstance(ident.get("agent_id"), str) else None
+    agent = dict(fa, name=agent_label(fa), agent_id=aid)
+    if not look:
+        return agent, None, idn.folder
+    try:
+        agent["workbook_id"] = computer_workbook(idn.call)
+    except (ApiError, urllib.error.URLError, httpclient.HTTPException, OSError):
+        agent["workbook_id"] = None
+    return (agent, idn.call, idn.folder) if agent["workbook_id"] else (None, None, os.getcwd())
+
+
+def est_past_error(client, tab):
+    """XLS-13334 d5: the median error factor (the larger of actual / estimate and estimate / actual) over this agent's
+    done Estimates rows with an estimate and an actual, bulk marks (several cards on one done_at second) left out as
+    the report leaves them; None under EST_MIN_CARDS rows, with no client or tab, or on a read problem."""
+    import statistics
+    if client is None or not tab:
+        return None
+    try:
+        rows = client.filter(tab, {"ne": ["card", ""]})
+    except CiProblem:
+        return None
+    marks = {}
+    for r in rows if isinstance(rows, list) else []:
+        t = ci_instant(r.get("done_at")) if isinstance(r, dict) and isinstance(r.get("card"), str) else None
+        if t is not None:
+            marks.setdefault(int(t), []).append(r)
+    xs = []
+    for rs in marks.values():
+        e, a = (_est_num(rs[0].get("estimate_minutes")), _est_num(rs[0].get("actual_minutes"))) if len(rs) == 1 \
+            else (None, None)
+        if e and a:
+            xs.append(max(a / e, e / a))
+    return statistics.median(xs) if len(xs) >= EST_MIN_CARDS else None

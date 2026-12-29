@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.1.48**: **Estimates work on a computer sign-in:** `datastash estimate` and time per card now open your account for a folder agent too, so a list counts the lanes running and lands as one batch, each card's estimate is kept and `estimate report` fills; CARD=box and CARD=site are kinds of their own, and once 5 of your cards are done a card's line says how far off it usually is, for example "usually within 1.8x either way".
 - **1.1.47**: **Estimates use card size:** when enough of your finished cards have a known size (lines planned and merged), `datastash estimate` bases a card's figure on your finished cards of the same size band (S, M, L or XL) and shows it, for example "size M (about 300 lines)"; with too few, it works as before.
 - **1.1.46**: **The PT kit from datastash:** `dds kit` installs the process-tracking tools (the PT kit) from datastash, at PT_BIN (default ~/pt-kit), checking each file's sha256 first; `dds kit update` gets only what changed and keeps any file you changed, saving the new copy beside it as <file>.new.
 - **1.1.45**: **Estimate report:** `datastash estimate report [--weeks N]` shows, for each week, the cards you marked done with an estimate, how many hours were estimated and how many they took, and the median error, so you can see whether the estimates are getting better; it also lists cards closed with no `estimate done`.
