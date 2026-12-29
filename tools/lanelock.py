@@ -257,7 +257,10 @@ def stack(card):
         cmd = shlex.split(os.environ.get("LANELOCK_COMMENTS") or os.path.expanduser("~/bin/linear-card") + " comments")
         try:
             r = subprocess.run(cmd + [card], capture_output=True, text=True, timeout=60)
-            found = set() if r.returncode else {(frozenset(c.split()), n) for c, n in STACK.findall(r.stdout)}
+            by = {}  # the newest comment (by its "--- <time>" header) with a stack line is the card's stack
+            for t, body in [] if r.returncode else re.findall(r"(?:^--- (\S+).*\n|\A)((?:(?!--- ).*\n?)*)", r.stdout, re.M):
+                by.setdefault(t, set()).update((frozenset(c.split()), n) for c, n in STACK.findall(body))
+            found = by[max((t for t in by if by[t]), default="")] if any(by.values()) else set()
         except (OSError, subprocess.SubprocessError):
             found = set()
         _stacks[card] = found.pop() if len(found) == 1 else None
