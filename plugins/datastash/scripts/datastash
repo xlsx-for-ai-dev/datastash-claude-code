@@ -69,6 +69,8 @@ Subcommands (run `datastash help`); `datastash --agent NAME COMMAND ...` runs an
                             sent as weekly totals only (counts and minutes; no paths, links or names); shows the report
   kit [update]              XLI-1430 B: the PT kit (process-tracking tools) from datastash, free, at PT_BIN; every
                             sha256 checked; update keeps a file you changed (the new copy as FILE.new)
+  engine-token              XLI-1455: a 5-minute engine identity token for this folder's agent, on stdout and nothing
+                            else (capture it: T=$(dds engine-token)); a refusal is one line on stderr, exit 1
   where WORDS               where something is in this git project, from the project map (plain code, no AI): file:line
                             and the file's purpose; try it before grep for "where is X"
   file PATH                 a file's purpose and its exports, routes, env vars and MCP tools, from the project map
@@ -14002,6 +14004,7 @@ def command_table():
             "pt-start": cmd_pt_start,  # XLI-1290
             "savings": cmd_savings,  # XLI-1432
             "kit": cmd_kit,  # XLI-1430 B
+            "engine-token": cmd_engine_token,  # XLI-1455
             "jobs": cmd_jobs}  # XLI-397 A
 
 
@@ -14068,6 +14071,8 @@ _part("comp_t_31")
 _part("comp_savings")
 # XLI-1430 B: dds kit [update], the PT kit from the free dds service
 _part("comp_kit")
+# XLI-1455: dds engine-token, the engine identity token (XLI-1448 route)
+_part("comp_engine_token")
 
 
 if __name__ == "__main__":
