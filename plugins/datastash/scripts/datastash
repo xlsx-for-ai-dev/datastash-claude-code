@@ -4088,7 +4088,7 @@ def _fetch_key(s, code, verifier, kind=None):
     """XLI-1303b: trade a pickup code (with this machine's verifier, if any) for agent `s`'s key: saved at key_path(s)
     (mode 600) and the verifier file of `kind` (if given) dropped. die() on any failure, saving nothing. Never prints the key."""
     try:
-        status, _ctype, text = http("POST", PICKUP_PATH, form=pickup_form(code, verifier), timeout=30)
+        status, _ctype, text = http("POST", PICKUP_PATH, form=pickup_form(code, verifier), timeout=30, accept="text/plain")
     except ApiError as e:
         die(f"pickup refused (HTTP {e.status}): the code is unknown, used or expired, or was asked for on another machine "
             "or another name. Never ask for a new one yourself (it stops this agent's key on any other computer); tell "
