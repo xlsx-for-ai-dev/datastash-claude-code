@@ -67,6 +67,9 @@ Subcommands (run `datastash help`); `datastash --agent NAME COMMAND ...` runs an
                             the person, time messages between agents sat unread, minutes on repeated lookups
   savings                   XLI-1432: your free savings report: last full week of this computer's Claude Code history,
                             sent as weekly totals only (counts and minutes; no paths, links or names); shows the report
+  savings --logs DIR [--yes] XLI-1457: the same from an agent's own logs folder, all weeks (EPM's pinned extractor);
+                            shows the totals and sends them only with --yes
+  time study [--yes]        XLI-1457: savings --logs on this computer's Claude Code logs
   kit [update]              XLI-1430 B: the PT kit (process-tracking tools) from datastash, free, at PT_BIN; every
                             sha256 checked; update keeps a file you changed (the new copy as FILE.new)
   where WORDS               where something is in this git project, from the project map (plain code, no AI): file:line

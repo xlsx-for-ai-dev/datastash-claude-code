@@ -207,8 +207,23 @@ def _savings_show(r, head=None):
     return lines
 
 
-def _savings_send(body, head=None):
-    """One POST of the total rows; the report as given (its sent line only after a 200)."""
+def cmd_savings(args):
+    """`dds savings`: read, collapse, send once, show the report as given. `--logs DIR [--yes]`: savings_study."""
+    head = None
+    if args and args[0] == "--logs" and len(args) >= 2 and set(args[2:]) <= {"--yes"}:
+        body, head = savings_study(args[1], "--yes" in args[2:]), STUDY_SENT_HEAD
+        if not isinstance(body, dict):
+            return body
+    elif args:
+        print(SAVINGS_USAGE)
+        return 0 if args[0] in ("-h", "--help", "help") else 1
+    elif not signed_in():
+        print(SAVINGS_SIGN_IN)
+        return 1
+    else:
+        now = time.time()
+        _week, start, _end = savings_last_week(now)
+        body = savings_body(savings_lines(start), now)
     try:  # the computer's sign-in, as the other parts' calls (http() adds it): no key code in a part
         call = ComputerCall(session_here(), this_session()["sid"])
         r = api_json("POST", SAVINGS_PATH, call, body=body, timeout=60)
@@ -221,21 +236,6 @@ def _savings_send(body, head=None):
         return 1
     print("\n".join(_savings_show(r if isinstance(r, dict) else {}, head)))
     return 0
-
-
-def cmd_savings(args):
-    """`dds savings`: read, collapse, send once, show the report as given. `--logs DIR [--yes]`: savings_study."""
-    if args and args[0] == "--logs" and len(args) >= 2 and set(args[2:]) <= {"--yes"}:
-        return savings_study(args[1], "--yes" in args[2:])
-    if args:
-        print(SAVINGS_USAGE)
-        return 0 if args[0] in ("-h", "--help", "help") else 1
-    if not signed_in():
-        print(SAVINGS_SIGN_IN)
-        return 1
-    now = time.time()
-    _week, start, _end = savings_last_week(now)
-    return _savings_send(savings_body(savings_lines(start), now))
 
 
 # --- XLI-1457 Part P: `dds savings --logs DIR [--yes]` (alias `dds time study`) runs EPM's pinned extractor
@@ -300,7 +300,7 @@ def study_totals(csv_path):
 
 
 def savings_study(logs, yes=False):
-    """Run the pinned extractor on `logs`, collapse, preview; send once only with yes."""
+    """Run the pinned extractor on `logs`, collapse, preview: an exit code, or with yes the body cmd_savings sends."""
     if not os.path.isdir(logs) or not os.access(logs, os.R_OK | os.X_OK):
         print("That logs folder was not found or cannot be read here. Nothing was run or sent.")
         return 1
@@ -326,7 +326,7 @@ def savings_study(logs, yes=False):
               f"{STUDY_EXTRACT_HEADER_VERSION}). Nothing was sent; type dds self-update.")
         return 1
     if yes:
-        return _savings_send(body, STUDY_SENT_HEAD)
+        return body
     weeks = sorted({r["week"] for r in body["totals"]})
     print(f"The study read {sum(r['count'] for r in body['totals'])} events into {len(body['totals'])} total rows, "
           f"weeks of {', '.join(weeks) or 'none'}.")
@@ -339,4 +339,4 @@ def cmd_time(args):
     if not args or args[0] != "study" or set(args[1:]) - {"--yes"}:
         print("Usage: dds time study [--yes]\n  The savings study of this computer's Claude Code logs (dds savings --logs).")
         return 0 if args[:1] in (["-h"], ["--help"], ["help"]) else 1
-    return savings_study(os.path.join(CLAUDE_DIR, "projects"), "--yes" in args[1:])
+    return cmd_savings(["--logs", os.path.join(CLAUDE_DIR, "projects")] + args[1:])
