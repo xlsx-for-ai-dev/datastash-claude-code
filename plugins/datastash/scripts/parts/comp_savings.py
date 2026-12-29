@@ -28,7 +28,9 @@ SAVINGS_MODEL_RE = re.compile(r"claude-[a-z0-9-]{1,40}")
 SAVINGS_SECRET = re.compile(r"(sk-[\w-]{8,}|gh[pousr]_\w{16,}|github_pat_\w+|lin_api_\w+|AKIA[0-9A-Z]{16}|xox[a-z]-[\w-]+"
                             r"|eyJ[\w-]{10,}\.[\w.-]+|(?<![\w+=-])(?=[\w+=-]*\d)(?=[\w+=-]*[A-Za-z])[A-Za-z0-9_+=]{32,}(?![\w+=-]))")
 SAVINGS_USAGE = ("Usage: dds savings\n  Your free savings report: reads last week's Claude Code history on this computer, "
-                 "sends only weekly totals (counts and minutes, no paths, links or names) and shows the report.")
+                 "sends only weekly totals (counts and minutes, no paths, links or names) and shows the report.\n"
+                 "       dds savings --logs DIR [--yes]\n  The same from an agent's own logs folder, all weeks: shows the "
+                 "totals first and sends them only with --yes.")
 SAVINGS_SIGN_IN = "Sign in first: type dds sync, then dds savings again."
 SAVINGS_SENT_LINE = "Read on this computer from last week's Claude Code history; only weekly totals were sent."
 
@@ -189,11 +191,11 @@ def savings_lines(start):
     return out
 
 
-def _savings_show(r):
+def _savings_show(r, head=None):
     """The report as given, as plain lines."""
     if r.get("savings") == "off" or "top3" not in r:
         return [str(r.get("message") or r.get("error") or "No savings report came back.")]
-    lines = [f"Your {r.get('title', 'savings report')} (last week). {SAVINGS_SENT_LINE}"]
+    lines = [f"Your {r.get('title', 'savings report')} " + (head or f"(last week). {SAVINGS_SENT_LINE}")]
     for t in r.get("top3") or []:
         if isinstance(t, dict):
             lines.append(f"  {t.get('kind')}: {t.get('hours_per_week')} h a week")
@@ -205,17 +207,8 @@ def _savings_show(r):
     return lines
 
 
-def cmd_savings(args):
-    """`dds savings`: read, collapse, send once, show the report as given."""
-    if args:
-        print(SAVINGS_USAGE)
-        return 0 if args[0] in ("-h", "--help", "help") else 1
-    if not signed_in():
-        print(SAVINGS_SIGN_IN)
-        return 1
-    now = time.time()
-    _week, start, _end = savings_last_week(now)
-    body = savings_body(savings_lines(start), now)
+def _savings_send(body, head=None):
+    """One POST of the total rows; the report as given (its sent line only after a 200)."""
     try:  # the computer's sign-in, as the other parts' calls (http() adds it): no key code in a part
         call = ComputerCall(session_here(), this_session()["sid"])
         r = api_json("POST", SAVINGS_PATH, call, body=body, timeout=60)
@@ -226,5 +219,124 @@ def cmd_savings(args):
     except (OSError, ValueError):
         print("The savings report did not come back: no answer from datastash. Try again shortly.")
         return 1
-    print("\n".join(_savings_show(r if isinstance(r, dict) else {})))
+    print("\n".join(_savings_show(r if isinstance(r, dict) else {}, head)))
     return 0
+
+
+def cmd_savings(args):
+    """`dds savings`: read, collapse, send once, show the report as given. `--logs DIR [--yes]`: savings_study."""
+    if args and args[0] == "--logs" and len(args) >= 2 and set(args[2:]) <= {"--yes"}:
+        return savings_study(args[1], "--yes" in args[2:])
+    if args:
+        print(SAVINGS_USAGE)
+        return 0 if args[0] in ("-h", "--help", "help") else 1
+    if not signed_in():
+        print(SAVINGS_SIGN_IN)
+        return 1
+    now = time.time()
+    _week, start, _end = savings_last_week(now)
+    return _savings_send(savings_body(savings_lines(start), now))
+
+
+# --- XLI-1457 Part P: `dds savings --logs DIR [--yes]` (alias `dds time study`) runs EPM's pinned extractor
+# (senoff/bin-instruments study-extract.py, vendored byte for byte) on an agent's own logs, numbers only. Its output is
+# never shown; its CSV is collapsed into the same total rows as savings_body and deleted; nothing is sent without --yes.
+STUDY_EXTRACT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "study_extract.py")
+STUDY_EXTRACT_COMMIT = "a87666754c77cfb875fe3dbbe35ea62d545e156f"
+STUDY_EXTRACT_HEADER_VERSION = 1
+STUDY_NOT_RUN = "The study did not run: the log reader stopped, so nothing was sent."
+STUDY_SENT_HEAD = "(from the logs folder). Read on this computer; only weekly totals were sent."
+
+
+def study_totals(csv_path):
+    """{"totals": [row, ...]} from the extractor's CSV, by savings_body's value rules; None on another header version."""
+    import csv
+    import datetime
+    rows, msgs, starts, prev = {}, {}, {}, {}
+    with open(csv_path, newline="") as f:
+        if f.readline().strip() != f"#header-version={STUDY_EXTRACT_HEADER_VERSION}":
+            return None
+
+        def add(ms, event, tool=None, program=None, model=None, n=1, err=0, blocked=0, tin=0, tout=0, minutes=0.0):
+            week = datetime.date.fromtimestamp(ms / 1000)
+            week = (week - datetime.timedelta(days=week.weekday())).strftime("%Y-%m-%d")
+            key = (week, event, tool, program, _savings_model(model))
+            r = rows.setdefault(key, dict(zip(("week", "event", "tool", "program", "model"), key), count=0, errors=0,
+                                          retries=0, hook_blocks=0, tokens_in=0, tokens_out=0, minutes=0.0))
+            r["count"] += n
+            r["errors"] += err
+            r["hook_blocks"] += blocked
+            r["tokens_in"] += tin
+            r["tokens_out"] += tout
+            r["minutes"] += max(0.0, minutes)
+        num = lambda v: int(v) if str(v).isdigit() else 0  # noqa: E731
+        for x in csv.DictReader(f):
+            ms, sess, kind, block = num(x.get("ts_ms")), x.get("session_key"), x.get("record_type"), x.get("block_type")
+            if not ms:
+                continue
+            if kind == "assistant" and block == "tool_use":
+                name = x.get("tool_name") or ""
+                tool = "mcp" if name.startswith("mcp:") else _savings_tool(name)
+                starts[x.get("tool_use_key")] = (ms, tool, _savings_program(x.get("bash_cmd")) if tool == "Bash" else None,
+                                                 x.get("model"))
+            if kind == "assistant" and x.get("message_key"):
+                m = msgs.setdefault(x["message_key"], {"t0": prev.get(sess, ms), "model": x.get("model")})
+                m.update(t1=ms, tin=max(m.get("tin", 0), num(x.get("input"))), tout=max(m.get("tout", 0), num(x.get("output"))))
+            elif kind == "user" and block == "tool_result":
+                t = starts.pop(x.get("tool_use_key"), None)
+                if t:
+                    add(t[0], "tool", t[1], t[2], t[3], err=1 if x.get("is_error") == "1" else 0, minutes=(ms - t[0]) / 60000)
+            elif kind == "user" and x.get("origin_kind") == "human" and x.get("block_index") in ("", "0"):
+                add(ms, "prompt")
+            elif kind == "attachment" and (x.get("subtype") or "").startswith("hook_"):
+                add(ms, "hook", blocked=1 if x.get("subtype") == "hook_blocking_error" else 0,
+                    minutes=num(x.get("duration_ms")) / 60000)
+            prev[sess] = ms
+    for m in msgs.values():
+        add(m["t1"], "msg", model=m["model"], tin=m["tin"], tout=m["tout"], minutes=(m["t1"] - m["t0"]) / 60000)
+    for r in rows.values():
+        r["minutes"] = round(r["minutes"], 4)
+    return {"totals": list(rows.values())}
+
+
+def savings_study(logs, yes=False):
+    """Run the pinned extractor on `logs`, collapse, preview; send once only with yes."""
+    if not os.path.isdir(logs) or not os.access(logs, os.R_OK | os.X_OK):
+        print("That logs folder was not found or cannot be read here. Nothing was run or sent.")
+        return 1
+    if yes and not signed_in():
+        print(SAVINGS_SIGN_IN)
+        return 1
+    tmp = tempfile.mkdtemp(prefix="dds-study-")
+    try:
+        out = os.path.join(tmp, "study.csv")
+        try:
+            p = subprocess.run([sys.executable, "-I", STUDY_EXTRACT, "--logs", logs, "--out", out],
+                               capture_output=True, timeout=1800, cwd=tmp)
+            body = study_totals(out) if p.returncode == 0 and os.path.isfile(out) else False
+        except (OSError, subprocess.SubprocessError, ValueError):
+            body = False
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)  # F3: the CSV holds salted keys; it never stays
+    if body is False:
+        print(STUDY_NOT_RUN)
+        return 1
+    if body is None:
+        print(f"The study did not run: the log reader wrote another header version (this dds reads version "
+              f"{STUDY_EXTRACT_HEADER_VERSION}). Nothing was sent; type dds self-update.")
+        return 1
+    if yes:
+        return _savings_send(body, STUDY_SENT_HEAD)
+    weeks = sorted({r["week"] for r in body["totals"]})
+    print(f"The study read {sum(r['count'] for r in body['totals'])} events into {len(body['totals'])} total rows, "
+          f"weeks of {', '.join(weeks) or 'none'}.")
+    print("Nothing has been sent. Type the same command with --yes to send these totals.")
+    return 0
+
+
+def cmd_time(args):
+    """`dds time study [--yes]`: savings_study on this computer's Claude Code logs (XLI-1265's name)."""
+    if not args or args[0] != "study" or set(args[1:]) - {"--yes"}:
+        print("Usage: dds time study [--yes]\n  The savings study of this computer's Claude Code logs (dds savings --logs).")
+        return 0 if args[:1] in (["-h"], ["--help"], ["help"]) else 1
+    return savings_study(os.path.join(CLAUDE_DIR, "projects"), "--yes" in args[1:])

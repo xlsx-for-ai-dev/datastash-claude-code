@@ -14001,6 +14001,7 @@ def command_table():
             "step": cmd_step,  # XLI-1207
             "pt-start": cmd_pt_start,  # XLI-1290
             "savings": cmd_savings,  # XLI-1432
+            "time": cmd_time,  # XLI-1457 (dds time study)
             "kit": cmd_kit,  # XLI-1430 B
             "jobs": cmd_jobs}  # XLI-397 A
 
