@@ -12,7 +12,9 @@ It never fetches, pushes or writes inside the repo; its only writes are under ST
     paths: every other path the diff modifies or deletes, and every changed scripts/parts/ path that is not a part
     listed at REF (MANIFEST included); --names: the names given (each bound at REF). Every other claim's names are placed on
     the SAME map. HELD (rc 1, no claim written) when another claim shares an area or a path, CARD reaches a hub and
-    another claim exists, another claim reaches a hub, or another claim names a name REF does not bind. Else
+    another claim exists, another claim reaches a hub, or another claim names a name REF does not bind; the hub, area and
+    path holds are lifted when CARD and that claim carry one EPM stack line naming both, as does every card it names
+    (`stack: <cards> (EPM <n>)` in `~/bin/linear-card comments CARD`, or $LANELOCK_COMMENTS; XLI-1471). Else
     STATE/claims/CARD.json is written with MAIN's sha (a re-claim by the same card replaces its own) and rc 0.
   release CARD: moves STATE/claims/CARD.json to STATE/released/CARD-<UTC>.json (never a delete).
   show: every claim, its areas on MAIN's map ("stale" when older than 3 days; it still holds), then the hubs.
@@ -32,6 +34,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 
@@ -48,6 +51,8 @@ SHA = re.compile(r"[0-9a-f]{40}")
 TIME = "%Y-%m-%dT%H:%M:%SZ"
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@")
 DIFF = ("diff", "--no-color", "--no-ext-diff", "--no-textconv")
+STACK = re.compile(r"^stack: ((?:[A-Z]+-[0-9]+ )+)\(EPM ([0-9]+)\)\s*$", re.M)
+_stacks = {}
 
 
 class Stop(Exception):
@@ -247,6 +252,23 @@ def sweep(root, state, main, claims, out):
             del claims[card]
 
 
+def stack(card):
+    if card not in _stacks:
+        cmd = shlex.split(os.environ.get("LANELOCK_COMMENTS") or os.path.expanduser("~/bin/linear-card") + " comments")
+        try:
+            r = subprocess.run(cmd + [card], capture_output=True, text=True, timeout=60)
+            found = set() if r.returncode else {(frozenset(c.split()), n) for c, n in STACK.findall(r.stdout)}
+        except (OSError, subprocess.SubprocessError):
+            found = set()
+        _stacks[card] = found.pop() if len(found) == 1 else None
+    return _stacks[card]
+
+
+def stacked(x, y):
+    s = stack(x)
+    return bool(s) and {x, y} <= s[0] and all(stack(z) == s for z in s[0])
+
+
 def fmt(ks):
     return ",".join(map(str, sorted(ks))) or "none"
 
@@ -274,14 +296,20 @@ def claim(a, root, state, main, out):
         theirs, gone = m.areas(c["names"])
         if gone:
             why.append(f"{card} names {fmt(gone)}, not bound at {m.sha[:12]}")
-        elif theirs & set(m.hubs):
-            why.append(f"{card} holds hub area {fmt(theirs & set(m.hubs))}")
+            continue
+        w = []
+        if theirs & set(m.hubs):
+            w.append(f"{card} holds hub area {fmt(theirs & set(m.hubs))}")
         elif mine & set(m.hubs):
-            why.append(f"{a.card} reaches hub area {fmt(mine & set(m.hubs))} and {card} holds the lock")
+            w.append(f"{a.card} reaches hub area {fmt(mine & set(m.hubs))} and {card} holds the lock")
         elif mine & theirs or paths & set(c["paths"]):
             both = [f"area {fmt(mine & theirs)}"] * bool(mine & theirs) + [f"path {fmt(paths & set(c['paths']))}"] * bool(
                 paths & set(c["paths"]))
-            why.append(f"{card} holds {', '.join(both)}")
+            w.append(f"{card} holds {', '.join(both)}")
+        if w and stacked(a.card, card):
+            out.append(f"lanelock: {a.card} stacks with {card} (EPM {stack(a.card)[1]})")
+        elif w:
+            why += w
     if why:
         raise Stop(1, *out, *(f"lanelock: held: {a.card} waits: {w}" for w in why))
     write_claim(state, {"card": a.card, "lane": a.lane, "base": m.sha, "head": head, "main": main, "names": sorted(names),
