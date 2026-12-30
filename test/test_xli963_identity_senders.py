@@ -35,7 +35,7 @@ BASELINE = os.path.join(HERE, "identity_senders_baseline.json")
 CALL_NAMES = ("agent_for", "read_key", "ComputerCall", "FolderCall", "session_agent", "_next_name")
 LOAD_NAMES = ("AGENT_REGISTER_PATH", "AGENT_KEY_PATH", "PICKUP_PATH")  # XLI-1058: creators' routes, any read of the name
 NAMES = CALL_NAMES + LOAD_NAMES
-MAX_PAIRS = 106 + 17 - 5 + 1 + 1 + 1  # XLI-1058: 106 senders + 17 creator pairs after slice B; XLI-1432: +1 cmd_savings via ComputerCall (PM ruling, keyscan K1); XLI-1430: +1 cmd_kit via ComputerCall (PM ruling); XLI-1455: +1 cmd_engine_token via ComputerCall (PM ruling); it may only go down
+MAX_PAIRS = 106 + 17 - 5 + 1 + 1 + 1 + 1  # XLI-1058: 106 senders + 17 creator pairs after slice B; XLI-1432: +1 cmd_savings via ComputerCall (PM ruling, keyscan K1); XLI-1430: +1 cmd_kit via ComputerCall (PM ruling); XLI-1455: +1 cmd_engine_token via ComputerCall (PM ruling); it may only go down; XLI-1442: +1 est_who sign-in estimate read (PM ruling)
 # XLI-1376: the five _next_name pairs left with _next_name (the plugin makes no -N agent names)
 
 
