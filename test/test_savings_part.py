@@ -31,7 +31,7 @@ from test_status import Base, ds  # noqa: E402
 os.environ["TZ"] = "America/Chicago"
 time.tzset()
 
-SAVINGS_PATH = "/api/v1/agent/savings"
+SAVINGS_PATH = "/api/v1/savings/study"  # XLI-1457 X1: the public route, no sign-in
 ROW_KEYS = sorted(["week", "event", "tool", "program", "model", "count", "errors", "retries", "hook_blocks", "tokens_in",
                    "tokens_out", "minutes"])
 EVENTS = {"msg", "tool", "prompt", "hook", "dds", "unknown"}
@@ -108,7 +108,8 @@ class Needs(unittest.TestCase):
     def body(self, lines, now=NOW):
         b = self.part("savings_body")(lines, now=now)
         self.assertIsInstance(b, dict)
-        self.assertEqual(sorted(b), ["totals"])
+        self.assertIn(sorted(b), (["totals"], ["totals", "v"]))  # XLI-1457 X1: the body is {"v": 1, "totals"}
+        self.assertEqual(b.get("v", 1), 1)
         self.assertIsInstance(b["totals"], list)
         return b
 
@@ -321,7 +322,7 @@ class TheCommand(Base, Needs):  # tests 13 (plugin output) and 14 (the outgoing 
 
     def test_dds_savings_sends_one_call_of_allow_listed_totals_and_shows_the_report(self):
         cmd = self.part("cmd_savings")
-        rc, out, err = self.run_cmd(cmd, [])
+        rc, out, err = self.run_cmd(cmd, ["--yes"])  # XLI-1457 X1: a run with no terminal sends only with --yes
         self.assertEqual(rc, 0, out + err)
         calls = [c for c in self.sent if c[1] == SAVINGS_PATH]
         self.assertEqual(len(calls), 1, self.sent)
@@ -329,7 +330,8 @@ class TheCommand(Base, Needs):  # tests 13 (plugin output) and 14 (the outgoing 
         self.assertEqual(method, "POST")
         if isinstance(body, (bytes, str)):
             body = json.loads(body)
-        self.assertEqual(sorted(body), ["totals"])
+        self.assertEqual(sorted(body), ["totals", "v"])
+        self.assertEqual(body["v"], 1)
         self.assertTrue(body["totals"])
         self.assert_allowed(body["totals"])
         self.assertEqual({r["week"] for r in body["totals"]}, {self.week})

@@ -65,11 +65,12 @@ Subcommands (run `datastash help`); `datastash --agent NAME COMMAND ...` runs an
   week [yes|no]             your own week in numbers, measured from this computer's Claude Code history (plain local
                             code, nothing sent): asks first; after the person's yes, one line: hours agents waited on
                             the person, time messages between agents sat unread, minutes on repeated lookups
-  savings                   XLI-1432: your free savings report: last full week of this computer's Claude Code history,
-                            sent as weekly totals only (counts and minutes; no paths, links or names); shows the report
-  savings --logs DIR [--yes] XLI-1457: the same from an agent's own logs folder, all weeks (EPM's pinned extractor);
-                            shows the totals and sends them only with --yes
-  time study [--yes]        XLI-1457: savings --logs on this computer's Claude Code logs
+  savings [--show|--yes]    XLI-1432, XLI-1457: your free savings report, no account: last full week of this computer's
+                            Claude Code history, sent as counts only (no paths, links or names), nothing kept; --show
+                            prints what would be sent, a y/N asks first, --yes skips the question
+  savings --logs DIR [--show|--yes] the same from an agent's own logs folder, last week (EPM's pinned extractor);
+                            no flag only previews
+  time study [--show|--yes] XLI-1457: savings --logs on this computer's Claude Code logs
   engine-token              XLI-1455: a 5-minute engine identity token for this folder's agent, on stdout and nothing
                             else (capture it: T=$(dds engine-token)); a refusal is one line on stderr, exit 1
   kit                       XLI-1430 B, XLI-1458: the newest PT kit (process-tracking tools) from datastash, free,

@@ -45,7 +45,8 @@ PIN_SHA256 = "780603bb7b64b3872369ba4bbaac036bede467ae7940631f7e5e5c1e4d627413" 
 PIN_COMMIT = "a87666754c77"
 FIXTURE = os.path.join(HERE, "fixtures", "xli1457_logs")
 # two made-up sessions, Wed 2026-12-02 and Wed 2026-12-09 18:00Z: two local (Chicago) ISO weeks
-WEEKS = {"2026-11-30", "2026-12-07"}
+WEEKS = {"2026-12-07"}  # XLI-1457 X1: only the window's week (the last full week at NOW) is read and sent
+NOW = sp.local(2026, 12, 16, 12)  # a Wednesday: the last full week is Mon 2026-12-07 .. Sun 12-13
 # made-up values planted in the fixture logs: none may leave the computer or reach the screen
 PLANTED = ["PLANTPROMPT", "PLANTRESULT", "PLANTANSWER", "zqmade", "zq.made", "example.com", "zqbox", "zqacme",
            "/home/", "notes.txt", ".jsonl", "0b7d3c1e", "-home-zqmade-work"]
@@ -81,8 +82,22 @@ class Base1457(Base, Needs):
         os.environ["TMPDIR"] = self.tmp
         os.chdir(self.cwd)
         self.saved_extract = getattr(ds, "STUDY_EXTRACT", None)
+        self.real_time = ds.time
+        self.at_now()
+
+    def at_now(self):
+        """The plugin's clock reads NOW, so the log study's window is the week of 2026-12-07."""
+        class Clock:
+            def __getattr__(self, name):
+                return getattr(time, name)
+
+            @staticmethod
+            def time():
+                return NOW
+        ds.time = Clock()
 
     def tearDown(self):
+        ds.time = self.real_time
         tempfile.tempdir, tmpdir_env, cwd = self.old
         os.environ["TMPDIR"] = tmpdir_env or harness.ROOT
         os.chdir(cwd)
@@ -180,7 +195,8 @@ class TheSend(Base1457):  # tests 3 and 4
         self.assertEqual(len(calls), 1, self.sent)
         self.assertEqual(calls[0][0], "POST")
         body = self.body_of(calls[0])
-        self.assertEqual(sorted(body), ["totals"])
+        self.assertEqual(sorted(body), ["totals", "v"])
+        self.assertEqual(body["v"], 1)
         self.assertTrue(body["totals"])
         self.assert_allowed(body["totals"])
         self.assertEqual({r["week"] for r in body["totals"]}, WEEKS, "Monday of each row's local time")
@@ -289,8 +305,9 @@ class TheAlias(Base1457):  # test 6 (D6: dds time study absorbs XLI-1265)
         self.no_leftovers()
 
     def test_plain_savings_is_unchanged_one_send_of_last_week(self):
+        ds.time = self.real_time  # plain savings reads the real last week
         self.put_logs_in_claude_dir()  # these weeks are older than last week: plain savings sends none of them
-        rc, out, err = self.run_cmd(ds.cmd_savings, [])
+        rc, out, err = self.run_cmd(ds.cmd_savings, ["--yes"])  # no terminal: only --yes sends
         self.assertEqual(rc, 0, out + err)
         calls = self.posts()
         self.assertEqual(len(calls), 1, self.sent)
