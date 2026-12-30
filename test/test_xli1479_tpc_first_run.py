@@ -7,6 +7,8 @@ transcripts from offset 0 and sent about 10k Burn rows of old work at once. Want
 - A later run reads only from the saved offset: rows for the new lines only.
 - The folder-agent path (the hook's est_who(wb=False), the background run's FolderCall) follows the same rule.
 - An agent with a saved offset keeps reading from it (unchanged); a saved offset of 0 is a saved offset.
+- A transcript missing at the session's first run gets offset 0 saved (the coordinator's ruling): a brand-new session is
+  read from its start once its file appears.
 - A subagent file that already had lines at the session's first run starts at its end too; a subagent file that
   appears after the first run is a new file and is read from its start.
 No network, no key; the fakes of test/test_time_per_card.py and test/test_xli13334_signin_estimate.py. Every name and
@@ -102,6 +104,18 @@ class FirstRun(tpc.Base):
         self.assertEqual(self.run_once()["burn"], 0)
         write_new(self.main, m_edits=2)
         self.run_once()
+        self.assertEqual(sum(row.get("calls") or 0 for row in self.burn().values()), 2)
+
+    def test_a_transcript_missing_at_the_first_run_saves_offset_zero(self):
+        """Ruling (XLI-1479): a brand-new session whose transcript is not there yet at its first hook saves offset 0, so
+        it is read from its start once the file appears; only a transcript already there starts at its end."""
+        self.assertFalse(os.path.exists(self.main))
+        self.assertEqual(self.run_once()["burn"], 0)
+        self.assertEqual(saved_files(tpc.SID).get(os.path.realpath(self.main)), {"offset": 0},
+                         "no offset 0 saved for a transcript missing at the first run")
+        write_new(self.main, m_edits=2)
+        self.run_once()
+        self.assertEqual(burn_cards(self.burn()), [NEW_CARD])
         self.assertEqual(sum(row.get("calls") or 0 for row in self.burn().values()), 2)
 
     def test_a_subagent_file_with_lines_at_the_first_run_starts_at_its_end(self):
