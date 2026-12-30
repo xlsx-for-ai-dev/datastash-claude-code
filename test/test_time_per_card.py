@@ -202,6 +202,12 @@ class Base(unittest.TestCase):
     def run_once(self, ended=False):
         return ds.tpc_run(SID, self.main, ended, KEY, WB)
 
+    def new_session(self):
+        """XLI-1479: a brand-new session's first run, before its transcript is there, saves offset 0, so every line the
+        session writes later is read (a transcript that is already there starts at its end)."""
+        self.assertFalse(os.path.exists(self.main))
+        self.run_once()
+
     def burn(self):
         return self.fake.tabs.get("Burn", {})
 
@@ -254,6 +260,7 @@ class Classify(Base):
 
 class Reader(Base):
     def test_tokens_once_per_turn_minutes_and_activities(self):
+        self.new_session()  # XLI-1479: a brand-new session, its transcript not there yet
         log = Log(self.main)
         log.prompt(0)
         a = log.turn(10, [("Read", {"file_path": f"/src/{CANARY}.py"})], end=12)
@@ -296,6 +303,7 @@ class Reader(Base):
         self.assertNotIn("/src/", self.fake.sent_text())
 
     def test_wakes_retries_and_overlapping_tools_counted_once(self):
+        self.new_session()  # XLI-1479: a brand-new session, its transcript not there yet
         log = Log(self.main)
         log.prompt(0, text="<task-notification>done</task-notification>", kind="task-notification")
         log.turn(5, [], text="noted")
@@ -317,6 +325,7 @@ class Reader(Base):
         self.assertEqual(self.cards()["XLI-378"]["retries"], 1)
 
     def test_cards_from_env_branch_and_subagents_and_review_subagents(self):
+        self.new_session()  # XLI-1479: a brand-new session, its transcript not there yet
         log = Log(self.main, branch="main")
         log.prompt(0)
         log.turn(2, [("Edit", {"file_path": "/a"})])
@@ -387,6 +396,7 @@ class ActiveTime(Base):
         self.assertAlmostEqual(sum(self.mins().values()), (10 + 4) / 60, places=3)
 
     def test_whole_minutes_are_sent_and_the_rest_carried_to_the_session_end(self):
+        self.new_session()  # XLI-1479: a brand-new session, its transcript not there yet
         log = Log(self.main)
         log.prompt(0)
         a = log.turn(1, [("Edit", {"file_path": "/a"})])
@@ -413,6 +423,7 @@ class Retry(Base):
         return Log(os.path.join(self.proj, self.SID2 + ".jsonl"))
 
     def test_a_failed_session_end_send_goes_at_the_next_session_once(self):
+        self.new_session()  # XLI-1479: a brand-new session, its transcript not there yet
         log = Log(self.main)
         log.prompt(0)
         log.turn(5, [("Edit", {"file_path": "/a"})])
@@ -435,6 +446,7 @@ class Retry(Base):
         self.assertEqual(len([c for c in self.fake.calls[n:] if c[0] == "ledger_rows_upsert"]), 2)
 
     def test_a_part_taken_is_never_sent_again_even_past_the_idempotency_window(self):
+        self.new_session()  # XLI-1479: a brand-new session, its transcript not there yet
         log = Log(self.main)
         log.prompt(0)
         log.turn(5, [("Edit", {"file_path": "/a"})])
@@ -460,6 +472,7 @@ class Retry(Base):
 
 class Sending(Base):
     def test_only_new_lines_and_nothing_twice(self):
+        self.new_session()  # XLI-1479: a brand-new session, its transcript not there yet
         log = Log(self.main)
         log.prompt(0)
         log.turn(5, [("Edit", {"file_path": "/a"})])
@@ -475,6 +488,7 @@ class Sending(Base):
         self.assertTrue(all(a.get("idempotency_key") for a in ups))
 
     def test_a_cut_short_send_is_sent_again_with_the_same_keys(self):
+        self.new_session()  # XLI-1479: a brand-new session, its transcript not there yet
         log = Log(self.main)
         log.prompt(0)
         log.turn(5, [("Edit", {"file_path": "/a"})])
@@ -490,6 +504,7 @@ class Sending(Base):
         self.assertIn("XLI-378", self.cards())
 
     def test_a_half_written_line_waits(self):
+        self.new_session()  # XLI-1479: a brand-new session, its transcript not there yet
         log = Log(self.main)
         log.prompt(0)
         log.turn(5, [("Edit", {"file_path": "/a"})])
@@ -516,6 +531,7 @@ class Sending(Base):
         old = ds.read_key
         ds.read_key = lambda s: KEY
         self.addCleanup(setattr, ds, "read_key", old)
+        self.new_session()  # XLI-1479: a brand-new session, its transcript not there yet
         log = Log(self.main)
         log.prompt(0)
         log.turn(5, [("Edit", {"file_path": f"/{CANARY}"})])
@@ -544,6 +560,7 @@ class Fold(Base):
             self.fake.apply("Burn", {"key": f"{card} / - / coding / m", "card": card, "activity": "coding", "model": "m",
                                      "minutes": 1, "calls": 1, "tokens_in": 10})
             self.fake.apply("Cards cost", {"card": card, "last_seen": f"2026-11-0{i + 1}T00:00:00.000Z"})
+        self.new_session()  # XLI-1479: a brand-new session, its transcript not there yet
         log = Log(self.main)
         log.prompt(0)
         log.turn(5, [("Edit", {"file_path": "/a"})])
@@ -695,6 +712,7 @@ class OptIn(MovedOnComputer, Base):
         self.assertEqual(ds._tpc_card_tab(WB.upper()), "Time per card")
         self.assertEqual(ds._tpc_card_tab("1" + WB[1:]), "Cards cost")  # another workbook keeps the default
         self.assertTrue(ds.tpc_is_on(self.folder))
+        self.new_session()  # XLI-1479: a brand-new session, its transcript not there yet
         log = Log(self.main)
         log.prompt(0)
         log.turn(5, [("Edit", {"file_path": "/a"})])
@@ -747,6 +765,7 @@ class OptIn(MovedOnComputer, Base):
         self.assertIn("time per card is on (by default)", out)
         self.assertEqual(self.hook("SubagentStop"), 0)
         self.assertEqual([a[0][-5:] for a in self.spawned], [["run", "web-app", SID, self.main, "0"]])
+        self.new_session()  # XLI-1479: a brand-new session, its transcript not there yet
         log = Log(self.main)
         log.prompt(0)
         log.turn(5, [("Edit", {"file_path": "/a"})])

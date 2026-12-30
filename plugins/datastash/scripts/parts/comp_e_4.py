@@ -494,6 +494,7 @@ def tpc_run(sid, transcript, ended, key, wb, now=None):
                     raise CiProblem("another send for this session is still running")
                 time.sleep(0.5)
         state = read_json(path, {})
+        first = "files" not in state  # XLI-1479: this session's first run reads nothing from before it
         files = state.setdefault("files", {})
         client = CiClient(key, wb, time.time() + TPC_WAIT_SECONDS)
         client.cards_tab = _tpc_card_tab(wb)
@@ -509,8 +510,17 @@ def tpc_run(sid, transcript, ended, key, wb, now=None):
         readers, main_card, sent = [], state.get("main_card"), {"burn": 0, "cards": 0}
         todo = tpc_files(transcript, sid)
         if not todo:  # no transcript of this user inside Claude Code's projects folder: nothing is read or sent
+            real = os.path.realpath(transcript) if isinstance(transcript, str) and transcript else ""
+            if first and real.startswith(_tpc_projects_root() + os.sep):  # not there yet: a new session, read from its start
+                files[real] = {"offset": 0}
+                save()
             return dict(sent, folded=[], fold_problem=None, retried=retried)
         for p, hint, review in todo:
+            if first and p not in new_files:  # a file already there at the first run starts at its end (no backfill)
+                try:
+                    new_files[p] = {"offset": os.path.getsize(p)}
+                except OSError:
+                    pass
             fst = new_files.setdefault(p, {"offset": 0})
             start = int(fst.get("offset") or 0)
             rd, off = tpc_read(p, fst, hint, review)
