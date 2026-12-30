@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.1.53**: **`dds savings` needs no sign-in:** `dds savings` now works with no account. It shows exactly what it would send (counts and minutes, no text), asks y/N, and sends only on a yes; `--show` prints the numbers and sends nothing, and `--yes` skips the question.
 - **1.1.52**: **New PT kit goes in its own folder:** `dds kit` now puts each kit release in a new folder, ~/src/pt-kit-<release>, and never touches the tools you already run; `dds kit update` is gone (to bring a changed file over, run KIT/install --diff against your tools).
 - **1.1.51**: **Time per card starts fresh:** the first time-per-card run in a session now starts at the end of the transcript that is already there, so it no longer backfills old lines into your Burn tab; a new session still reads from its start.
 - **1.1.50**: **Estimates on a computer sign-in:** `datastash estimate` and `datastash time-per-card on` now work for a folder agent on a computer sign-in, with the same lane-aware total as a keyed agent; a card's saved kind picks which finished cards its figure comes from; lines not yet done show how far off past estimates usually were ("usually within N.Nx"); and estimates know box and site parts.
