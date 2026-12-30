@@ -307,7 +307,7 @@ class TheAlias(Base1457):  # test 6 (D6: dds time study absorbs XLI-1265)
     def test_plain_savings_is_unchanged_one_send_of_last_week(self):
         ds.time = self.real_time  # plain savings reads the real last week
         self.put_logs_in_claude_dir()  # these weeks are older than last week: plain savings sends none of them
-        rc, out, err = self.run_cmd(ds.cmd_savings, [])
+        rc, out, err = self.run_cmd(ds.cmd_savings, ["--yes"])  # no terminal: only --yes sends
         self.assertEqual(rc, 0, out + err)
         calls = self.posts()
         self.assertEqual(len(calls), 1, self.sent)

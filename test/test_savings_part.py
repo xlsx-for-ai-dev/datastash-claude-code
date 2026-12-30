@@ -322,7 +322,7 @@ class TheCommand(Base, Needs):  # tests 13 (plugin output) and 14 (the outgoing 
 
     def test_dds_savings_sends_one_call_of_allow_listed_totals_and_shows_the_report(self):
         cmd = self.part("cmd_savings")
-        rc, out, err = self.run_cmd(cmd, [])
+        rc, out, err = self.run_cmd(cmd, ["--yes"])  # XLI-1457 X1: a run with no terminal sends only with --yes
         self.assertEqual(rc, 0, out + err)
         calls = [c for c in self.sent if c[1] == SAVINGS_PATH]
         self.assertEqual(len(calls), 1, self.sent)

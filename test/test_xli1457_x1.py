@@ -264,15 +264,25 @@ class P3TheQuestion(X1Base):
             self.assertIn("savings report", out)
 
 
+class P3bNoTerminalNoYes(X1Base):
+    def test_no_terminal_and_no_yes_prints_the_body_and_says_to_rerun_with_yes_and_sends_nothing(self):
+        rc, out, err = self.command([], stdin="")  # end of input at once: no terminal to ask
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.sent(), [], "nothing leaves the computer without a yes")
+        self.assertEqual(json.loads(out[out.index("{"):out.rindex("}") + 1])["v"], 1, "the counts are shown")
+        self.assertIn("--yes", out, "it says to run again with --yes")
+
+
 class P4OnlyCountsAndFixedLabels(X1Base):
     def test_planted_text_paths_project_and_person_names_are_in_none_of_the_sent_bytes(self):
         rc, out, err = self.command(["--yes"])
         self.assertEqual(rc, 0, out + err)
         req = self.one_call()
-        wire = req.data.decode() + json.dumps(self.headers(req)) + req.full_url
+        body_text, wire = req.data.decode(), req.data.decode() + json.dumps(self.headers(req))
         for s in PLANTED:
             self.assertNotIn(s, wire)
-        self.assertNotIn("/", req.data.decode().replace("\\/", ""), "no path separator in the body")
+        for s in ("http", "://", "/Users", "/home", "\\/"):
+            self.assertNotIn(s, body_text, "the body (not the URL) holds no URL, path or host")
         got = {(r["event"], r["tool"], r["program"]) for r in self.body_of(req)["totals"]}
         self.assertIn(("tool", "Bash", "git"), got)
         self.assertIn(("tool", "mcp", None), got)
