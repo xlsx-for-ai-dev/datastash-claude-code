@@ -12742,6 +12742,8 @@ def cmd_time_per_card(args):
     agent = _own_agent({})
     if sub == "on":
         key = read_key(agent["slug"]) if agent else None
+        if agent is None:  # XLI-1442 (XLS-13334 d3): the folder agent on the computer's sign-in
+            agent, key, _here = est_who(None)
         if agent is None or not key:
             print("time per card: this folder has no datastash agent with a key yet; nothing changed")
             return 1
@@ -12803,8 +12805,8 @@ def _tpc_hook():
             return 0
         if not on or not isinstance(sid, str) or not re.fullmatch(SID_RE, sid) or not isinstance(tp, str):
             return 0
-        agent = _own_agent(inp)
-        if agent is None or not read_key(agent["slug"]):
+        agent, key, _here = est_who(inp, wb=False)  # XLI-1442 d3: the folder agent too; no lookup in a hook
+        if agent is None or not key:
             return 0
         if tpc_choice(folder) is None and (off_here(inp) or not tpc_default_due(folder)):
             return 0  # never chose: on by default, but never in an off folder, and a failed set-up waits an hour
@@ -12824,6 +12826,10 @@ def _tpc_bg(args):
     try:
         agent = read_json(conf_path(s), None)
         key = read_key(s)
+        here = os.getcwd()
+        if not agent and s == computer_agent(here)["slug"] and folder_agent_here(here) is not None:
+            key = FolderCall(here)  # XLI-1442 d3: no session here; the folder agent on the sign-in, as a kept write
+            agent = dict(computer_agent(here), workbook_id=computer_workbook(key))
         if not agent or not key or not CI_WB_RE.fullmatch(str(agent.get("workbook_id") or "")):
             return 0
         ensure_dirs()
@@ -13429,6 +13435,36 @@ def _est_server_off():
     return est_off()
 
 
+def est_who(inp=None, local=False, wb=True):
+    """XLI-1442 (XLS-13334 d1; here, as key code stays in this file): (agent, key, folder) for `datastash estimate` and time per card. A keyed agent: its own
+    record and key, as before. Else this session's folder agent on the computer's sign-in: the session's pinned folder
+    (never the cwd), its label, its cached datastash id, the account's agent workbook, and the sign-in call as the key.
+    No sign-in, no folder agent here (the person's main session or folder, a folder left off) or no workbook: (None,
+    None, cwd), the local answer. local (--local): no workbook lookup, no key. wb False (a hook): no workbook lookup
+    (workbook_id None), the key kept."""
+    here = os.getcwd()
+    a = _own_agent(inp if inp is not None else {})
+    if a is not None:
+        return a, None if local else read_key(a["slug"]), here
+    try:
+        idn = identity(inp=inp, lookup=True)
+    except NoFolder:
+        idn = None
+    fa = folder_agent_here(idn.folder, this_session(inp)) if idn is not None and idn.mode == "folder" else None
+    if fa is None:
+        return None, None, here
+    call = ComputerCall(idn.folder, idn.sid)
+    try:
+        book = computer_workbook(call) if wb and not local else None
+    except (ApiError, ValueError, urllib.error.URLError, httpclient.HTTPException, OSError):
+        book = None
+    if book is None and wb and not local:
+        return None, None, here
+    fid = read_json(_folder_identity_path(fa["slug"]), {})
+    aid = fid.get("agent_id") if isinstance(fid, dict) else None
+    return dict(fa, name=agent_label(fa), agent_id=aid, workbook_id=book), None if local else call, idn.folder
+
+
 def cmd_estimate(args):
     """`datastash estimate [CARD ...] [--lists] [--local]`, `datastash estimate done CARD ...` and
     `datastash estimate report [--weeks N]`."""
@@ -13459,7 +13495,7 @@ def cmd_estimate(args):
             lists = True
         elif _est_card_arg(a):
             cards.append(_est_card_arg(a))
-        elif re.fullmatch(r"(.+)[=:](server|plugin|both)", a, re.I) and _est_card_arg(a.rsplit("=" if "=" in a else ":", 1)[0]):
+        elif re.fullmatch(r"(.+)[=:](server|plugin|both|box|site)", a, re.I) and _est_card_arg(a.rsplit("=" if "=" in a else ":", 1)[0]):
             c, p = a.rsplit("=" if "=" in a else ":", 1)  # XLI-428: this card's own parts (CARD=server|plugin|both)
             cards.append(_est_card_arg(c))
             named[cards[-1]] = p.lower()
@@ -13482,15 +13518,17 @@ def cmd_estimate(args):
         except OSError:
             pass
     spans = est_spans(est_lookback())
-    agent = None if local else _own_agent({})
-    key = read_key(agent["slug"]) if agent else None
-    client, tab, acct = None, None, {}
+    # XLI-1442 (XLS-13334 d1, d2): a keyed agent, or this session's folder agent on the computer's sign-in; --local keeps
+    # the agent (lanes from local files) and drops the key
+    agent, key, folder = est_who(None, local)
+    client, tab, acct, err = None, None, {}, None
     if agent and key:
         try:
             client = CiClient(key, agent["workbook_id"], now + TPC_WAIT_SECONDS)
             client.cards_tab = _tpc_card_tab(agent["workbook_id"])
             acct = est_account(client)
-            tab = est_tab(agent, key, now) if tpc_is_on(os.getcwd()) else None  # time per card off here: no burn tabs
+            tab = est_tab(agent, key, now) if tpc_is_on(folder) else None  # time per card off here: no burn tabs
+            err = None if report else est_past_error(client, tab)  # XLI-1442 d5: this agent's own past error
         except CiProblem as e:
             log(agent["slug"], f"estimate: {e}")
             client, tab, problem = None, None, e
@@ -13498,7 +13536,7 @@ def cmd_estimate(args):
     if report:
         return est_report(client, tab, agent, weeks, now, problem)
     hist = est_history(spans, acct)
-    aid = (agent or _own_agent({}) or {}).get("agent_id")
+    aid = (agent or {}).get("agent_id")
     since = est_recalc_since(aid, now)  # XLI-428: the agent's own recalc (typed, or monthly by itself)
     groups = []
     if lists:
@@ -13520,8 +13558,8 @@ def cmd_estimate(args):
     actuals = {c: p["minutes"] for c, p in acct.items()}
     on = est_choice(client.key) if client is not None else "unknown"
     comments, left = [], []
-    me = agent or _own_agent({})  # XLI-1433: the lanes running now (local files) and the list's one landing (own facts)
-    lanes = est_lanes(me, os.getcwd(), now) if me else 1
+    me = agent  # XLI-1433: the lanes running now (local files) and the list's one landing (own facts)
+    lanes = est_lanes(me, folder, now) if me else 1
     tail = est_tail(client, me["name"], spans, now, since) if me and client is not None else 0
     sizes = est_sizes(client, me["name"]) if me and client is not None else {}  # XLI-1433 Part C: card size
     sized = {"sizes": sizes} if sizes else {}  # no size data: today's call, byte for byte
@@ -13538,10 +13576,13 @@ def cmd_estimate(args):
             for c in ids:
                 m, n = est_estimate(hist, c, now, each.get(c), since, done)
                 rows.append((c, m, n, float((hist.get(c) or {}).get("minutes") or 0) or None if c in done else None))
-        figs = {c: est_figure(hist, c, now, each.get(c), since, done, **sized) for c, _m, _n, actual in rows
+        kinds = {"kinds": est_saved_parts()}  # XLI-1442 d6: a saved kind (this call's kept above) wins over the edit shape
+        kinds = kinds if kinds["kinds"] else {}  # none saved: today's call, byte for byte
+        figs = {c: est_figure(hist, c, now, each.get(c), since, done, **kinds, **sized) for c, _m, _n, actual in rows
                 if not actual}
         for c, m, n, actual in rows:
-            print(est_line(c, m, n, actual, figs.get(c)))
+            fit = err and not actual and c not in done and (figs.get(c) or {}).get("minutes") is not None
+            print(est_line(c, m, n, actual, figs.get(c)) + (f"; usually within {err:.1f}x either way" if fit else ""))
         if len(rows) > 1:
             fit = sum(1 for c, _m, _n, a in rows if not a and c not in done and (figs.get(c) or {}).get("minutes") is not None)
             print(est_total_line(rows, figs, now, done, max(1, min(lanes, fit)), tail))
@@ -13558,7 +13599,8 @@ def cmd_estimate(args):
                     if client is not None and tab:
                         got = est_record(client, tab, hist, [c], now, marks, actuals, each, since)
                         actual = got[0][3] if got else None
-                fig = None if actual else figs.get(c) or est_figure(hist, c, now, each.get(c), since, done, **sized)
+                fig = None if actual else figs.get(c) or est_figure(hist, c, now, each.get(c), since, done, **kinds,
+                                                                    **sized)
                 where = trk_comment(c, m, n, actual, fig)
                 if where:
                     comments.append(f"{c}: \"{EST_COMMENT_TITLE}\" kept on {where}.")
@@ -13573,7 +13615,7 @@ def cmd_estimate(args):
         for line in left:
             print(line)
     try:  # XLI-428: what this command can see of the setup (plugins, subagents); the prompt hook sees the rest
-        if aid and est_setup_changed(aid, est_setup(None, est_setup_root(project_of({}), agent or _own_agent({})))):
+        if aid and est_setup_changed(aid, est_setup(None, est_setup_root(project_of({}), agent))):
             print(f"Tell the person once, in these words: \"{EST_SETUP_CHANGED}\"")
     except Exception as e:  # noqa: BLE001
         log("status", f"estimate setup: {type(e).__name__}")
