@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.1.51**: **Time per card starts fresh:** the first time-per-card run in a session now starts at the end of the transcript that is already there, so it no longer backfills old lines into your Burn tab; a new session still reads from its start.
 - **1.1.50**: **Estimates on a computer sign-in:** `datastash estimate` and `datastash time-per-card on` now work for a folder agent on a computer sign-in, with the same lane-aware total as a keyed agent; a card's saved kind picks which finished cards its figure comes from; lines not yet done show how far off past estimates usually were ("usually within N.Nx"); and estimates know box and site parts.
 - **1.1.49**: **Ten fixes:** a yes you type while the agent is mid-turn now counts; typed dds share, unshare and allow agents commands work from your own Claude Code session; `datastash fetch` and `move` save the agent key from the pickup; "Signed in. Nothing more to do." shows after `datastash sync <code>`; a self-update no longer removes a version folder that open sessions still use; the status nudge skips when nothing changed; dds checks of running processes are faster, so card-facts and the promise hook no longer time out; `datastash engine-token` prints the engine identity token; a savings study reads your own logs (numbers only) and reports what dds and PT would save; and the plugin lane lock allows EPM-ruled stacks.
 - **Next**: Typed dds share / unshare / allow agents commands now work from your own Claude Code session.
