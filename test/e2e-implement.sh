@@ -157,14 +157,17 @@ done
 pass "signed in as the selftest account; agent folder $NAME"
 idle 120
 wait_until 'ds dds list 2>/dev/null | grep -q "^  - A1:"' 120 || { fail "the agent's DDS rows were not written"; ds dds list | sed 's/^/    | /'; }
+# XLI-1285: the sync implements DDS in the background (dds auto), so the signed-in block has no DDS line; wait for it
+all_decided() { local l; l="$(ds dds list 2>/dev/null)"; (( $(printf '%s\n' "$l" | grep -cE '^  - [ABC][0-9]+:') >= 18 )) \
+  && ! printf '%s\n' "$l" | grep -q 'not decided yet;'; }
+wait_until all_decided 150 && pass "the sync implemented DDS in the background: every row decided" \
+  || fail "the sync's background implement: rows not all decided"
 # decided rows, not undecided ones: C23 is hidden once the estimates-off answer is cached, so the undecided count can
 # drop with no decision written (XLI-503 e2e triage, point 4)
 before="$(ds dds list 2>/dev/null | grep -E '^  - [ABC][0-9]+:' | grep -vc 'not decided yet;')"
 say "decided rows before: $before"
 # XLI-635: the sync already implemented DDS for this agent (the evidence step 3 used to read after typed implement)
 decisions() { printf '%s\n' "$1" | grep -E '^  - [ABC][0-9]+:' | sed -E 's/^  - ([ABC][0-9]+): ([^;]*).*/\1: \2/'; }
-flat | grep -qF "DDS: implemented for this agent." && pass "the sync's confirm says: DDS: implemented for this agent." \
-  || { fail "the sync's confirm: no \"DDS: implemented for this agent.\""; show_tail 30; }
 synced="$(ds dds list 2>/dev/null)"
 printf '%s\n' "$synced" | sed 's/^/    sync list | /'
 s_undecided="$(printf '%s\n' "$synced" | grep -c 'not decided yet;')"

@@ -52,7 +52,7 @@ FREEZE1_PARTS = ["comp_h", "comp_m", "comp_a", "comp_a_2", "comp_a_3", "comp_a_4
                  "comp_q_2", "comp_q_3", "comp_g_4", "comp_q_4", "comp_t_12", "comp_t_13", "comp_t_14", "comp_t_15",
                  "comp_t_16", "comp_s_8", "comp_s_9", "comp_s_10", "comp_s_11", "comp_s_12", "comp_s_13", "comp_s_14",
                  "comp_s_15", "comp_s_16", "comp_a_21", "comp_a_22", "comp_a_23", "comp_f", "comp_f_2", "comp_f_3",
-                 "comp_f_4", "comp_f_5", "comp_u", "comp_u_2", "comp_u_3", "comp_s_17", "comp_n_9", "comp_n_10",
+                 "comp_f_4", "comp_f_5", "comp_u", "comp_u_2", "comp_u_3", "comp_s_17", "comp_n_9", "comp_n_10", "comp_person_step",
                  "comp_i_5", "comp_i_6", "comp_i_7", "comp_i_8", "comp_i_9", "comp_i_10", "comp_i_11", "comp_i_12",
                  "comp_i_13", "comp_i_14", "comp_i_15", "comp_n_11", "comp_n_12", "comp_n_13", "comp_n_14",
                  "comp_n_15", "comp_e", "comp_e_2", "comp_e_3", "comp_e_4", "comp_burn_1", "comp_burn_2", "comp_e_5", "comp_e_6", "comp_e_7",
@@ -60,7 +60,7 @@ FREEZE1_PARTS = ["comp_h", "comp_m", "comp_a", "comp_a_2", "comp_a_3", "comp_a_4
                  "comp_p_9", "comp_r_2", "comp_i_16", "comp_i_17", "comp_t_17", "comp_t_18", "comp_t_19", "comp_a_24",
                  "comp_a_25",
                  "comp_t_20", "comp_t_21", "comp_t_22", "comp_linear_hook", "comp_h_25", "comp_id_1",
-                 "comp_g_5", "comp_g_6", "comp_g_7", "comp_t_23", "comp_t_24", "comp_t_25", "comp_t_26", "comp_t_27", "comp_t_28", "comp_t_29", "comp_t_30", "comp_t_31", "comp_savings", "comp_kit"]
+                 "comp_g_5", "comp_g_6", "comp_g_7", "comp_t_23", "comp_t_24", "comp_t_25", "comp_t_26", "comp_t_27", "comp_t_28", "comp_t_29", "comp_t_30", "comp_t_31", "comp_savings", "comp_kit", "comp_engine_token"]
 sys.path.insert(0, HERE)  # -I leaves the test folder off the path
 from plugin_source import PluginSourceError, plugin_files, plugin_source, plugin_trees  # noqa: E402
 

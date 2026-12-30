@@ -21,6 +21,7 @@ def turn_started(sid):
 
 
 WORK_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")  # a tool that changes files: the work changed
+DDS_WORK_TOOLS = ("ledger_inbox_send", "ledger_agent_handoff", "ledger_timer_set")  # XLI-1461: the agent's own dds work
 WORK_CMD_RE = re.compile(r"(?:^|[\s;&|(])git\s+(?:commit|merge|rebase|cherry-pick|revert|push|checkout|switch|reset)\b")
 
 
@@ -37,10 +38,14 @@ def turn_used_tool(sid, inp=None):
             write_private(_turn_path(sid, ".tools"), "1")
         except OSError:
             pass
+    if (inp or {}).get("agent_id"):
+        return  # XLI-1461: a helper's tool call is not this agent's own work (its .tools mark above stays)
     ti = (inp or {}).get("tool_input") if isinstance(inp, dict) else None
     cmd = ti.get("command") if isinstance(ti, dict) else None
     tool = (inp or {}).get("tool_name") if isinstance(inp, dict) else None
-    if tool in WORK_TOOLS or (tool == "Bash" and isinstance(cmd, str) and WORK_CMD_RE.search(cmd)):
+    dds = str(tool or "").rpartition("__")[2]  # XLI-1461: mail sent, a hand-off, a timer or a job claim is work too
+    if tool in WORK_TOOLS or dds in DDS_WORK_TOOLS or (dds == "ledger_agent_job" and (ti or {}).get("action") == "claim") \
+            or (tool == "Bash" and isinstance(cmd, str) and WORK_CMD_RE.search(cmd)):
         tw = _mtime(_turn_path(sid, ".work"))
         if tw is None or tw < start:
             try:
@@ -162,7 +167,8 @@ def _last_assistant_text(path):
 
 def material_change(agent, here, sid, start, inp):
     """Plain code (no model, no git): did the work change since this agent's last status? A file edit or a commit this
-    turn, a test run this turn, or a new ask (the turn ended on a question to the person)."""
+    turn, a test run this turn, a new ask (the turn ended on a question to the person), or a dds send, hand-off, timer or
+    claim; never a helper's tool call (XLI-1461)."""
     snap = read_json(_snap_path(agent["slug"]), None)
     if not isinstance(snap, dict):
         return True  # no status yet from this machine

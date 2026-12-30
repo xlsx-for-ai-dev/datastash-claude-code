@@ -146,6 +146,8 @@ class Waits(Base):
             got.append(path)
             return pages[len(got) - 1] if len(got) <= len(pages) else {"events": [], "last_sequence": 5}
         ds.api_json = api_json
+        self.addCleanup(setattr, ds, "WAITS_KEEP", ds.WAITS_KEEP)
+        ds.WAITS_KEEP = time.time() - T0 + 86400  # fixture dates stay inside the keep window on any day
         ds.waits_read_asks(self.agent, "ldgr_ag_test")
         self.assertTrue(got[0].startswith(ds.AGENT_EVENTS_PATH + "?") and "since_sequence=0" in got[0])
         self.assertIn("since_sequence=3", got[1])

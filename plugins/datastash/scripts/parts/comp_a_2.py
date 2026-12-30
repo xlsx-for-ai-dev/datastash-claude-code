@@ -3,12 +3,14 @@ MAIN_REQUEST_SECONDS = 1800  # the person's typed phrase is good for this long t
 SID_RE = r"[A-Za-z0-9][A-Za-z0-9_\-]{0,127}"
 MAIN_NOTE = "datastash note (datastash main; information only)"
 MAIN_READY = "Your datastash main is ready. Type 'dds main' in any Claude Code session to open it again."
+PROC = "/proc"  # XLI-1463: the Linux process table (a test points it at a fake tree)
+_CHAINS = {}  # XLI-1463: os.getppid() -> this process's Claude Code chain, walked once
 
 
 def _proc_start(pid):
     """A process's start time as a stable string (pid reuse never matches), or None."""
     try:
-        with open(f"/proc/{pid}/stat") as f:
+        with open(f"{PROC}/{pid}/stat") as f:
             st = f.read()
         return st[st.rindex(")") + 2:].split()[19]
     except (OSError, ValueError, IndexError):
@@ -20,29 +22,44 @@ def _proc_start(pid):
     return out or None
 
 
-def _claude_chain():
-    """Every Claude Code process above this one, nearest first, as [pid, start time]. The nearest is this session's."""
-    chain = []
-    pid = os.getppid()
-    for _ in range(32):
-        if pid <= 1:
-            break
+def _ppid_comm(pid):
+    """XLI-1463: (parent pid, command name) of a process from PROC/<pid>/stat, no subprocess (the name is the text
+    between the first "(" and the last ")", so one holding spaces or ") (" reads whole); else from ps (macOS, or no
+    such file); None when neither reads it."""
+    if os.path.isdir(f"{PROC}/self"):  # as comp_g_2 _proc_row_full: /proc only where it exists
         try:
-            out = subprocess.run(["ps", "-o", "ppid=,comm=", "-p", str(pid)], capture_output=True, text=True, timeout=3).stdout.strip()
-        except (OSError, subprocess.SubprocessError):
-            break
-        if not out:
-            break
+            with open(f"{PROC}/{pid}/stat") as f:
+                st = f.read()
+            return int(st[st.rindex(")") + 2:].split()[1]), st[st.index("(") + 1:st.rindex(")")]
+        except (OSError, ValueError, IndexError):
+            pass
+    try:
+        out = subprocess.run(["ps", "-o", "ppid=,comm=", "-p", str(pid)], capture_output=True, text=True, timeout=3).stdout.strip()
         parts = out.split(None, 1)
-        if len(parts) > 1 and "claude" in os.path.basename(parts[1]).lower():
-            start = _proc_start(pid)
-            if start is not None:
-                chain.append([pid, start])
-        try:
-            pid = int(parts[0])
-        except ValueError:
-            break
-    return chain
+        return int(parts[0]), parts[1] if len(parts) > 1 else ""
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
+
+
+def _claude_chain():
+    """Every Claude Code process above this one, nearest first, as [pid, start time]. The nearest is this session's.
+    XLI-1463: walked once per parent pid in this process; each call gets its own copy."""
+    top = os.getppid()
+    if top not in _CHAINS:
+        chain, pid = [], top
+        for _ in range(32):
+            if pid <= 1:
+                break
+            row = _ppid_comm(pid)
+            if row is None:
+                break
+            if "claude" in os.path.basename(row[1]).lower():
+                start = _proc_start(pid)
+                if start is not None:
+                    chain.append([pid, start])
+            pid = row[0]
+        _CHAINS[top] = chain
+    return [list(x) for x in _CHAINS[top]]
 
 
 def this_session(inp=None):

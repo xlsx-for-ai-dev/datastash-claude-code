@@ -240,3 +240,26 @@ def est_report(client, tab, agent, weeks, now, problem=None):
         out.append("  Bulk marks (one done time for several cards; left out of the figures): " + "; ".join(bulk))
     print("\n".join(out))
     return 0
+
+
+def est_past_error(client, tab):
+    """XLI-1442 (XLS-13334 d5): the median error factor (the larger of actual / estimate and estimate / actual) over
+    this agent's Estimates rows marked done with an estimate and an actual; bulk marks (several cards on one done_at
+    second) left out, as the report does. None under EST_MIN_CARDS rows, with no account or on a read problem."""
+    import statistics
+    try:
+        rows = client.filter(tab, {"ne": ["card", ""]}) if client is not None and tab else []
+    except CiProblem:
+        return None
+    marks = {}
+    for r in rows if isinstance(rows, list) else []:
+        t = ci_instant(r.get("done_at")) if isinstance(r, dict) else None
+        if t is not None:
+            marks.setdefault(int(t), []).append(r)
+    xs = []
+    for rs in marks.values():
+        e, a = (_est_num(rs[0].get("estimate_minutes")), _est_num(rs[0].get("actual_minutes"))) if len(rs) == 1 \
+            else (None, None)
+        if e and a:
+            xs.append(max(a / e, e / a))
+    return statistics.median(xs) if len(xs) >= EST_MIN_CARDS else None
