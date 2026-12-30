@@ -48,20 +48,12 @@ def _session_pid():
     for _ in range(8):
         if pid <= 1:
             break
-        try:
-            out = subprocess.run(["ps", "-o", "ppid=,comm=", "-p", str(pid)], capture_output=True, text=True, timeout=3).stdout.strip()
-        except (OSError, subprocess.SubprocessError):
+        row = _ppid_comm(pid)
+        if row is None:
             break
-        if not out:
-            break
-        parts = out.split(None, 1)
-        comm = parts[1] if len(parts) > 1 else ""
-        if "claude" in os.path.basename(comm).lower():
+        if "claude" in os.path.basename(row[1]).lower():
             return pid
-        try:
-            pid = int(parts[0])
-        except ValueError:
-            break
+        pid = row[0]
     return first
 
 

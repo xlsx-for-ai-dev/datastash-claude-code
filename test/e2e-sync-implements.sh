@@ -159,9 +159,8 @@ done
 pass "folder A signed in by the typed dds sync"
 idle 60
 say "screen after the code (last 14 lines):"; show_tail 14
-flat | grep -qF "DDS: implemented for this agent." && pass "the sync's confirm says: DDS: implemented for this agent." \
-  || fail "no DDS line in the sync's confirm"
-if decided_all "$dir"; then pass "folder A: every DDS row decided, with no typed dds implement"
+# XLI-1285: the sync starts DDS in the background (dds auto), so the signed-in block never waits on the DDS tab
+if wait_until 'decided_all "$dir"' 150; then pass "folder A: every DDS row decided, with no typed dds implement"
 else fail "folder A: rows not all decided"; ds dds list | sed 's/^/    A list | /'; fi
 ds dds list 2>/dev/null | sed 's/^/    A list | /'
 
