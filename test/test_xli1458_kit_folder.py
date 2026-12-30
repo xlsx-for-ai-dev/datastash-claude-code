@@ -306,3 +306,82 @@ class PartFolders(KitFolder):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+REAL_KIT_SRC = os.environ.get("PT_KIT_PICKUP") or "/home/xpm/src/bin-instruments/pt-kit"  # a local pickup of the kit; the real-kit test skips without it
+STUB_INSTALL = '''#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+KIT = Path(__file__).resolve().parent
+if sys.argv[1:] == ["--check"]:
+    print("install --check: KIT=%s, nothing written" % KIT)
+    sys.exit(0)
+sys.exit(2)
+'''
+
+
+def dir_files(src):
+    out = []
+    for d, dirs, names in os.walk(src):
+        dirs[:] = sorted(x for x in dirs if x not in ("tests", "__pycache__"))
+        for n in sorted(names):
+            p = os.path.join(d, n)
+            if os.path.islink(p):
+                continue
+            with REAL_OPEN(p, "r", encoding="utf-8") as f:
+                try:
+                    text = f.read()
+                except UnicodeDecodeError:
+                    continue
+            mode = "755" if os.stat(p).st_mode & stat.S_IXUSR else "644"
+            out.append(kit_file(os.path.relpath(p, src), text, mode))
+    return out
+
+
+class InstallProof(KitFolder):
+    """XLI-1458 end to end: dds kit against a local pickup of kit-45db59ab, in a throwaway HOME. The kit lands in a
+    fresh folder, its own install step runs from there and leaves a working kit, and PT_BIN is untouched."""
+
+    def _run_install(self, kitdir, *args):
+        import subprocess
+        env = {"HOME": self.home, "PATH": os.environ["PATH"], "DATASTASH_CONFIG_DIR": os.path.join(self.home, ".config", "datastash"), "DATASTASH_NO_NETWORK": "1"}  # no PT_BIN, no PT_KIT_CONF
+        return subprocess.run([os.path.join(kitdir, "install"), *args], cwd=self.home, env=env, text=True,
+                              capture_output=True, timeout=120)
+
+    def _land(self, files):
+        self.reply = reply("kit-45db59ab", files)
+        kit = os.path.join(self.src, "pt-kit-45db59ab")
+        rc, out = self.run_kit()
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(os.path.isdir(kit), self.src_entries())
+        self.assertEqual(self.src_entries(), ["pt-kit-45db59ab"])
+        self.assertTrue(os.access(os.path.join(kit, "install"), os.X_OK), "install is executable")
+        return kit, out
+
+    def test_stub_kit_lands_installs_and_leaves_live_tools_alone(self):
+        kit, out = self._land([kit_file("install", STUB_INSTALL, "755"), kit_file("pt-kit.conf", "PT_AGENT=\n")])
+        r = self._run_install(kit, "--check")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("KIT=" + kit, r.stdout, "install runs from the fresh folder and finds itself there")
+        self.assert_live_untouched()
+        self.assert_no_seen_file()
+
+    def test_real_kit_pickup_lands_and_its_install_check_runs(self):
+        if not os.path.isfile(os.path.join(REAL_KIT_SRC, "install")):
+            self.skipTest("no local pt-kit pickup at " + REAL_KIT_SRC)
+        files = dir_files(REAL_KIT_SRC)
+        kit, out = self._land(files)
+        got = tree(kit)
+        for f in files:
+            self.assertEqual(got[f["path"]][0], f["content"].encode("utf-8"), f["path"])
+        r = self._run_install(kit, "--check")  # a fresh box: it names what is missing, writes nothing, never crashes
+        text = r.stdout + r.stderr
+        self.assertNotIn("Traceback", text)
+        self.assertIn("install --check:", text)
+        self.assertIn("nothing written", text)
+        import subprocess
+        c = subprocess.run([os.path.join(kit, "card-ref")], cwd=self.home, env={"HOME": self.home, "PATH": os.environ["PATH"], "DATASTASH_CONFIG_DIR": os.path.join(self.home, ".config", "datastash"), "DATASTASH_NO_NETWORK": "1"},
+                           text=True, capture_output=True, timeout=60)
+        self.assertIn("usage: card-ref", c.stdout + c.stderr, "a kit tool runs from the new folder")
+        self.assertEqual(sorted(os.listdir(kit)).count("pt-kit.conf"), 1)
+        self.assert_live_untouched()
