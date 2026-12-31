@@ -145,6 +145,8 @@ Subcommands (run `datastash help`); `datastash --agent NAME COMMAND ...` runs an
   outbox-send AGENT         send the writes kept on this computer for AGENT while datastash was away (started by itself)
   waits-send AGENT          send AGENT's measured waits to its Waits tabs soon after they close (started by itself)
   mausbot-bridge FOLDER     wake FOLDER's MausBot bot on a new message after MausBot closed it (started by itself)
+  hook-server SESSION_ID    answer this session's tool-call hooks over a socket, so a hook skips a full start (started by
+                            itself at the session start and by a hook that had to start in full)
   status-verify ID          the typed-answer checker: started by the plugin after the person's own typed answer, never
                             by an agent (a tool call that runs it is refused)
   COMMAND --help            any command's usage; help writes and sends nothing (words after -- are never read as help)
@@ -3100,6 +3102,7 @@ def cmd_check(_args):
     """SessionStart: counts only. Prints nothing when no agent is linked to this folder."""
     inp = hook_input()
     hook_heartbeat("check", inp)
+    hook_server_kick(inp)  # XLI-1488 3a: this session's hook server (detached; never raises; nothing when one runs)
     try:  # XLI-390 P2: "datastash updated to vX", once, at the first start of a newer version
         upd = updated_line()
     except Exception:  # noqa: BLE001
@@ -6805,23 +6808,26 @@ def cmd_agent_tool(_args):
     carrying an agent_proof the AI sent: the input with this agent's own proof, or with none (proof_binding). The session id's mark is written first, before the process walk, so a slow box
     can't skip it; the person's main session is never marked."""
     inp = hook_input()
-    waits_hook(inp)  # XLI-501: the measured waits this step ends or starts (a file write only; never fails the call)
-    try:  # XLI-1172a: a recorded command's end (behind the process-steps flag; never fails the call)
-        step_end(inp)
-    except (Exception, SystemExit):  # noqa: BLE001
-        pass
-    try:  # XLI-1172d: an ask tool's ask and its exact pick (behind the process-steps flag in the background run)
-        owner_tool(inp)
-    except (Exception, SystemExit):  # noqa: BLE001
-        pass
-    try:  # XLI-1172e: a tool a Motions row names becomes a tool fact (name, workbook id, tab name; background post)
-        motion_tool_fact(inp)
-    except (Exception, SystemExit):  # noqa: BLE001
-        pass
-    try:  # XLI-1096: a ledger_agent_status set or checkout from any surface restarts the status age
-        note_status_write(inp)
-    except (Exception, SystemExit):  # noqa: BLE001
-        pass
+    if os.environ.get("DATASTASH_HOOK_CALL_ID"):  # XLI-1488 3a: scripts/hookc started this in full: bring the hook server back
+        hook_server_kick(inp)
+    if os.environ.get("DATASTASH_HOOK_RECORDERS") != "off":  # XLI-1488 3a: "off" = the hook server already ran these once
+        waits_hook(inp)  # XLI-501: the measured waits this step ends or starts (a file write only; never fails the call)
+        try:  # XLI-1172a: a recorded command's end (behind the process-steps flag; never fails the call)
+            step_end(inp)
+        except (Exception, SystemExit):  # noqa: BLE001
+            pass
+        try:  # XLI-1172d: an ask tool's ask and its exact pick (behind the process-steps flag in the background run)
+            owner_tool(inp)
+        except (Exception, SystemExit):  # noqa: BLE001
+            pass
+        try:  # XLI-1172e: a tool a Motions row names becomes a tool fact (name, workbook id, tab name; background post)
+            motion_tool_fact(inp)
+        except (Exception, SystemExit):  # noqa: BLE001
+            pass
+        try:  # XLI-1096: a ledger_agent_status set or checkout from any surface restarts the status age
+            note_status_write(inp)
+        except (Exception, SystemExit):  # noqa: BLE001
+            pass
     try:  # 1.0.21 (card 8e): a datastash connector answer here means this computer is signed in (a time mark only)
         note_connector_answer(inp)
     except Exception:  # noqa: BLE001
@@ -14087,6 +14093,7 @@ def command_table():
             "fingerprint": cmd_fingerprint, "self-update": cmd_self_update, "version": cmd_version, "ci-report": cmd_ci_report, "eval-report": cmd_eval_report, "xlsx-test": cmd_xlsx_test,
             "time-per-card": cmd_time_per_card, "heartbeat": cmd_heartbeat, "outbox-send": cmd_outbox_send,
             "waits-send": cmd_waits_send, "mausbot-bridge": cmd_mausbot_bridge,  # XLI-653
+            "hook-server": cmd_hook_server,  # XLI-1488
             "chat-save": cmd_chat_save, "setup-row": cmd_setup_row, "self-check": cmd_self_check, "share": cmd_share,
             "linear-hook": cmd_linear_hook, "remember": cmd_remember, "skills-sync": cmd_skills_sync, "repeat": cmd_repeat, "repeats": cmd_repeat,
             "estimate": cmd_estimate, "estimates": cmd_estimate, "timer": cmd_timer, "timers": cmd_timer, "dds-update": cmd_dds_update, "dds": cmd_dds,
