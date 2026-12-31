@@ -147,6 +147,9 @@ Subcommands (run `datastash help`); `datastash --agent NAME COMMAND ...` runs an
   mausbot-bridge FOLDER     wake FOLDER's MausBot bot on a new message after MausBot closed it (started by itself)
   hook-server SESSION_ID    answer this session's tool-call hooks over a socket, so a hook skips a full start (started by
                             itself at the session start and by a hook that had to start in full)
+  mem status|inbox|steps CARD|build-list|card CARD [--from-memory]|start
+                            one dds lookup as one JSON line (ms, calls, age_s); `hookc mem` answers it from the hook server's
+                            memory, this command reads once, live
   status-verify ID          the typed-answer checker: started by the plugin after the person's own typed answer, never
                             by an agent (a tool call that runs it is refused)
   COMMAND --help            any command's usage; help writes and sends nothing (words after -- are never read as help)
@@ -14093,7 +14096,7 @@ def command_table():
             "fingerprint": cmd_fingerprint, "self-update": cmd_self_update, "version": cmd_version, "ci-report": cmd_ci_report, "eval-report": cmd_eval_report, "xlsx-test": cmd_xlsx_test,
             "time-per-card": cmd_time_per_card, "heartbeat": cmd_heartbeat, "outbox-send": cmd_outbox_send,
             "waits-send": cmd_waits_send, "mausbot-bridge": cmd_mausbot_bridge,  # XLI-653
-            "hook-server": cmd_hook_server,  # XLI-1488
+            "hook-server": cmd_hook_server, "mem": cmd_mem_live,  # XLI-1488
             "chat-save": cmd_chat_save, "setup-row": cmd_setup_row, "self-check": cmd_self_check, "share": cmd_share,
             "linear-hook": cmd_linear_hook, "remember": cmd_remember, "skills-sync": cmd_skills_sync, "repeat": cmd_repeat, "repeats": cmd_repeat,
             "estimate": cmd_estimate, "estimates": cmd_estimate, "timer": cmd_timer, "timers": cmd_timer, "dds-update": cmd_dds_update, "dds": cmd_dds,

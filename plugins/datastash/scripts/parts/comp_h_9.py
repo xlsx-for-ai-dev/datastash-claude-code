@@ -187,7 +187,7 @@ def hook_run_call(req):
             for k in [k for k in os.environ if k.startswith(HOOK_ENV_PREFIXES)]:
                 os.environ.pop(k, None)
             os.environ.update(saved)
-    return {"code": code, "out": out.getvalue(), "err": err.getvalue()}
+    return mem_inject({"code": code, "out": out.getvalue(), "err": err.getvalue()}, raw)
 
 
 def _hook_serve(conn, state, calls):
@@ -200,8 +200,13 @@ def _hook_serve(conn, state, calls):
         req = json.loads(data) if data else None
         if not isinstance(req, dict) or not re.fullmatch(r"[0-9a-f-]{32,36}", str(req.get("call"))):
             return
-        if req.get("v") != PLUGIN_VERSION or req.get("args") != ["agent-tool"]:
+        args = req.get("args")
+        is_mem = isinstance(args, list) and args[:1] == ["mem"] and all(isinstance(a, str) for a in args)
+        if req.get("v") != PLUGIN_VERSION or not (args == ["agent-tool"] or is_mem):
             conn.sendall(json.dumps({"mismatch": True}).encode())  # another release: the hook starts in full
+            return
+        if is_mem:  # XLI-1488 M: a lookup in memory (no claim, no call lock: it never waits behind a tool call's hook)
+            conn.sendall(json.dumps(mem_answer(args[1:], req.get("cwd"))).encode())
             return
         pid, start = req.get("ppid"), req.get("pstart")
         if isinstance(pid, int) and pid > 1 and isinstance(start, str):
@@ -246,6 +251,8 @@ def _hook_sweep(calls):
 def cmd_hook_server(args):
     """`datastash hook-server SESSION_ID [PID START]` (started by the session start and by a fallback, never by hand):
     answers this session's tool-call hooks over a socket in the private state folder, until its session is gone."""
+    if args and args[0] == "--mem":
+        return cmd_mem_live(args[1:])
     sid = args[0] if args and isinstance(args[0], str) and re.fullmatch(SID_RE, args[0]) else None
     if sid is None or fcntl is None or not hasattr(socket, "AF_UNIX"):
         return 0
@@ -272,6 +279,7 @@ def cmd_hook_server(args):
         signal.signal(signal.SIGTERM, lambda *_a: os._exit(0))
         os.getppid = _hook_ppid  # a call sees its hook's parent as its own (the session process walk)
         log(sid, "hook server: start")
+        _mem_boot()  # XLI-1488 M: the memory and its feeds (own thread each)
 
         def accept():
             while True:
@@ -299,3 +307,395 @@ def cmd_hook_server(args):
         except OSError:
             pass
         os.close(own)
+
+
+# --- XLI-1488 parts M and T: the hook server's memory. It keeps the agent's hot dds data (own status, unhandled inbox
+# headers, Process Tracking rows, the build list, Job facts rows) current from the change feed (one long wait per source,
+# the same REST doors the listener uses; no new API) and answers `hookc mem ...` from it with {ms, calls, age_s}. A source
+# whose wait has not answered in MEM_FRESH seconds (or whose last wait failed) is not current: that lookup reads live.
+# Gates never read it (`datastash step`, card-facts stay live; `mem card` is live unless --from-memory). T: a message
+# that arrives while the agent works is recorded as seen here (no server mark) and shown once, as a header, in the
+# next PreToolUse or PostToolUse answer's additionalContext (the plugin's own context only; never the body).
+MEM_TABS = (("steps", "Process Tracking"), ("build", "Build list"), ("facts", "Job facts"))
+MEM_WAIT = 25            # seconds one feed wait holds (the doors' own cap)
+MEM_FRESH = 60           # a copy older than this is never served as current
+MEM_STATUS_EVERY = 30    # the status has no feed of its own: read it this often, and after any change on a feed
+MEM_PAGES_MAX = 60
+MEM_START_CAP = 1500     # the "dds now" block's default cap (the agent's own start_cap wins; 0 means no block)
+MEM_ROWS_SHOWN = 200
+MEM_HEADERS_MAX = 5      # headers one hook answer carries
+MEM_CONTEXT_MAX = 600
+_MEM = {"m": None}
+
+
+class _MemMiss(Exception):
+    pass
+
+
+def _mem_get(m, path, q, timeout):
+    return api_json("GET", path + "?" + urllib.parse.urlencode(q, quote_via=urllib.parse.quote), m.key, timeout=timeout)
+
+
+def _mem_cells(r):
+    c = r.get("cells") if isinstance(r, dict) else None
+    if not isinstance(c, dict):
+        c = r.get("values") if isinstance(r, dict) else None
+    return c if isinstance(c, dict) else {}
+
+
+def _mem_rid(r):
+    for k in ("row_id", "id", "key"):
+        if r.get(k) is not None:
+            return str(r[k])
+    return json.dumps(_mem_cells(r), sort_keys=True)
+
+
+def _mem_header(it):
+    return {"id": it.get("message_id", it.get("id")), "from": it.get("from_name") or it.get("from") or it.get("sender"),
+            "kind": it.get("kind"), "status": it.get("status")}
+
+
+def _mem_card_rows(rows, card):
+    pat = re.compile(r"(?<![\w-])" + re.escape(card) + r"(?!\d)", re.I)
+    return [c for c in rows if any(isinstance(v, str) and pat.search(v) for v in c.values())]
+
+
+class _Mem:
+    def __init__(self, agent, key):
+        self.agent, self.key, self.wb = agent, key, agent["workbook_id"]
+        self.lock = threading.Lock()
+        self.kick = threading.Event()
+        self.inbox, self.inbox_cur, self.inbox_at, self.inbox_ok = {}, None, None, False
+        self.status, self.status_at, self.status_ok = None, None, False
+        self.tabs = {k: {"rows": {}, "cur": None, "at": None, "ok": False, "partial": False} for k, _t in MEM_TABS}
+        self.pending = []
+        self.live = False  # `hookc mem` with no host: nothing is kept, every lookup reads once
+
+    # ---- the readers (each a thread; a failed read marks its source not current and tries again)
+    def page_all(self, path, q, items_key, first_wait=0):
+        """Every page after q's cursor, no wait: (items, last cursor, pages, partial)."""
+        items, cur, pages = [], q.get("after"), 0
+        while pages < MEM_PAGES_MAX:
+            qq = dict(q, limit=200)
+            if cur is not None:
+                qq["after"] = cur
+            out = _mem_get(self, path, qq, 20)
+            pages += 1
+            if not isinstance(out, dict) or not isinstance(out.get(items_key), list):
+                raise _MemMiss("unreadable page")
+            items.extend(x for x in out[items_key] if isinstance(x, dict))
+            if out.get("cursor") is not None:
+                cur = str(out["cursor"])
+            if not out.get("more"):
+                return items, cur, pages, False
+        return items, cur, pages, True
+
+    def inbox_loop(self):
+        back = 1.0
+        while True:
+            try:
+                first = self.inbox_cur is None
+                if first:
+                    items, cur, _n, _p = self.page_all(INBOX_PATH, {"workbook_id": self.wb}, "messages")
+                else:
+                    out = _mem_get(self, INBOX_PATH, {"workbook_id": self.wb, "after": self.inbox_cur, "limit": 200,
+                                                     "wait": MEM_WAIT}, MEM_WAIT + 15)
+                    items = [x for x in (out.get("messages") or []) if isinstance(x, dict)] if isinstance(out, dict) else None
+                    if items is None or not isinstance(out.get("cursor"), (str, int)):
+                        raise _MemMiss("unreadable page")
+                    cur = str(out["cursor"])
+                fresh = []
+                with self.lock:
+                    for it in items:
+                        h = _mem_header(it)
+                        if h["id"] is None:
+                            continue
+                        if h["status"] == "handled":
+                            self.inbox.pop(h["id"], None)
+                            continue
+                        if not first and h["status"] == "new" and h["id"] not in self.inbox:
+                            fresh.append(h)
+                        if h["id"] in self.inbox and "seen_at" in self.inbox[h["id"]]:
+                            h["seen_at"] = self.inbox[h["id"]]["seen_at"]
+                        self.inbox[h["id"]] = h
+                    self.inbox_cur, self.inbox_at, self.inbox_ok = cur, time.time(), True
+                for h in fresh:  # T: recorded seen here, then shown at the next tool hook
+                    self.note_arrival(h)
+                if items and not first:
+                    self.kick.set()
+                back = 1.0
+            except Exception:  # noqa: BLE001
+                self.inbox_ok = False
+                time.sleep(back)
+                back = min(back * 2, 10.0)
+
+    def note_arrival(self, h):
+        """T: seen is this host's own record (no mark on the server: its status stays "new", so the Stop hook's listener
+        still wakes for the message); `mem inbox` lists it with seen_at. Then the header waits for the next tool hook."""
+        with self.lock:
+            h["seen_at"] = round(time.time(), 3)
+            self.pending.append(h)
+
+    def tab_loop(self, kind, name):
+        t = self.tabs[kind]
+        back = 1.0
+        while True:
+            try:
+                first = t["cur"] is None
+                if first:
+                    items, cur, _n, partial = self.page_all(ROWS_PATH, {"workbook_id": self.wb, "tab": name}, "rows")
+                else:
+                    out = _mem_get(self, ROWS_PATH, {"workbook_id": self.wb, "tab": name, "after": t["cur"], "limit": 200,
+                                                    "wait": MEM_WAIT}, MEM_WAIT + 15)
+                    items = [x for x in (out.get("rows") or []) if isinstance(x, dict)] if isinstance(out, dict) else None
+                    if items is None:
+                        raise _MemMiss("unreadable page")
+                    cur, partial = str(out.get("cursor", t["cur"])), False
+                with self.lock:
+                    if first:
+                        t["rows"] = {}
+                    for r in items:
+                        if r.get("deleted"):
+                            t["rows"].pop(_mem_rid(r), None)
+                        else:
+                            t["rows"][_mem_rid(r)] = _mem_cells(r)
+                    t["cur"], t["at"], t["ok"] = cur, time.time(), True
+                    t["partial"] = t["partial"] or partial if not first else partial
+                if items and not first:
+                    self.kick.set()
+                back = 1.0
+            except ApiError as e:
+                if e.status in (403, 404):  # no such tab for this agent: empty, looked at again in a minute
+                    with self.lock:
+                        t["rows"], t["cur"], t["at"], t["ok"] = {}, None, time.time(), True
+                    time.sleep(MEM_FRESH / 2)
+                    continue
+                t["ok"] = False
+                if e.status in (400, 410):
+                    t["cur"] = None  # a cursor the server dropped: start again from a snapshot
+                time.sleep(back)
+                back = min(back * 2, 10.0)
+            except Exception:  # noqa: BLE001
+                t["ok"] = False
+                time.sleep(back)
+                back = min(back * 2, 10.0)
+
+    def status_loop(self):
+        while True:
+            try:
+                self.status_now()
+            except Exception:  # noqa: BLE001
+                self.status_ok = False
+            self.kick.wait(MEM_STATUS_EVERY)
+            self.kick.clear()
+            time.sleep(0.5)  # a burst of changes is one read
+
+    def status_now(self):
+        body = _mem_get(self, STATUS_PATH, {"workbook_id": self.wb}, 15)
+        if not isinstance(body, dict):
+            raise _MemMiss("unreadable status")
+        with self.lock:
+            self.status, self.status_at, self.status_ok = _mem_own_status(body, self.agent), time.time(), True
+        return self.status
+
+    # ---- what a lookup reads: (data, age_s, calls); a source not current is read live, once
+    def fresh(self, at, ok):
+        return not self.live and ok and at is not None and time.time() - at < MEM_FRESH
+
+    def healthy(self):
+        """Every feed answered inside MEM_FRESH and none has failed since."""
+        return self.fresh(self.inbox_at, self.inbox_ok) and all(self.fresh(t["at"], t["ok"]) for t in self.tabs.values())
+
+    def get_status(self):
+        if self.fresh(self.status_at, self.status_ok) and self.healthy():
+            return self.status, round(time.time() - self.status_at, 1), 0
+        return self.status_now(), 0.0, 1
+
+    def get_inbox(self):
+        if self.fresh(self.inbox_at, self.inbox_ok):
+            with self.lock:
+                return sorted(self.inbox.values(), key=lambda h: str(h["id"]).zfill(20)), round(time.time() - self.inbox_at, 1), 0
+        items, _cur, pages, _p = self.page_all(INBOX_PATH, {"workbook_id": self.wb}, "messages")
+        hs = [h for h in map(_mem_header, items) if h["id"] is not None and h["status"] != "handled"]
+        return hs, 0.0, pages
+
+    def get_tab(self, kind):
+        t = self.tabs[kind]
+        if self.fresh(t["at"], t["ok"]):
+            with self.lock:
+                return list(t["rows"].values()), round(time.time() - t["at"], 1), 0
+        items, _cur, pages, _p = self.page_all(ROWS_PATH, {"workbook_id": self.wb, "tab": dict(MEM_TABS)[kind]}, "rows")
+        return [_mem_cells(r) for r in items if not r.get("deleted")], 0.0, pages
+
+    def take_pending(self):
+        """The headers to show now (at most MEM_HEADERS_MAX; the rest stay for the next call) as one line each."""
+        with self.lock:
+            if not self.pending:
+                return []
+            out, self.pending = self.pending[:MEM_HEADERS_MAX], self.pending[MEM_HEADERS_MAX:]
+        return out
+
+
+def _mem_own_status(body, agent):
+    """The caller's own status entry out of the status answer when it lists agents, else the answer (long lists cut)."""
+    aid = str(agent.get("agent_id") or "").lower()
+    for k in ("statuses", "agents", "rows"):
+        if isinstance(body.get(k), list):
+            rows = [r for r in body[k] if isinstance(r, dict)]
+            mine = [r for r in rows if aid and str(r.get("agent_id") or "").lower() == aid]
+            return {k: (mine or rows)[:20]}
+    return body
+
+
+def _mem_make():
+    """The memory object for this process's agent (its folder's own agent only, on its own key), or None."""
+    if os.environ.get("DATASTASH_MEMORY", "").lower() == "off":
+        return None
+    idn = identity(lookup=True)  # key mode only: a folder-mode (computer sign-in) call has no key of its own to wait on
+    agent, key = (idn.agent, idn.call) if idn is not None and idn.mode == "key" else (None, None)
+    if agent is None or agent.get("via") or not agent.get("workbook_id") or not isinstance(key, str) or not key:
+        return None
+    return _Mem(agent, key)
+
+
+def _mem_boot():
+    """Start the memory for this host's agent and its feeds. Never raises."""
+    try:
+        m = _mem_make()
+        if m is None:
+            return
+        _MEM["m"] = m
+        threads = [m.inbox_loop, m.status_loop] + [(lambda k=k, n=n: m.tab_loop(k, n)) for k, n in MEM_TABS]
+        for fn in threads:
+            threading.Thread(target=fn, daemon=True).start()
+    except Exception:  # noqa: BLE001
+        _MEM["m"] = None
+
+
+def cmd_mem_live(args):
+    """`datastash hook-server --mem WHAT ...` (what `hookc mem` runs when no hook server answers): the same lookup with
+    no memory, ONE live read from the dds door, printed as the same one JSON line (calls is what it read), exit 0."""
+    try:
+        m = _mem_make()
+    except Exception:  # noqa: BLE001
+        m = None
+    if m is not None:
+        m.live = True
+        _MEM["m"] = m
+    ans = mem_answer(args, os.getcwd())
+    sys.stdout.write(ans["out"])
+    sys.stdout.flush()
+    return 0 if m is not None else 1
+
+
+def _mem_json(what, t0, calls, age, data, **kw):
+    return json.dumps(dict(kw, what=what, ms=round((time.perf_counter() - t0) * 1000, 3), calls=calls, age_s=age, data=data),
+                      separators=(",", ":"), default=str) + "\n"
+
+
+def _mem_start_cap(cwd):
+    try:
+        v = (identity_agent() or _MEM["m"].agent).get("start_cap")
+        return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else MEM_START_CAP
+    except Exception:  # noqa: BLE001
+        return MEM_START_CAP
+
+
+def _mem_status_text(st):
+    if isinstance(st, dict):
+        for k in ("status", "text", "line", "state"):
+            if isinstance(st.get(k), str):
+                return st[k]
+        for v in st.values():
+            if isinstance(v, list) and v and isinstance(v[0], dict):
+                for k in ("status", "text", "line", "state"):
+                    if isinstance(v[0].get(k), str):
+                        return v[0][k]
+    return json.dumps(st, separators=(",", ":"), default=str)[:200]
+
+
+def mem_start_block(m, cap):
+    """The "dds now" block: counts first, then as many inbox headers as fit under cap characters. 0 gives nothing."""
+    if cap <= 0:
+        return ""
+    hs, age, _c = m.get_inbox()
+    try:
+        st, _a, _c2 = m.get_status()
+    except Exception:  # noqa: BLE001
+        st = None
+    head = f"dds now (as of {int(age)}s ago): {len(hs)} unhandled in your inbox"
+    tail = f". Your status: {_mem_status_text(st)[:200]}." if st is not None else "."
+    room = cap - len(head) - len(tail)
+    lines, used = [], 0
+    for h in hs:
+        ln = f" {h['id']} {h['from']} {h['kind']};"
+        if used + len(ln) + 25 > room:
+            break
+        lines.append(ln)
+        used += len(ln)
+    more = len(hs) - len(lines)
+    mid = (":" + "".join(lines) + (f" ... and {more} more" if more else "")) if lines or more else ""
+    return (head + mid + tail)[:cap]
+
+
+def mem_answer(args, cwd):
+    """One `mem` lookup (args after "mem"): {"code", "out", "err"}. A memory hit makes no dds call."""
+    t0 = time.perf_counter()
+    m = _MEM["m"]
+    what = args[0] if args else ""
+    if m is None:
+        return {"code": 1, "out": _mem_json(what, t0, 0, None, None, error="no memory in this session (no agent here, or DATASTASH_MEMORY=off)"), "err": ""}
+    try:
+        if what == "status":
+            data, age, calls = m.get_status()
+        elif what == "inbox":
+            data, age, calls = m.get_inbox()
+        elif what == "build-list":
+            data, age, calls = m.get_tab("build")
+            data = data[:MEM_ROWS_SHOWN]
+        elif what == "steps" and len(args) >= 2:
+            rows, age, calls = m.get_tab("steps")
+            data = _mem_card_rows(rows, args[1])[:MEM_ROWS_SHOWN]
+        elif what == "card" and len(args) >= 2:
+            t = m.tabs["facts"]
+            if "--from-memory" in args[2:] and not m.live:  # the one read that is never live; no gate passes this flag
+                with m.lock:
+                    rows, age, calls = list(t["rows"].values()), (round(time.time() - t["at"], 1) if t["at"] else None), 0
+                data = _mem_card_rows(rows, args[1])[:MEM_ROWS_SHOWN]
+                return {"code": 0, "out": _mem_json(what, t0, 0, age, data, partial=bool(t["partial"]), current=m.fresh(t["at"], t["ok"])), "err": ""}
+            items, _c, calls, _p = m.page_all(ROWS_PATH, {"workbook_id": m.wb, "tab": dict(MEM_TABS)["facts"]}, "rows")
+            data, age = _mem_card_rows([_mem_cells(r) for r in items if not r.get("deleted")], args[1])[:MEM_ROWS_SHOWN], 0.0
+        elif what == "start":
+            return {"code": 0, "out": mem_start_block(m, _mem_start_cap(cwd)), "err": ""}
+        else:
+            return {"code": 2, "out": _mem_json(what, t0, 0, None, None, error="usage: mem status | inbox | steps CARD | build-list | card CARD [--from-memory] | start"), "err": ""}
+    except Exception as e:  # noqa: BLE001  a live read that failed: said, never a stale answer
+        return {"code": 1, "out": _mem_json(what, t0, 0, None, None, error=f"{type(e).__name__}: {str(e)[:120]}"), "err": ""}
+    return {"code": 0, "out": _mem_json(what, t0, calls, age, data), "err": ""}
+
+
+def mem_inject(answer, raw):
+    """T: add the headers of messages that arrived meanwhile to a tool hook's answer (the plugin's own additionalContext)."""
+    m = _MEM["m"]
+    try:
+        if m is None or not m.pending:
+            return answer
+        inp = json.loads(raw) if raw.strip() else {}
+        event = inp.get("hook_event_name") if isinstance(inp, dict) else None
+        if event not in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
+            return answer
+        out = (answer.get("out") or "").strip()
+        obj = json.loads(out) if out else {}
+        if not isinstance(obj, dict):
+            return answer
+        hs = m.take_pending()
+        ctx = "; ".join(f"new message from {h['from']}, id {h['id']}, kind {h['kind']}" for h in hs)[:MEM_CONTEXT_MAX]
+        hso = obj.get("hookSpecificOutput")
+        hso = hso if isinstance(hso, dict) else {}
+        hso.setdefault("hookEventName", event)
+        old = hso.get("additionalContext")
+        hso["additionalContext"] = (old + "\n" if isinstance(old, str) and old else "") + "datastash: " + ctx
+        obj["hookSpecificOutput"] = hso
+        return dict(answer, out=json.dumps(obj))
+    except Exception:  # noqa: BLE001  never in a hook's way
+        return answer
