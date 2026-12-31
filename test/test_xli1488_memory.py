@@ -400,6 +400,51 @@ class StepsStayLive(MemBase):
         self.assertNotIn(PT_STEP, ans.get("out") or "")
 
 
+class NoHost(MemBase):
+    """PM rulings 12-31 (lane 1 review): with no hook server, a session start never waits and a lookup still answers."""
+
+    def plugin_copy(self, full_script):
+        top = os.path.realpath(harness.tmpdir(self, prefix="mem-nohost-", dir=harness.CONF))
+        root = os.path.join(top, "plugin")
+        os.makedirs(os.path.join(root, "scripts"))
+        shutil.copy(os.path.join(PLUGIN, "scripts", "hookc"), os.path.join(root, "scripts", "hookc"))
+        shutil.copytree(os.path.join(PLUGIN, ".claude-plugin"), os.path.join(root, ".claude-plugin"))
+        with open(os.path.join(root, "scripts", "datastash"), "w") as f:
+            f.write(full_script)
+        return top, root
+
+    def test_session_start_never_blocks_when_there_is_no_memory(self):
+        top, root = self.plugin_copy("import sys\nsys.exit(0)\n")
+        inp = json.dumps({"session_id": "sess-1488n1", "hook_event_name": "SessionStart"}).encode()
+        t = time.time()
+        p = subprocess.run([sys.executable, os.path.join(root, "scripts", "hookc"), "session-start"], input=inp,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=top, timeout=30,
+                           env=dict(os.environ, CLAUDE_PLUGIN_ROOT=root))
+        took = time.time() - t
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertLess(took, 0.2, f"`hookc session-start` with no host took {took:.2f} s: it must start the warm-up in the "
+                                   "background and return within 200 ms")
+
+    def test_mem_with_no_host_falls_back_to_one_live_read(self):
+        log = "mem-nohost.log"
+        live = json.dumps({"what": "status", "status": "LIVE-VALUE-1488", "calls": 1, "ms": 12.5, "age_s": 0})
+        top, root = self.plugin_copy("import os, sys\nopen(os.environ['DS1488_LOG'], 'a').write(repr(sys.argv[1:]) + '\\n')\n"
+                                     f"print({live!r})\n")
+        logp = os.path.join(top, log)
+        p = subprocess.run([sys.executable, os.path.join(root, "scripts", "hookc"), "mem", "status"],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=top, timeout=30,
+                           env=dict(os.environ, CLAUDE_CODE_SESSION_ID="sess-1488n2", DS1488_LOG=logp,
+                                    CLAUDE_PLUGIN_ROOT=root))
+        self.assertEqual(p.returncode, 0, f"a dead or absent host is never a non-zero exit: {p.stdout!r}")
+        got = line(p.stdout.decode())
+        self.assertEqual(got.get("status"), "LIVE-VALUE-1488", f"no live value: {got!r}")
+        self.assertEqual(got.get("calls"), 1)
+        self.assertIn("ms", got)
+        self.assertTrue(os.path.exists(logp), "the live read (the full command, `datastash mem status`) was never run")
+        with open(logp) as f:
+            self.assertEqual(f.read().strip().splitlines(), [repr(["mem", "status"])])
+
+
 class StartBlock(MemBase):
     def test_the_dds_now_block_obeys_the_agents_start_cap(self):
         big = base_state(messages=inbox_msgs(500))
