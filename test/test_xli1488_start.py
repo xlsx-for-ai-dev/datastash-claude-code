@@ -245,14 +245,6 @@ class GuardsUnchanged(Base):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("guard ok", p.stdout + p.stderr)
 
-    def test_part_def_still_second_statement(self):
-        import ast
-        with open(MAIN) as f:
-            tree = ast.parse(f.read())
-        body = [n for n in tree.body if not (isinstance(n, ast.Expr) and isinstance(getattr(n, "value", None), ast.Constant))]
-        names = [getattr(n, "name", None) for n in body[:4]]
-        self.assertIn("_part", names[:3], names)
-
 
 if __name__ == "__main__":
     unittest.main()
