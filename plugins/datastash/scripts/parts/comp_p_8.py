@@ -88,6 +88,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.1.54": ("**Faster tool-call hooks:** each Claude Code session now starts one small hook server, and the Pre, Post and PostFailure tool-call hooks ask it over a socket instead of starting the whole script each time; if the server is missing or slow, the hook falls back to the full start with the same input, so nothing is skipped."),
     "1.1.53": ("**`dds savings` needs no sign-in:** `dds savings` now works with no account. It shows exactly what it would send (counts and minutes, no text), asks y/N, and sends only on a yes; `--show` prints the numbers and sends nothing, and `--yes` skips the question."),
     "1.1.52": ("**New PT kit goes in its own folder:** `dds kit` now puts each kit release in a new folder, ~/src/pt-kit-<release>, and never touches the tools you already run; `dds kit update` is gone (to bring a changed file over, run KIT/install --diff against your tools)."),
     "1.1.51": ("**Time per card starts fresh:** the first time-per-card run in a session now starts at the end of the transcript that is already there, so it no longer backfills old lines into your Burn tab; a new session still reads from its start."),
