@@ -119,9 +119,8 @@ def savings_runs(runs, window=None):
     return {"v": 2, "totals": list(rows.values())}
 
 
-def savings_body(lines, now):
-    """The v 2 body from study-ship-shaped lines: lines of a subagent transcript carry its `run` id (kept in memory only,
-    never sent); lines with none are the main session, which is no run."""
+def _savings_run_rows(lines, now):
+    """Whole-run rows from the lines that carry a `run` id (a subagent transcript's own id, kept in memory only, never sent)."""
     runs = {}
     for x in lines:
         rid = x.get("run")
@@ -140,7 +139,36 @@ def savings_body(lines, now):
                 r[k] += v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
         elif x.get("event") == "hook":
             r["blocked"] += 1 if x.get("blocked") is True else 0
-    return savings_runs(list(runs.values()), savings_last_week(now)[1:])
+    return savings_runs(list(runs.values()), savings_last_week(now)[1:])["totals"]
+
+
+def savings_body(lines, now):
+    """{"v": 2, "totals": [row, ...]} from study-ship-shaped lines of the last full week. Lines with a `run` id become whole-run
+    rows (with `runs`); a line with none is collapsed per (week, event, tool, program, model) as before and carries no `runs`
+    (cmd_savings hands in run lines only, so the main session is never sent)."""
+    week, start, end = savings_last_week(now)
+    rows = {}
+    for x in lines:
+        t0, t1 = _savings_epoch(x.get("t_start")), _savings_epoch(x.get("t_end"))
+        if x.get("run") is not None or t0 is None or not start <= t0 < end:
+            continue
+        event = x.get("event") if x.get("event") in SAVINGS_EVENTS else "unknown"
+        tool = _savings_tool(x.get("tool")) if event in ("tool", "dds") else None
+        program = _savings_program(x.get("target")) if tool == "Bash" else None
+        key = (week, event, tool, program, _savings_model(x.get("model")))
+        r = rows.setdefault(key, dict(zip(("week", "event", "tool", "program", "model"), key), count=0, errors=0, retries=0,
+                                      hook_blocks=0, tokens_in=0, tokens_out=0, minutes=0.0))
+        r["count"] += 1
+        r["errors"] += 1 if x.get("ok") is False else 0
+        r["retries"] += 1 if x.get("retry_of") else 0
+        r["hook_blocks"] += 1 if x.get("blocked") is True else 0
+        for k in ("tokens_in", "tokens_out"):
+            v = x.get(k)
+            r[k] += v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
+        r["minutes"] += max(0.0, (t1 - t0) / 60) if t1 is not None else 0.0
+    for r in rows.values():
+        r["minutes"] = round(r["minutes"], 4)
+    return {"v": 2, "totals": list(rows.values()) + _savings_run_rows(lines, now)}
 
 
 def _savings_command(cmd):
@@ -276,7 +304,7 @@ def cmd_savings(args):
     else:
         now = time.time()
         _week, start, _end = savings_last_week(now)
-        body = savings_body(savings_lines(start), now)
+        body = savings_body([x for x in savings_lines(start) if x.get("run") is not None], now)
     if not body["totals"]:
         print(SAVINGS_NO_RUNS)
         return 0
@@ -333,7 +361,7 @@ def study_totals(csv_path, window=None):
             ms, sub, kind, block = num(x.get("ts_ms")), x.get("subagent_key"), x.get("record_type"), x.get("block_type")
             if not ms or not sub:
                 continue
-            r = runs.setdefault(sub, {"t0": ms / 1000, "t1": ms / 1000, "calls": [], "tin": 0, "tout": 0, "blocked": 0, "msgs": {}})
+            r = runs.setdefault((x.get("session_key"), sub), {"t0": ms / 1000, "t1": ms / 1000, "calls": [], "tin": 0, "tout": 0, "blocked": 0, "msgs": {}})
             r["t0"], r["t1"] = min(r["t0"], ms / 1000), max(r["t1"], ms / 1000)
             if kind == "assistant" and block == "tool_use":
                 name = x.get("tool_name") or ""
