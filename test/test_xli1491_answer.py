@@ -34,10 +34,13 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import harness  # noqa: E402
+from plugin_source import plugin_source  # noqa: E402
 import test_plugin as tp  # noqa: E402  (its harness and plugin copy only; its own tests are not run again here)
 import test_xli1488_memory as mem  # noqa: E402  (its fake connector and host only)
 import test_xli1488_trip as trip  # noqa: E402
 import test_xli1183d1_step as st  # noqa: E402  (its StepBase only)
+import test_xli1139_helper_gate as hg  # noqa: E402  (its HelperGate fixture only)
+import test_xli1165_step_gate as sg  # noqa: E402  (its StepGate fixture only)
 
 ds = tp.ds
 PLUGIN = os.path.realpath(os.path.join(HERE, "..", "plugins", "datastash"))
@@ -122,6 +125,23 @@ class Open(mem.MemBase):
         real_time.sleep(16)
         self.assertFalse(shows(h.tool("PreToolUse"), 7101), "answered_at is set: no more headers")
         self.assertFalse(shows(h.tool("PostToolUse"), 7101))
+
+    def test_t1_three_open_messages_are_all_shown_in_one_round(self):
+        """Review FAIL 1 must-fix 1: every open message in each round (MEM_OPEN_SHOWN = 1 showed one per round)."""
+        h = self.host("sess-1491t1e", [])
+        self.feed(h, [open_msg(7111), open_msg(7112), open_msg(7113)])
+        h.until(["inbox"], "7113", 3)
+        got = h.tool("PreToolUse")
+        for mid in (7111, 7112, 7113):
+            self.assertTrue(shows(got, mid), f"open message {mid} is missing from the one round's context: {trip.context(got)!r}")
+        real_time.sleep(2)
+        again = h.tool("PostToolUse")
+        for mid in (7111, 7112, 7113):
+            self.assertFalse(shows(again, mid), f"{mid} shown twice inside 15 s")
+        real_time.sleep(15)  # past 15 s: the next round must bring all three again, not one of them
+        second = h.tool("PreToolUse")
+        for mid in (7111, 7112, 7113):
+            self.assertTrue(shows(second, mid), f"round 2: open message {mid} is missing (one per round?): {trip.context(second)!r}")
 
     def test_a_handled_or_read_message_that_is_still_open_keeps_showing_and_stays_in_mem_inbox(self):
         h = self.host("sess-1491t1b", [open_msg(7102, status="handled"), open_msg(7103, status="read")])
@@ -212,6 +232,67 @@ class Background(mem.MemBase):
             self.assertIsNone(updated(json.loads(out)) if out.startswith("{") else None, f"{name} rewritten in a session that is no dds agent: {out!r}")
 
 
+def _only_tests(cls, keep):
+    """A fixture subclass that runs only its own cases, not the ones it inherits."""
+    for name in dir(cls):
+        if name.startswith("test_") and name not in keep:
+            setattr(cls, name, None)
+    return cls
+
+
+class HelperNoteBackground(hg.HelperGate):
+    """Review FAIL 1 must-fix 2: a spawn that gets a helper_gate note is still backgrounded (cmd_agent_tool returned early)."""
+
+    def setUp(self):
+        super().setUp()
+        self.saved["fill_is_on"] = ds.fill_is_on
+        ds.fill_is_on = lambda agent, key: True  # lane fill on: a spawn with no dds-step line gets HELPER_NO_LINE
+
+    def test_a_spawn_with_a_helper_note_comes_back_backgrounded_and_keeps_its_note(self):
+        tin = {"description": "Look", "prompt": "Do it.\n", "subagent_type": "general-purpose", "model": "sonnet"}
+        out = self.spawn(prompt="Do it.\n", desc="Look", tid="toolu_01bg1491")
+        hs = out["hookSpecificOutput"]
+        self.assertIn("no dds-step line", json.dumps(out), "control: the note is still delivered")
+        self.assertEqual(hs.get("updatedInput"), dict(tin, run_in_background=True), "the note answer carries the background rewrite")
+        self.assertNotIn("permissionDecision", hs)
+
+    def test_a_deny_stays_a_deny_and_is_never_backgrounded(self):
+        out = self.spawn(prompt="Do it.\ndds-step: XLI-1139 deploy\n")
+        self.assertEqual(self.denied(out), "deny")
+        self.assertNotIn("updatedInput", out["hookSpecificOutput"])
+
+
+_only_tests(HelperNoteBackground, {"test_a_spawn_with_a_helper_note_comes_back_backgrounded_and_keeps_its_note",
+                                   "test_a_deny_stays_a_deny_and_is_never_backgrounded"})
+
+
+class StepNoteBackground(sg.StepGate):
+    """The same for a Bash call whose step_gate answer is a note (CMD_OPEN_NOTE: the rules could not be checked)."""
+
+    def test_a_long_bash_with_a_step_note_comes_back_backgrounded_and_keeps_its_note(self):
+        self.down = True  # the step row cannot be written: fails open with the "was not checked" note
+        tin = {"command": "~/bin/land-pr 9", "timeout": 600000}
+        out = self.hook(sg.ds.cmd_agent_tool, {"hook_event_name": "PreToolUse", "session_id": sg.SID, "cwd": self.folder,
+                                            "tool_name": "Bash", "tool_use_id": sg.TID, "tool_input": dict(tin)})
+        hs = out["hookSpecificOutput"]
+        self.assertIn("was not checked", hs.get("additionalContext", ""), "control: the note is still delivered")
+        self.assertEqual(hs.get("updatedInput"), dict(tin, run_in_background=True))
+        self.assertNotIn("permissionDecision", hs)
+
+    def test_a_denied_long_bash_is_never_backgrounded(self):
+        self.refuse = sg.RULE
+        out = self.hook(sg.ds.cmd_agent_tool, {"hook_event_name": "PreToolUse", "session_id": sg.SID, "cwd": self.folder,
+                                            "tool_name": "Bash", "tool_use_id": sg.TID,
+                                            "tool_input": {"command": "~/bin/land-pr 9", "timeout": 600000}})
+        hs = out["hookSpecificOutput"]
+        self.assertEqual(hs.get("permissionDecision"), "deny")
+        self.assertNotIn("updatedInput", hs)
+
+
+_only_tests(StepNoteBackground, {"test_a_long_bash_with_a_step_note_comes_back_backgrounded_and_keeps_its_note",
+                                 "test_a_denied_long_bash_is_never_backgrounded"})
+
+
 class StopCheck(mem.MemBase):
     """P3: the Stop hook blocks while an open message to the agent exists."""
 
@@ -282,12 +363,24 @@ class StopCheck(mem.MemBase):
     def test_no_datastash_name_turns_it_off(self):
         h = self.host("sess-1491t3h", [open_msg(7208)])
         names = ["DATASTASH_ANSWER_CHECK", "DATASTASH_ANSWERS", "DATASTASH_ANSWER_CLOCK", "DATASTASH_STOP_CHECK", "DATASTASH_STOP",
-                 "DATASTASH_ANSWER", "DATASTASH_NO_BLOCK", "DATASTASH_HOOKS", "DATASTASH_OFF"]
+                 "DATASTASH_ANSWER", "DATASTASH_NO_BLOCK", "DATASTASH_HOOKS", "DATASTASH_OFF", "DATASTASH_MEMORY"]
         for name in names:
             for val in ("off", "0", "false", "1"):
                 self.assertTrue(blocks(self.stop(h, env={name: val})), f"{name}={val} turned the answer check off")
-        src = "".join(open(os.path.join(PLUGIN, "scripts", p), errors="replace").read() for p in ("datastash", "hookc"))
+        src = plugin_source() + open(os.path.join(PLUGIN, "scripts", "hookc"), errors="replace").read()  # XLI-736: the whole program, parts too
         self.assertIsNone(re.search(r"DATASTASH_[A-Z_]*(ANSWER|STOP_CHECK|CLOCK)", src), "no env name switches the answer clock off")
+
+    def test_datastash_memory_off_does_not_turn_the_answer_check_or_the_injection_off(self):
+        """Review FAIL 1 must-fix 3: DATASTASH_MEMORY=off made _mem_make None, so no block and no per-round header."""
+        saved = os.environ.get("DATASTASH_MEMORY")
+        os.environ["DATASTASH_MEMORY"] = "off"  # the host starts under it (a forked child inherits it)
+        self.addCleanup(lambda: os.environ.pop("DATASTASH_MEMORY", None) if saved is None else os.environ.__setitem__("DATASTASH_MEMORY", saved))
+        h = mem.Host(self, "sess-1491t3m", state=mem.base_state(messages=[open_msg(7210)])).start()
+        real_time.sleep(1.5)  # its start reads (no ready(): `mem status` is off by design here)
+        self.assertTrue(blocks(self.stop(h)), "DATASTASH_MEMORY=off turned the Stop block off")
+        inp = {"session_id": h.sid, "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "echo hi"}, "cwd": h.folder}
+        got = h.ask(["agent-tool"], json.dumps(inp).encode())
+        self.assertTrue(shows(got, 7210), "DATASTASH_MEMORY=off turned the open-message injection off")
 
     def test_hooks_json_runs_the_check_at_stop_and_keeps_the_others(self):
         with open(os.path.join(PLUGIN, "hooks", "hooks.json")) as f:
