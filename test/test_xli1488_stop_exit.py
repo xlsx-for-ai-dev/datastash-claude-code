@@ -122,6 +122,11 @@ class StopEndsListener(unittest.TestCase):
             for f in (ds.lock_path(slug),):
                 if os.path.exists(f):
                     os.unlink(f)
+            # XLI-963: a folder a datastash session has run in (its listener state is here), so a listen with no Claude Code
+            # above it (detached, as in run-sets) is not refused with NoFolder; read by the runner children
+            ds.ensure_dirs()
+            ds.write_private(ds.state_path(slug), json.dumps({}))
+            self.addCleanup(lambda f=ds.state_path(slug): os.path.exists(f) and os.unlink(f))
             if os.path.isdir(ds.outbox_dir(slug)):
                 shutil.rmtree(ds.outbox_dir(slug))
 
