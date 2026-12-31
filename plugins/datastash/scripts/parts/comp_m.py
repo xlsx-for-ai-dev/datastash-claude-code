@@ -362,7 +362,7 @@ class _MausNoRedirect(urllib.request.HTTPRedirectHandler):
         raise ValueError("redirect")
 
 
-_maus_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _MausNoRedirect())
+_maus_opener = _LazyOpener(urllib.request.ProxyHandler({}), _MausNoRedirect())
 
 
 def mausbot_bases():
