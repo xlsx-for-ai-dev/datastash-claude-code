@@ -44,9 +44,8 @@
 #      third folder's session (that folder's first session makes its agent "notes-<run>", listed): "... is removed from
 #      datastash."; the server no longer lists it, "<FOLDER> · e2e-desktop-b" (B) and "keep-<run>" are left alone, the
 #      sign-in records stay; then a session in its own folder again: its next call makes a new agent (a new id), and the
-#      label is listed again. No per-agent key file at any point (XLI-556). R-no (XLI-511): "/datastash:uninstall" shows the owner's question word for word ("Do you want
-#      to delete everything for all of your agents? If you just want to remove an agent, type dds remove [agent
-#      name]"), and a typed "no" shows "Nothing was deleted." and changes nothing (the server's list, the keys, the
+#      label is listed again. No per-agent key file at any point (XLI-556). R-no (XLI-511): "/datastash:uninstall" shows the owner's question word for word (UNINSTALL_Q,
+#      the 12-13 approved "Type yes to uninstall datastash from this computer..."), and a typed "no" shows "Nothing changed." and changes nothing (the server's list, the keys, the
 #      sign-in, the plugin; no uninstall run started). The uninstall's yes is NEVER typed on the shared account (it
 #      deletes the whole account); test/e2e-uninstall.sh does it on its own throwaway account.
 #   T  (XLI-545) in R's session: every typed command as dds X and as datastash X that only reads (functions, computers,
@@ -108,9 +107,9 @@ RS="r$(date -u +%m%d%H%M)"
 FOLDER="e2eapp-$RS"
 # XLI-556: one agent per folder on the computer's sign-in; two computers sharing a folder name are labelled "FOLDER · COMPUTER"
 LA="$FOLDER · e2e-laptop-a" LB="$FOLDER · e2e-desktop-b"
-UNINSTALL_Q="Do you want to delete everything for all of your agents? If you just want to remove an agent, type dds remove [agent name]"
-# the same words with the command in quotes: on a plain-text screen (a hook's message) the bold shows as quotes (ruling 11-30)
-UNINSTALL_QQ='Do you want to delete everything for all of your agents? If you just want to remove an agent, type "dds remove [agent name]"'
+UNINSTALL_Q="Type **yes** to uninstall datastash from this computer. Your sign-in, workbooks and agents are kept."
+# XLI-1488: the owner-approved words of 12-13 (XLI-956, comp_u.py U-Q); on a plain-text screen (a hook's message) the bold shows as quotes (UNINSTALL_QQ, seen in the 12-31 run)
+UNINSTALL_QQ='Type "yes" to uninstall datastash from this computer. Your sign-in, workbooks and agents are kept.'
 TAB_C="e2ec$(date -u +%m%d%H%M%S)" TAB_D="e2ed$(date -u +%m%d%H%M%S)"
 TAB_S="e2ed$(date -u -d "+1 sec" +%m%d%H%M%S)"  # XLI-687 R-share: a tab of the same shape, so cleanup and the leftover sweep take it
 RUN="dsreal-$$"
@@ -807,8 +806,8 @@ step_R() {  # the owner's install, remove, reinstall gate on computer A (the sha
   else fail "R-no: \"/datastash:uninstall\" did not show the owner's question word for word"; show_tail; fi
   idle; say "R-no: what the person sees:"; after_typed "/datastash:uninstall" | tail -n 8
   type_line "no"
-  wait_until 'flat | grep -qF "Nothing was deleted."' 90 && pass "R-no: a typed \"no\" shows \"Nothing was deleted.\"" \
-    || { fail "R-no: a typed \"no\" did not show \"Nothing was deleted.\""; show_tail; }
+  wait_until 'flat | grep -qF "Nothing changed."' 90 && pass "R-no: a typed \"no\" shows \"Nothing changed.\"" \
+    || { fail "R-no: a typed \"no\" did not show \"Nothing changed.\""; show_tail; }
   idle; sleep 5
   after="$(account_names A)"; say "R-no: the account's agent list on the server after the no: ${after:-could not be read}"
   [[ -n "$after" && "$after" == "$before" ]] && pass "R-no: the server's agent list is unchanged" || fail "R-no: the server's agent list changed (before: ${before:-?})"
@@ -818,13 +817,13 @@ step_R() {  # the owner's install, remove, reinstall gate on computer A (the sha
   [[ "$(installed "$H_A" version)" == "$TARGET_VERSION" ]] && pass "R-no: the plugin is still installed" || fail "R-no: the plugin is no longer installed"
   [[ ! -e "$H_A/.config/datastash-uninstall.json" ]] && pass "R-no: no uninstall run was started (no run log)" || fail "R-no: an uninstall run log was written"
   # R-dds (XLI-545): "dds uninstall" works the same as the slash form: the same question, and a typed "no" changes nothing
-  STEP=R-dds; local n_q n_kept; n_q=$(( $(seen "$UNINSTALL_Q") + $(seen "$UNINSTALL_QQ") )); n_kept="$(seen "Nothing was deleted.")"
+  STEP=R-dds; local n_q n_kept; n_q=$(( $(seen "$UNINSTALL_Q") + $(seen "$UNINSTALL_QQ") )); n_kept="$(seen "Nothing changed.")"
   idle; type_line "dds uninstall"
   if wait_until '(( $(seen "$UNINSTALL_Q") + $(seen "$UNINSTALL_QQ") > n_q ))' 90; then pass "R-dds: \"dds uninstall\" shows the same question as \"/datastash:uninstall\", word for word"
   else fail "R-dds: \"dds uninstall\" did not show the owner's question"; show_tail; fi
   idle; type_line "no"
-  wait_until '(( $(seen "Nothing was deleted.") > n_kept ))' 90 && pass "R-dds: a typed \"no\" after \"dds uninstall\" shows \"Nothing was deleted.\"" \
-    || { fail "R-dds: a typed \"no\" after \"dds uninstall\" did not show \"Nothing was deleted.\""; show_tail; }
+  wait_until '(( $(seen "Nothing changed.") > n_kept ))' 90 && pass "R-dds: a typed \"no\" after \"dds uninstall\" shows \"Nothing changed.\"" \
+    || { fail "R-dds: a typed \"no\" after \"dds uninstall\" did not show \"Nothing changed.\""; show_tail; }
   idle; sleep 5
   after="$(account_names A)"
   [[ -n "$after" && "$after" == "$before" ]] && pass "R-dds: the server's agent list is unchanged" || fail "R-dds: the server's agent list changed"
