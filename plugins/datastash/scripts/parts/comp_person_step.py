@@ -2,13 +2,22 @@
 # gives its one connector call the typed proof over person_step:<step>:<W>[:<X>] (x-live src/agents/person-step.ts).
 PERSON_STEP_KIND = "person_step"
 PERSON_STEP_TOOLS = {"share_create": "ledger_share_create", "share_revoke": "ledger_share_revoke",
-                     "reach_allow": "ledger_agent_reach", "reach_stop": "ledger_agent_reach"}
+                     "reach_allow": "ledger_agent_reach", "reach_stop": "ledger_agent_reach",
+                     **{s: "ledger_recorder" for s in ("recorder_save", "recorder_edit", "recorder_copy", "recorder_delete", "recorder_run", "recorder_resume", "recorder_hand_off")}}
 PERSON_STEP_RES = (
     ("share_create", re.compile(r"(?:dds|datastash)[:,]? (?:share|make a read-only share link (?:to|of|for)"
                                 r"(?: my workbook)?) (.+)", re.I)),
     ("share_revoke", re.compile(r"(?:dds|datastash)[:,]? (?:unshare|stop share links? (?:of|to|for)) (.+)", re.I)),
     ("reach_allow", re.compile(r"(?:dds|datastash)[:,]? allow agents to share, export and delete (.+)", re.I)),
-    ("reach_stop", re.compile(r"(?:dds|datastash)[:,]? stop agents sharing, exporting and deleting (.+)", re.I)))
+    ("reach_stop", re.compile(r"(?:dds|datastash)[:,]? stop agents sharing, exporting and deleting (.+)", re.I)),
+    # XLI-1468 part 5: the owner's own sentence for a saved process (group 1 the name; copy and hand_off group 2 the second name)
+    ("recorder_save", re.compile(r"(?:dds|datastash)[:,]? save (?:.+ )?as (.+)", re.I)),
+    ("recorder_copy", re.compile(r"(?:dds|datastash)[:,]? copy (.+) as (.+)", re.I)),
+    ("recorder_edit", re.compile(r"(?:dds|datastash)[:,]? in (.+?), (?:change|replace|add|remove|drop|move)\b.*", re.I)),
+    ("recorder_delete", re.compile(r"(?:dds|datastash)[:,]? delete (.+)", re.I)),
+    ("recorder_run", re.compile(r"(?:dds|datastash)[:,]? run (.+?)(?: for .+)?", re.I)),
+    ("recorder_resume", re.compile(r"(?:dds|datastash)[:,]? (?:resume|go on with) (.+?)(?:, .+)?", re.I)),
+    ("recorder_hand_off", re.compile(r"(?:dds|datastash)[:,]? give (.+) to (?:my reviewer )?(.+)", re.I)))
 PERSON_STEP_NAME_RE = re.compile(r"[^\[\]`\"\x00-\x1f]+")
 
 
@@ -47,6 +56,10 @@ def person_step_phrase(text):
                 wb, tabs = parts[0], [_person_step_name(x) for x in parts[1].split(",")]
                 if not all(tabs):
                     return None
+        if step in ("recorder_copy", "recorder_hand_off"):  # the second name rides as X, as one tab would
+            tabs = [_person_step_name(m.group(2))]
+            if not all(tabs):
+                return None
         wb = _person_step_name(wb)
         if wb is None or not name_key(wb):
             return None

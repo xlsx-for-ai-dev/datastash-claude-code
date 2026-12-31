@@ -648,6 +648,39 @@ def _stepcmd_said(agent, key, card, step, said, top):
     return 5
 
 
+def _stepcmd_lead(agent, here):
+    """XLI-1488: a folder agent with no Step list rows of its own sends the step as the lead (DATASTASH_AGENT's one folder, else
+    the nearest start folder above, up to HOME): (agent, key), None (keep this agent), or "no" (the name matches not exactly one)."""
+    try:
+        wb, key, tabs = agent["workbook_id"], dds_key(agent), []
+        for t in api_json("GET", "/api/v1/agent/tabs?" + urllib.parse.urlencode({"workbook_id": wb}), key, timeout=10).get("tabs") or []:
+            if t["name"] == "Step list" or t["name"].startswith("Step list - "):
+                if any(isinstance(r, dict) and not r.get("deleted") and not r.get("written_by")
+                       for r in all_tab_rows(key, wb, t["name"], 10) or []):
+                    return None
+        recs = (read_json(os.path.join(STATE, n), None) for n in os.listdir(STATE) if n.startswith(SESSION_STARTS))
+        starts = {folder_key(r["folder"]) for r in recs if isinstance(r, dict) and isinstance(r.get("folder"), str) and os.path.isdir(r["folder"])}
+        starts = {f for f in starts if f and folder_agent_here(f)}
+        me, want, lead = agent["computer"], os.environ.get("DATASTASH_AGENT"), None
+        if want:
+            hit = [f for f in starts if agent_label(computer_agent(f)) == disp(want)]
+            if len(hit) != 1:
+                return "no"
+            lead = hit[0]
+        else:
+            up = os.path.dirname(me)
+            while not lead and (up + os.sep).startswith(HOME + os.sep):  # strictly above the session's folder, up to HOME
+                lead = up if up in starts else None
+                up = "" if up == HOME else os.path.dirname(up)
+        if not lead or lead == me:
+            return None
+        call = FolderCall(lead)
+        wb = computer_workbook(call, timeout=10)
+        return (dict(computer_agent(lead), workbook_id=wb, sid=None), call) if wb else None
+    except Exception:  # noqa: BLE001  any failed read keeps the folder agent: the step runs as it did
+        return None
+
+
 def cmd_step(args, pt=None):
     """`dds step CARD STEP [--pr N] [--sha SHA] [--repo R]` / `dds step --ping` (XLI-1207). XLI-1290: pt = {"agent", "here", "sha"}
     is the listener's own run of a PT start (parts/comp_t_30.py): the agent is given, and the step runs only when clear names that
@@ -668,7 +701,8 @@ def cmd_step(args, pt=None):
         if pt is not None:
             agent, here = pt["agent"], pt["here"]
         else:
-            agent, here = _agent_here([])
+            df = os.environ.get("DATASTASH_FOLDER")  # XLI-1488: a detached call's folder, as identity() reads it
+            agent, here = _agent_here(["--folder", df] if df and not _claude_chain() and os.path.isabs(df) and os.path.isdir(df) else [])
             if agent is None:
                 agent = dds_folder_agent(here)
     except GoneError:
@@ -687,6 +721,12 @@ def cmd_step(args, pt=None):
         print("datastash: no agent here; nothing run.")
         return 1
     key = dds_key(agent)
+    lead = _stepcmd_lead(agent, here) if pt is None and key and card != "--replay" and isinstance(agent.get("computer"), str) else None
+    if lead == "no":
+        print(f'datastash: DATASTASH_AGENT "{os.environ.get("DATASTASH_AGENT")}" is no folder agent on this computer; nothing run.')
+        return 1
+    if lead:
+        agent, key = lead
     if not key:
         print("datastash: no key for this agent; nothing run.")
         return 1
@@ -710,12 +750,17 @@ def cmd_step(args, pt=None):
     if "said" in flags:
         _stepcmd_replay(agent, key, False)
         return _stepcmd_said(agent, key, card, step, flags["said"], top)
-    if {k: v for k, v in flags.items() if k != "answers"} and stepcmd_reachable(STEPCMD_PING_TIMEOUT):
+    land = step in ("land-start", "land-end")  # XLI-1488: the land steps send pr and head in the clear call
+    if {k: v for k, v in flags.items() if k != "answers" and not (land and k in ("pr", "sha"))} and stepcmd_reachable(STEPCMD_PING_TIMEOUT):
         print("datastash: --pr, --sha and --repo are for when dds is unreachable; dds carries them in the clear. Nothing run.")
         return 4
     wb = agent["workbook_id"]
     _stepcmd_replay(agent, key, False)  # the kept records first; it never changes this step's exit
     clear_body = {"workbook_id": wb, "job": card, "step": step}
+    if land and "pr" in flags:
+        clear_body["pr"] = int(flags["pr"])
+    if land and "sha" in flags:
+        clear_body["head"] = flags["sha"]
     folder_repo = _stepcmd_folder_repo(top)
     if folder_repo:
         clear_body["folder_repo"] = folder_repo
