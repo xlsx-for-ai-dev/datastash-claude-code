@@ -88,6 +88,7 @@ FULL_DDS = (
 )
 # What's new for every agent, per version (shown with the checklist at the first session start of that version).
 WHATS_NEW = {
+    "1.1.57": ("**Your own words approve a saved process:** your own words in Claude Code now approve saving, running or handing off a saved process. `datastash step` from a helper folder runs as its lead; land steps send their PR and head."),
     "1.1.56": ("**Faster headless runs, answers at once and fewer false nudges:** a `claude -p` run now exits right after its answer instead of waiting 30 seconds (its inbox listener ends at the last Stop; interactive and stream sessions keep theirs). Open messages are shown every round and a Stop check asks for an answer. The sheet nudge skips a plain read of a named file, a refused key on a signed-out computer says the sign-in ended, and tool-call hooks open network connections only when used."),
     "1.1.55": ("**Faster agent start and lookups from memory:** the agent start-up and its lookups are now answered from memory instead of rereading each time. Send to seen is faster, so a message you send shows as seen sooner. Savings counts now include helper runs (the main session's own work is not counted yet)."),
     "1.1.54": ("**Faster tool-call hooks:** each Claude Code session now starts one small hook server, and the Pre, Post and PostFailure tool-call hooks ask it over a socket instead of starting the whole script each time; if the server is missing or slow, the hook falls back to the full start with the same input, so nothing is skipped."),
