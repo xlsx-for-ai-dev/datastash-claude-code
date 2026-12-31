@@ -251,6 +251,8 @@ def _hook_sweep(calls):
 def cmd_hook_server(args):
     """`datastash hook-server SESSION_ID [PID START]` (started by the session start and by a fallback, never by hand):
     answers this session's tool-call hooks over a socket in the private state folder, until its session is gone."""
+    if args and args[0] == "--mem":
+        return cmd_mem_live(args[1:])
     sid = args[0] if args and isinstance(args[0], str) and re.fullmatch(SID_RE, args[0]) else None
     if sid is None or fcntl is None or not hasattr(socket, "AF_UNIX"):
         return 0
@@ -367,6 +369,7 @@ class _Mem:
         self.status, self.status_at, self.status_ok = None, None, False
         self.tabs = {k: {"rows": {}, "cur": None, "at": None, "ok": False, "partial": False} for k, _t in MEM_TABS}
         self.pending = []
+        self.live = False  # `hookc mem` with no host: nothing is kept, every lookup reads once
 
     # ---- the readers (each a thread; a failed read marks its source not current and tries again)
     def page_all(self, path, q, items_key, first_wait=0):
@@ -497,7 +500,7 @@ class _Mem:
 
     # ---- what a lookup reads: (data, age_s, calls); a source not current is read live, once
     def fresh(self, at, ok):
-        return ok and at is not None and time.time() - at < MEM_FRESH
+        return not self.live and ok and at is not None and time.time() - at < MEM_FRESH
 
     def healthy(self):
         """Every feed answered inside MEM_FRESH and none has failed since."""
@@ -544,22 +547,45 @@ def _mem_own_status(body, agent):
     return body
 
 
+def _mem_make():
+    """The memory object for this process's agent (its folder's own agent only, on its own key), or None."""
+    if os.environ.get("DATASTASH_MEMORY", "").lower() == "off":
+        return None
+    idn = identity(lookup=True)  # key mode only: a folder-mode (computer sign-in) call has no key of its own to wait on
+    agent, key = (idn.agent, idn.call) if idn is not None and idn.mode == "key" else (None, None)
+    if agent is None or agent.get("via") or not agent.get("workbook_id") or not isinstance(key, str) or not key:
+        return None
+    return _Mem(agent, key)
+
+
 def _mem_boot():
-    """Start the memory for this host's agent (its folder's own agent only, on its own key). Never raises."""
+    """Start the memory for this host's agent and its feeds. Never raises."""
     try:
-        if os.environ.get("DATASTASH_MEMORY", "").lower() == "off":
+        m = _mem_make()
+        if m is None:
             return
-        idn = identity(lookup=True)  # key mode only: a folder-mode (computer sign-in) call has no key of its own to wait on
-        agent, key = (idn.agent, idn.call) if idn is not None and idn.mode == "key" else (None, None)
-        if agent is None or agent.get("via") or not agent.get("workbook_id") or not isinstance(key, str) or not key:
-            return
-        m = _Mem(agent, key)
         _MEM["m"] = m
         threads = [m.inbox_loop, m.status_loop] + [(lambda k=k, n=n: m.tab_loop(k, n)) for k, n in MEM_TABS]
         for fn in threads:
             threading.Thread(target=fn, daemon=True).start()
     except Exception:  # noqa: BLE001
         _MEM["m"] = None
+
+
+def cmd_mem_live(args):
+    """`datastash hook-server --mem WHAT ...` (what `hookc mem` runs when no hook server answers): the same lookup with
+    no memory, ONE live read from the dds door, printed as the same one JSON line (calls is what it read), exit 0."""
+    try:
+        m = _mem_make()
+    except Exception:  # noqa: BLE001
+        m = None
+    if m is not None:
+        m.live = True
+        _MEM["m"] = m
+    ans = mem_answer(args, os.getcwd())
+    sys.stdout.write(ans["out"])
+    sys.stdout.flush()
+    return 0 if m is not None else 1
 
 
 def _mem_json(what, t0, calls, age, data, **kw):
@@ -632,7 +658,7 @@ def mem_answer(args, cwd):
             data = _mem_card_rows(rows, args[1])[:MEM_ROWS_SHOWN]
         elif what == "card" and len(args) >= 2:
             t = m.tabs["facts"]
-            if "--from-memory" in args[2:]:  # the one read that is never live; no gate passes this flag
+            if "--from-memory" in args[2:] and not m.live:  # the one read that is never live; no gate passes this flag
                 with m.lock:
                     rows, age, calls = list(t["rows"].values()), (round(time.time() - t["at"], 1) if t["at"] else None), 0
                 data = _mem_card_rows(rows, args[1])[:MEM_ROWS_SHOWN]
