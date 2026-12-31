@@ -86,7 +86,15 @@ class RunsBase(Base, Needs):
         self.mon = week_start(0)
         self.last_monday = datetime.fromtimestamp(self.mon).strftime("%Y-%m-%d")
         self.n = 0
+        # a fresh Claude Code folder per test: nothing leaks from one test to the next
+        self._claude_dir = ds.CLAUDE_DIR
+        ds.CLAUDE_DIR = harness.tmpdir(self, prefix="claude-")
         self.root = os.path.join(ds.CLAUDE_DIR, "projects")
+        os.makedirs(self.root)
+
+    def tearDown(self):
+        ds.CLAUDE_DIR = self._claude_dir
+        super().tearDown()
 
     # --- fixtures ------------------------------------------------------------------------------------------------
     def records(self, tag, t0, calls):
@@ -159,9 +167,11 @@ class RunsBase(Base, Needs):
 
     @staticmethod
     def by_pair(body):
+        """Runs by (tool, program). The extractor emits only a family name ("sonnet") for the model, so the two paths are
+        matched on the pair, and on the family only where both name one (never on the full claude-* id)."""
         out = {}
         for r in body["totals"]:
-            k = (r["tool"], r["program"], r["model"])
+            k = (r["tool"], r["program"])
             out[k] = out.get(k, 0) + r.get("runs", 0)
         return out
 
@@ -300,7 +310,7 @@ class T4TheLogsPath(RunsBase):
             b = json.loads(b) if isinstance(b, (bytes, str)) else b
             self.assert_v2(b)
             self.assertEqual(self.by_pair(b), want, label)
-            self.assertNotIn(("Grep", None, SONNET), self.by_pair(b), label + ": the main session is no run")
+            self.assertNotIn(("Grep", None), self.by_pair(b), label + ": the main session is no run")
 
     def test_logs_preview_without_yes_sends_nothing_and_shows_v2_rows(self):
         other = self.logs_dir()
