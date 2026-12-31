@@ -134,7 +134,8 @@ def full_start(argv, raw, call, recorders_off):
     env = dict(os.environ, DATASTASH_HOOK_CALL_ID=call)
     if recorders_off:
         env["DATASTASH_HOOK_RECORDERS"] = "off"
-    stdin_for_child(raw)
+    if raw is not None:
+        stdin_for_child(raw)
     exe = sys.executable or "python3"
     os.execve(exe, [exe, os.path.join(HERE, "datastash")] + argv, env)
 
@@ -156,9 +157,33 @@ def claimed_by_server(calls, lock_path, call):
         time.sleep(0.05)
 
 
+def mem_main(argv):
+    """`hookc mem ...` (XLI-1488 M): one lookup in this session's hook server memory; prints its one JSON line. No server:
+    one JSON line saying so and exit 3 (there is no full-start form of a lookup). A live card read gets a longer deadline."""
+    t0 = time.monotonic()
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    ver = version()
+    ans = None
+    if sid and len(sid) <= 128 and sid[0].isalnum() and set(sid) <= SID_OK and hasattr(socket, "AF_UNIX") and ver:
+        live = argv[1:2] == ["card"] and "--from-memory" not in argv
+        h = os.urandom(16).hex()
+        req = {"call": "-".join((h[:8], h[8:12], h[12:16], h[16:20], h[20:])), "v": ver, "args": argv,
+               "env": {k: v for k, v in os.environ.items() if k.startswith(("CLAUDE_", "DATASTASH_"))}, "cwd": os.getcwd(),
+               "ppid": os.getppid(), "pstart": proc_start(os.getppid())}
+        ans = ask(os.path.join(state_folder(), sid + ".sock"), req, time.monotonic() + (15.0 if live else DEADLINE))
+    if ans is not None and isinstance(ans.get("code"), int) and isinstance(ans.get("out"), str):
+        emit(ans)
+    sys.stdout.write(json.dumps({"what": argv[1] if len(argv) > 1 else "", "ms": round((time.monotonic() - t0) * 1000, 3),
+                                 "calls": 0, "age_s": None, "error": "no hook server answered for this session"}) + "\n")
+    sys.exit(3)
+
+
 def main():
     argv = sys.argv[1:]
-    raw = b"" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.buffer.read()
+    if argv[:1] == ["mem"]:
+        mem_main(argv)
+    hook = argv == ["agent-tool"]  # any other command keeps its own stdin (read here, it could wait for ever)
+    raw = b"" if not hook or sys.stdin is None or sys.stdin.isatty() else sys.stdin.buffer.read()
     h = os.urandom(16).hex()
     call = "-".join((h[:8], h[8:12], h[12:16], h[16:20], h[20:]))  # a uuid, sent FIRST in the request
     t_end = time.monotonic() + DEADLINE
@@ -193,7 +218,7 @@ def main():
             full_start(argv, raw, call, True)  # the server died (or is stuck) mid-call: gates run, recorders do not
         except OSError:
             pass
-    full_start(argv, raw, call, False)
+    full_start(argv, raw if hook else None, call, False)
 
 
 if __name__ == "__main__":
