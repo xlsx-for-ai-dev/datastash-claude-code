@@ -16,6 +16,7 @@ from test_xli1183d1_step import StepBase, CLEAR  # noqa: E402
 class StepHelp(StepBase):
     def test_help_is_offline_and_prints_usage(self):
         self.down = urllib.error.URLError("dds down")
+        self.reset()  # setUp's own git init is not the run's
         rc, text = self.run_step("--help")
         self.assertEqual(rc, 0, text)
         self.assertIn("dds step CARD STEP", text)
