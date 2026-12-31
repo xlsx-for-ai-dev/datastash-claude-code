@@ -11551,7 +11551,7 @@ def person_step_input(inp, args):
         return None
     step, pid, prompt, at = typed.get("step"), typed.get("pid"), typed.get("prompt"), typed.get("typed_at")
     if not name.endswith("__" + str(PERSON_STEP_TOOLS.get(step))) \
-            or (step in ("reach_allow", "reach_stop") and args.get("action") != step[len("reach_"):]):
+            or (step.split("_", 1)[0] in ("reach", "recorder") and args.get("action") != step.split("_", 1)[1]):
         return None
     if not (isinstance(pid, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9\-]{7,63}", pid) and isinstance(prompt, str)
             and isinstance(at, int) and not isinstance(at, bool) and at >= 0 and isinstance(typed.get("W"), str)):
