@@ -117,9 +117,10 @@ class Grammar(unittest.TestCase):
 
     def test_t2_tools_table(self):
         self.assertEqual(getattr(ds, "PERSON_STEP_KIND", None), KIND)
-        self.assertEqual(getattr(ds, "PERSON_STEP_TOOLS", None),
-                         {"share_create": "ledger_share_create", "share_revoke": "ledger_share_revoke",
-                          "reach_allow": "ledger_agent_reach", "reach_stop": "ledger_agent_reach"})
+        table = {"share_create": "ledger_share_create", "share_revoke": "ledger_share_revoke",
+                 "reach_allow": "ledger_agent_reach", "reach_stop": "ledger_agent_reach"}
+        table.update({"recorder_" + a: "ledger_recorder" for a in ("save", "edit", "copy", "delete", "run", "resume", "hand_off")})  # XLI-1468 part 5
+        self.assertEqual(getattr(ds, "PERSON_STEP_TOOLS", None), table)
 
 
 class PersonStep(OnboardBase):
