@@ -430,6 +430,14 @@ class Rewrite(RecBase):
         os.symlink(target, named)
         return named
 
+    def assert_only_background_rewrite(self, got, d):
+        """XLI-1491: a main session's foreground Agent/Task call is backgrounded via updatedInput only (the full
+        input, run_in_background true, no permissionDecision); the recorder still writes nothing (XLI-932)."""
+        rc, out, err = got
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(json.loads(out), {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "updatedInput": dict(d["tool_input"], run_in_background=True)}})
+
     # --- a: no brief record ---
     def test_a_agent_and_task_calls_write_no_brief_and_no_journal_line(self):
         main = "main7"
@@ -450,7 +458,10 @@ class Rewrite(RecBase):
                             without = self.run_hook(make())
                         with_it = self.run_hook(make())
                         self.assertEqual(with_it, without)
-                        self.assertEqual(with_it, (0, "", ""))
+                        if who == "main":
+                            self.assert_only_background_rewrite(with_it, make())
+                        else:
+                            self.assertEqual(with_it, (0, "", ""))
                         self.assertEqual([n for n in os.listdir(ds.STATE) if n.startswith("filemap-")], [])
                         self.assertEqual(self.lines(), [])
 
@@ -767,7 +778,10 @@ class Silent(RecBase):
                 with_it = self.run_hook(self.make(event, tool))
                 recorded_any = recorded_any or len(self.lines()) > before
                 self.assertEqual(with_it, without)
-                self.assertEqual(with_it, (0, "", ""))
+                if (event, tool) == ("PreToolUse", "Agent"):
+                    Rewrite.assert_only_background_rewrite(self, with_it, self.make(event, tool))
+                else:
+                    self.assertEqual(with_it, (0, "", ""))
         self.assertTrue(recorded_any, "the recorder recorded nothing")
 
     def test_a_recorder_that_raises_never_fails_or_prints(self):

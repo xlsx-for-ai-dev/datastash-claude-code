@@ -36,7 +36,7 @@ sys.path.insert(0, HERE)
 import plugin_source as ps  # noqa: E402
 
 COMMANDS = [("python3", "${CLAUDE_PLUGIN_ROOT}/scripts/datastash"), ("python3", "${CLAUDE_PLUGIN_ROOT}/scripts/hookc")]
-SUBCOMMANDS = ["agent-tool", "check", "end", "jobs hook", "listen", "prompt", "self-update", "session-start", "status-check",
+SUBCOMMANDS = ["agent-tool", "answer-check", "check", "end", "jobs hook", "listen", "prompt", "self-update", "session-start", "status-check",
                "time-per-card hook"]
 SELF_RUN = ("_heal_kick _jobs_start _map_for_here _spawn_poller _spawn_starter _step_spawn _tpc_hook _waits_kick chat_auto_start cmd_self_update "
             "dds_auto_kick dds_rows_kick filemap_kick hook_server_kick mausbot_bridge_kick one_copy_kick outbox_kick probe_connector resend_unsent "
