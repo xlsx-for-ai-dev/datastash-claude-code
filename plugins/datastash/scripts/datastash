@@ -2657,6 +2657,8 @@ KEY_FIX_SIGNED = ("To fix it: nothing to do on this signed-in computer; the plug
                   "at each session start (datastash doctor says how it went).")
 KEY_FIX_SIGNIN = ("To fix it, the person types **dds sync you@email.com**; the plugin then asks for a new key by "
                   "itself.")
+KEY_WHY_REFUSED = ("datastash refused its key (the agent was switched off, or a newer key was issued, for example on "
+                  "another computer)")
 KEY_FIX_MISSING = "To fix it, the person types **/datastash:install** in its folder."
 KEY_FIX_PRIVATE = ("This is a private agent, so the plugin never asks for its key by itself. To fix it, the person types "
                    "**/datastash:install** in its folder.")  # XLI-516 review M2: no ask, no replace for a private agent
@@ -2672,8 +2674,16 @@ def _key_fix():
 def notice_text(kind, agent=None, names=None, setup=True):
     if kind in ("dead", "missing"):
         name = agent_label(agent)
-        why = ("datastash refused its key (the agent was switched off, or a newer key was issued, for example on another "
-               "computer)" if kind == "dead" else f"its key file is missing or unusable ({key_path(agent['slug'])})")
+        if kind == "dead":
+            try:
+                so = signed_out_self()  # XLI-1494: only when signed-out.json says the sign-in ended
+            except Exception:  # noqa: BLE001
+                so = None
+            day = so[1] if so and so[1] != "date unknown" else ""
+            why = (KEY_WHY_REFUSED if not so else "this computer's sign-in ended" + (f" on {day}" if day else "")
+                   + ", so datastash refused its key")
+        else:
+            why = f"its key file is missing or unusable ({key_path(agent['slug'])})"
         return (f'{NOTICE}: agent "{name}" is not getting messages: {why}. Its messages wait in its inbox (delayed, never '
                 "dropped), and the listener goes on by itself once this computer has a working key. "
                 + ((KEY_FIX_PRIVATE if agent_private(agent) else _key_fix()) if kind == "dead" else KEY_FIX_MISSING))
