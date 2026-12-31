@@ -3,13 +3,16 @@ import struct
 
 
 def cmd_listen(_args, printer=None, forced=None):
-    """Background hook (async + asyncRewake). Long-polls the inbox; exit 2 wakes the session when new items arrive.
+    """Background hook (async + asyncRewake). Long-polls the inbox; exit 2 wakes the session when new items arrive; a one-shot headless run's last Stop ends it (XLI-1488).
     With printer (the watch command), prints a line per wake instead and keeps going.
     Pacing: a burst of arrivals is gathered into one wake, and wakes are at least WAKE_MIN_SECONDS apart (the time of
     the last wake is kept in the state, so a listener restarted by the Stop hook keeps the same pace).
     XLI-374 (11-24): a hook listener that hits a fault it does not know starts over after a backoff (while its session
     runs) instead of ending with nobody to restart it."""
     inp = hook_input() if printer is None else {}
+    if printer is None and forced is None and one_shot_stop(inp):
+        stop_session_listeners(str(inp.get("session_id") or ""), _session_pid())
+        return 0
     if printer is None:
         hook_heartbeat("listen", inp)
     if printer is not None or forced is not None:
@@ -699,3 +702,19 @@ def mem_inject(answer, raw):
         return dict(answer, out=json.dumps(obj))
     except Exception:  # noqa: BLE001  never in a hook's way
         return answer
+
+
+def one_shot_stop(inp):
+    """XLI-1488: True at the Stop of a `claude -p` run that is not a stream host (--input-format, --sdk-url, read over
+    every argument of the process, not the capped flag list). Anything unread: False (the listener stays)."""
+    if not isinstance(inp, dict) or inp.get("hook_event_name") != "Stop" or inp.get("stop_hook_active"):
+        return False
+    try:
+        c = next((x for x in process_chain() or [] if _is_cc(x)), None)
+        if not (c and c.get("headless")):
+            return False
+        row = _proc_row(c.get("pid"))
+        args = row[2] if row else (c.get("flags") or []) if len(c.get("flags") or []) < 16 else None
+        return args is not None and not any(a.split("=", 1)[0] in ("--input-format", "--sdk-url") for a in args)
+    except Exception:  # noqa: BLE001  never in a hook's way
+        return False
