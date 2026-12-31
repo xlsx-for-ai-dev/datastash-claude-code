@@ -28,12 +28,15 @@ SAVINGS_MODEL_RE = re.compile(r"claude-[a-z0-9-]{1,40}")
 SAVINGS_SECRET = re.compile(r"(sk-[\w-]{8,}|gh[pousr]_\w{16,}|github_pat_\w+|lin_api_\w+|AKIA[0-9A-Z]{16}|xox[a-z]-[\w-]+"
                             r"|eyJ[\w-]{10,}\.[\w.-]+|(?<![\w+=-])(?=[\w+=-]*\d)(?=[\w+=-]*[A-Za-z])[A-Za-z0-9_+=]{32,}(?![\w+=-]))")
 SAVINGS_USAGE = ("Usage: dds savings [--show|--yes]\n  Your free savings report, no account needed: reads last week's Claude "
-                 "Code history on this computer and shows the counts it would send. dds savings asks y/N before it sends "
+                 "Code helper runs on this computer and shows the counts it would send. dds savings asks y/N before it sends "
                  "(nothing is kept); --show only prints them; --yes sends without asking.\n"
                  "       dds savings --logs DIR [--show|--yes]\n  The same from an agent's own logs folder, last week: with "
                  "no flag it only previews the totals; --show prints them; --yes sends them.")
-SAVINGS_SENT_LINE = ("Read on this computer from last week's Claude Code history; only counts and fixed labels were sent, "
+SAVINGS_SENT_LINE = ("Read on this computer from last week's helper runs; only counts and fixed labels were sent, "
                      "and nothing was kept.")
+SAVINGS_NO_RUNS = "No helper runs found last week. Run it again after your helpers have worked."
+SAVINGS_UPDATING = "The savings report is being updated. Try again later."
+SAVINGS_KIND_WORDS = {"orient": "plan and research", "check state": "status check", "coordinate": "hand-off"}
 SAVINGS_PROMPT = "Send these counts to datastash? Nothing is kept. y/N"
 SAVINGS_NOT_ON = "The savings report is not on yet."
 SAVINGS_TOO_MANY = "Too many reports from this network just now. Try again later."
@@ -80,31 +83,64 @@ def _savings_model(m):
     return m if ok else "other"
 
 
-def savings_body(lines, now):
-    """{"v": 1, "totals": [row, ...]}: the lines of the last full week collapsed into allow-listed total rows."""
-    week, start, end = savings_last_week(now)
+def savings_runs(runs, window=None):
+    """{"v": 2, "totals": [row, ...]}: whole helper runs (each {t0, t1 epoch seconds, calls [(tool, program, model, minutes,
+    errors, retries)], tin, tout, blocked}) that start in `window` (start, end; default the last full local week). One row per
+    (week, tool, program, model): the run's kind is the (tool, program) pair with the most minutes (a tie takes the first
+    seen), the model its most used claude-* id; `runs` counts the runs, the rest are sums. A run with no tool call is skipped."""
+    import datetime
+    start, end = window or savings_last_week(time.time())[1:]
     rows = {}
-    for x in lines:
-        t0, t1 = _savings_epoch(x.get("t_start")), _savings_epoch(x.get("t_end"))
-        if t0 is None or not start <= t0 < end:
+    for run in runs:
+        calls = run.get("calls") or []
+        if not calls or run.get("t0") is None or not start <= run["t0"] < end:
             continue
-        event = x.get("event") if x.get("event") in SAVINGS_EVENTS else "unknown"
-        tool = _savings_tool(x.get("tool")) if event in ("tool", "dds") else None
-        program = _savings_program(x.get("target")) if tool == "Bash" else None
-        key = (week, event, tool, program, _savings_model(x.get("model")))
+        mins, models = {}, {}
+        for tool, program, model, minutes, _e, _r in calls:
+            mins[(tool, program)] = mins.get((tool, program), 0.0) + minutes
+            models[model] = models.get(model, 0) + 1
+        pair = max(mins, key=lambda k: round(mins[k], 3))  # max() keeps the first of equal values
+        model = max(models, key=lambda k: models[k])
+        d = datetime.date.fromtimestamp(run["t0"])
+        week = (d - datetime.timedelta(days=d.weekday())).strftime("%Y-%m-%d")
+        key = (week, "tool", pair[0], pair[1], model)
         r = rows.setdefault(key, dict(zip(("week", "event", "tool", "program", "model"), key), count=0, errors=0, retries=0,
-                                      hook_blocks=0, tokens_in=0, tokens_out=0, minutes=0.0))
-        r["count"] += 1
-        r["errors"] += 1 if x.get("ok") is False else 0
-        r["retries"] += 1 if x.get("retry_of") else 0
-        r["hook_blocks"] += 1 if x.get("blocked") is True else 0
-        for k in ("tokens_in", "tokens_out"):
-            v = x.get(k)
-            r[k] += v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
-        r["minutes"] += max(0.0, (t1 - t0) / 60) if t1 is not None else 0.0
+                                      hook_blocks=0, tokens_in=0, tokens_out=0, minutes=0.0, runs=0))
+        r["count"] += len(calls)
+        r["errors"] += sum(c[4] for c in calls)
+        r["retries"] += sum(c[5] for c in calls)
+        r["hook_blocks"] += run.get("blocked", 0)
+        r["tokens_in"] += run.get("tin", 0)
+        r["tokens_out"] += run.get("tout", 0)
+        r["minutes"] += max(0.0, (run["t1"] - run["t0"]) / 60)
+        r["runs"] += 1
     for r in rows.values():
         r["minutes"] = round(r["minutes"], 4)
-    return {"v": 1, "totals": list(rows.values())}
+    return {"v": 2, "totals": list(rows.values())}
+
+
+def savings_body(lines, now):
+    """The v 2 body from study-ship-shaped lines: lines of a subagent transcript carry its `run` id (kept in memory only,
+    never sent); lines with none are the main session, which is no run."""
+    runs = {}
+    for x in lines:
+        rid = x.get("run")
+        t0, t1 = _savings_epoch(x.get("t_start")), _savings_epoch(x.get("t_end"))
+        if rid is None or t0 is None:
+            continue
+        r = runs.setdefault(rid, {"t0": t0, "t1": t0, "calls": [], "tin": 0, "tout": 0, "blocked": 0})
+        r["t0"], r["t1"] = min(r["t0"], t0), max(r["t1"], t1 if t1 is not None else t0)
+        if x.get("event") == "tool":
+            tool = _savings_tool(x.get("tool"))
+            r["calls"].append((tool, _savings_program(x.get("target")) if tool == "Bash" else None,
+                               _savings_model(x.get("model")), max(0.0, (t1 - t0) / 60) if t1 is not None else 0.0,
+                               1 if x.get("ok") is False else 0, 1 if x.get("retry_of") else 0))
+        elif x.get("event") == "msg":
+            for k, v in (("tin", x.get("tokens_in")), ("tout", x.get("tokens_out"))):
+                r[k] += v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
+        elif x.get("event") == "hook":
+            r["blocked"] += 1 if x.get("blocked") is True else 0
+    return savings_runs(list(runs.values()), savings_last_week(now)[1:])
 
 
 def _savings_command(cmd):
@@ -189,22 +225,34 @@ def savings_lines(start):
             p = os.path.join(root, n)
             try:
                 if n.endswith(".jsonl") and os.path.getmtime(p) >= start:
+                    mark = len(out)
                     _savings_file(p, out)
+                    if os.sep + "subagents" + os.sep in p:  # one subagent file is one run; the id stays in memory
+                        for x in out[mark:]:
+                            x["run"] = p
             except OSError:
                 continue
     return out
 
 
+def _savings_num(x):
+    return f"{x:g}" if isinstance(x, (int, float)) and not isinstance(x, bool) else str(x)
+
+
 def _savings_show(r, head=None):
-    """The report as given, as plain lines."""
+    """The report as given, as plain lines (benefits: runs and the time given back)."""
     if r.get("savings") == "off" or "top3" not in r:
         return [str(r.get("message") or r.get("error") or "No savings report came back.")]
     lines = [f"Your {r.get('title', 'savings report')} " + (head or f"(last week). {SAVINGS_SENT_LINE}")]
-    for t in r.get("top3") or []:
-        if isinstance(t, dict):
-            lines.append(f"  {t.get('kind')}: {t.get('hours_per_week')} h a week")
-    lines.append(f"Hours dds takes off a week: {r.get('dds_hours')}")
-    lines.append(f"Hours process tracking takes off a week: {r.get('pt_hours')}")
+    kinds = [f"{_savings_num(t.get('runs_per_week'))} {SAVINGS_KIND_WORDS.get(t.get('kind'), t.get('kind'))}"
+             for t in r.get("top3") or [] if isinstance(t, dict)]
+    lines.append(f"Last week your helpers did {_savings_num(r.get('runs_per_week'))} runs" + (": " + ", ".join(kinds) if kinds else "") + ".")
+    for k, who, measured in (("dds_hours", "datastash", " on runs like these"), ("pt_hours", "process tracking", "")):
+        v = r.get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            lines.append(f"Time {who} gives back{measured}: about {_savings_num(v)} hours a week.")
+        else:
+            lines.append(f"Time {who} gives back: not measured yet. We only quote runs we have measured on our own helpers.")
     for k in ("compare_line", "next_step"):
         if r.get(k):
             lines.append(str(r[k]))
@@ -229,6 +277,9 @@ def cmd_savings(args):
         now = time.time()
         _week, start, _end = savings_last_week(now)
         body = savings_body(savings_lines(start), now)
+    if not body["totals"]:
+        print(SAVINGS_NO_RUNS)
+        return 0
     if mode != "--yes":
         print(json.dumps(body, indent=1, sort_keys=True))
         if mode == "--show":
@@ -245,6 +296,7 @@ def cmd_savings(args):
         r = api_json("POST", SAVINGS_PATH, None, body=body, timeout=60)
     except ApiError as e:
         print(SAVINGS_NOT_ON if e.status == 404 else SAVINGS_TOO_MANY if e.status == 429
+              else SAVINGS_UPDATING if e.status == 400 and e.body.get("field") in ("v", "runs")
               else f"The savings report did not come back (HTTP {e.status}"
               + (f", {e.body.get('error')} {e.body.get('field')}" if e.body.get("error") else "") + ").")
         return 1
@@ -268,57 +320,38 @@ STUDY_TOO_LARGE = "Your history is too large to read last week whole. Nothing wa
 
 
 def study_totals(csv_path, window=None):
-    """{"v": 1, "totals": [row, ...]} from the extractor's CSV, by savings_body's value rules (only rows inside the
-    window (start epoch, end epoch), when given); None on another header version."""
+    """{"v": 2, "totals": [row, ...]} from the extractor's CSV: rows are grouped by subagent_key (one key is one run, from its
+    first to its last ts_ms); rows with no subagent_key are the main session and add nothing. Only runs that start inside
+    the window (start epoch, end epoch) count; None on another header version."""
     import csv
-    import datetime
-    rows, msgs, starts, prev = {}, {}, {}, {}
+    runs, starts = {}, {}
     with open(csv_path, newline="") as f:
         if f.readline().strip() != f"#header-version={STUDY_EXTRACT_HEADER_VERSION}":
             return None
-
-        def add(ms, event, tool=None, program=None, model=None, n=1, err=0, blocked=0, tin=0, tout=0, minutes=0.0):
-            if window and not window[0] * 1000 <= ms < window[1] * 1000:
-                return
-            week = datetime.date.fromtimestamp(ms / 1000)
-            week = (week - datetime.timedelta(days=week.weekday())).strftime("%Y-%m-%d")
-            key = (week, event, tool, program, _savings_model(model))
-            r = rows.setdefault(key, dict(zip(("week", "event", "tool", "program", "model"), key), count=0, errors=0,
-                                          retries=0, hook_blocks=0, tokens_in=0, tokens_out=0, minutes=0.0))
-            r["count"] += n
-            r["errors"] += err
-            r["hook_blocks"] += blocked
-            r["tokens_in"] += tin
-            r["tokens_out"] += tout
-            r["minutes"] += max(0.0, minutes)
         num = lambda v: int(v) if str(v).isdigit() else 0  # noqa: E731
         for x in csv.DictReader(f):
-            ms, sess, kind, block = num(x.get("ts_ms")), x.get("session_key"), x.get("record_type"), x.get("block_type")
-            if not ms:
+            ms, sub, kind, block = num(x.get("ts_ms")), x.get("subagent_key"), x.get("record_type"), x.get("block_type")
+            if not ms or not sub:
                 continue
+            r = runs.setdefault(sub, {"t0": ms / 1000, "t1": ms / 1000, "calls": [], "tin": 0, "tout": 0, "blocked": 0, "msgs": {}})
+            r["t0"], r["t1"] = min(r["t0"], ms / 1000), max(r["t1"], ms / 1000)
             if kind == "assistant" and block == "tool_use":
                 name = x.get("tool_name") or ""
                 tool = "mcp" if name.startswith("mcp:") else _savings_tool(name)
-                starts[x.get("tool_use_key")] = (ms, tool, _savings_program(x.get("bash_cmd")) if tool == "Bash" else None,
-                                                 x.get("model"))
+                starts[x.get("tool_use_key")] = (ms, r, tool, _savings_program(x.get("bash_cmd")) if tool == "Bash" else None,
+                                                 _savings_model(x.get("model")))
             if kind == "assistant" and x.get("message_key"):
-                m = msgs.setdefault(x["message_key"], {"t0": prev.get(sess, ms), "model": x.get("model")})
-                m.update(t1=ms, tin=max(m.get("tin", 0), num(x.get("input"))), tout=max(m.get("tout", 0), num(x.get("output"))))
+                m = r["msgs"].setdefault(x["message_key"], [0, 0])
+                m[0], m[1] = max(m[0], num(x.get("input"))), max(m[1], num(x.get("output")))
             elif kind == "user" and block == "tool_result":
                 t = starts.pop(x.get("tool_use_key"), None)
                 if t:
-                    add(t[0], "tool", t[1], t[2], t[3], err=1 if x.get("is_error") == "1" else 0, minutes=(ms - t[0]) / 60000)
-            elif kind == "user" and x.get("origin_kind") == "human" and x.get("block_index") in ("", "0"):
-                add(ms, "prompt")
-            elif kind == "attachment" and (x.get("subtype") or "").startswith("hook_"):
-                add(ms, "hook", blocked=1 if x.get("subtype") == "hook_blocking_error" else 0,
-                    minutes=num(x.get("duration_ms")) / 60000)
-            prev[sess] = ms
-    for m in msgs.values():
-        add(m["t1"], "msg", model=m["model"], tin=m["tin"], tout=m["tout"], minutes=(m["t1"] - m["t0"]) / 60000)
-    for r in rows.values():
-        r["minutes"] = round(r["minutes"], 4)
-    return {"v": 1, "totals": list(rows.values())}
+                    t[1]["calls"].append((t[2], t[3], t[4], max(0.0, (ms - t[0]) / 60000), 1 if x.get("is_error") == "1" else 0, 0))
+            elif kind == "attachment" and x.get("subtype") == "hook_blocking_error":
+                r["blocked"] += 1
+    for r in runs.values():
+        r["tin"], r["tout"] = sum(m[0] for m in r["msgs"].values()), sum(m[1] for m in r["msgs"].values())
+    return savings_runs(list(runs.values()), window)
 
 
 def savings_study(logs, mode=""):
@@ -356,7 +389,7 @@ def savings_study(logs, mode=""):
     if mode:
         return body
     weeks = sorted({r["week"] for r in body["totals"]})
-    print(f"The study read {sum(r['count'] for r in body['totals'])} events into {len(body['totals'])} total rows, "
+    print(f"The study read {sum(r['runs'] for r in body['totals'])} helper runs into {len(body['totals'])} total rows, "
           f"weeks of {', '.join(weeks) or 'none'}.")
     print("Nothing has been sent. Type the same command with --show to see them, or --yes to send them.")
     return 0
