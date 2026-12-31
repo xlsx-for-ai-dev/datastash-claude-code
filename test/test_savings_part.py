@@ -109,13 +109,18 @@ class Needs(unittest.TestCase):
         b = self.part("savings_body")(lines, now=now)
         self.assertIsInstance(b, dict)
         self.assertIn(sorted(b), (["totals"], ["totals", "v"]))  # XLI-1457 X1: the body is {"v": 1, "totals"}
-        self.assertEqual(b.get("v", 1), 1)
+        self.assertEqual(b.get("v"), 2)  # XLI-1457b plan part 1: the body is v 2
         self.assertIsInstance(b["totals"], list)
         return b
 
     def assert_allowed(self, totals):
         """Every row is exactly the allow-listed keys and every value is in its set or pattern."""
         for r in totals:
+            runs = r.get("runs")  # XLI-1457b: v 2 adds `runs`, a whole number >= 1; the other keys are the old twelve
+            if runs is not None:
+                self.assertIsInstance(runs, int, r)
+                self.assertGreaterEqual(runs, 1, r)
+            r = {k: v for k, v in r.items() if k != "runs"}
             self.assertEqual(sorted(r), ROW_KEYS, r)
             self.assertRegex(r["week"], r"^\d{4}-\d{2}-\d{2}$")
             self.assertEqual(datetime.strptime(r["week"], "%Y-%m-%d").weekday(), 0, r)
@@ -312,7 +317,8 @@ class TheCommand(Base, Needs):  # tests 13 (plugin output) and 14 (the outgoing 
                 {"type": "tool_result", "tool_use_id": "toolu_2", "content": "jane smith's notes"},
                 {"type": "tool_result", "tool_use_id": "toolu_3", "content": "ok", "is_error": True}]}},
         ]
-        path = os.path.join(proj, sid + ".jsonl")
+        os.makedirs(os.path.join(proj, sid, "subagents"), exist_ok=True)  # XLI-1457b: a subagent transcript is the run
+        path = os.path.join(proj, sid, "subagents", "agent-zqrun1.jsonl")
         with open(path, "w") as f:
             f.write("".join(json.dumps(r) + "\n" for r in rows))
         os.utime(path, (t + 80, t + 80))
@@ -331,17 +337,17 @@ class TheCommand(Base, Needs):  # tests 13 (plugin output) and 14 (the outgoing 
         if isinstance(body, (bytes, str)):
             body = json.loads(body)
         self.assertEqual(sorted(body), ["totals", "v"])
-        self.assertEqual(body["v"], 1)
+        self.assertEqual(body["v"], 2)
         self.assertTrue(body["totals"])
         self.assert_allowed(body["totals"])
         self.assertEqual({r["week"] for r in body["totals"]}, {self.week})
         text = json.dumps(body)
         for s in PERSONAL:
             self.assertNotIn(s, text)
+        # XLI-1457b: the one subagent file is one run, so one row of its dominant (tool, program) pair
+        self.assertEqual(sum(r["runs"] for r in body["totals"]), 1)
         got = {(r["event"], r["tool"], r["program"]) for r in body["totals"]}
-        self.assertIn(("tool", "Bash", "git"), got)
-        self.assertIn(("tool", "Read", None), got)
-        self.assertIn(("tool", "mcp", None), got)
+        self.assertTrue(got <= {("tool", "Bash", "git"), ("tool", "Read", None), ("tool", "mcp", None)}, got)
         # the report as given: its title, never the word "estimate"
         self.assertIn("savings report", out)
         self.assertIn("not measured yet", out)

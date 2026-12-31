@@ -149,7 +149,9 @@ class X1Base(Base, sp.Needs):
                 {"type": "tool_result", "tool_use_id": "toolu_2", "content": "jane smith's notes"},
                 {"type": "tool_result", "tool_use_id": "toolu_3", "content": "ok", "is_error": True}]}},
         ]
-        path = os.path.join(proj, sid + ".jsonl")
+        # XLI-1457b plan part 1: only a subagent transcript is a run; the main session is none, so the session is a subagent file
+        os.makedirs(os.path.join(proj, sid, "subagents"), exist_ok=True)
+        path = os.path.join(proj, sid, "subagents", "agent-zqrun1.jsonl")
         with open(path, "w") as f:
             f.write("".join(json.dumps(r) + "\n" for r in rows))
         os.utime(path, (t + 80, t + 80))
@@ -189,7 +191,7 @@ class P1NoAccountRun(X1Base):
         self.assert_no_account(req)
         body = self.body_of(req)
         self.assertEqual(sorted(body), ["totals", "v"])
-        self.assertEqual(body["v"], 1)
+        self.assertEqual(body["v"], 2)
         self.assertTrue(body["totals"])
         self.assert_allowed(body["totals"])
         self.assertEqual({r["week"] for r in body["totals"]}, {self.week})
@@ -201,7 +203,7 @@ class P1NoAccountRun(X1Base):
     def test_the_sent_line_says_counts_and_fixed_labels_and_nothing_kept(self):
         rc, out, err = self.command(["--yes"])
         self.assertEqual(rc, 0, out + err)
-        self.assertEqual(ds.SAVINGS_SENT_LINE, "Read on this computer from last week's Claude Code history; only counts and "
+        self.assertEqual(ds.SAVINGS_SENT_LINE, "Read on this computer from last week's helper runs; only counts and "
                                                "fixed labels were sent, and nothing was kept.")
         self.assertIn(ds.SAVINGS_SENT_LINE, out)
         self.assertFalse(hasattr(ds, "SAVINGS_SIGN_IN"), "the sign-in line goes")
@@ -232,14 +234,14 @@ class P2Show(X1Base):
         rc, out, err = self.command(["--logs", self.logs, "--show"])
         self.assertEqual(rc, 0, out + err)
         shown = json.loads(out[out.index("{"):])
-        self.assertEqual(shown["v"], 1)
+        self.assertEqual(shown["v"], 2)
         self.assertTrue(shown["totals"])
         proj = os.path.join(ds.CLAUDE_DIR, "projects")
         shutil.rmtree(proj, ignore_errors=True)
         shutil.copytree(FIXTURE, proj)
         rc, out, err = self.run_cmd(ds.command_table()["time"], ["study", "--show"])
         self.assertEqual(rc, 0, out + err)
-        self.assertEqual(json.loads(out[out.index("{"):])["v"], 1)
+        self.assertEqual(json.loads(out[out.index("{"):])["v"], 2)
         self.assertEqual(self.sent(), [])
 
 
@@ -251,7 +253,7 @@ class P3TheQuestion(X1Base):
             self.assertEqual(self.sent(), [])
             self.assertIn(NOT_SENT, out)
             self.assertIn(PROMPT, out)
-            self.assertEqual(json.loads(out[out.index("{"):out.rindex("}") + 1])["v"], 1, "the counts are shown first")
+            self.assertEqual(json.loads(out[out.index("{"):out.rindex("}") + 1])["v"], 2, "the counts are shown first")
             self.assertLess(out.index('"totals"'), out.index(PROMPT))
 
     def test_y_and_yes_send_once(self):
@@ -269,7 +271,7 @@ class P3bNoTerminalNoYes(X1Base):
         rc, out, err = self.command([], stdin="")  # end of input at once: no terminal to ask
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(self.sent(), [], "nothing leaves the computer without a yes")
-        self.assertEqual(json.loads(out[out.index("{"):out.rindex("}") + 1])["v"], 1, "the counts are shown")
+        self.assertEqual(json.loads(out[out.index("{"):out.rindex("}") + 1])["v"], 2, "the counts are shown")
         self.assertIn("--yes", out, "it says to run again with --yes")
 
 
@@ -284,8 +286,7 @@ class P4OnlyCountsAndFixedLabels(X1Base):
         for s in ("http", "://", "/Users", "/home", "\\/"):
             self.assertNotIn(s, body_text, "the body (not the URL) holds no URL, path or host")
         got = {(r["event"], r["tool"], r["program"]) for r in self.body_of(req)["totals"]}
-        self.assertIn(("tool", "Bash", "git"), got)
-        self.assertIn(("tool", "mcp", None), got)
+        self.assertEqual(got, {("tool", "Bash", "git")}, "one run, one row: its dominant (tool, program) pair (plan 1457b part 1)")
 
 
 class P5LogsAndTimeStudy(X1Base):
@@ -296,7 +297,7 @@ class P5LogsAndTimeStudy(X1Base):
         req = self.one_call()
         self.assert_no_account(req)
         body = self.body_of(req)
-        self.assertEqual((sorted(body), body["v"]), (["totals", "v"], 1))
+        self.assertEqual((sorted(body), body["v"]), (["totals", "v"], 2))
         self.assertEqual({r["week"] for r in body["totals"]}, {"2026-12-07"}, "only the window's week")
         for s in PLANTED + ["zqacme", "example.com"]:
             self.assertNotIn(s, json.dumps(body))
@@ -308,7 +309,7 @@ class P5LogsAndTimeStudy(X1Base):
         self.assertEqual(rc, 0, out + err)
         req = self.one_call()
         self.assert_no_account(req)
-        self.assertEqual(self.body_of(req)["v"], 1)
+        self.assertEqual(self.body_of(req)["v"], 2)
 
     def test_logs_without_a_flag_still_only_previews(self):
         self.now(local(2026, 12, 16, 12))
@@ -354,7 +355,8 @@ def make_logs(root, per_day):
                 out.append('{"type":"user","timestamp":"%s","sessionId":"%s","uuid":"u%d","message":{"content":[{"type":"tool_result","tool_use_id":"t%d","content":"ok"}]}}'
                            % (iso(t + 0.02), sid, n, n))
             made += count
-            with open(os.path.join(proj, sid + ".jsonl"), "w") as f:
+            os.makedirs(os.path.join(proj, sid, "subagents"), exist_ok=True)  # XLI-1457b: a subagent file is one run
+            with open(os.path.join(proj, sid, "subagents", "agent-zq%d.jsonl" % fi), "w") as f:
                 f.write("\n".join(out) + "\n")
 
 
