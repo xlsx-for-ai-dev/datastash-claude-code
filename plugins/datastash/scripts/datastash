@@ -147,6 +147,9 @@ Subcommands (run `datastash help`); `datastash --agent NAME COMMAND ...` runs an
   mausbot-bridge FOLDER     wake FOLDER's MausBot bot on a new message after MausBot closed it (started by itself)
   hook-server SESSION_ID    answer this session's tool-call hooks over a socket, so a hook skips a full start (started by
                             itself at the session start and by a hook that had to start in full)
+  mem status|inbox|steps CARD|build-list|card CARD [--from-memory]|start
+                            one dds lookup as one JSON line (ms, calls, age_s); `hookc mem` answers it from the hook server's
+                            memory, this command reads once, live
   status-verify ID          the typed-answer checker: started by the plugin after the person's own typed answer, never
                             by an agent (a tool call that runs it is refused)
   COMMAND --help            any command's usage; help writes and sends nothing (words after -- are never read as help)
