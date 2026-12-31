@@ -549,11 +549,9 @@ def _mem_boot():
     try:
         if os.environ.get("DATASTASH_MEMORY", "").lower() == "off":
             return
-        agent = agent_for(os.getcwd())
-        if agent is None or agent.get("via") or not agent.get("workbook_id"):
-            return
-        key = read_key(agent["slug"])
-        if not key:
+        idn = identity(lookup=True)  # key mode only: a folder-mode (computer sign-in) call has no key of its own to wait on
+        agent, key = (idn.agent, idn.call) if idn is not None and idn.mode == "key" else (None, None)
+        if agent is None or agent.get("via") or not agent.get("workbook_id") or not isinstance(key, str) or not key:
             return
         m = _Mem(agent, key)
         _MEM["m"] = m
@@ -571,8 +569,7 @@ def _mem_json(what, t0, calls, age, data, **kw):
 
 def _mem_start_cap(cwd):
     try:
-        a = agent_for(cwd) if cwd and os.path.isdir(cwd) else None
-        v = (a or _MEM["m"].agent).get("start_cap")
+        v = (identity_agent() or _MEM["m"].agent).get("start_cap")
         return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else MEM_START_CAP
     except Exception:  # noqa: BLE001
         return MEM_START_CAP
