@@ -312,7 +312,7 @@ def cmd_hook_server(args):
 # the same REST doors the listener uses; no new API) and answers `hookc mem ...` from it with {ms, calls, age_s}. A source
 # whose wait has not answered in MEM_FRESH seconds (or whose last wait failed) is not current: that lookup reads live.
 # Gates never read it (`datastash step`, card-facts stay live; `mem card` is live unless --from-memory). T: a message
-# that arrives while the agent works is marked read through the existing mark door and shown once, as a header, in the
+# that arrives while the agent works is recorded as seen here (no server mark) and shown once, as a header, in the
 # next PreToolUse or PostToolUse answer's additionalContext (the plugin's own context only; never the body).
 MEM_TABS = (("steps", "Process Tracking"), ("build", "Build list"), ("facts", "Job facts"))
 MEM_WAIT = 25            # seconds one feed wait holds (the doors' own cap)
@@ -412,9 +412,11 @@ class _Mem:
                             continue
                         if not first and h["status"] == "new" and h["id"] not in self.inbox:
                             fresh.append(h)
+                        if h["id"] in self.inbox and "seen_at" in self.inbox[h["id"]]:
+                            h["seen_at"] = self.inbox[h["id"]]["seen_at"]
                         self.inbox[h["id"]] = h
                     self.inbox_cur, self.inbox_at, self.inbox_ok = cur, time.time(), True
-                for h in fresh:  # T: seen first, then shown: a header never shows before its mark is made
+                for h in fresh:  # T: recorded seen here, then shown at the next tool hook
                     self.note_arrival(h)
                 if items and not first:
                     self.kick.set()
@@ -425,12 +427,10 @@ class _Mem:
                 back = min(back * 2, 10.0)
 
     def note_arrival(self, h):
-        try:
-            api_json("POST", "/api/v1/agent/inbox/mark", self.key, timeout=10,
-                     body={"workbook_id": self.wb, "message_ids": [h["id"]], "status": "read", "seen": True})
-        except Exception:  # noqa: BLE001  the header is shown anyway
-            pass
+        """T: seen is this host's own record (no mark on the server: its status stays "new", so the Stop hook's listener
+        still wakes for the message); `mem inbox` lists it with seen_at. Then the header waits for the next tool hook."""
         with self.lock:
+            h["seen_at"] = round(time.time(), 3)
             self.pending.append(h)
 
     def tab_loop(self, kind, name):
