@@ -750,12 +750,17 @@ def cmd_step(args, pt=None):
     if "said" in flags:
         _stepcmd_replay(agent, key, False)
         return _stepcmd_said(agent, key, card, step, flags["said"], top)
-    if {k: v for k, v in flags.items() if k != "answers"} and stepcmd_reachable(STEPCMD_PING_TIMEOUT):
+    land = step in ("land-start", "land-end")  # XLI-1488: the land steps send pr and head in the clear call
+    if {k: v for k, v in flags.items() if k != "answers" and not (land and k in ("pr", "sha"))} and stepcmd_reachable(STEPCMD_PING_TIMEOUT):
         print("datastash: --pr, --sha and --repo are for when dds is unreachable; dds carries them in the clear. Nothing run.")
         return 4
     wb = agent["workbook_id"]
     _stepcmd_replay(agent, key, False)  # the kept records first; it never changes this step's exit
     clear_body = {"workbook_id": wb, "job": card, "step": step}
+    if land and "pr" in flags:
+        clear_body["pr"] = int(flags["pr"])
+    if land and "sha" in flags:
+        clear_body["head"] = flags["sha"]
     folder_repo = _stepcmd_folder_repo(top)
     if folder_repo:
         clear_body["folder_repo"] = folder_repo
