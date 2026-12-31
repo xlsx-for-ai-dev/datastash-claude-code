@@ -14093,7 +14093,7 @@ def command_table():
             "fingerprint": cmd_fingerprint, "self-update": cmd_self_update, "version": cmd_version, "ci-report": cmd_ci_report, "eval-report": cmd_eval_report, "xlsx-test": cmd_xlsx_test,
             "time-per-card": cmd_time_per_card, "heartbeat": cmd_heartbeat, "outbox-send": cmd_outbox_send,
             "waits-send": cmd_waits_send, "mausbot-bridge": cmd_mausbot_bridge,  # XLI-653
-            "hook-server": cmd_hook_server,  # XLI-1488
+            "hook-server": cmd_hook_server, "mem": cmd_mem_live,  # XLI-1488
             "chat-save": cmd_chat_save, "setup-row": cmd_setup_row, "self-check": cmd_self_check, "share": cmd_share,
             "linear-hook": cmd_linear_hook, "remember": cmd_remember, "skills-sync": cmd_skills_sync, "repeat": cmd_repeat, "repeats": cmd_repeat,
             "estimate": cmd_estimate, "estimates": cmd_estimate, "timer": cmd_timer, "timers": cmd_timer, "dds-update": cmd_dds_update, "dds": cmd_dds,

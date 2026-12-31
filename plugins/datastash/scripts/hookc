@@ -176,7 +176,7 @@ def mem_main(argv):
         emit(ans)
     # no host answered (dead, hung, absent, another release): ONE live read, the same answer line with calls >= 1
     exe = sys.executable or "python3"
-    os.execve(exe, [exe, os.path.join(HERE, "datastash"), "hook-server", "--mem"] + argv[1:], dict(os.environ))
+    os.execve(exe, [exe, os.path.join(HERE, "datastash"), "mem"] + argv[1:], dict(os.environ))
 
 
 def start_main():
