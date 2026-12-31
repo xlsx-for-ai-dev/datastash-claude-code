@@ -6669,7 +6669,7 @@ def key_path_deny(inp):
 # and writes to a Claude Code session transcript or to the installed plugin. A lone grep or commit that names one passes.
 ALWAYS_FUNC_RE = re.compile(r"\b(?:grant_typed|grant_mac|grant_signed|sync_typed_input|person_step_input|typed_sync_proof"
                             r"|read_answer_key|read_agent_answer)\b")
-HOOK_ENTRY_RE = re.compile(r"(?<![\w.-])(?:datastash|dds)(?:\.py)?[\"']?(?:\s+(?:--agent(?:=|\s+)\S+|-\S+))*"
+HOOK_ENTRY_RE = re.compile(r"(?<![\w.-])(?:datastash|dds|hookc)(?:\.py)?[\"']?(?:\s+(?:--agent(?:=|\s+)\S+|-\S+))*"
                            r"\s+[\"']?(?:prompt|agent-tool|status-check|status-verify)[\"']?(?![\w-])")
 ENTRY_DENY = ("datastash: the prompt, agent-tool and status-check commands are the plugin's own hook entry points. Claude "
               "Code runs them; a tool call does not. Use the other datastash commands (`datastash status`).")
