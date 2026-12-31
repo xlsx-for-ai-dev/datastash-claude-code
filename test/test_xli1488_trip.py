@@ -4,8 +4,10 @@ to a busy agent reaches it at its next tool call, not at its Stop hook.
 
 The receiver's hook server (the host, XLI-1488 3a) already waits on the inbox for part M. When that wait answers with a
 new message, the host marks the header pending; the next PreToolUse or PostToolUse answer adds it to the hook's
-additionalContext ("new message from EPM, id N, kind ask") and records `seen` through the existing inbox mark path
-(POST /api/v1/agent/inbox/mark). Each header is shown once across Pre and Post. Builder notes (plan review v4): seen only,
+additionalContext ("new message from EPM, id N, kind ask") and records it as seen.
+The server has no "seen" status and a "read" mark would stop the Stop-hook listener waking for the message, so
+(PM ruling 12-31) T makes NO POST to /api/v1/agent/inbox/mark: "seen" is recorded locally in the host, and `hookc mem
+inbox` lists that header with a numeric `seen_at` timestamp. Each header is shown once across Pre and Post. Builder notes (plan review v4): seen only,
 never handled (the Stop hook's listen and the unanswered-message check still list it until it is answered); the header goes
 in the plugin's own additionalContext only. The fake connector and host are test_xli1488_memory's.
 Run: python3 -I test/test_xli1488_trip.py"""
@@ -30,6 +32,20 @@ def context(ans):
     except ValueError:
         return out
     return str((got.get("hookSpecificOutput") or {}).get("additionalContext") or "")
+
+
+def find(obj, mid):
+    """The dict about message mid anywhere in a parsed `mem inbox` line, or None."""
+    if isinstance(obj, dict):
+        if str(obj.get("id", obj.get("message_id"))) == str(mid):
+            return obj
+        obj = list(obj.values())
+    if isinstance(obj, list):
+        for x in obj:
+            got = find(x, mid)
+            if got is not None:
+                return got
+    return None
 
 
 def shows(ans, mid):
@@ -64,14 +80,13 @@ class Trip(mem.MemBase):
         self.assertFalse(shows(h.tool("PreToolUse"), 7001))  # nothing new yet
         self.arrive(h, 7001)
         self.wait_for_header(h, 7001)
-        self.assertEqual(len(self.marks(h)), 1, "seen is recorded once, through the inbox mark path")
-        body = json.dumps(self.marks(h)[0]["b"])
-        self.assertIn("7001", body)
-        self.assertIn("seen", body)
-        self.assertNotIn("handled", body)  # never handled: only the receiver's own answer handles it
-        for event in ("PreToolUse", "PostToolUse", "PreToolUse"):  # each header is shown once across Pre and Post
+        for event in ("PreToolUse", "PreToolUse", "PostToolUse", "PreToolUse"):  # shown once across Pre and Post
             self.assertFalse(shows(h.tool(event), 7001), f"the header showed again on {event}")
-        self.assertEqual(len(self.marks(h)), 1)
+        self.assertEqual(self.marks(h), [], "T makes no POST to the inbox mark path (the server has no seen status)")
+        got = find(mem.line(h.mem("inbox")), 7001)
+        self.assertIsNotNone(got, "the shown message is still listed in `mem inbox` (it is not handled)")
+        self.assertIsInstance(got.get("seen_at"), (int, float), f"the local seen record has a timestamp: {got!r}")
+        self.assertGreater(got["seen_at"], 1e9)
 
     def test_a_header_met_first_by_post_is_not_shown_again_by_pre(self):
         h = mem.Host(self, "sess-1488t2", state=mem.base_state(messages=[])).start()
@@ -79,7 +94,8 @@ class Trip(mem.MemBase):
         self.arrive(h, 7002)
         self.wait_for_header(h, 7002, "PostToolUse")
         self.assertFalse(shows(h.tool("PreToolUse"), 7002))
-        self.assertEqual(len(self.marks(h)), 1)
+        self.assertFalse(shows(h.tool("PostToolUse"), 7002))
+        self.assertEqual(self.marks(h), [], "no POST to the inbox mark path")
 
     def test_seen_is_not_handled_the_message_stays_listed_until_answered(self):
         h = mem.Host(self, "sess-1488t3", state=mem.base_state(messages=[])).start()
