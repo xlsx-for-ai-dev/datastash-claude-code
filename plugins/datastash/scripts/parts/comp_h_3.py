@@ -35,6 +35,9 @@ def announce_ids(agent, ids, wake_time=None):
                 q = quiet.setdefault(who, {"idle": 0, "last": 0})
                 q["last"] = wake_time
             st["woke"], st["woke_handled"] = woke, []
+            for i in ids:  # XLI-1491: this notice starts the open message's re-wake spacing again
+                if i in st["open"]:
+                    st["open"][i]["last"] = wake_time
             st["quiet"] = {k: v for k, v in quiet.items() if v["idle"] > 0 or k in woke.values()}
         save_state(agent, st)
 
@@ -69,9 +72,41 @@ def due_ids(agent, ids, now):
     wake, next_at = [], None
     for i in ids:
         q = st["quiet"].get(st["from"].get(i, ""))
-        at = 0 if q is None else q["last"] + sender_pause(q["idle"])
+        at = 0 if q is None or i in st["open"] else q["last"] + sender_pause(q["idle"])  # XLI-1491: a counted message has no pause
         if at <= now:
             wake.append(i)
         elif next_at is None or at < next_at:
             next_at = at
     return wake, next_at
+
+
+REWAKE_GAPS = (30, 60, 120, 300)  # XLI-1491: seconds after the last notice of a message still open: 30, 60, 120, then every 300
+
+
+def open_rewake_due(agent, now):
+    """(ids of open messages whose next re-wake is due, the time the next one is due or None). A message that has not had
+    its first wake yet is left to that wake. Marks the due ones woken now."""
+    with StateLock(agent["slug"]):
+        st = load_state(agent)
+        fresh = set(st["new"]) - set(st["announced"])
+        due, next_at = [], None
+        for i, e in st["open"].items():
+            if i in fresh or not isinstance(e, dict):
+                continue
+            at = e.get("last", 0) + REWAKE_GAPS[min(int(e.get("n", 0)), len(REWAKE_GAPS) - 1)]
+            if at <= now:
+                due.append(i)
+            elif next_at is None or at < next_at:
+                next_at = at
+        if due:
+            for i in due:
+                st["open"][i] = {"last": now, "n": int(st["open"][i].get("n", 0)) + 1}
+            save_state(agent, st)
+        return sorted(due, key=_num), next_at
+
+
+def rewake_text(ids):
+    """One plain line for a re-wake: ids only, never a body."""
+    return (f"datastash plugin: message(s) {', '.join(ids[:10])} to you are still not answered. Answer each now with a reply "
+            "(reply_to its id, kind chatter or done, never fyi), or `datastash step CARD STEP --answers ID`; a read or handled mark "
+            "does not answer.")

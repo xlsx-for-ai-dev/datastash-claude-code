@@ -202,11 +202,14 @@ def _hook_serve(conn, state, calls):
             return
         args = req.get("args")
         is_mem = isinstance(args, list) and args[:1] == ["mem"] and all(isinstance(a, str) for a in args)
-        if req.get("v") != PLUGIN_VERSION or not (args == ["agent-tool"] or is_mem):
+        if req.get("v") != PLUGIN_VERSION or not (args in (["agent-tool"], ["answer-check"]) or is_mem):
             conn.sendall(json.dumps({"mismatch": True}).encode())  # another release: the hook starts in full
             return
         if is_mem:  # XLI-1488 M: a lookup in memory (no claim, no call lock: it never waits behind a tool call's hook)
             conn.sendall(json.dumps(mem_answer(args[1:], req.get("cwd"))).encode())
+            return
+        if args == ["answer-check"]:  # XLI-1491: the Stop hook's check, from memory (no claim: it runs nothing)
+            conn.sendall(json.dumps(answer_check_answer(_MEM["m"])).encode())
             return
         pid, start = req.get("ppid"), req.get("pstart")
         if isinstance(pid, int) and pid > 1 and isinstance(start, str):
@@ -324,7 +327,9 @@ MEM_PAGES_MAX = 60
 MEM_START_CAP = 1500     # the "dds now" block's default cap (the agent's own start_cap wins; 0 means no block)
 MEM_ROWS_SHOWN = 200
 MEM_HEADERS_MAX = 5      # headers one hook answer carries
-MEM_CONTEXT_MAX = 600
+MEM_CONTEXT_MAX = 1500
+MEM_REPEAT_SECONDS = 15  # XLI-1491: an open message is shown again after this long, in every tool round, until answered
+MEM_OPEN_SHOWN = 1
 _MEM = {"m": None}
 
 
@@ -352,7 +357,12 @@ def _mem_rid(r):
 
 def _mem_header(it):
     return {"id": it.get("message_id", it.get("id")), "from": it.get("from_name") or it.get("from") or it.get("sender"),
-            "kind": it.get("kind"), "status": it.get("status")}
+            "kind": it.get("kind"), "status": it.get("status"), "open": _mem_is_open(it)}
+
+
+def _mem_is_open(it):
+    """XLI-1491: a counted message (the server gave it an answer clock) that no reply has closed and the server has not ended."""
+    return bool(it.get("answer_due_at")) and not it.get("answered_at") and not it.get("closed_reason")
 
 
 def _mem_card_rows(rows, card):
@@ -410,13 +420,15 @@ class _Mem:
                         h = _mem_header(it)
                         if h["id"] is None:
                             continue
-                        if h["status"] == "handled":
+                        if h["status"] == "handled" and not h["open"]:  # XLI-1491: a handled message still open stays
                             self.inbox.pop(h["id"], None)
                             continue
                         if not first and h["status"] == "new" and h["id"] not in self.inbox:
                             fresh.append(h)
-                        if h["id"] in self.inbox and "seen_at" in self.inbox[h["id"]]:
-                            h["seen_at"] = self.inbox[h["id"]]["seen_at"]
+                        if h["id"] in self.inbox:
+                            for k in ("seen_at", "shown_at"):
+                                if k in self.inbox[h["id"]]:
+                                    h[k] = self.inbox[h["id"]][k]
                         self.inbox[h["id"]] = h
                     self.inbox_cur, self.inbox_at, self.inbox_ok = cur, time.time(), True
                 for h in fresh:  # T: recorded seen here, then shown at the next tool hook
@@ -516,7 +528,7 @@ class _Mem:
             with self.lock:
                 return sorted(self.inbox.values(), key=lambda h: str(h["id"]).zfill(20)), round(time.time() - self.inbox_at, 1), 0
         items, _cur, pages, _p = self.page_all(INBOX_PATH, {"workbook_id": self.wb}, "messages")
-        hs = [h for h in map(_mem_header, items) if h["id"] is not None and h["status"] != "handled"]
+        hs = [h for h in map(_mem_header, items) if h["id"] is not None and (h["status"] != "handled" or h["open"])]
         return hs, 0.0, pages
 
     def get_tab(self, kind):
@@ -526,6 +538,21 @@ class _Mem:
                 return list(t["rows"].values()), round(time.time() - t["at"], 1), 0
         items, _cur, pages, _p = self.page_all(ROWS_PATH, {"workbook_id": self.wb, "tab": dict(MEM_TABS)[kind]}, "rows")
         return [_mem_cells(r) for r in items if not r.get("deleted")], 0.0, pages
+
+    def open_headers(self):
+        """XLI-1491: the open (counted, unanswered) messages in this host's copy."""
+        with self.lock:
+            return [h for h in self.inbox.values() if h.get("open")]
+
+    def due_open(self, now):
+        """The open message not shown for the longest time and not in the last MEM_REPEAT_SECONDS (one per tool round, so
+        every open message comes round in turn), marked shown now. Messages that just arrived are shown by take_pending."""
+        with self.lock:
+            due = sorted((h for h in self.inbox.values() if h.get("open") and now - h.get("shown_at", 0) >= MEM_REPEAT_SECONDS),
+                         key=lambda h: (h.get("shown_at", 0), str(h["id"]).zfill(20)))[:MEM_OPEN_SHOWN]
+            for h in due:
+                h["shown_at"] = now
+        return due
 
     def take_pending(self):
         """The headers to show now (at most MEM_HEADERS_MAX; the rest stay for the next call) as one line each."""
@@ -678,7 +705,7 @@ def mem_inject(answer, raw):
     """T: add the headers of messages that arrived meanwhile to a tool hook's answer (the plugin's own additionalContext)."""
     m = _MEM["m"]
     try:
-        if m is None or not m.pending:
+        if m is None or not (m.pending or m.open_headers()):
             return answer
         inp = json.loads(raw) if raw.strip() else {}
         event = inp.get("hook_event_name") if isinstance(inp, dict) else None
@@ -688,7 +715,14 @@ def mem_inject(answer, raw):
         obj = json.loads(out) if out else {}
         if not isinstance(obj, dict):
             return answer
+        now = time.time()
         hs = m.take_pending()
+        for h in hs:
+            h["shown_at"] = now
+        have = {h["id"] for h in hs}
+        hs = hs + [h for h in m.due_open(now) if h["id"] not in have]  # XLI-1491: every open message, at most once per 15 s each
+        if not hs:
+            return answer
         ctx = "; ".join(f"new message from {h['from']}, id {h['id']}, kind {h['kind']}" for h in hs)[:MEM_CONTEXT_MAX]
         hso = obj.get("hookSpecificOutput")
         hso = hso if isinstance(hso, dict) else {}
@@ -699,3 +733,44 @@ def mem_inject(answer, raw):
         return dict(answer, out=json.dumps(obj))
     except Exception:  # noqa: BLE001  never in a hook's way
         return answer
+
+
+ANSWER_BLOCK = ("datastash: {n} message(s) to you are not answered: {ids}. Answer each now with a reply (ledger_inbox_send with "
+                "reply_to set to its id, kind chatter or done, never fyi), or start its work with `datastash step CARD STEP --answers ID`. "
+                "A read or a handled mark is not an answer.")
+
+
+def answer_check_out(opens):
+    """XLI-1491: the Stop hook's answer for these open messages: a block (headers only, never a body), or nothing."""
+    if not opens:
+        return ""
+    ids = ", ".join(f"{h['id']} from {h['from']} ({h['kind']})" for h in opens[:20])
+    return json.dumps({"decision": "block", "reason": ANSWER_BLOCK.format(n=len(opens), ids=ids)})
+
+
+def answer_check_answer(m):
+    """XLI-1491: the host's answer to `hookc answer-check`: block while an open message exists AND this host read dds in
+    the last MEM_FRESH seconds; dds unreachable (or no memory): never block (the server sweep still escalates)."""
+    try:
+        if m is None or not m.fresh(m.inbox_at, m.inbox_ok):
+            return {"code": 0, "out": "", "err": ""}
+        return {"code": 0, "out": answer_check_out(m.open_headers()), "err": ""}
+    except Exception:  # noqa: BLE001  never in the way of a turn's end
+        return {"code": 0, "out": "", "err": ""}
+
+
+def cmd_answer_check(_args):
+    """`datastash answer-check` (the Stop hook when no host answers): one live inbox read; blocks while a message is open."""
+    try:
+        _hook_raw = sys.stdin.read() if sys.stdin is not None and not sys.stdin.isatty() else ""
+        m = _mem_make()
+        if m is None:
+            return 0
+        items, _cur, _n, _p = m.page_all(INBOX_PATH, {"workbook_id": m.wb}, "messages")
+        out = answer_check_out([h for h in map(_mem_header, items) if h["id"] is not None and h["open"]])
+        if out:
+            sys.stdout.write(out)
+            sys.stdout.flush()
+    except Exception:  # noqa: BLE001  can't read dds: never block
+        pass
+    return 0

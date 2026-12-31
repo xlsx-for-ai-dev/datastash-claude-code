@@ -229,14 +229,14 @@ def main():
     if argv == ["session-start"]:
         start_main()
         return
-    hook = argv == ["agent-tool"]  # any other command keeps its own stdin (read here, it could wait for ever)
+    hook = argv in (["agent-tool"], ["answer-check"])  # any other command keeps its own stdin (read here, it could wait for ever)
     raw = b"" if not hook or sys.stdin is None or sys.stdin.isatty() else sys.stdin.buffer.read()
     h = os.urandom(16).hex()
     call = "-".join((h[:8], h[8:12], h[12:16], h[16:20], h[20:]))  # a uuid, sent FIRST in the request
     t_end = time.monotonic() + DEADLINE
     sock_path = None
     try:
-        inp = json.loads(raw) if argv == ["agent-tool"] and raw.strip() else None
+        inp = json.loads(raw) if hook and raw.strip() else None
         sid = inp.get("session_id") if isinstance(inp, dict) else None
         if isinstance(sid, str) and sid and len(sid) <= 128 and sid[0].isalnum() and set(sid) <= SID_OK \
                 and hasattr(socket, "AF_UNIX"):
