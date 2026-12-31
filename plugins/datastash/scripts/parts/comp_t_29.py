@@ -16,7 +16,7 @@ STEPCMD_TAB = "Job facts"
 STEPCMD_RECORD = "stepcmd-run-"
 STEPCMD_CODE_ENV = "DATASTASH_STEP_CODE"
 STEPCMD_PING_TIMEOUT = 2
-STEPCMD_USAGE = "usage: dds step CARD STEP [--pr N] [--sha SHA40] [--repo OWNER/NAME]   |   dds step --ping"
+STEPCMD_USAGE = "usage: dds step CARD STEP [--answers MESSAGE_ID] [--pr N] [--sha SHA40] [--repo OWNER/NAME]   |   dds step --ping"
 STEPCMD_REPLAY_MARGIN = 300  # seconds past the step's minutes before a run with no end is given up on (XLI-1208 fix 1)
 STEPCMD_OK_OUTCOMES = ("inserted", "updated", "unchanged", "created", "ok")
 # XLI-1358: a step's result is never lost. The run stops STEPCMD_POST_HEADROOM s before its code dies (exit 124); a save
@@ -94,6 +94,11 @@ def _stepcmd_parse(args):
             if i + 1 >= len(args) or not args[i + 1].strip():
                 return None, None, "--said needs the command to run"
             flags["said"] = args[i + 1]
+            i += 2
+        elif a == "--answers":  # XLI-1491: the message this step starts the work for; the step sends "started CARD STEP" to its asker
+            if i + 1 >= len(args) or not re.fullmatch(r"[0-9]{1,16}", args[i + 1]):
+                return None, None, "--answers needs the message id"
+            flags["answers"] = args[i + 1]
             i += 2
         elif a in ("--pr", "--sha", "--repo"):
             if i + 1 >= len(args) or args[i + 1].startswith("--"):
@@ -705,7 +710,7 @@ def cmd_step(args, pt=None):
     if "said" in flags:
         _stepcmd_replay(agent, key, False)
         return _stepcmd_said(agent, key, card, step, flags["said"], top)
-    if flags and stepcmd_reachable(STEPCMD_PING_TIMEOUT):
+    if {k: v for k, v in flags.items() if k != "answers"} and stepcmd_reachable(STEPCMD_PING_TIMEOUT):
         print("datastash: --pr, --sha and --repo are for when dds is unreachable; dds carries them in the clear. Nothing run.")
         return 4
     wb = agent["workbook_id"]
@@ -762,6 +767,13 @@ def cmd_step(args, pt=None):
     if _stepcmd_unfilled(argv):
         return _stepcmd_say_unfilled(_stepcmd_unfilled(argv))
     code = got["code"]
+    if flags.get("answers"):
+        try:  # XLI-1491: the reply that closes the answer clock ("work started"); never in the step's way
+            api_json("POST", INBOX_PATH, key, timeout=15, body={
+                "workbook_id": wb, "reply_to": int(flags["answers"]), "kind": "chatter", "message": f"started {card} {step}",
+                "idempotency_key": f"stepanswer|{flags['answers']}|{card}|{step}"})
+        except Exception:  # noqa: BLE001
+            pass
     rec = {"code": code, "cards": got.get("cards"), "step": got.get("step"), "repo": got.get("repo"), "pr": got.get("pr"),
            "sha": got.get("sha"), "argv": argv, "expires": got.get("expires"), "started": _stepcmd_now(), "ended": None,
            **_stepcmd_self()}

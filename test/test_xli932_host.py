@@ -314,7 +314,16 @@ class Recorder(HostBase):
                 calls.append(h)
         for d in calls:
             with self.subTest(event=d["hook_event_name"], tool=d["tool_name"]):
-                self.assertEqual(self.run_hook(d), (0, "", ""))
+                rc, out, err = self.run_hook(d)
+                if (d["hook_event_name"] == "PreToolUse" and d["tool_name"] in ("Agent", "Task")
+                        and "agent_id" not in d):
+                    # XLI-1491: a main session's foreground Agent/Task call is backgrounded via updatedInput only
+                    # (the full input, run_in_background true, no permissionDecision); XLI-932's rule stays: no kick.
+                    self.assertEqual((rc, err), (0, ""))
+                    self.assertEqual(json.loads(out), {"hookSpecificOutput": {
+                        "hookEventName": "PreToolUse", "updatedInput": dict(d["tool_input"], run_in_background=True)}})
+                else:
+                    self.assertEqual((rc, out, err), (0, "", ""))
         self.assertEqual(self.kicks, [], "a hook other than a PostToolUse file tool kicked")
 
     def test_a_post_tool_use_that_records_nothing_kicks_no_unit(self):

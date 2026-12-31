@@ -49,7 +49,7 @@ OWN_USAGE = {"api": "API_USAGE", "share": "SHARE_USAGE", "repeat": "REPEAT_USAGE
              "heartbeat": "STEP_USAGE", "estimate": "EST_USAGE", "remember": "REMEMBER_USAGE", "timer": "TIMER_HELP",
              "dds": "DDS_HELP", "jobs": "JOBS_USAGE"}
 HELP_SAME = {"repeats": "repeat", "estimates": "estimate", "timers": "timer", "unfilter": "filter", "disallow": "allow"}
-HOOK_COMMANDS = ("check", "listen", "end", "prompt", "agent-tool", "status-check", "map-refresh", "status-send",
+HOOK_COMMANDS = ("check", "listen", "end", "prompt", "agent-tool", "answer-check", "status-check", "map-refresh", "status-send",
                  "chat-save", "filemap-work", "step-facts")
 
 

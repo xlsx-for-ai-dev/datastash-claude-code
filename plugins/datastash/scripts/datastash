@@ -204,7 +204,7 @@ This computer's datastash login (XLI-278; the person approves it once in their b
                             "signed-out" only when this computer has a datastash login on record (device sign-in mode,
                             terminal Claude Code), else {}, a fresh computer included, so Claude Code's own
                             connector sign-in keeps working. Always exits 0.
-Hook entry points (run by Claude Code, not by hand): check, listen, end, prompt, agent-tool, status-check, time-per-card
+Hook entry points (run by Claude Code, not by hand): check, listen, end, prompt, agent-tool, answer-check, status-check, time-per-card
 hook; map-refresh (started by where and file), time-per-card run (started by its hook), time-per-card setup (started by
 install), status-send and chat-save (started by the hooks), filemap-work (started by the file recorder), step-facts (started by the step hooks).
 
@@ -2437,6 +2437,7 @@ def load_state(agent):
     st.setdefault("woke_handled", [])
     st.setdefault("quiet", {})
     st.setdefault("where", {})
+    st.setdefault("open", {})  # XLI-1491: message id -> {"last": time of its last notice, "n": re-wakes so far} while it is open
     return st
 
 
@@ -2497,12 +2498,18 @@ def apply_page(agent, cursor_before, items, cursor_after, more):
         woke = st["woke"]
         handled = set(st["woke_handled"])
         where = dict(st["where"])
+        opened = dict(st["open"]) if isinstance(st["open"], dict) else {}
         for it in items:
             if not isinstance(it, dict):
                 continue
             iid, is_new = item_id_and_new(agent, it)
             if iid is None:
                 continue
+            if not is_person(agent):  # XLI-1491: a counted message stays open until a reply (or the server) closes it
+                if it.get("answer_due_at") and not it.get("answered_at") and not it.get("closed_reason"):
+                    opened.setdefault(iid, {"last": time.time(), "n": 0})
+                else:
+                    opened.pop(iid, None)
             if is_new:
                 new.add(iid)
                 senders[iid] = sender_of(it, keep_case=is_person(agent))
@@ -2518,6 +2525,7 @@ def apply_page(agent, cursor_before, items, cursor_after, more):
         st["from"] = {k: v for k, v in senders.items() if k in new}
         st["where"] = {k: v for k, v in where.items() if k in new}
         st["woke_handled"] = sorted(handled, key=_num)
+        st["open"] = opened
         if not more:
             st["started"] = True
         save_state(agent, st)
@@ -3889,6 +3897,22 @@ def _listen_loop(agent, s, session_id, printer, me=None, mine=None, project=None
                         chat_told(s, session_id, note[1])
                         return 2
                 wait = 0 if catching_up else WAIT_SECONDS
+                if not is_person(agent) and not catching_up:
+                    try:  # XLI-1491: a message still open after its turn: woken again at spaced times until a reply closes it
+                        again, next_open = open_rewake_due(agent, time.time())
+                    except OSError:
+                        again, next_open = [], None
+                    if again:
+                        msg = rewake_text(again)
+                        log(s, f"listen: wake, {len(again)} message(s) still open")
+                        if printer is not None:
+                            printer(msg)
+                            continue
+                        print(msg, file=sys.stderr)
+                        sys.stderr.flush()
+                        return 2
+                    if next_open is not None:
+                        wait = min(wait, max(1, int(next_open - time.time())))
                 if pending_since is not None and not catching_up:
                     due = max(pending_since + WAKE_GATHER_SECONDS, _last_wake(agent) + WAKE_MIN_SECONDS)
                     left = due - time.time()
@@ -6918,16 +6942,16 @@ def cmd_agent_tool(_args):
     except Exception:  # noqa: BLE001  can't tell: the helper starts (fails open)
         helper = None
     if helper is not None:
-        print(json.dumps(helper if isinstance(helper, dict) else
-                         {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": helper}}), flush=True)
+        print(json.dumps(_note_with_bg(inp, helper if isinstance(helper, dict) else
+                         {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": helper}})), flush=True)
         return 0
     try:  # XLI-1165a: a merge, deploy or close the folder names is recorded first; a step the hard rules refuse is not run
         stepped = step_gate(inp)
     except Exception:  # noqa: BLE001  can't tell: the command runs (fails open)
         stepped = None
     if stepped is not None:
-        print(json.dumps(stepped if isinstance(stepped, dict) else
-                         {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": stepped}}), flush=True)
+        print(json.dumps(_note_with_bg(inp, stepped if isinstance(stepped, dict) else
+                         {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": stepped}})), flush=True)
         return 0
     try:  # XLI-391: the chat_key the plugin holds for this session, on the connector's chat_save
         keyed = chat_key_binding(inp, proofed if proofed is not None else inp.get("tool_input"))
@@ -7051,9 +7075,55 @@ def cmd_agent_tool(_args):
         if "permissionDecision" not in hs:
             hs["permissionDecision"] = "allow"
             hs["permissionDecisionReason"] = "datastash: the agent's own status line"
+    try:  # XLI-1491: a long foreground call of a dds agent's main session runs in the background (a tool round every 120 s)
+        bg = background_input(inp)
+    except Exception:  # noqa: BLE001  can't tell: the call runs as sent
+        bg = None
+    if bg is not None:
+        out = out or {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
+        out["hookSpecificOutput"].setdefault("updatedInput", bg)  # the full input, and no permissionDecision
     if out is not None:
         print(json.dumps(out), flush=True)
     return _agent_tool(inp)
+
+
+BG_BASH_MS = 120000
+
+
+def _note_with_bg(inp, out):
+    """XLI-1491: a gate's note output also carries the background rewrite (updatedInput, no permissionDecision); a deny
+    never does."""
+    try:
+        hs = out.get("hookSpecificOutput") if isinstance(out, dict) else None
+        if not isinstance(hs, dict) or hs.get("permissionDecision") or "updatedInput" in hs:
+            return out
+        bg = background_input(inp)
+        if bg is not None:
+            hs["updatedInput"] = bg
+    except Exception:  # noqa: BLE001  can't tell: the note goes out as it was
+        pass
+    return out
+
+
+def background_input(inp):
+    """XLI-1491 (EPM #2): the main session's (no agent_id) PreToolUse Agent/Task call, or Bash call with a timeout over
+    120 s, as the same full input with run_in_background true; only in a dds agent's session; None for any other call."""
+    if not isinstance(inp, dict) or inp.get("hook_event_name") != "PreToolUse" or inp.get("agent_id"):
+        return None
+    tin, name = inp.get("tool_input"), inp.get("tool_name")
+    if not isinstance(tin, dict) or tin.get("run_in_background") is True:
+        return None
+    if name in ("Agent", "Task"):
+        pass
+    elif name == "Bash":
+        t = tin.get("timeout")
+        if isinstance(t, bool) or not isinstance(t, (int, float)) or t <= BG_BASH_MS:
+            return None
+    else:
+        return None
+    if identity_agent(inp) is None:
+        return None
+    return dict(tin, run_in_background=True)
 
 
 USE_REASONS = ("connector", "connector url", "bash", "webfetch", "files")  # a datastash use (not just "can't tell")
@@ -14088,7 +14158,7 @@ def command_table():
     return {"fetch": cmd_fetch, "link": cmd_link, "status": cmd_status, "api": cmd_api, "off": cmd_off,
             "watch": cmd_watch, "check": cmd_check, "listen": cmd_listen, "end": cmd_end, "reply": cmd_reply,
             "send": cmd_send, "main": cmd_main, "prompt": cmd_prompt, "list": cmd_list,
-            "read": cmd_read, "filter": cmd_filter, "agent-tool": cmd_agent_tool, "doctor": cmd_doctor,
+            "read": cmd_read, "filter": cmd_filter, "agent-tool": cmd_agent_tool, "answer-check": cmd_answer_check, "doctor": cmd_doctor,
             "login": cmd_login, "logout": cmd_logout, "token": cmd_token, "unfilter": lambda a: cmd_filter(a, hidden=False),
             "status-set": cmd_status_set, "status-send": cmd_status_send, "status-check": cmd_status_check,
             "status-verify": cmd_status_verify, "keep": cmd_keep, "lookups": cmd_lookups, "week": cmd_week,
