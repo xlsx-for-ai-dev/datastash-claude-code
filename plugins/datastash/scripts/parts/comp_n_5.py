@@ -106,6 +106,9 @@ FIRST_USE_TOOLS = ("ledger_export", "ledger_rows_filter", "ledger_rows_get", "le
                    "ledger_rows_upsert", "ledger_report", "ledger_tab_add", "ledger_tab_make_from", "ledger_workbook_open")
 FIRST_USE_REST_RE = re.compile(r"\b(?:datastash|dds)\s+api\b.*/api/v1/agent/(rows|tabs)", re.S)
 FIRST_DAYS = 7
+FIRST_NAMED_FILE_RE = re.compile(r"\S\.(xlsx|xlsm|xls|csv|tsv|ods)\b", re.I)  # XLI-1488 B: a named file (read evidence)
+FIRST_SAVE_RE = re.compile(r"\b(make|create|build|generate|produce|export|convert|write|save|store|put|keep|track|record|log|"
+                           r"remember|add|import|upload|update|append|edit|change|fix|clean|fill|merge|need|want|give\s+me|turn|sync|summari[sz]e|copy|load|send|into)\b", re.I)
 
 
 def first_topic(inp):
@@ -115,9 +118,10 @@ def first_topic(inp):
         p = inp.get("prompt")
         if not isinstance(p, str) or len(p) > 4000:
             return None
-        if FIRST_SHEET_RE.search(p):
+        sheet = FIRST_SHEET_RE.search(p)  # XLI-1488 B: a plain read of a named file has nothing to save; unsure still nudges
+        if sheet and not (FIRST_NAMED_FILE_RE.search(p) and not FIRST_SAVE_RE.search(p)):
             return "sheet"
-        if FIRST_ASK_RE.search(p) and FIRST_TOPIC_RE.search(p):
+        if not sheet and FIRST_ASK_RE.search(p) and FIRST_TOPIC_RE.search(p):
             return "read"
         return None
     name = str(inp.get("tool_name") or "")
