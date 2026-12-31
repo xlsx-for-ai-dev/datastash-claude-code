@@ -240,6 +240,18 @@ def _part(name):
     exec(loader.get_code(loader.name), globals())
 
 
+class _LazyOpener:
+    """XLI-1488: an urllib opener built on its first open, not at start (building one loads the TLS CA store). Two first
+    opens at once may each build one; either is the same opener, so no lock."""
+    def __init__(self, *handlers):
+        self._handlers, self._built = handlers, None
+
+    def open(self, *a, **k):
+        if self._built is None:
+            self._built = urllib.request.build_opener(*self._handlers)
+        return self._built.open(*a, **k)
+
+
 import base64
 import difflib
 import errno
@@ -2048,7 +2060,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         raise ApiError(code, {"error": "redirect", "message": "datastash answered a redirect; not followed"})
 
 
-_opener = urllib.request.build_opener(_NoRedirect())
+_opener = _LazyOpener(_NoRedirect())
 
 
 def http(method, path, key=None, body=None, form=None, timeout=40, accept="application/json"):
@@ -14095,7 +14107,7 @@ class _LinearNoRedirect(urllib.request.HTTPRedirectHandler):
         raise _LinearDown(f"Linear answered a redirect (HTTP {code}); not followed")
 
 
-_linear_opener = urllib.request.build_opener(_LinearNoRedirect())
+_linear_opener = _LazyOpener(_LinearNoRedirect())
 
 
 def _linear_hide(text, secret=None):
