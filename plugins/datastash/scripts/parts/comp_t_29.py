@@ -647,6 +647,9 @@ def cmd_step(args, pt=None):
     """`dds step CARD STEP [--pr N] [--sha SHA] [--repo R]` / `dds step --ping` (XLI-1207). XLI-1290: pt = {"agent", "here", "sha"}
     is the listener's own run of a PT start (parts/comp_t_30.py): the agent is given, and the step runs only when clear names that
     sha and the step is a run step. Without pt nothing here differs."""
+    if list(args) in (["--help"], ["-h"]) and pt is None:  # XLI-1488 3b: the usage comes from this release's own text, no network
+        print(STEPCMD_USAGE)
+        return 0
     card, step, flags = _stepcmd_parse(list(args))
     if card is None:
         print(f"datastash: {flags}\n{STEPCMD_USAGE}")
