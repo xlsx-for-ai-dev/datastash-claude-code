@@ -178,10 +178,43 @@ def mem_main(argv):
     sys.exit(3)
 
 
+def start_main():
+    """SessionStart (XLI-1488 M): the "dds now" block from this session's hook server memory, as the plugin's own
+    additionalContext. The server is started by the `check` hook beside this one, so wait for its socket a moment.
+    Prints nothing (and exits 0) on any trouble, or when the agent's start_cap is 0."""
+    try:
+        raw = b"" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.buffer.read()
+        inp = json.loads(raw) if raw.strip() else {}
+        sid = inp.get("session_id") if isinstance(inp, dict) else None
+        ver = version()
+        if not (isinstance(sid, str) and sid and len(sid) <= 128 and sid[0].isalnum() and set(sid) <= SID_OK and ver
+                and hasattr(socket, "AF_UNIX")):
+            return
+        sock = os.path.join(state_folder(), sid + ".sock")
+        t_end = time.monotonic() + 3.5
+        while time.monotonic() < t_end:
+            h = os.urandom(16).hex()
+            req = {"call": "-".join((h[:8], h[8:12], h[12:16], h[16:20], h[20:])), "v": ver, "args": ["mem", "start"],
+                   "env": {k: v for k, v in os.environ.items() if k.startswith(("CLAUDE_", "DATASTASH_"))},
+                   "cwd": os.getcwd(), "ppid": os.getppid(), "pstart": proc_start(os.getppid())}
+            ans = ask(sock, req, min(t_end, time.monotonic() + 1.5)) if os.path.exists(sock) else None
+            if ans is not None and ans.get("code") == 0 and isinstance(ans.get("out"), str):
+                if ans["out"].strip():
+                    print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                                             "additionalContext": ans["out"].strip()}}))
+                return
+            time.sleep(0.15)  # the server is not up yet, or its memory is not (its agent is found a moment later)
+    except Exception:  # noqa: BLE001  never in a session start's way
+        return
+
+
 def main():
     argv = sys.argv[1:]
     if argv[:1] == ["mem"]:
         mem_main(argv)
+    if argv == ["session-start"]:
+        start_main()
+        return
     hook = argv == ["agent-tool"]  # any other command keeps its own stdin (read here, it could wait for ever)
     raw = b"" if not hook or sys.stdin is None or sys.stdin.isatty() else sys.stdin.buffer.read()
     h = os.urandom(16).hex()
