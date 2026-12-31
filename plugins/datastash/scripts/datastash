@@ -6942,16 +6942,16 @@ def cmd_agent_tool(_args):
     except Exception:  # noqa: BLE001  can't tell: the helper starts (fails open)
         helper = None
     if helper is not None:
-        print(json.dumps(helper if isinstance(helper, dict) else
-                         {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": helper}}), flush=True)
+        print(json.dumps(_note_with_bg(inp, helper if isinstance(helper, dict) else
+                         {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": helper}})), flush=True)
         return 0
     try:  # XLI-1165a: a merge, deploy or close the folder names is recorded first; a step the hard rules refuse is not run
         stepped = step_gate(inp)
     except Exception:  # noqa: BLE001  can't tell: the command runs (fails open)
         stepped = None
     if stepped is not None:
-        print(json.dumps(stepped if isinstance(stepped, dict) else
-                         {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": stepped}}), flush=True)
+        print(json.dumps(_note_with_bg(inp, stepped if isinstance(stepped, dict) else
+                         {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": stepped}})), flush=True)
         return 0
     try:  # XLI-391: the chat_key the plugin holds for this session, on the connector's chat_save
         keyed = chat_key_binding(inp, proofed if proofed is not None else inp.get("tool_input"))
@@ -7088,6 +7088,21 @@ def cmd_agent_tool(_args):
 
 
 BG_BASH_MS = 120000
+
+
+def _note_with_bg(inp, out):
+    """XLI-1491: a gate's note output also carries the background rewrite (updatedInput, no permissionDecision); a deny
+    never does."""
+    try:
+        hs = out.get("hookSpecificOutput") if isinstance(out, dict) else None
+        if not isinstance(hs, dict) or hs.get("permissionDecision") or "updatedInput" in hs:
+            return out
+        bg = background_input(inp)
+        if bg is not None:
+            hs["updatedInput"] = bg
+    except Exception:  # noqa: BLE001  can't tell: the note goes out as it was
+        pass
+    return out
 
 
 def background_input(inp):

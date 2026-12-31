@@ -329,7 +329,6 @@ MEM_ROWS_SHOWN = 200
 MEM_HEADERS_MAX = 5      # headers one hook answer carries
 MEM_CONTEXT_MAX = 1500
 MEM_REPEAT_SECONDS = 15  # XLI-1491: an open message is shown again after this long, in every tool round, until answered
-MEM_OPEN_SHOWN = 1
 _MEM = {"m": None}
 
 
@@ -545,11 +544,10 @@ class _Mem:
             return [h for h in self.inbox.values() if h.get("open")]
 
     def due_open(self, now):
-        """The open message not shown for the longest time and not in the last MEM_REPEAT_SECONDS (one per tool round, so
-        every open message comes round in turn), marked shown now. Messages that just arrived are shown by take_pending."""
+        """The open message not shown for the longest time and not in the last MEM_REPEAT_SECONDS (every open message not shown in the last 15 s), marked shown now. Messages that just arrived are shown by take_pending."""
         with self.lock:
             due = sorted((h for h in self.inbox.values() if h.get("open") and now - h.get("shown_at", 0) >= MEM_REPEAT_SECONDS),
-                         key=lambda h: (h.get("shown_at", 0), str(h["id"]).zfill(20)))[:MEM_OPEN_SHOWN]
+                         key=lambda h: (h.get("shown_at", 0), str(h["id"]).zfill(20)))
             for h in due:
                 h["shown_at"] = now
         return due
@@ -576,8 +574,6 @@ def _mem_own_status(body, agent):
 
 def _mem_make():
     """The memory object for this process's agent (its folder's own agent only, on its own key), or None."""
-    if os.environ.get("DATASTASH_MEMORY", "").lower() == "off":
-        return None
     idn = identity(lookup=True)  # key mode only: a folder-mode (computer sign-in) call has no key of its own to wait on
     agent, key = (idn.agent, idn.call) if idn is not None and idn.mode == "key" else (None, None)
     if agent is None or agent.get("via") or not agent.get("workbook_id") or not isinstance(key, str) or not key:
@@ -671,7 +667,7 @@ def mem_answer(args, cwd):
     m = _MEM["m"]
     what = args[0] if args else ""
     if m is None:
-        return {"code": 1, "out": _mem_json(what, t0, 0, None, None, error="no memory in this session (no agent here, or DATASTASH_MEMORY=off)"), "err": ""}
+        return {"code": 1, "out": _mem_json(what, t0, 0, None, None, error="no memory in this session (no agent here)"), "err": ""}
     try:
         if what == "status":
             data, age, calls = m.get_status()
@@ -709,6 +705,8 @@ def mem_inject(answer, raw):
             return answer
         inp = json.loads(raw) if raw.strip() else {}
         event = inp.get("hook_event_name") if isinstance(inp, dict) else None
+        if isinstance(inp, dict) and inp.get("agent_id"):  # XLI-1491: the main session only; a helper's call keeps the slot
+            return answer
         if event not in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
             return answer
         out = (answer.get("out") or "").strip()
