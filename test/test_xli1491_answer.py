@@ -43,6 +43,7 @@ import test_xli1139_helper_gate as hg  # noqa: E402  (its HelperGate fixture onl
 import test_xli1165_step_gate as sg  # noqa: E402  (its StepGate fixture only)
 
 ds = tp.ds
+from test_status import ds as status_ds  # noqa: E402  (the module the helper gate really reads fill_is_on from)
 PLUGIN = os.path.realpath(os.path.join(HERE, "..", "plugins", "datastash"))
 DUE = "2026-12-31T12:05:00.000Z"
 BODY = mem.SECRET_BODY
@@ -145,8 +146,12 @@ class Open(mem.MemBase):
 
     def test_a_handled_or_read_message_that_is_still_open_keeps_showing_and_stays_in_mem_inbox(self):
         h = self.host("sess-1491t1b", [open_msg(7102, status="handled"), open_msg(7103, status="read")])
+        first = self.until_shown(h, 7102, seconds=4)  # a read with no cursor returns them; the host keeps them while open
+        self.assertTrue(shows(first, 7103), "both open messages come in the same round")
+        real_time.sleep(16)  # past the 15 s spacing: the next round brings both again
+        second = h.tool("PreToolUse")
         for mid in (7102, 7103):
-            self.until_shown(h, mid, seconds=4)  # a read with no cursor returns them; the host keeps them while open
+            self.assertTrue(shows(second, mid), f"{mid} (handled or read, still open) was not shown again: {trip.context(second)!r}")
             self.assertIn(str(mid), h.until(["inbox"], str(mid), 2), f"{mid} (handled or read, still open) left `mem inbox`")
 
     def test_closed_reason_ends_the_clock_the_same_way_answered_at_does(self):
@@ -245,8 +250,8 @@ class HelperNoteBackground(hg.HelperGate):
 
     def setUp(self):
         super().setUp()
-        self.saved["fill_is_on"] = ds.fill_is_on
-        ds.fill_is_on = lambda agent, key: True  # lane fill on: a spawn with no dds-step line gets HELPER_NO_LINE
+        self.saved["fill_is_on"] = status_ds.fill_is_on
+        status_ds.fill_is_on = lambda agent, key: True  # lane fill on: a spawn with no dds-step line gets HELPER_NO_LINE
 
     def test_a_spawn_with_a_helper_note_comes_back_backgrounded_and_keeps_its_note(self):
         tin = {"description": "Look", "prompt": "Do it.\n", "subagent_type": "general-purpose", "model": "sonnet"}
