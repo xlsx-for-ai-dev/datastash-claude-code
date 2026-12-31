@@ -196,7 +196,7 @@ class TheSend(Base1457):  # tests 3 and 4
         self.assertEqual(calls[0][0], "POST")
         body = self.body_of(calls[0])
         self.assertEqual(sorted(body), ["totals", "v"])
-        self.assertEqual(body["v"], 1)
+        self.assertEqual(body["v"], 2)
         self.assertTrue(body["totals"])
         self.assert_allowed(body["totals"])
         self.assertEqual({r["week"] for r in body["totals"]}, WEEKS, "Monday of each row's local time")
@@ -209,15 +209,11 @@ class TheSend(Base1457):  # tests 3 and 4
             by = {}
             for r in rows:
                 k = (r["event"], r["tool"], r["program"])
-                by[k] = by.get(k, 0) + r["count"]
-            self.assertEqual(by.get(("tool", "Bash", "git")), 1, (w, by))
-            self.assertEqual(by.get(("tool", "Read", None)), 1, (w, by))
-            self.assertEqual(by.get(("tool", "mcp", None)), 1, (w, by))
-            self.assertEqual(sum(n for (e, _t, _p), n in by.items() if e == "tool"), 3, (w, by))
-            self.assertEqual(by.get(("prompt", None, None)), 1, (w, by))
-            self.assertTrue(any(e == "msg" for (e, _t, _p) in by), (w, by))
-            mcp_errors = sum(r["errors"] for r in rows if r["tool"] == "mcp")
-            self.assertEqual(mcp_errors, 1, "the failed MCP call counts one error")
+                by[k] = by.get(k, 0) + r["runs"]
+            # XLI-1457b: the week holds one helper run (one subagent file), a single row of its dominant (tool, program) pair
+            self.assertEqual(sum(by.values()), 1, (w, by))
+            self.assertLessEqual(set(by), {("tool", "Bash", "git"), ("tool", "Read", None), ("tool", "mcp", None)}, (w, by))
+            self.assertNotIn(("prompt", None, None), by, "v 2 rows are tool rows of runs only (plan 1457b part 1)")
         # the report as given, the sent line only after the 200, never the extractor's own words
         self.assertIn("savings report", out)
         self.assertNotIn("Nothing has been sent", out)
@@ -309,10 +305,9 @@ class TheAlias(Base1457):  # test 6 (D6: dds time study absorbs XLI-1265)
         self.put_logs_in_claude_dir()  # these weeks are older than last week: plain savings sends none of them
         rc, out, err = self.run_cmd(ds.cmd_savings, ["--yes"])  # no terminal: only --yes sends
         self.assertEqual(rc, 0, out + err)
-        calls = self.posts()
-        self.assertEqual(len(calls), 1, self.sent)
-        self.assertFalse({r["week"] for r in self.body_of(calls[0])["totals"]} & WEEKS)
-        self.assertNotIn("Nothing has been sent", out)
+        # XLI-1457b plan part 3 and T6: the real last week holds no helper run here, so nothing is sent and the line says so
+        self.assertEqual(self.posts(), [], self.sent)
+        self.assertIn("No helper runs found last week. Run it again after your helpers have worked.", out)
 
 
 if __name__ == "__main__":
