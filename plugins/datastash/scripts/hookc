@@ -15,7 +15,7 @@ import time
 
 DEADLINE = 0.300     # one total deadline for connect, send and read (under the fastest full start, 0.48 s)
 MEM_DEADLINE = 1.5   # a lookup that reads live inside the host may take longer than a hook's 0.3 s
-WARM_WAIT = 0.15    # SessionStart: the most it waits for a server the check hook is starting
+WARM_WAIT = 0.05    # SessionStart: the most it waits for a server the check hook is starting
 CLAIM_WAIT = 2.0     # a claimed call whose server still lives: wait this long for its answer, then run it in full
 SID_OK = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -199,7 +199,7 @@ def start_main():
             req = {"call": "-".join((h[:8], h[8:12], h[12:16], h[16:20], h[20:])), "v": ver, "args": ["mem", "start"],
                    "env": {k: v for k, v in os.environ.items() if k.startswith(("CLAUDE_", "DATASTASH_"))},
                    "cwd": os.getcwd(), "ppid": os.getppid(), "pstart": proc_start(os.getppid())}
-            ans = ask(sock, req, min(t_end, time.monotonic() + 0.15)) if os.path.exists(sock) else None
+            ans = ask(sock, req, min(t_end, time.monotonic() + 0.1)) if os.path.exists(sock) else None
             if ans is not None:  # any answer ends it: the block, or none (no memory, start_cap 0, another release)
                 out = ans.get("out") if ans.get("code") == 0 else None
                 if isinstance(out, str) and out.strip():
