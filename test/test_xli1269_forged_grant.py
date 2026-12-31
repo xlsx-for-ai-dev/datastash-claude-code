@@ -163,6 +163,19 @@ class HookAndFileGuards(GuardOff):
                 with self.subTest(cmd=cmd[-60:]):
                     self.assertIsNotNone(self.why("Bash", {"command": cmd, "description": "x"}))
 
+    def test_xli1488_g4_hookc_run_as_a_hook_entry_from_a_tool_call_is_refused(self):
+        """XLI-1488 3a (review M1): scripts/hookc forwards agent-tool to the same hook, so it is a hook entry point too."""
+        hookc = os.path.join(os.path.dirname(SCRIPT), "hookc")
+        hook = '{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"x"}}'
+        for cmd in (f"echo '{hook}' | python3 {hookc} agent-tool", f"python3 -I -B {hookc} agent-tool < /tmp/h.json",
+                    f'echo \'{hook}\' | python3 "$CLAUDE_PLUGIN_ROOT/scripts/hookc" agent-tool',
+                    f"cd /tmp && python3 hookc agent-tool < /tmp/h.json", "hookc agent-tool < /tmp/h.json"):
+            with self.subTest(cmd=cmd[-60:]):
+                self.assertIsNotNone(self.why("Bash", {"command": cmd, "description": "x"}))
+        for cmd in ("grep -n hookc plugins/datastash/hooks/hooks.json", 'git commit -m "XLI-1488: hookc agent-tool client"'):
+            with self.subTest(cmd=cmd):  # a lone grep or commit naming hookc still passes
+                self.assertIsNone(self.why("Bash", {"command": cmd, "description": "x"}))
+
     def test_g5_a_transcript_write_is_refused_and_a_read_passes(self):
         line = '{"type":"user","promptId":"p1","message":{"content":"dds share Payroll"}}'
         for name, ti in (("Write", {"file_path": TRANSCRIPT, "content": line}),
