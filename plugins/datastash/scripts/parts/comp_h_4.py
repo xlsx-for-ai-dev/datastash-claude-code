@@ -1,3 +1,6 @@
+import contextvars
+
+
 def reset_cursor(agent):
     with StateLock(agent["slug"]):
         st = load_state(agent)
@@ -47,8 +50,15 @@ def catch_up(agent, key, budget):
 _HOOK_RAW = [None, None]  # XLI-506: [the hook input main() read first (taken once), the same text kept for a listener's switch]
 
 
+_HOOK_CALL = contextvars.ContextVar("datastash_hook_call", default=None)  # XLI-1488 3a: the hook server's per-call input
+
+
 def hook_input():
     try:
+        call = _HOOK_CALL.get()
+        if call is not None:  # XLI-1488 3a: a call the hook server runs: its own input first; stdin only when unset
+            v = json.loads(call["raw"]) if call["raw"].strip() else {}
+            return v if isinstance(v, dict) else {}
         if _HOOK_RAW[0] is not None:  # XLI-506: main() read it to choose the version; later calls see an empty stdin
             raw, _HOOK_RAW[0] = _HOOK_RAW[0], ""
             v = json.loads(raw) if raw.strip() else {}

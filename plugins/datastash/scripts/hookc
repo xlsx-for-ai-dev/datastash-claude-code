@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""datastash hookc (XLI-1488 3a): the tool-call hooks' front door. It asks this session's hook server (`datastash
+hook-server SESSION_ID`) over a socket and prints what it answers, with the hook's exit code, so a tool call skips a full
+plugin start. Stdlib only. Anything that goes wrong (no server, a server of another release, no answer inside the
+one total deadline of 0.3 s for connect, send and read together) runs today's full command with the SAME stdin bytes,
+byte for byte, and DATASTASH_HOOK_CALL_ID. The call id is claimed here (an O_EXCL create of calls/<id>) so a call is never
+recorded twice: a claim the server holds waits for its answer for a short while, then runs the call in full with
+DATASTASH_HOOK_RECORDERS=off (every gate runs; the recorders do not)."""
+import base64
+import json
+import os
+import socket
+import sys
+import time
+
+DEADLINE = 0.300     # one total deadline for connect, send and read (under the fastest full start, 0.48 s)
+CLAIM_WAIT = 2.0     # a claimed call whose server still lives: wait this long for its answer, then run it in full
+SID_OK = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
+HERE = os.path.dirname(os.path.realpath(__file__))
+ROOT = os.path.dirname(HERE)
+
+
+def proc_start(pid):
+    """Start time of a process as the plugin's _proc_start gives it, or None."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            st = f.read()
+        return st[st.rindex(")") + 2:].split()[19]
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        import subprocess
+        out = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=3).stdout.strip()
+    except Exception:  # noqa: BLE001
+        return None
+    return out or None
+
+
+def version():
+    try:
+        with open(os.path.join(ROOT, ".claude-plugin", "plugin.json")) as f:
+            return json.load(f).get("version")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def state_folder():
+    conf = os.environ.get("DATASTASH_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".config", "datastash")
+    return os.path.join(conf, "state", "hook")
+
+
+def ask(sock_path, req, t_end):
+    """The server's answer (a dict), or None. One total deadline: every socket wait is the time left."""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.settimeout(max(0.001, t_end - time.monotonic()))
+        s.connect(sock_path)
+        s.settimeout(max(0.001, t_end - time.monotonic()))
+        s.sendall(json.dumps(req).encode())
+        s.shutdown(socket.SHUT_WR)
+        buf = []
+        while True:
+            left = t_end - time.monotonic()
+            if left <= 0:
+                return None
+            s.settimeout(left)
+            d = s.recv(1 << 20)
+            if not d:
+                break
+            buf.append(d)
+        got = json.loads(b"".join(buf))
+        return got if isinstance(got, dict) else None
+    except (OSError, ValueError):
+        return None
+    finally:
+        s.close()
+
+
+def lock_held(path):
+    """True when the hook server holds its lock now."""
+    try:
+        import fcntl
+        fd = os.open(path, os.O_RDONLY)
+    except (OSError, ImportError):
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+
+
+def emit(ans):
+    if ans.get("out"):
+        sys.stdout.buffer.write(ans["out"].encode("utf-8"))
+        sys.stdout.buffer.flush()
+    if ans.get("err"):
+        sys.stderr.buffer.write(ans["err"].encode("utf-8"))
+        sys.stderr.buffer.flush()
+    sys.exit(ans.get("code") if isinstance(ans.get("code"), int) else 0)
+
+
+def stdin_for_child(raw):
+    """The same bytes as the child's stdin (stdin is used up here): a memory file, or a pipe when the bytes are small."""
+    fd = None
+    try:
+        fd = os.memfd_create("hookc-stdin")
+        os.write(fd, raw)
+        os.lseek(fd, 0, os.SEEK_SET)
+    except (AttributeError, OSError):
+        if fd is not None:
+            os.close(fd)
+        if len(raw) <= 60000:
+            r, w = os.pipe()
+            os.write(w, raw)
+            os.close(w)
+            fd = r
+        else:
+            import tempfile
+            f = tempfile.TemporaryFile()
+            f.write(raw)
+            f.flush()
+            f.seek(0)
+            fd = os.dup(f.fileno())
+    os.dup2(fd, 0)
+    os.close(fd)
+
+
+def full_start(argv, raw, call, recorders_off):
+    """Today's full command, with this hook's own stdin bytes. Never returns."""
+    env = dict(os.environ, DATASTASH_HOOK_CALL_ID=call)
+    if recorders_off:
+        env["DATASTASH_HOOK_RECORDERS"] = "off"
+    stdin_for_child(raw)
+    exe = sys.executable or "python3"
+    os.execve(exe, [exe, os.path.join(HERE, "datastash")] + argv, env)
+
+
+def claimed_by_server(calls, lock_path, call):
+    """The call id is the server's: its answer if it comes while the server lives (short wait), else None."""
+    out = os.path.join(calls, call + ".out")
+    end = time.monotonic() + CLAIM_WAIT
+    while True:
+        try:
+            with open(out, "rb") as f:
+                got = json.loads(f.read())
+            if isinstance(got, dict):
+                return got
+        except (OSError, ValueError):
+            pass
+        if time.monotonic() >= end or not lock_held(lock_path):
+            return None
+        time.sleep(0.05)
+
+
+def main():
+    argv = sys.argv[1:]
+    raw = b"" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.buffer.read()
+    h = os.urandom(16).hex()
+    call = "-".join((h[:8], h[8:12], h[12:16], h[16:20], h[20:]))  # a uuid, sent FIRST in the request
+    t_end = time.monotonic() + DEADLINE
+    sock_path = None
+    try:
+        inp = json.loads(raw) if argv == ["agent-tool"] and raw.strip() else None
+        sid = inp.get("session_id") if isinstance(inp, dict) else None
+        if isinstance(sid, str) and sid and len(sid) <= 128 and sid[0].isalnum() and set(sid) <= SID_OK \
+                and hasattr(socket, "AF_UNIX"):
+            d = state_folder()
+            sock_path, lock_path, calls = os.path.join(d, sid + ".sock"), os.path.join(d, sid + ".lock"), os.path.join(d, "calls")
+    except ValueError:
+        pass
+    if sock_path is not None:
+        ppid = os.getppid()
+        ver = version()
+        req = {"call": call, "v": ver, "args": argv, "stdin": base64.b64encode(raw).decode(),
+               "env": {k: v for k, v in os.environ.items() if k.startswith(("CLAUDE_", "DATASTASH_"))},
+               "cwd": os.getcwd(), "ppid": ppid, "pstart": proc_start(ppid)}
+        ans = ask(sock_path, req, t_end) if ver else None
+        if ans is not None and isinstance(ans.get("code"), int) and isinstance(ans.get("out"), str):
+            emit(ans)
+        if ans is not None and ans.get("fail"):  # the server claimed the call and failed in it: in full, recorders off
+            full_start(argv, raw, call, True)
+        try:  # no answer in time (or none at all): the call id is claimed here, unless the server holds it already
+            os.makedirs(calls, mode=0o700, exist_ok=True)
+            os.close(os.open(os.path.join(calls, call), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        except FileExistsError:
+            got = claimed_by_server(calls, lock_path, call)
+            if got is not None:
+                emit(got)
+            full_start(argv, raw, call, True)  # the server died (or is stuck) mid-call: gates run, recorders do not
+        except OSError:
+            pass
+    full_start(argv, raw, call, False)
+
+
+if __name__ == "__main__":
+    main()

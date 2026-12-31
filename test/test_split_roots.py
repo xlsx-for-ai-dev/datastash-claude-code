@@ -35,16 +35,16 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import plugin_source as ps  # noqa: E402
 
-COMMANDS = [("python3", "${CLAUDE_PLUGIN_ROOT}/scripts/datastash")]
+COMMANDS = [("python3", "${CLAUDE_PLUGIN_ROOT}/scripts/datastash"), ("python3", "${CLAUDE_PLUGIN_ROOT}/scripts/hookc")]
 SUBCOMMANDS = ["agent-tool", "check", "end", "jobs hook", "listen", "prompt", "self-update", "status-check",
                "time-per-card hook"]
 SELF_RUN = ("_heal_kick _jobs_start _map_for_here _spawn_poller _spawn_starter _step_spawn _tpc_hook _waits_kick chat_auto_start cmd_self_update "
-            "dds_auto_kick dds_rows_kick filemap_kick mausbot_bridge_kick one_copy_kick outbox_kick probe_connector resend_unsent "
+            "dds_auto_kick dds_rows_kick filemap_kick hook_server_kick mausbot_bridge_kick one_copy_kick outbox_kick probe_connector resend_unsent "
             "pt_dispatch save_own_status self_update_kick setup_row_kick skills_sync_kick start_check step_touch_hook "
             "tpc_install_kick").split()
 STARTS = sorted([("self-run", f, 1) for f in SELF_RUN] + [("os.execve", "exec_into", 1), ("load", "_tab_pages", 3),
                                                           ("load", "_part", 1), ("launcher text", "<module>", 1)])
-SCRIPTS = ["cli", "datastash", "hours_count.py", "process-rules.json", "study_extract.py",  # XLI-1457: pinned, standalone
+SCRIPTS = ["cli", "datastash", "hookc", "hours_count.py", "process-rules.json", "study_extract.py",  # XLI-1457: pinned, standalone
            "tab_pages.py"]
 CLI = ["datastash"]
 NOT_SITES = {"thread", "subprocess", "-c child"}
@@ -158,7 +158,7 @@ class Roots(unittest.TestCase):
         got = inventory()
         self.assertEqual(got, (COMMANDS, SUBCOMMANDS, STARTS, SCRIPTS, CLI),
                          "a start path changed: list it in test_split_roots.py with how it loads every part")
-        self.assertEqual(len(STARTS), 30)
+        self.assertEqual(len(STARTS), 31)
 
     def test_real_child_kinds_are_listed(self):
         got = child_kinds()
@@ -172,7 +172,7 @@ class Roots(unittest.TestCase):
         _made_up(root, "import os\nimport sys\n\n\ndef start_check():\n    return [sys.executable, __file__, 'a']\n\n\n"
                        "def new_worker():\n    os.execv(sys.executable, (sys.executable, os.path.realpath(__file__)))\n")
         hooks, subs, starts, _s, _c = inventory(root)
-        self.assertEqual((hooks, subs), (COMMANDS, ["end"]))
+        self.assertEqual((hooks, subs), (COMMANDS[:1], ["end"]))
         self.assertEqual(sorted(set(starts) - set(STARTS)), [("os.execv", "new_worker", 1), ("self-run", "new_worker", 1)])
 
     def test_unlisted_child_kind_is_caught(self):
