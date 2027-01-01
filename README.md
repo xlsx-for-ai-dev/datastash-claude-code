@@ -14,14 +14,14 @@ What it adds:
   connector (it sets `CLAUDE_CODE_MCP_SERVER_URL`), never to a terminal. The PreToolUse hook stops plain and simple
   forms of the token command (and of reading the login's files), but a determined process in the terminal can get past
   it: any process running as you on this computer can read the login's files or keychain item. The real limits are on
-  the server: the token lasts 15 minutes, a login is needed to get one, and anything lasting or outward needs your yes
-  on the datastash site. `datastash logout` (or Signed-in computers on the account page) stops it.
+  the server: the token lasts 15 minutes, a login is needed to get one, and anything lasting or outward needs your yes,
+  typed in this session. `datastash logout` (or Signed-in computers on the account page) stops it.
   The login's answer key (plugin 0.9.9) is kept the same way (keychain account `answer-key`, else `login.answer`,
   mode 600): it is in no header and not in the token helper, and the hook also stops plain forms of reading it or of
   running the typed checker (`status-verify`). A process running as you can still read it and sign a typed answer, but
   only to a plain ask (no effects, not needs_person), at most 20 per 10 minutes, each shown in your list and the agent's
-  and undoable until the agent reads it; asks with effects still need your click on the site. Typed answers in Claude
-  Code go without a site click only through the plugin's own typed check. Three kinds of sign-in can sit on a computer: the
+  and undoable until the agent reads it; asks with effects still need your typed yes. Typed answers in Claude
+  Code go without a held yes only through the plugin's own typed check. Three kinds of sign-in can sit on a computer: the
   datastash login (stopped by `datastash logout`, or Signed-in computers on the account page), Claude Code's own `/mcp`
   sign-in, and Cursor's or Codex's sign-in (each stopped by signing out in that app). The last two have no typed check
   of ours and answer plain asks as your sign-in.
@@ -132,12 +132,12 @@ About `datastash login`:
   plugin reads it with the system's own `security` (macOS) or `secret-tool` (Linux) tool, so a keychain access list
   can't tell the plugin apart from any other shell command of yours, an AI's included; none is set. What protects you
   instead: rotation (a copy is caught on its next use), the 30/90-day lifetimes, the new-network check below, and the
-  person-only steps on the datastash site.
+  person-only steps, which wait for your typed yes.
 - A new login can't register agents or get keys until you allow it: the plugin opens that datastash page in your
   browser and Claude asks you to approve the login there.
 - A new login reaches only its agent workbook, and is not you: until you allow it, it can't read your inbox, watch for
-  you, send as you, or make or stop other agents' keys. Your other workbooks and those steps open to it after one click
-  on the datastash site (`/confirm`), which only you can make; the AI asks you when it needs that. The page shows the
+  you, send as you, or make or stop other agents' keys. Your other workbooks and those steps open to it after you type yes
+  in this session, which only you can do; the AI asks you when it needs that. The page shows the
   computer, the network it signed in from and when.
 - An agent key never gets a login's reach: each key needs its own click on `/confirm`.
 - Sessions on one login can no longer act as each other's agents (plugin 0.9.8): each agent has a random proof on this
