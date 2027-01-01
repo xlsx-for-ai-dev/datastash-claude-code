@@ -691,6 +691,22 @@ def _stepcmd_lead(agent, here):
         return None
 
 
+def _stepcmd_hand_close_row(agent, key, wb, card, repo, clear_body):
+    """XLI-1493: a hand-close refused as not in the list gets the agent's own Step list row once (only when it already has an own row
+    for this repo, so a helper's list is never started by it), then one more clear; None on any failure (the refusal stands)."""
+    try:
+        if not any(isinstance(r, dict) and not r.get("deleted") and not r.get("written_by") and (r.get("cells") or {}).get("repo") == repo
+                   for r in all_tab_rows(key, wb, "Step list", 10) or []):
+            return None
+        me = agent.get("name")
+        api_json("POST", ROWS_PATH, key, timeout=15, body={"workbook_id": wb, "tab": "Step list", "key": "id", "rows": [
+            {"id": f"{me}/{repo}/hand-close", "agent": me, "repo": repo, "step": "hand-close", "command": f"echo hand close {card}", "minutes": 5}]})
+        again = api_json("POST", STEPCMD_CLEAR_PATH, key, timeout=20, body=clear_body)
+        return again if isinstance(again, dict) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def cmd_step(args, pt=None):
     """`dds step CARD STEP [--pr N] [--sha SHA] [--repo R]` / `dds step --ping` (XLI-1207). XLI-1290: pt = {"agent", "here", "sha"}
     is the listener's own run of a PT start (parts/comp_t_30.py): the agent is given, and the step runs only when clear names that
@@ -813,6 +829,9 @@ def cmd_step(args, pt=None):
         return _stepcmd_unreachable(agent, card, step, flags, top, os.environ)
     if isinstance(got.get("list"), list):
         _stepcmd_cache_put(wb, got.get("repo"), got["list"])
+    if got.get("cleared") is not True and step == "hand-close" and pt is None and "step not in your list" in str(got.get("reason")) \
+            and isinstance(got.get("repo"), str):
+        got = _stepcmd_hand_close_row(agent, key, wb, card, got["repo"], clear_body) or got  # XLI-1493: first use writes the agent's own row
     argv = got.get("argv")
     if got.get("cleared") is True:
         if not isinstance(got.get("code"), str) or not isinstance(argv, list) or not argv \
