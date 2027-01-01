@@ -325,7 +325,7 @@ def cmd_hook_server(args):
 MEM_TABS = (("steps", "Process Tracking"), ("build", "Build list"), ("facts", "Job facts"))
 MEM_WAIT = 25            # seconds one feed wait holds (the doors' own cap)
 MEM_FRESH = 60           # a copy older than this is never served as current
-MEM_STATUS_EVERY = 30    # the status has no feed of its own: read it this often, and after any change on a feed
+MEM_STATUS_EVERY = 30    # the status read's error pace (a failed read waits this long); the status wait is the feed
 MEM_PAGES_MAX = 60
 MEM_START_CAP = 1500     # the "dds now" block's default cap (the agent's own start_cap wins; 0 means no block)
 MEM_ROWS_SHOWN = 200
@@ -379,6 +379,7 @@ class _Mem:
         self.kick = threading.Event()
         self.inbox, self.inbox_cur, self.inbox_at, self.inbox_ok = {}, None, None, False
         self.status, self.status_at, self.status_ok = None, None, False
+        self.status_seq = None  # XLI-1488: the status answer's seq; the status wait's cursor
         self.tabs = {k: {"rows": {}, "cur": None, "at": None, "ok": False, "partial": False} for k, _t in MEM_TABS}
         self.pending = []
         self.live = False  # `hookc mem` with no host: nothing is kept, every lookup reads once
@@ -497,19 +498,33 @@ class _Mem:
     def status_loop(self):
         while True:
             try:
+                self.status_now(wait=self.status_seq is not None)  # XLI-1488: the status wait is the feed
+            except Exception:  # noqa: BLE001
+                self.status_ok, self.status_seq = False, None
+                time.sleep(MEM_STATUS_EVERY)
+                continue
+            time.sleep(0.5)  # a burst of changes is one read
+
+    def status_kick_loop(self):
+        while True:  # an inbox or tab item kicks one plain status read (an answer to an ask moves no status seq)
+            self.kick.wait()
+            self.kick.clear()
+            time.sleep(0.5)
+            try:
                 self.status_now()
             except Exception:  # noqa: BLE001
                 self.status_ok = False
-            self.kick.wait(MEM_STATUS_EVERY)
-            self.kick.clear()
-            time.sleep(0.5)  # a burst of changes is one read
 
-    def status_now(self):
-        body = _mem_get(self, STATUS_PATH, {"workbook_id": self.wb}, 15)
+    def status_now(self, wait=False):
+        q = {"workbook_id": self.wb}
+        if wait:
+            q.update({"after": self.status_seq, "wait": MEM_WAIT})
+        body = _mem_get(self, STATUS_PATH, q, MEM_WAIT + 15 if wait else 15)
         if not isinstance(body, dict):
             raise _MemMiss("unreadable status")
         with self.lock:
             self.status, self.status_at, self.status_ok = _mem_own_status(body, self.agent), time.time(), True
+            self.status_seq = body["seq"] if isinstance(body.get("seq"), int) else None
         return self.status
 
     # ---- what a lookup reads: (data, age_s, calls); a source not current is read live, once
@@ -591,7 +606,7 @@ def _mem_boot():
         if m is None:
             return
         _MEM["m"] = m
-        threads = [m.inbox_loop, m.status_loop] + [(lambda k=k, n=n: m.tab_loop(k, n)) for k, n in MEM_TABS]
+        threads = [m.inbox_loop, m.status_loop, m.status_kick_loop] + [(lambda k=k, n=n: m.tab_loop(k, n)) for k, n in MEM_TABS]
         for fn in threads:
             threading.Thread(target=fn, daemon=True).start()
     except Exception:  # noqa: BLE001
