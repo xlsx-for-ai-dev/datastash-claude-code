@@ -57,6 +57,11 @@ def move_prompt(inp, shape, prompt):
     _drop(_cmd_path(shape[0]))  # an open uninstall question is answered by this
     if name == "usage":
         return MOVE_USAGE_LINE, None, True
+    return _move_start(inp, shape, prompt, name)
+
+
+def _move_start(inp, shape, prompt, name):
+    """The move's guards, then the checker for the typed `prompt` (XLI-1504: shared with "put NAME back on dds")."""
     if not login_present():
         return MOVE_SIGN_IN_LINE, None, True
     here = getattr(shape, "cwd", None) or (inp.get("cwd") if isinstance(inp, dict) else None)

@@ -8621,6 +8621,10 @@ def status_prompt_context(inp):
         # XLI-328 (D4): "back on" means more sharing, so only the person's own typed prompt does it (the checker)
         folders = _off_matches(arg)
         shape = hook_shape(inp)
+        if not folders and shape is not None and move_name_of(f"dds move {arg}") not in (None, "usage"):
+            # XLI-1504: no left-off folder of that name: the typed move of the agent, as `dds move NAME`
+            line, ai, _b = _move_start(inp, shape, text, move_name_of(f"dds move {arg}"))
+            return {"show": line} if line else ai
         if not folders or shape is None or not start_check(shape, "back_on", text, {"folders": folders, "name": arg,
                                                                                      "session": on_session(inp, here)}):
             return None
