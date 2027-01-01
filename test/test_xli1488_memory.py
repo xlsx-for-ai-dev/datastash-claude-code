@@ -104,8 +104,11 @@ def install(ds, ctrl, agent):
             log("wait", method, path, body, True)
             after = q.get("after") or q.get("cursor") or q.get("since")
             after = int(after) if str(after or "").isdigit() else 0
-            end = time.time() + min(wait or 1.0, 1.5)
-            if p.startswith("/api/v1/agent/inbox"):
+            end = time.time() + min(wait or 1.0, 6.0 if (st.get("strict_feed") and p.startswith("/api/v1/agent/status")) else 1.5)
+            if p.startswith("/api/v1/agent/status") and st.get("strict_feed"):
+                while st.get("status_seq", 0) <= after and time.time() < end:
+                    time.sleep(0.02); st = load()
+            elif p.startswith("/api/v1/agent/inbox"):
                 while len(st["messages"]) <= after and time.time() < end:
                     time.sleep(0.02); st = load()
             else:
@@ -119,14 +122,20 @@ def install(ds, ctrl, agent):
             after = int(q.get("after") or 0)
             out = {"messages": st["messages"][after:], "cursor": str(len(st["messages"])), "more": False}
         elif p.startswith("/api/v1/agent/status"):
+            if st.get("status_fail"):
+                raise ds.urllib.error.URLError("fake status error")
             s = st["status"]
             out = {"status": s, "text": s, "line": s, "state": s, "card": st.get("card", "XLI-9001"), "cards": ["XLI-9001"]}
+            if st.get("strict_feed"):
+                out["seq"] = st.get("status_seq", 0)
         elif p.startswith("/api/v1/agent/tabs"):
             out = {"tabs": [{"name": "Process Tracking", "id": 1}, {"name": "Build list", "id": 2}, {"name": "Card facts", "id": 3}]}
         elif p.startswith("/api/v1/agent/rows") or "since" in p:
             rows = rows_for(st, q.get("tab") or q.get("tab_name") or "")
             if not (q.get("tab") or q.get("tab_name")):
                 rows = [r for t in ("process", "build", "facts") for r in rows_for(st, t)]
+            if st.get("strict_feed") and is_wait and st["seq"] <= after:
+                rows = []  # prod rows_since: no rows when nothing is after the cursor
             out = {"rows": rows, "items": rows, "changes": rows, "cursor": str(st["seq"]), "seq": st["seq"], "more": False}
         else:
             out = {}
@@ -373,6 +382,58 @@ class Lookups(MemBase):
         h.update(status="STATUS-AFTER-ERROR-1488", fail=True)
         self.assertIn("STATUS-AFTER-ERROR-1488", h.until(["status"], "STATUS-AFTER-ERROR-1488", 4),
                       "after a feed change (and a failing wait) a lookup showed an older status as now")
+
+
+class WriteThrough(MemBase):
+    """XLI-1488 write-through (plan xli-1488-writethrough-plan-v2.md): a status set changes no tab row and no inbox
+    message, so it must reach `mem status` through a status feed of its own (strict_feed: the fake answers as prod does)."""
+
+    def strict_host(self, sid):
+        h = Host(self, sid, state=base_state(strict_feed=True, status_seq=1)).start()
+        self.ready(h)
+        return h
+
+    def change(self, h, **kw):
+        """Change the fake's state with no seq bump (the tab feed sees nothing); messages are added by the caller."""
+        with open(os.path.join(h.ctrl, "state.json")) as f:
+            st = json.load(f)
+        st.update(kw)
+        h.write(st)
+        return st
+
+    def test_a_status_only_change_shows_within_2000_ms(self):
+        h = self.strict_host("sess-1488w1")
+        t0 = time.time()
+        self.change(h, status="STATUS-ONLY-1488", status_seq=2)
+        out = h.until(["status"], "STATUS-ONLY-1488", 2)
+        self.assertIn("STATUS-ONLY-1488", out, f"a status-only change did not show in `mem status` within 2000 ms (it waits "
+                      f"for the MEM_STATUS_EVERY poll); {round((time.time() - t0) * 1000)} ms")
+
+    def test_an_inbox_item_still_kicks_a_status_read(self):
+        h = self.strict_host("sess-1488w2")
+        with open(os.path.join(h.ctrl, "state.json")) as f:
+            msgs = json.load(f)["messages"]
+        # a status body change that moves no status seq (an answer to the agent's own ask), with one new inbox message
+        self.change(h, status="STATUS-KICKED-1488", messages=msgs + inbox_msgs(1, 5003))
+        out = h.until(["status"], "STATUS-KICKED-1488", 2)
+        self.assertIn("STATUS-KICKED-1488", out, "an inbox item no longer kicks a status read (it sits in the status wait)")
+
+    def test_the_status_read_after_start_is_a_feed_wait(self):
+        h = self.strict_host("sess-1488w3")
+        time.sleep(0.5)
+        gets = [c["p"] for c in h.calls() if c["p"].startswith("/api/v1/agent/status")]
+        self.assertTrue(any("after=" in p and "wait=25" in p for p in gets),
+                        f"no status GET with after= and wait=25 (the host polls the status); status GETs: {gets[:4]}")
+
+    def test_a_failing_status_read_does_not_eat_the_kick(self):
+        h = self.strict_host("sess-1488w4")
+        with open(os.path.join(h.ctrl, "state.json")) as f:
+            msgs = json.load(f)["messages"]
+        self.change(h, status_fail=True, messages=msgs + inbox_msgs(1, 5003))  # a kick while every status read errors
+        time.sleep(1.2)
+        self.change(h, status_fail=False, status="STATUS-AFTER-FAIL-1488", messages=msgs + inbox_msgs(2, 5003))
+        out = h.until(["status"], "STATUS-AFTER-FAIL-1488", 3)
+        self.assertIn("STATUS-AFTER-FAIL-1488", out, "after a failing status read the next kick did not read the status")
 
 
 class StepsStayLive(MemBase):
