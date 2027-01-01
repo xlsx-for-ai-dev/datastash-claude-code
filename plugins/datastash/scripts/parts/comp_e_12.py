@@ -5,12 +5,13 @@ def _est_card_arg(a):
     return f"{m.group(1).upper()}-{int(m.group(2))}" if m else None
 
 
-def est_total_line(rows, figs, now, done=None, lanes=None, tail=None):
+def est_total_line(rows, figs, now, done=None, lanes=None, tail=None, builders=False):
     """XLI-451: a list's total: the cards with a figure, the time left (each card's figure less its time so far) for the
     done-around time, and how many have not enough data yet. XLI-455: a done card (its actual, or marked done) is not
     part of what is left: never in the total or the done-around time, only counted as done. XLI-1433: with lanes, what
     is left is the longest lane (each card's left less the landing tail, scheduled longest first) plus one landing for
-    the list; the plain sum of what is left shows as "of card work". lanes None: the old line, byte for byte."""
+    the list; the plain sum of what is left shows as "of card work". lanes None: the old line, byte for byte.
+    XLI-1502: builders True: lanes is the builder count the agent gave, said as "with N builders"."""
     done = done or {}
     total = left = 0.0
     thin = finished = 0
@@ -39,7 +40,8 @@ def est_total_line(rows, figs, now, done=None, lanes=None, tail=None):
         some = "; ".join(x for x in (f"{est_hours(sum(lefts))} of card work", some) if x)
         word = "lane" if lanes == 1 else "lanes"
         batch = ", landing as one batch" if t > 0 else ""
-        return (f"All {n} cards: about {est_hours(left)} left in {lanes} {word}{batch} ({some}); "
+        where = f"with {lanes} builder{'' if lanes == 1 else 's'}" if builders else f"in {lanes} {word}"
+        return (f"All {n} cards: about {est_hours(left)} left {where}{batch} ({some}); "
                 f"done around {est_when(now + left * 60)}")
     some = f" ({some})" if some else ""
     return f"All {n} cards: about {est_hours(total)} left{some}; done around {est_when(now + left * 60)}"

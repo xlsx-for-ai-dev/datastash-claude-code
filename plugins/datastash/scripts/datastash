@@ -13580,7 +13580,7 @@ def cmd_estimate(args):
     done_mode = bool(args) and args[0] == "done"
     if done_mode:
         args = args[1:]
-    cards, local, lists, parts, named = [], False, False, None, {}
+    cards, local, lists, parts, named, builders = [], False, False, None, {}, None
     i = 0
     while i < len(args):
         a = args[i]
@@ -13588,6 +13588,10 @@ def cmd_estimate(args):
         if a in ("-h", "--help"):
             print(EST_USAGE)
             return 0
+        if a == "--builders" and not done_mode and i < len(args) and re.fullmatch(r"\d{1,2}", args[i]) and 1 <= int(args[i]) <= 50:
+            builders = int(args[i])  # XLI-1502: the builder count the agent assumes; used as given
+            i += 1
+            continue
         if a == "--parts" and i < len(args) and args[i].lower() in EST_PARTS:
             parts = args[i].lower()
             i += 1
@@ -13661,7 +13665,7 @@ def cmd_estimate(args):
     on = est_choice(client.key) if client is not None else "unknown"
     comments, left = [], []
     me = agent  # XLI-1433: the lanes running now (local files) and the list's one landing (own facts)
-    lanes = est_lanes(me, folder, now) if me else 1
+    lanes = 1 if builders else est_lanes(me, folder, now) if me else 1  # XLI-1502: a given count is not the live helpers
     tail = est_tail(client, me["name"], spans, now, since) if me and client is not None else 0
     sizes = est_sizes(client, me["name"]) if me and client is not None else {}  # XLI-1433 Part C: card size
     sized = {"sizes": sizes} if sizes else {}  # no size data: today's call, byte for byte
@@ -13687,7 +13691,8 @@ def cmd_estimate(args):
             print(est_line(c, m, n, actual, figs.get(c)) + (f"; usually within {err:.1f}x either way" if fit else ""))
         if len(rows) > 1:
             fit = sum(1 for c, _m, _n, a in rows if not a and c not in done and (figs.get(c) or {}).get("minutes") is not None)
-            print(est_total_line(rows, figs, now, done, max(1, min(lanes, fit)), tail))
+            print(est_total_line(rows, figs, now, done, builders, tail, True) if builders
+                  else est_total_line(rows, figs, now, done, max(1, min(lanes, fit)), tail))
         if on is True:
             for c, m, n, actual in rows:
                 found = trk_card(c)
