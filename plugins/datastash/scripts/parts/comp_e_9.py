@@ -78,7 +78,7 @@ def cmd_jobs(args):
 # estimated card gets ONE comment titled "DDS Development Time Estimate", edited in place, with this computer's own tracker
 # login (gh, LINEAR_API_KEY, JIRA_*); the actual and difference are added once the card is done.
 EST_TZ_LINE = "Times show in this computer's time zone; set DATASTASH_TZ (like America/New_York) to use another."
-EST_USAGE = ("usage: datastash estimate [CARD[=server|plugin|both] ...] [--parts server|plugin|both] [--lists] [--local] | "
+EST_USAGE = ("usage: datastash estimate [CARD[=server|plugin|both] ...] [--parts server|plugin|both] [--lists] [--builders N] [--local] | "
              "estimate done CARD ... | estimate report [--weeks N]   (one best estimate per card from your own finished cards; several cards: a total and "
              "a done-around time in your own time; no card: the cards in progress; CARD=parts or --parts: what a new card "
              "will change, so it rests on cards like it, kept for the card; --lists: your tracker's build lists; done: "
