@@ -16,7 +16,7 @@ STEPCMD_TAB = "Job facts"
 STEPCMD_RECORD = "stepcmd-run-"
 STEPCMD_CODE_ENV = "DATASTASH_STEP_CODE"
 STEPCMD_PING_TIMEOUT = 2
-STEPCMD_USAGE = "usage: dds step CARD STEP [--answers MESSAGE_ID] [--pr N] [--sha SHA40] [--repo OWNER/NAME]   |   dds step --ping"
+STEPCMD_USAGE = "usage: dds step CARD STEP [--answers MESSAGE_ID] [--pr N] [--sha SHA40] [--repo OWNER/NAME] [--after-the-fact MERGE_SHA40]   |   dds step --ping"
 STEPCMD_REPLAY_MARGIN = 300  # seconds past the step's minutes before a run with no end is given up on (XLI-1208 fix 1)
 STEPCMD_OK_OUTCOMES = ("inserted", "updated", "unchanged", "created", "ok")
 # XLI-1358: a step's result is never lost. The run stops STEPCMD_POST_HEADROOM s before its code dies (exit 124); a save
@@ -100,7 +100,7 @@ def _stepcmd_parse(args):
                 return None, None, "--answers needs the message id"
             flags["answers"] = args[i + 1]
             i += 2
-        elif a in ("--pr", "--sha", "--repo"):
+        elif a in ("--pr", "--sha", "--repo", "--after-the-fact"):
             if i + 1 >= len(args) or args[i + 1].startswith("--"):
                 return None, None, f"{a} needs a value"
             v = args[i + 1]
@@ -110,7 +110,7 @@ def _stepcmd_parse(args):
                 return None, None, "--sha is the full 40-hex commit"
             if a == "--repo" and not re.fullmatch(r"[\w.-]+/[\w.-]+", v):
                 return None, None, "--repo is OWNER/NAME"
-            flags[a[2:]] = v
+            flags["after" if a == "--after-the-fact" else a[2:]] = v
             i += 2
         elif a.startswith("--"):
             return None, None, f"unknown option {a}"
@@ -750,13 +750,21 @@ def cmd_step(args, pt=None):
     if "said" in flags:
         _stepcmd_replay(agent, key, False)
         return _stepcmd_said(agent, key, card, step, flags["said"], top)
-    land = step in ("land-start", "land-end")  # XLI-1488: the land steps send pr and head in the clear call
-    if {k: v for k, v in flags.items() if k != "answers" and not (land and k in ("pr", "sha"))} and stepcmd_reachable(STEPCMD_PING_TIMEOUT):
+    land = step in ("land-start", "land-end") or "after" in flags  # XLI-1488: the land steps send pr and head in the clear call
+    if "after" in flags and step != "merge":  # XLI-1499: a merge that already happened off PT
+        print("datastash: --after-the-fact is for the merge step. Nothing run.")
+        return 4
+    if "after" in flags and not stepcmd_reachable(STEPCMD_PING_TIMEOUT):
+        print("datastash: --after-the-fact needs dds; nothing run.")
+        return 3
+    if {k: v for k, v in flags.items() if k != "answers" and k != "after" and not (land and k in ("pr", "sha"))} and stepcmd_reachable(STEPCMD_PING_TIMEOUT):
         print("datastash: --pr, --sha and --repo are for when dds is unreachable; dds carries them in the clear. Nothing run.")
         return 4
     wb = agent["workbook_id"]
     _stepcmd_replay(agent, key, False)  # the kept records first; it never changes this step's exit
     clear_body = {"workbook_id": wb, "job": card, "step": step}
+    if "after" in flags:
+        clear_body["after"] = flags["after"]
     if land and "pr" in flags:
         clear_body["pr"] = int(flags["pr"])
     if land and "sha" in flags:
