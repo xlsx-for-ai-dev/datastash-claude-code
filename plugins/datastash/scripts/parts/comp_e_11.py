@@ -88,7 +88,7 @@ def _trk_which():
 
 def trk_one(card):
     """XLI-1490: ONE read of ONE card from the person's tracker: {"tracker_state": "done"|"open", "title": str[:120]}, or {}
-    (no tracker chosen, no login, a bad id, or any failure). Never raises, never prints. Jira: unverified on live: stubbed tests only."""
+    (no tracker chosen, no login, a bad id, or any failure). Never raises, never prints."""
     if not isinstance(card, str) or not re.fullmatch(r"[A-Z][A-Z0-9]{1,9}-[0-9]{1,9}", card):
         return {}
     which = _trk_which().lower()
