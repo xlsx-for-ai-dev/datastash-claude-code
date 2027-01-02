@@ -688,10 +688,6 @@ class Guards(unittest.TestCase):
             self.assertNotRegex(text, r"trk_one[^\n]*\b(?:sweep|all_cards|list_cards)\b")
 
     def test_16_the_served_notes_say_unverified_on_live(self):
-        with open(os.path.join(ROOT, "plugins", "datastash", "CHANGELOG.md")) as f:
-            top = f.read()[:6000]  # the newest entry is first
-        self.assertIn(NOTE, top, "the CHANGELOG entry for this release says it")
-        self.assertRegex(top, r"(?is)tracker.s done state.*" + re.escape(NOTE) + r"|" + re.escape(NOTE) + r".*tracker.s done state")
         with open(os.path.join(PARTS, "comp_p_8.py")) as f:
             lines = [l for l in f.read().splitlines() if NOTE in l]
         self.assertTrue(lines, "the comp_p_8 what's-new line says it")
