@@ -73,9 +73,9 @@ def _trk_jira_card(card):
 
 
 def _trk_which():
-    """XLI-1490: the person's tracker: env PT_TRACKER, else the PT_TRACKER= line of $PT_KIT_CONF, else of the installed kit's conf."""
+    """XLI-1490: the person's tracker: env PT_TRACKER, else the PT_TRACKER= line of $PT_KIT_CONF, else of the installed kit's conf, else ~/pt-kit.conf."""
     name = os.environ.get("PT_TRACKER")
-    for conf in (os.environ.get("PT_KIT_CONF"), os.path.join(os.path.expanduser("~"), "bin", "pt-kit", "pt-kit.conf")):
+    for conf in (os.environ.get("PT_KIT_CONF"), os.path.join(os.path.expanduser("~"), "bin", "pt-kit", "pt-kit.conf"), os.path.join(os.path.expanduser("~"), "pt-kit.conf")):
         if name is not None or not conf:
             continue
         try:
