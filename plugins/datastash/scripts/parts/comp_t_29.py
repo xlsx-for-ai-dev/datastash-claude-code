@@ -379,13 +379,15 @@ def _stepcmd_finish(rec, path, argv, top, env, word, agent=None, key=None, row_k
     rec.update({"lines": list(st["lines"].values())} if rec.get("step") == "merge" and st["lines"] else {})
     if len(named) > 1:
         print("datastash: the run named two different card lists; the fact is posted for the cleared card only.")
+    if rec.get("step") in ("close", "prove") and rec.get("cards"):  # XLI-1490: one tracker read after the run; kept on the record so a resend has it
+        rec.update({k: v for k, v in trk_one(rec["cards"][0]).items() if k == "tracker_state"})
     _stepcmd_write(path, rec)
     if agent is None:
         print(STEPCMD_KEPT_LINE)
         return 5
     row = {k: rec[k] for k in row_keys}
     row.update({"run_cards": rec["run_cards"]} if rec.get("run_cards") else {})
-    row.update({k: rec[k] for k in ("planned_lines", "lines") if k in rec})
+    row.update({k: rec[k] for k in ("planned_lines", "lines", "tracker_state") if k in rec})
     if _stepcmd_head_ok(rec):
         row["head"] = rec["head"]
     kind, why = _stepcmd_post_ex(agent, key, row, rec.get("code"))
@@ -554,7 +556,7 @@ def _stepcmd_replay_row(rec):
     if coded:
         if isinstance(rec.get("run_cards"), list) and all(re.fullmatch(r"[A-Z]+-[0-9]+", str(c)) for c in rec["run_cards"]):
             row["run_cards"] = rec["run_cards"]
-        row.update({k: rec[k] for k in ("planned_lines", "lines") if k in rec})  # XLI-1433 Part C: kept on a resend
+        row.update({k: rec[k] for k in ("planned_lines", "lines", "tracker_state") if k in rec})  # XLI-1433 Part C: kept on a resend
         row["code"] = code
         return row, code
     row["unreachable"] = True

@@ -13389,22 +13389,22 @@ def send_estimates_choice(rec, typed):
 _part("comp_e_10")
 
 
-def _trk_linear(query, variables):
+def _trk_linear(query, variables, timeout=20):
     key = os.environ.get("LINEAR_API_KEY")
     if not key or os.environ.get("DATASTASH_NO_NETWORK") == "1":
         raise OSError("no Linear login here")
-    got = _trk_json("POST", TRK_LINEAR_URL, {"Authorization": key}, {"query": query, "variables": variables})
+    got = _trk_json("POST", TRK_LINEAR_URL, {"Authorization": key}, {"query": query, "variables": variables}, timeout)
     if not isinstance(got, dict) or got.get("errors"):
         raise OSError("Linear refused")
     return got.get("data") or {}
 
 
-def _trk_jira(method, path, body=None):
+def _trk_jira(method, path, body=None, timeout=20):
     base, user, token = (os.environ.get(k) for k in ("JIRA_BASE_URL", "JIRA_EMAIL", "JIRA_API_TOKEN"))
-    if not (base and user and token) or not base.startswith("https://") or os.environ.get("DATASTASH_NO_NETWORK") == "1":
+    if not (base and token) or not base.startswith("https://") or os.environ.get("DATASTASH_NO_NETWORK") == "1":
         raise OSError("no Jira login here")
-    auth = base64.b64encode(f"{user}:{token}".encode()).decode()
-    return _trk_json(method, base.rstrip("/") + path, {"Authorization": "Basic " + auth}, body)
+    auth = "Basic " + base64.b64encode(f"{user}:{token}".encode()).decode() if user else "Bearer " + token  # XLI-1490: no email = a Data Center token (unverified on live: stubbed tests only)
+    return _trk_json(method, base.rstrip("/") + path, {"Authorization": auth}, body, timeout)
 
 
 _part("comp_e_11")

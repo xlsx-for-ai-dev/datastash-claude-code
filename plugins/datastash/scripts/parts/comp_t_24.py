@@ -321,6 +321,10 @@ def cmd_step_facts(_args):
             if merged and head and parent:  # head_diff: the PR's head against what main was before it; merged_diff: the merge
                 row["head_diff"], row["merged_diff"] = diff_hash(repo, parent, head), diff_hash(repo, parent, merged)
             _helper_post(agent, key, tab, "step_id", row)
+        elif kind == "title":  # XLI-1490: one tracker read for the card's title, posted on its step row
+            title = trk_one(job.get("card")).get("title") if re.fullmatch(r"[A-Z][A-Z0-9]{1,9}-[0-9]{1,9}", str(job.get("card"))) else None
+            if title:
+                _helper_post(agent, key, tab, "step_id", {"step_id": job["step_id"], "title": title})
         elif kind == "review" and re.fullmatch(r"[\w.-]+/[\w.-]+", repo) and HELPER_HEAD_RE.fullmatch(str(job.get("head"))):
             base = _trk_gh([f"repos/{repo}"]).get("default_branch")
             _helper_post(agent, key, tab, "step_id", {"step_id": job["step_id"], "diff_hash": diff_hash(repo, base, job["head"])})

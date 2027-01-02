@@ -425,6 +425,8 @@ def helper_gate(inp):
                         pass
                 else:
                     _helper_pend(prompt, tid, sid_, sid=this_session(inp)["sid"])
+                    if step == "check-first":  # XLI-1490: the card's title goes on this row from the background run
+                        _step_spawn(inp, {"kind": "title", "step_id": sid_, "card": card})
         except ApiError as e:
             if e.status not in (403, 404):
                 raise

@@ -23,12 +23,20 @@ TRK_GH_RE = re.compile(r"(?:([\w.-]+/[\w.-]+))?#(\d{1,9})")
 TRK_LINEAR_URL = "https://api.linear.app/graphql"
 
 
+class _TrkNoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # XLI-1490: the key is never re-sent anywhere else
+        raise OSError("redirect; not followed")
+
+
+_trk_opener = _LazyOpener(_TrkNoRedirect())
+
+
 def _trk_json(method, url, headers, body=None, timeout=20):
     data = json.dumps(body).encode() if body is not None else None
     h = {"Accept": "application/json", "User-Agent": USER_AGENT, **headers}
     if data is not None:
         h["Content-Type"] = "application/json"
-    with urllib.request.urlopen(urllib.request.Request(url, data=data, method=method, headers=h), timeout=timeout) as r:
+    with _trk_opener.open(urllib.request.Request(url, data=data, method=method, headers=h), timeout=timeout) as r:
         text = r.read().decode("utf-8", "replace")
     return json.loads(text) if text.strip() else {}
 
