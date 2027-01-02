@@ -240,6 +240,35 @@ def _part(name):
     exec(loader.get_code(loader.name), globals())
 
 
+class _LazyPattern:
+    """XLI-1507: a regex that compiles on first use, not while the program loads. Every use the program makes is an
+    attribute (.match .search .fullmatch .sub .finditer .findall .split .pattern .flags). Two first uses at once may each
+    compile; same result, so no lock."""
+    __slots__ = ("_args", "_pat")
+
+    def __init__(self, *args):
+        self._args, self._pat = args, None
+
+    def __getattr__(self, name):
+        pat = self._pat
+        if pat is None:
+            pat = self._pat = _RE_MODULE.compile(*self._args)
+        return getattr(pat, name)
+
+    def __repr__(self):
+        return "_LazyPattern%r" % (self._args,)
+
+
+class _LoadRe:
+    """XLI-1507: main's name `re` while the program loads: compile() is lazy, every other name is the re module's own.
+    The re module itself is never changed; `re` is put back to the module after the last part loads."""
+    def compile(self, pattern, flags=0):
+        return _LazyPattern(pattern, flags)
+
+    def __getattr__(self, name):
+        return getattr(_RE_MODULE, name)
+
+
 class _LazyOpener:
     """XLI-1488: an urllib opener built on its first open, not at start (building one loads the TLS CA store). Two first
     opens at once may each build one; either is the same opener, so no lock."""
@@ -289,6 +318,8 @@ try:  # POSIX only; without it the connector's headersHelper still answers (see 
     import fcntl
 except ImportError:
     fcntl = None
+
+_RE_MODULE, re = re, _LoadRe()  # XLI-1507: lazy compiles until the last part has loaded (restored below)
 
 ORIGIN = "https://getdatastash.com"
 # XLI-390 P2 (owner 11-23): every call names the real plugin version, in its own header and in the User-Agent, so datastash
@@ -14279,6 +14310,7 @@ _part("comp_savings")
 _part("comp_kit")
 # XLI-1455: dds engine-token, the engine identity token (XLI-1448 route)
 _part("comp_engine_token")
+re = _RE_MODULE  # XLI-1507: the load is over; runtime compiles are the module's own
 
 
 if __name__ == "__main__":
