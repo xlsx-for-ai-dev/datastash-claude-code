@@ -2,6 +2,7 @@
 
 One line per release, newest first.
 
+- **1.1.61**: **Faster start-up:** the datastash program now builds its text patterns only when a command first needs them, so every datastash command starts sooner. Nothing you run changes.
 - **1.1.60**: **`datastash step CARD hand-close` works the first time:** the first time an agent runs it, datastash writes that agent's own one-line hand-close row in its Step list and clears it again, so a hand close ends a close stall without anyone adding the row by hand. `datastash step CARD ready-waive` also takes `--reason`, `--dds` and `--after-the-fact`, so a waiver can be recorded with its reason and where it was agreed.
 - **1.1.59**: **Four fixes for agent builds and status:** `datastash estimate` takes `--builders N` to size a list for the number of builders you give it. Typing "put NAME back on dds" now moves an agent that has no left-off folder. `datastash step CARD merge --after-the-fact SHA` records a merge that was done outside the process. An agent's status is now written through to the workbook, and the host waits on it while still checking the inbox and tabs.
 - **1.1.58**: **Your own words approve a saved process:** your own words in Claude Code now approve saving, running or handing off a saved process. `datastash step` from a helper folder runs as its lead; land steps send their PR and head.
