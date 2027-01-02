@@ -41,6 +41,10 @@ K1_FIXED = ("KEY_\\w+", "_key_\\w+", "TOKEN_\\w+", "key_path_deny", "token_tool_
 K2 = re.compile(r"\b(?:DATASTASH_AGENT_KEY|DATASTASH_FLEET_KEY|api_key|LINEAR_API_KEY|XFA_API_KEY|Jira)\b")
 NAME_LIST = re.compile(r"\\b\(\?:([A-Za-z0-9_|]+)\)\\b")
 RULES = ("K1", "K2", "R")
+# XLI-1490: served-note text, no key code; XPM ruling 01-02. Exact line texts (parts/comp_p_8.py) that K2 does not count.
+K2_ALLOWED_LINES = (
+    '    "1.1.60": ("**PT close and prove record your tracker\'s done state:** PT close and prove record your tracker\'s done state for the one card (Linear; Jira: unverified on live: stubbed tests only)."),',
+)
 SCRIPT = os.path.join("plugins", "datastash", "scripts", "datastash")
 BASELINE = os.path.join("test", "old_key_ratchet_baseline.json")
 
@@ -120,7 +124,7 @@ def hits(lines, rules, first=1):
         if line.strip().startswith("#"):
             continue
         for rule in RULES:
-            for m in rules[rule].findall(line):
+            for m in ([] if rule == "K2" and line in K2_ALLOWED_LINES else rules[rule].findall(line)):
                 out.add((n, rule, m))
     return sorted(out, key=lambda h: (h[0], RULES.index(h[1]), h[2]))
 
