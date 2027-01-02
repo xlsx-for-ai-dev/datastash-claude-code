@@ -375,9 +375,20 @@ class ConfPath(Base):
     def test_15_no_conf_no_call(self):
         self.assertEqual(self.chosen(), [])
 
-    def test_15_a_conf_of_the_fresh_install_example_in_home_is_read_last_or_never(self):
+    def test_15_home_pt_kit_conf_is_read_third_when_it_exists(self):
+        """Plan A: env PT_TRACKER, else $PT_KIT_CONF, else ~/bin/pt-kit/pt-kit.conf, else (third) ~/pt-kit.conf, only if it exists."""
         self.conf("PT_TRACKER=linear\n", os.path.join(self.home, "pt-kit.conf"))
-        self.assertEqual(self.chosen(), [], "~/pt-kit.conf is not the kit's installed conf")
+        self.assertEqual(self.chosen(), ["api.linear.app"])
+
+    def test_15_the_installed_kit_conf_is_read_before_home_pt_kit_conf(self):
+        self.conf("PT_TRACKER=jira\n")
+        self.conf("PT_TRACKER=linear\n", os.path.join(self.home, "pt-kit.conf"))
+        self.assertEqual(self.chosen(), [urllib.parse.urlsplit(JIRA_BASE).hostname])
+
+    def test_15_env_pt_kit_conf_is_read_before_home_pt_kit_conf(self):
+        self.conf("PT_TRACKER=linear\n", os.path.join(self.home, "pt-kit.conf"))
+        os.environ["PT_KIT_CONF"] = self.conf("PT_TRACKER=jira\n", os.path.join(self.home, "other.conf"))
+        self.assertEqual(self.chosen(), [urllib.parse.urlsplit(JIRA_BASE).hostname])
 
     def test_15_env_pt_kit_conf_is_read_before_the_installed_one(self):
         self.conf("PT_TRACKER=linear\n")
