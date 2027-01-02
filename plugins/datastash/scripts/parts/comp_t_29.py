@@ -776,7 +776,7 @@ def cmd_step(args, pt=None):
     if "said" in flags:
         _stepcmd_replay(agent, key, False)
         return _stepcmd_said(agent, key, card, step, flags["said"], top)
-    land = step in ("land-start", "land-end") or "after" in flags  # XLI-1488: the land steps send pr and head in the clear call
+    land = step in ("land-start", "land-end") or step.startswith("land-alone-") or "after" in flags  # XLI-1488/XLI-1527: the land steps send pr and head in the clear call
     if "after" in flags and step not in ("merge", "ready-waive"):  # XLI-1499: a merge that already happened off PT; XLI-1510: the ready waiver
         print("datastash: --after-the-fact is for the merge step or ready-waive. Nothing run.")
         return 4
